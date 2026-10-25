@@ -106,8 +106,8 @@ export async function runExternalOperation(id:string):Promise<void> {
    const timer=setTimeout(()=>stop(`Operation timed out after ${timeoutMs}ms; inspect for partial effects before retrying`),timeoutMs);
    const permissionTimer=setInterval(()=>{try{authorizeRun(op!)}catch{stop('Access, policy or connection approval revoked during operation')}},250);
    const output=(b:Buffer)=>{total+=b.length;const bytes=Buffer.concat([outputTail,b]);truncated ||= bytes.length>65536;outputTail=bytes.subarray(-65536);if(total>1048576)stop('Operation output limit exceeded (1 MiB)')};
-   child.stdout.on('data',output);child.stderr.on('data',output);
-   child.stdin.on('error',()=>{});child.stdin.end(JSON.stringify({input,checkoutPaths:c.checkoutPaths}));
+   child.stdout!.on('data',output);child.stderr!.on('data',output);
+   child.stdin!.on('error',()=>{});child.stdin!.end(JSON.stringify({input,checkoutPaths:c.checkoutPaths}));
    const cleanup=()=>{clearTimeout(timer);clearInterval(permissionTimer);killGroup(child);active.delete(id)};
    child.on('error',e=>{cleanup();reject(e)});
    child.on('close',code=>{cleanup();if(reason||code!==0)reject(Error(reason||`Connection exited ${code}; inspect output and permissions before retrying`));else resolve()});

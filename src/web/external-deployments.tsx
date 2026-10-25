@@ -1,12 +1,26 @@
-import React,{useEffect,useState} from 'react';
+import React,{useEffect,useRef,useState} from 'react';
 type Item=Record<string,any>;
 type Props={api:(path:string,method?:string,data?:any)=>Promise<any>;deployments:Item[];repos:Item[];jobs:Item[];admin:boolean;refresh:()=>Promise<void>;openJob:(id:string)=>void};
 export function ExternalDeployments({api,deployments,repos,jobs,admin,refresh,openJob}:Props){
  const [selected,select]=useState(''),[detail,setDetail]=useState<Item|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[repo,setRepo]=useState(''),[name,setName]=useState(''),[prompt,setPrompt]=useState(''),[revision,setRevision]=useState(''),[lines,setLines]=useState(100),[revisionPrompt,setRevisionPrompt]=useState(''),[reviewed,setReviewed]=useState(false);
- const load=async()=>{if(selected)setDetail(await api(`/external-deployments/${selected}`));};
- useEffect(()=>{let alive=true;setDetail(null);setReviewed(false);setError('');const update=()=>api(`/external-deployments/${selected}`).then(d=>{if(alive)setDetail(d)}).catch(e=>{if(alive){setDetail(null);setError(e.message)}});if(selected){void update();const timer=setInterval(update,3000);return()=>{alive=false;clearInterval(timer)}}return()=>{alive=false}},[selected,api]);
+ // Polls and post-action refreshes share one generation-checked loader. A response
+ // from an old selection (or an older poll) must never replace the reviewed target.
+ const reload=useRef<()=>Promise<void>>(async()=>{});
+ useEffect(()=>{
+  let alive=true,sequence=0;
+  setDetail(null);setReviewed(false);setError('');setRevision('');setRevisionPrompt('');
+  const update=async()=>{
+   const request=++sequence;
+   try{const d=await api(`/external-deployments/${selected}`);if(alive&&request===sequence)setDetail(d)}
+   catch(e){if(alive&&request===sequence){setDetail(null);setError((e as Error).message)}}
+  };
+  reload.current=selected?update:async()=>{};
+  if(selected)void update();
+  const timer=selected?setInterval(update,3000):undefined;
+  return()=>{alive=false;clearInterval(timer);reload.current=async()=>{}};
+ },[selected,api]);
  useEffect(()=>setReviewed(false),[detail?.connection?.digest]);
- const run=async(fn:()=>Promise<void>)=>{setBusy(true);setError('');try{await fn();await refresh();await load()}catch(e){setError((e as Error).message)}finally{setBusy(false)}};
+ const run=async(fn:()=>Promise<void>)=>{setBusy(true);setError('');try{await fn();await refresh();await reload.current()}catch(e){setError((e as Error).message)}finally{setBusy(false)}};
  const connection=detail?.connection,approved=!!connection&&detail?.approvedDigest===connection.digest;
  const job=jobs.find(j=>j.id===detail?.jobId);
  const operation=(operation:string)=>run(async()=>{await api(`/external-deployments/${selected}/operations`,'POST',{operation,lines,...(operation==='deploy'?{revision}:{})})});
@@ -20,7 +34,7 @@ export function ExternalDeployments({api,deployments,repos,jobs,admin,refresh,op
  <div className="section-heading"><h2>Linked deployments</h2></div>
  {!deployments.length&&<p>No external deployments in this project.</p>}
  <div className="panel">{deployments.map(d=><button className="list-row" key={d.id} onClick={()=>select(d.id)} aria-pressed={selected===d.id}><strong>{d.name}</strong><span>{d.status.replaceAll('_',' ')}</span><small>{repos.find(r=>r.id===d.repoId)?.name}</small></button>)}</div>
- {detail&&<section className="panel padded" aria-label="Deployment detail"><h2>{detail.name}</h2><p>Link state: {detail.status}. This is not a live health check.</p>
+ {detail?.id===selected&&<section className="panel padded" aria-label="Deployment detail"><h2>{detail.name}</h2><p>Link state: {detail.status}. This is not a live health check.</p>
  {detail.jobId&&<button className="secondary" onClick={()=>openJob(detail.jobId)}>Onboarding job · {job?.status||'View'}</button>}{job?.error&&<p role="alert">{job.error}</p>}
  {connection&&<><h3>Connection version {connection.version}</h3><p>Trusted host JavaScript — review all code, imports, read-only behavior and deployment safety. Approval does not execute it.</p><p>Contract v{connection.contractVersion} · SHA-256 <code>{connection.digest}</code></p><p>Declared checkouts: {connection.checkoutPaths.join(', ')||'None (review remote/staged update safety)'}</p><pre className="terminal">{connection.notes}</pre><pre className="terminal">{connection.content}</pre>
  {admin&&!approved&&<><label className="field"><span><input type="checkbox" checked={reviewed} onChange={e=>setReviewed(e.target.checked)}/> I reviewed this exact code and manifest for trusted host execution.</span></label><button className="primary" disabled={busy||!reviewed} onClick={()=>void run(async()=>{await api(`/external-deployments/${selected}/approve`,'POST',{digest:connection.digest})})}>Approve exact connection</button></>}

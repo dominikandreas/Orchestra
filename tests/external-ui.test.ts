@@ -34,3 +34,26 @@ test('deployment UI links by prompt, reviews exact code, pins operations, escape
  await click('Onboarding job');assert.ok(calls.some(c=>c.job==='job'));
  }finally{await act(async()=>root.unmount());dom.window.close();}
 });
+
+test('late operation refresh cannot replace the newly selected deployment',async()=>{
+ const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});
+ Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+ const {createRoot}=await import('react-dom/client');
+ const host=document.getElementById('root')!,root=createRoot(host);
+ const fixture=(id:string)=>({id,name:`Service ${id}`,repoId:'repo',status:'linked',policy:'manual',approvedDigest:id,connection:{id,version:1,digest:id,checkoutPaths:[],notes:'Reviewed',content:`// ${id}`},versions:[],operations:[]});
+ const a=fixture('A'),b=fixture('B'),calls:string[]=[];
+ let complete!:()=>void;
+ const pending=new Promise<void>(resolve=>{complete=resolve});
+ const api=async(path:string,method='GET')=>{calls.push(path);if(method==='POST'){await pending;return {}}return structuredClone(path.endsWith('/A')?a:b)};
+ const click=async(text:string)=>{await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent===text)!.click()})};
+ try{
+  await act(async()=>{root.render(React.createElement(ExternalDeployments,{api,deployments:[a,b],repos:[],jobs:[],admin:true,refresh:async()=>{},openJob:()=>{}}))});
+  const select=async(id:string)=>{await act(async()=>{(host.querySelectorAll('.list-row')[id==='A'?0:1] as HTMLButtonElement).click()})};
+  await select('A');await click('Status');await select('B');
+  assert.equal(host.querySelector('section h2')?.textContent,'Service B');
+  await act(async()=>{complete();await pending});
+  assert.equal(host.querySelector('section h2')?.textContent,'Service B');
+  assert.equal(calls.at(-1),'/external-deployments/B');
+  await click('Inspect');assert.ok(calls.includes('/external-deployments/B/operations'));
+ }finally{await act(async()=>root.unmount());dom.window.close()}
+});

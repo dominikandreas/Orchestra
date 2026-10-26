@@ -14,12 +14,14 @@ export function externalAccess(user:Row,deploymentId:string,write=false):Row {
 }
 export function requireExternalAdmin(user:Row):void {const u=get('users',user.id);if(!u||u.disabled||!admin(u))throw Error('Administrator access required')}
 export function saveConnectionDraft(deploymentId:string,input:unknown,user:Row,jobId?:string):Row {
- const d=externalAccess(user,deploymentId,true),spec=draftSchema.parse(input);
+ const spec=draftSchema.parse(input);
+ return transaction(()=>{
+ const d=externalAccess(user,deploymentId,true);
  if(jobId){const j=get('jobs',jobId);if(d.jobId!==jobId||j?.deploymentId!==d.id||j.status!=='running'||j.authorId!==user.id)throw Error('Onboarding job is no longer current')}
  // Immutable, unique revisions. Even identical content in a new revision needs approval again.
  const version=all('externalConnections').filter(c=>c.deploymentId===d.id).length+1;
  const digest=hash(JSON.stringify({contractVersion:1,deploymentId:d.id,repoId:d.repoId,version,...spec}));
- return transaction(()=>{const c=put('externalConnections',{deploymentId:d.id,projectId:d.projectId,repoId:d.repoId,contractVersion:1,version,...spec,digest,authorId:user.id,jobId});
+ const c=put('externalConnections',{deploymentId:d.id,projectId:d.projectId,repoId:d.repoId,contractVersion:1,version,...spec,digest,authorId:user.id,jobId});
   put('externalDeployments',{id:d.id,connectionId:c.id,status:'needs_approval',approvedDigest:null,approvedBy:null,approvedAt:null});
   audit(user.id,'external.connection.draft',`${d.id}:${digest}`);return c;
  });
@@ -68,6 +70,8 @@ export function approveExternalOperation(id:string,digest:string,revision:string
 }
 const active=new Map<string,ChildProcess>();
 const busy=new Set<string>();
+// Host mutations are serialized across connections: two links may share a checkout/service.
+let mutating=false;
 let stopping=false;
 function authorizeRun(op:Row):{actor:Row;d:Row;c:Row} {
  const actor=get('users',op.actorId);if(!actor)throw Error('Operation owner unavailable');
@@ -82,8 +86,8 @@ function authorizeRun(op:Row):{actor:Row;d:Row;c:Row} {
 }
 export async function runExternalOperation(id:string):Promise<void> {
  let op=get('externalOperations',id);if(!op||op.status!=='ready'||stopping)return;
- if(busy.has(op.deploymentId)){put('externalOperations',{id,status:'failed',error:'Another operation is running; request again'});return}
- busy.add(op.deploymentId);
+ if(busy.has(op.deploymentId)||op.operation==='deploy'&&mutating){put('externalOperations',{id,status:'failed',error:'Another operation is running; request again'});return}
+ busy.add(op.deploymentId);if(op.operation==='deploy')mutating=true;
  let outputTail=Buffer.alloc(0),total=0,truncated=false;
  const boundedLog=()=>{const bytes=Buffer.from(redact(outputTail.toString('utf8')));let start=Math.max(0,bytes.length-65536);while(start<bytes.length&&(bytes[start]&0xc0)===0x80)start++;return bytes.subarray(start).toString('utf8')};
  try {
@@ -115,7 +119,7 @@ export async function runExternalOperation(id:string):Promise<void> {
   put('externalOperations',{id,status:stopping?'interrupted':'succeeded',log:boundedLog(),truncated,finished:new Date().toISOString()});
   put('externalDeployments',{id:d.id,lastOperationId:id,...(op.operation==='deploy'?{lastDeployedRevision:op.revision}:{})});
  }catch(e){put('externalOperations',{id,status:stopping?'interrupted':'failed',error:redact(String(e)),log:boundedLog(),truncated,finished:new Date().toISOString()})}
- finally{busy.delete(op.deploymentId);active.delete(id);audit(op.actorId,'external.operation.finish',`${id}:${get('externalOperations',id)?.status}`)}
+ finally{busy.delete(op.deploymentId);if(op.operation==='deploy')mutating=false;active.delete(id);audit(op.actorId,'external.operation.finish',`${id}:${get('externalOperations',id)?.status}`)}
 }
 function killGroup(child:ChildProcess){if(child.pid)try{process.kill(-child.pid,'SIGKILL')}catch{child.kill('SIGKILL')}}
 export function recoverExternalOperations():void {

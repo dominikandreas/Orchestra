@@ -31,5 +31,7 @@ export async function updateCheckout(path:string,allowed:string[],repositoryPath
  await assertCleanCheckout(path);
  await checkoutGit(path,['merge-base','--is-ancestor','HEAD',revision]);
  await checkoutGit(path,['-c','core.hooksPath=/dev/null','merge','--ff-only','--no-edit',revision]);
- return checkoutGit(path,['rev-parse','HEAD']);
+ const actual=await checkoutGit(path,['rev-parse','HEAD']);
+ if(actual!==revision)throw Error('Checkout revision changed concurrently; inspect before restarting');
+ return actual;
 }

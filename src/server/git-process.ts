@@ -4,11 +4,13 @@ export class GitCommandError extends Error {
  constructor(message:string, public readonly code:number|null, public readonly stdout:string, public readonly stderr:string) { super(message); }
 }
 
+export function cleanGitEnvironment(){const env={...process.env};for(const key of Object.keys(env))if(key.startsWith('GIT_'))delete env[key];return {...env,GIT_TERMINAL_PROMPT:'0'};}
+
 /** Raw, bounded output: never silently trim a diff, filename, or merge result. */
 export async function gitOutput(cwd:string,args:string[],maxBytes=2*1024*1024,timeout=120000):Promise<string> {
  return new Promise((resolve,reject)=>{
   const p=spawn('git',['-c','core.hooksPath=/dev/null','-c','core.quotePath=false',...args],{
-   cwd,env:{...process.env,GIT_TERMINAL_PROMPT:'0',GIT_LITERAL_PATHSPECS:'1'},stdio:['ignore','pipe','pipe']
+   cwd,env:{...cleanGitEnvironment(),GIT_LITERAL_PATHSPECS:'1'},stdio:['ignore','pipe','pipe']
   });
   const out:Buffer[]=[],err:Buffer[]=[];let size=0,errSize=0,failed=false;
   const fail=(e:Error)=>{if(failed)return;failed=true;clearTimeout(timer);p.kill('SIGKILL');reject(e);};

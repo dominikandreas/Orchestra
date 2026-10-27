@@ -95,7 +95,7 @@ test('host runner terminates on lost parent IPC instead of orphaning authorized 
  const connection=join(dir,'disconnect.mjs'),marker=join(dir,'disconnect-marker');await writeFile(connection,`import {writeFileSync} from 'node:fs';export default async()=>{writeFileSync(${JSON.stringify(marker)},'started');await new Promise(()=>setInterval(()=>{},1000));};`);
  const child=spawn(process.execPath,['--import',import.meta.resolve('tsx'),fileURLToPath(new URL('../src/server/external-runner.ts',import.meta.url)),connection],{detached:true,stdio:['pipe','ignore','pipe','ipc']});
  const closed=new Promise<string|null>(r=>child.on('close',(_code,signal)=>r(signal)));
- child.stdin.end(JSON.stringify({input:{operation:'status'},checkoutPaths:[]}));
+ child.stdin!.end(JSON.stringify({input:{operation:'status'},checkoutPaths:[]}));
  try{for(let i=0;i<100;i++){try{await readFile(marker);break}catch{await new Promise(r=>setTimeout(r,25))}}assert.equal(await readFile(marker,'utf8'),'started');child.disconnect();assert.equal(await closed,'SIGKILL')}finally{if(child.pid)try{process.kill(-child.pid,'SIGKILL')}catch{}}
 });
 test('safe updater preserves tracked/untracked/ignored files, rejects non-fast-forward, updates exact SHA',async()=>{

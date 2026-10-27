@@ -4,7 +4,7 @@ A private Git workspace with Pi agents, local change requests, project-level acc
 
 ## Run
 
-Requires Node.js 22.19+ (24 recommended), Git, and a running Docker daemon accessible to the service user.
+Requires Node.js 22.22.2+ or 24.15.0+ (24 recommended), Git, and a running Docker daemon accessible to the service user.
 
 ```sh
 npm ci

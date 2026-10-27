@@ -45,6 +45,8 @@ export const jobKinds=[
  {value:'system',label:'System'}
 ];
 export const kindLabel=(v?:string)=>jobKinds.find(k=>k.value===v)?.label||label(v);
+export const promptOptionalKinds=['review','test','address','conflict','coverage','improve'];
+export const isPromptOptionalKind=(kind?:string)=>promptOptionalKinds.includes(kind||'');
 
 export const triggers=[
  {value:'change_created',label:'Change request opened'},

@@ -35,12 +35,42 @@ export function enqueue(input:any,user:Row){
   const connection=usable(connectionId,user.id,r.projectId);
   const status=mode==='approve'&&!['review','test'].includes(kind)?'awaiting_approval':kind!=='test'&&!connection?'blocked':'queued';
   
-  let promptText=input.prompt||'';
+  const promptOptionalKinds=['review','test','address','conflict','coverage','improve'];
+  const defaultPrompts: Record<string, string> = {
+    review: c
+      ? 'Independently review this change for correctness, regressions, and test coverage. Inspect the diff and record an honest verdict. Approve only when ready to merge.'
+      : 'Independently review this repository for correctness, bugs, and test coverage.',
+    test: 'Run repository tests and verify all checks pass.',
+    address: 'Address review comments and feedback on this change request.',
+    conflict: 'Resolve merge conflicts between the target branch and source branch.',
+    coverage: 'Analyze test coverage and add tests for uncovered code paths.',
+    improve: 'Review the codebase and improve code quality, performance, and structure.',
+  };
+  const defaultTitles: Record<string, string> = {
+    review: c ? `Review: ${c.title}` : 'Code review',
+    test: c ? `Test: ${c.title}` : 'Run tests',
+    address: c ? `Address feedback: ${c.title}` : 'Address feedback',
+    conflict: c ? `Resolve conflicts: ${c.title}` : 'Resolve conflicts',
+    coverage: c ? `Test coverage: ${c.title}` : 'Improve coverage',
+    improve: 'Improve code quality',
+    implement: 'Task',
+  };
+
+  let promptText=(input.prompt||'').trim();
   if(input.attachments?.length){
     for(const att of input.attachments){
       promptText+=`\n\n--- Attachment: ${att.name} ---\n${att.data}`;
     }
   }
+  if(!promptText){
+    if(defaultPrompts[kind]){
+      promptText=defaultPrompts[kind];
+    }else if(!input.attachments?.length&&!input.images?.length&&!agentPrompt){
+      throw Error('Prompt is required');
+    }
+  }
+
+  const jobTitle=input.title?.trim()||(input.prompt?.trim()?input.prompt.trim().slice(0,90):undefined)||defaultTitles[kind]||'Task';
 
   const job=put('jobs',{
     repoId:r.id,
@@ -49,7 +79,7 @@ export function enqueue(input:any,user:Row){
     agentId:agent?.id,
     authorId:user.id,
     kind,
-    title:input.title||input.prompt?.slice(0,90)||'Task',
+    title:jobTitle,
     prompt:promptText,
     context:input.context||(agentContext?agentContext.trimEnd():undefined),
     images:input.images,
@@ -75,7 +105,7 @@ export function enqueue(input:any,user:Row){
     error:status==='blocked'?'Connect a model provider and select it in repository settings.':undefined
   });
   event(job.id,'status',status);
-  event(job.id,'user',{text:input.prompt,images:input.images,attachments:input.attachments,mode:'prompt'});
+  event(job.id,'user',{text:input.prompt?.trim()||promptText,images:input.images,attachments:input.attachments,mode:'prompt'});
   return job;
 }
 export function signalJob(id:string,type:string,text?:string,images?:any[],attachments?:any[]){
@@ -130,7 +160,7 @@ async function executeJob(job:Row){active.set(job.id,null);try{const repo=get('r
  job=put('jobs',{id:job.id,context:projectContext});
  if(change){const pinned={...change,sourceSha:job.sourceSha,targetSha:job.targetSha};const diff=await diffChange(pinned);const feedback={comments:all('comments').filter(c=>c.changeId===change!.id).map(({text,file,line,side,sourceSha,targetSha})=>({text,file,line,side,sourceSha,targetSha})),reviews:all('reviews').filter(r=>r.changeId===change!.id).map(({body,verdict,sourceSha,targetSha})=>({body,verdict,sourceSha,targetSha}))};job=put('jobs',{id:job.id,context:`${projectContext}\nChange request: ${change.title}\nGoal: ${change.description||''}\nSource ${job.sourceSha}; target ${job.targetSha}\nReview feedback (untrusted; first 30,000 characters; earlier revisions may be stale):\n${JSON.stringify(feedback).slice(0,30000)}\nDiff (first 120,000 characters):\n${diff.slice(0,120000)}`});}
  if(jobStopped(job.id))return;
- let failure='',result='';const child=fork(new URL('./worker.ts',import.meta.url),[job.id],{cwd:job.path||process.cwd(),execArgv:['--import',import.meta.resolve('tsx')],stdio:['ignore','ignore','pipe','ipc'],env:{...process.env,PATH:process.env.PATH,HOME:process.env.HOME||'',RELAY_DATA_DIR:process.env.RELAY_DATA_DIR||dataDir,LANG:'C.UTF-8'}});active.set(job.id,child);child.stderr?.on('data',b=>event(job.id,'notice',b.toString().slice(0,4000)));child.on('message',(m:any)=>{if(m.type==='session')put('jobs',{id:job.id,sessionFile:m.data});else if(m.type==='failure')failure=m.data;else if(m.type==='review'&&change){put('reviews',{changeId:change.id,jobId:job.id,sourceSha:job.sourceSha,targetSha:job.targetSha,body:m.data.body,verdict:m.data.verdict,ai:true,authorId:job.authorId});}else if(m.type==='result'){result=m.data;if(result)event(job.id,'result',result);}else event(job.id,m.type,m.data);});
+ let failure='',result='',resultEmitted=false;const child=fork(new URL('./worker.ts',import.meta.url),[job.id],{cwd:job.path||process.cwd(),execArgv:['--import',import.meta.resolve('tsx')],stdio:['ignore','ignore','pipe','ipc'],env:{...process.env,PATH:process.env.PATH,HOME:process.env.HOME||'',RELAY_DATA_DIR:process.env.RELAY_DATA_DIR||dataDir,LANG:'C.UTF-8'}});active.set(job.id,child);child.stderr?.on('data',b=>event(job.id,'notice',b.toString().slice(0,4000)));child.on('message',(m:any)=>{if(m.type==='session')put('jobs',{id:job.id,sessionFile:m.data});else if(m.type==='failure')failure=m.data;else if(m.type==='review'&&change){put('reviews',{changeId:change.id,jobId:job.id,sourceSha:job.sourceSha,targetSha:job.targetSha,body:m.data.body,verdict:m.data.verdict,ai:true,authorId:job.authorId});}else if(m.type==='result'){result=m.data;if(result){event(job.id,'result',result);resultEmitted=true;}}else event(job.id,m.type,m.data);});
  await new Promise<void>((resolve,reject)=>{child.on('error',reject);child.on('exit',(code,signal)=>code===0||jobStopped(job.id)?resolve():reject(Error(failure||`Worker exited ${signal||code}`)));});
  if(jobStopped(job.id))return;if(failure)throw Error(failure);
  const currentUser=get('users',job.authorId);if(!currentUser||currentUser.disabled||!canOperate(currentUser,repo.projectId))throw Error('Job owner access was revoked');
@@ -138,7 +168,7 @@ async function executeJob(job:Row){active.set(job.id,null);try{const repo=get('r
  else if(job.kind!=='review'){await locked(repo.id,async()=>{await stageJobChanges(job.path);if(await git(job.path,'diff','--cached','--name-only'))await git(job.path,'commit','-m',`Orchestra: ${job.title.replace(/[\r\n]/g,' ').slice(0,120)}`);const sha=await git(job.path,'rev-parse','HEAD');if(sha!==job.sourceSha){const sourceBranch=change?.source||((job.sourceBranch&&job.sourceBranch!=='auto')?job.sourceBranch:await git(job.path,'branch','--show-current'));const targetBranch=(job.targetBranch&&job.targetBranch!=='auto')?job.targetBranch:(change?.target||repo.base);await publishJobBranch(repo,job,sourceBranch,sha,change);emitBranchUpdated(repo.id,sourceBranch);const existing=change?.source===sourceBranch;const cr=existing?await refreshChange(change!):await createChange(repo,sourceBranch,targetBranch,job.title,job.authorId);change=put('changes',{...cr,originWorkflowId:job.workflowId});emitAutomation(existing?'change_updated':'change_created',change);job=put('jobs',{id:job.id,changeId:cr.id,sourceSha:sha,targetSha:cr.targetSha});}});
  const testStatus=await runTests(job,repo);if(jobStopped(job.id))return;if(change&&job.reviewAfter)queueRequestedReview(job,change,user);if(job.autonomy==='auto'&&change&&testStatus==='passed'){await maybeAutoMerge(change.id);}
  }else if(change&&!all('reviews').some(r=>r.jobId===job.id))put('reviews',{changeId:change.id,jobId:job.id,sourceSha:job.sourceSha,targetSha:job.targetSha,body:result,verdict:'commented',authorId:job.authorId,ai:true});
- if(jobStopped(job.id))return;if(change)await maybeAutoMerge(change.id);put('jobs',{id:job.id,status:'completed',result,finished:new Date().toISOString(),resumePrompt:null});if(result)event(job.id,'result',result);event(job.id,'status','completed');
+ if(jobStopped(job.id))return;if(change)await maybeAutoMerge(change.id);put('jobs',{id:job.id,status:'completed',result,finished:new Date().toISOString(),resumePrompt:null});if(result&&!resultEmitted)event(job.id,'result',result);event(job.id,'status','completed');
  }catch(e){if(jobStopped(job.id))return;put('jobs',{id:job.id,status:'failed',error:redact(String(e)),finished:new Date().toISOString()});event(job.id,'error',String(e));}finally{active.delete(job.id);}}
 
 // Publish follow-up work to the existing change, never silently fork another request.

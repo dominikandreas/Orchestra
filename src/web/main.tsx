@@ -500,7 +500,7 @@ function App(){
      </footer>
     </aside>
 
-    <main className={cx('workspace-main',page==='assistant'&&'workspace-main-assistant')}>
+    <main className={cx('workspace-main',(page==='assistant'||(page==='sessions'&&entityId))&&'workspace-main-fill')}>
      <header className="topbar-compact">
       <div className="topbar-compact-left">
        <button
@@ -571,7 +571,7 @@ function App(){
      ):page==='automations'?(
       <AutomationsPage/>
      ):page==='deployments'?(
-      <DeploymentsPage/>
+      <DeploymentsPage initialCategory={(routeQuery.category==='external'||routeQuery.tab==='external')?'external':undefined}/>
      ):page==='repositories'?(
       <RepositoriesPage
        onNewRepo={()=>openNewRepo()}

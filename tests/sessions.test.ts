@@ -235,6 +235,42 @@ test('POST /api/jobs and workflows with agentId apply precedence: explicit > age
  assert.equal(wfPatch.json().agentId,undefined);
 });
 
+test('POST /api/jobs and workflows allow optional prompt for review, test, etc. with default prompts',async()=>{
+ const reviewJobRes=await request('POST','/api/jobs',operatorToken,{
+  repoId:repo.id,
+  kind:'review'
+ });
+ assert.equal(reviewJobRes.statusCode,200,reviewJobRes.body);
+ const reviewJob=reviewJobRes.json();
+ assert.equal(reviewJob.kind,'review');
+ assert.equal(reviewJob.title,'Code review');
+ assert.ok(reviewJob.prompt.includes('review'));
+
+ const testJobRes=await request('POST','/api/jobs',operatorToken,{
+  repoId:repo.id,
+  kind:'test'
+ });
+ assert.equal(testJobRes.statusCode,200,testJobRes.body);
+ const testJob=testJobRes.json();
+ assert.equal(testJob.kind,'test');
+ assert.equal(testJob.title,'Run tests');
+ assert.ok(testJob.prompt.includes('tests'));
+
+ const failJobRes=await request('POST','/api/jobs',operatorToken,{
+  repoId:repo.id,
+  kind:'implement'
+ });
+ assert.equal(failJobRes.statusCode,400);
+
+ const reviewWf=await request('POST','/api/workflows',operatorToken,{
+  repoId:repo.id,
+  name:'Auto Review',
+  kind:'review',
+  trigger:'change_created'
+ });
+ assert.equal(reviewWf.statusCode,200,reviewWf.body);
+});
+
 test('PATCH /api/jobs/:id renames title and toggles archived state',async()=>{
  const job=(await request('POST','/api/jobs',operatorToken,{
   repoId:repo.id,
@@ -403,4 +439,26 @@ test('GET /api/search finds sessions (title, prompt, events) and changes (title,
  // Search respects project visibility (otherToken cannot see project Alpha's sessions/changes)
  const isolatedSearch=(await request('GET','/api/search?q=token%20skew',otherToken)).json();
  assert.deepEqual(isolatedSearch,{sessions:[],changes:[]});
+});
+
+test('session events deduplicate result events and preserve clean event stream',async()=>{
+ const j=store.put('jobs',{
+  repoId:repo.id,
+  projectId:project.id,
+  authorId:owner.id,
+  title:'Deduplication test',
+  prompt:'Run task',
+  kind:'implement',
+  status:'completed',
+  result:'Task completed successfully.'
+ });
+ store.event(j.id,'user',{text:'Run task',mode:'prompt'});
+ store.event(j.id,'text','Task completed successfully.');
+ store.event(j.id,'result','Task completed successfully.');
+
+ const res=await request('GET',`/api/jobs/${j.id}`,ownerToken);
+ assert.equal(res.statusCode,200);
+ const body=res.json();
+ const results=body.events.filter((e:any)=>e.type==='result');
+ assert.equal(results.length,1,'Expected exactly one result event, not duplicated');
 });

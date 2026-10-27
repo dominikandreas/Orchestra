@@ -1,8 +1,8 @@
-import { ModelRuntime, DefaultResourceLoader, SettingsManager } from '@earendil-works/pi-coding-agent';
+import { ModelRuntime, DefaultResourceLoader, SettingsManager, getAgentDir } from '@earendil-works/pi-coding-agent';
 import type { CredentialStore,Credential } from '@earendil-works/pi-ai';
 import { all,get,put,del,encrypt,decrypt,transaction,token,dataDir } from './store.js';
 import { packageManager, pluginPaths, adminDir } from './admin-control.js';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 
@@ -12,6 +12,17 @@ let lastExtensionFingerprint = '';
 export function invalidateExtensionProvidersCache(){
  cachedExtensionProviders=null;
  lastExtensionFingerprint='';
+}
+
+export function resolveModelsPath(): string {
+ const candidates = [
+  process.env.ORCHESTRA_MODELS_PATH || process.env.PI_MODELS_PATH,
+  join(dataDir, 'models.json'),
+  join(adminDir, 'models.json'),
+  join(getAgentDir(), 'models.json'),
+  resolve('models.json'),
+ ].filter((p): p is string => Boolean(p));
+ return candidates.find(p => existsSync(p)) ?? join(dataDir, 'models.json');
 }
 
 export function ensureAgyEnvironment(){
@@ -107,7 +118,8 @@ export function credentialStore(connectionId:string):CredentialStore {
  return {read:async()=>read(),list:async()=>{const c=await read();const r=get('connections',connectionId);return c&&r?[{providerId:r.provider,type:c.type}]:[];},modify:async(_,fn)=>exclusive(async()=>{const next=await fn(await read());if(next){const r=get('connections',connectionId);if(!r)throw Error('Connection revoked');put('connections',{...r,secret:encrypt(next),status:'connected'});}return next||await read();}),delete:async()=>exclusive(async()=>{const r=get('connections',connectionId);if(r)put('connections',{...r,secret:null,status:'disconnected'});})};
 }
 export async function runtime(id?:string){
- const r=await ModelRuntime.create({credentials:id?credentialStore(id):{read:async()=>undefined,list:async()=>[],modify:async(_,fn)=>fn(undefined),delete:async()=>{}},modelsPath:null,refreshOnCreate:false});
+ const modelsPath = resolveModelsPath();
+ const r=await ModelRuntime.create({credentials:id?credentialStore(id):{read:async()=>undefined,list:async()=>[],modify:async(_,fn)=>fn(undefined),delete:async()=>{}},modelsPath,refreshOnCreate:false});
  const extensionProviders=await getExtensionProviders();
  for(const reg of extensionProviders){
   try{r.registerProvider(reg.name,reg.config);}catch(err){console.error('Failed to register extension provider',reg.name,err);}
@@ -123,7 +135,7 @@ export function safeConnection(c:any,r?:any){
   safe.models=safe.config.models;
  }else if(r){
   try{
-   safe.models=r.getModels(safe.provider).map((m:any)=>({id:m.id,name:m.name}));
+   safe.models=r.getModels(safe.provider).map((m:any)=>({id:m.id,name:m.name,reasoning:Boolean(m.reasoning)}));
   }catch{
    safe.models=[];
   }

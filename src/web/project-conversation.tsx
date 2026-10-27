@@ -1,14 +1,134 @@
-import React,{useEffect,useState} from 'react';
-import {api,thinkingLevels,type Item} from './lib';
+import React,{useEffect,useState,useRef} from 'react';
+import {Sparkles,Terminal,Check,AlertCircle,Brain,Loader2} from 'lucide-react';
+import {api,thinkingLevels,ago,cx,type Item} from './lib';
 import {ErrorNote,Spinner,Status,useWorkspace} from './ui';
 import {Markdown} from './markdown';
 import {buildModelChoices} from './composer';
+import {ThinkingBlock} from './session-view';
+import {isSubagent,SubagentCard,formatToolData} from './subagent';
+import {useChatScroll} from './chat-scroll';
 import './project-conversation.css';
+
+function correlateRunTools(events: Item[] = []): Item[] {
+ const tools: Item[] = [];
+ for(const e of events){
+  if(e.type==='tool'){
+   tools.push({
+    toolCallId: e.data?.toolCallId || e.data?.id || e.data?.callId,
+    name: e.data?.name || 'tool',
+    args: e.data?.args,
+    partialUpdate: '',
+    durationMs: undefined,
+    result: undefined,
+    isError: undefined
+   });
+  }else if(e.type==='tool_update'){
+   const id=e.data?.toolCallId || e.data?.id || e.data?.callId;
+   const target=tools.slice().reverse().find(t=>id?t.toolCallId===id:true);
+   if(target){
+    if(e.data?.args)target.args=e.data.args;
+    target.partialUpdate=(e.data?.partialResult?formatToolData(e.data.partialResult):'')||
+     (target.partialUpdate||'')+(typeof e.data?.update==='string'?e.data.update:JSON.stringify(e.data?.update||''));
+   }
+  }else if(e.type==='tool_result'){
+   const id=e.data?.toolCallId || e.data?.id || e.data?.callId;
+   const target=tools.slice().reverse().find(t=>id?t.toolCallId===id:!t.result);
+   if(target){
+    target.result=e.data?.result;
+    target.isError=e.data?.isError;
+    target.durationMs=e.data?.durationMs;
+   }else{
+    tools.push({
+     toolCallId: id,
+     name: e.data?.name || 'tool',
+     result: e.data?.result,
+     isError: e.data?.isError,
+     durationMs: e.data?.durationMs
+    });
+   }
+  }
+ }
+ return tools;
+}
+
+function CoordinatorToolView({tool,isRunning}:{tool:Item,isRunning?:boolean}){
+ if(isSubagent(tool.name,tool.args)){
+  return <SubagentCard tool={tool} isRunning={isRunning} formatToolData={formatToolData}/>;
+ }
+
+ const isCmd=['terminal','host_terminal','bash','run_command','workspace','exec'].includes(tool.name)||
+  Boolean(tool.args?.command || tool.args?.cmd || tool.args?.CommandLine);
+ const commandStr=tool.args?.command || tool.args?.cmd || tool.args?.CommandLine;
+ const summaryArg=commandStr || tool.args?.title || tool.args?.changeId || tool.args?.jobId || tool.args?.repoId || tool.args?.path || tool.args?.name || '';
+
+ return (
+  <details className="trace-tool" open={isRunning || (!tool.result && !tool.isError)}>
+   <summary>
+    {tool.result!==undefined?(
+     tool.isError?<AlertCircle size={13} className="tone-bad-text"/>:<Check size={13} className="tone-ok-text"/>
+    ):(
+     <Spinner size={13}/>
+    )}
+    {isCmd?<Terminal size={13} className="tone-accent-text"/>:null}
+    <span className="trace-tool-name">{tool.name}</span>
+    {summaryArg&&<code className="trace-tool-arg">{String(summaryArg).slice(0,95)}</code>}
+    {tool.durationMs?<span className="trace-meta">{(tool.durationMs/1000).toFixed(1)}s</span>:null}
+   </summary>
+   <div className="trace-tool-body">
+    {tool.args&&Object.keys(tool.args).length>0&&(
+     <div>
+      <div className="trace-section-label">{isCmd?'Command':'Input'}</div>
+      {isCmd&&commandStr?(
+       <pre className="terminal">$ {commandStr}{tool.args?.cwd?`\n# cwd: ${tool.args.cwd}`:''}</pre>
+      ):(
+       <pre>{formatToolData(tool.args)}</pre>
+      )}
+     </div>
+    )}
+    {tool.partialUpdate&&!tool.result&&(
+     <div>
+      <div className="trace-section-label">Live output</div>
+      <pre className={isCmd?'terminal':undefined}>{formatToolData(tool.partialUpdate)}</pre>
+     </div>
+    )}
+    {tool.result!==undefined&&(
+     <div>
+      <div className={cx('trace-section-label',tool.isError&&'tone-bad-text')}>
+       {tool.isError?'Error':isCmd?'Terminal output':'Output'}
+      </div>
+      <pre className={isCmd?'terminal':undefined}>{formatToolData(tool.result)}</pre>
+     </div>
+    )}
+   </div>
+  </details>
+ );
+}
+
+function getRunActivity(run:Item,tools:Item[]):string{
+ const lastEvent=(run.events||[]).at(-1);
+ if(lastEvent?.type==='thinking')return 'Reasoning…';
+ const activeTool=tools.slice().reverse().find(t=>!t.result);
+ if(activeTool){
+  const isCmd=['terminal','host_terminal','bash','run_command','workspace','exec'].includes(activeTool.name)||
+   Boolean(activeTool.args?.command || activeTool.args?.cmd || activeTool.args?.CommandLine);
+  if(isCmd){
+   const cmd=activeTool.args?.command || activeTool.args?.cmd || activeTool.args?.CommandLine || '';
+   return cmd?`Running: ${cmd.slice(0,45)}`:'Running command…';
+  }
+  if(isSubagent(activeTool.name,activeTool.args)){
+   return 'Subagent active…';
+  }
+  return `Executing ${activeTool.name}…`;
+ }
+ if(lastEvent?.type==='text')return 'Streaming response…';
+ return 'Coordinating…';
+}
 
 /** A shared, persistent coordinator conversation, separate from Docker task transcripts. */
 export function ProjectConversation({projectId,changeId}:{projectId:string,changeId?:string}){
  return <Conversation key={`${projectId}:${changeId||''}`} projectId={projectId} changeId={changeId}/>;
 }
+
 function Conversation({projectId,changeId}:{projectId:string,changeId?:string}){
  const {state,catalog,canEdit,go,me}=useWorkspace();
  const endpoint=changeId?`/changes/${changeId}/conversation`:`/projects/${projectId}/conversation`;
@@ -20,6 +140,16 @@ function Conversation({projectId,changeId}:{projectId:string,changeId?:string}){
  const remembered=choices.find(c=>c.connectionId===data?.thread?.connectionId&&c.model===data?.thread?.model)?.value;
  const modelKey=selection||remembered||choices[0]?.value||'';
  const selected=choices.find(c=>c.value===modelKey);
+
+ const {
+  streamWrapRef,
+  streamInnerRef,
+  handleStreamScroll,
+  handleStreamWheel,
+  scrollToBottom,
+  ScrollToBottomButton
+ } = useChatScroll([data?.messages?.length, data?.runs?.length, running]);
+
  useEffect(()=>{
   let disposed=false,poll:ReturnType<typeof setTimeout>;
   const load=async()=>{
@@ -28,39 +158,159 @@ function Conversation({projectId,changeId}:{projectId:string,changeId?:string}){
   };
   void load();return ()=>{disposed=true;clearTimeout(poll);};
  },[endpoint]);
+
  const send=async(e:React.FormEvent)=>{
   e.preventDefault();if(!draft.trim()||!selected||busy||running)return;
   setBusy(true);setError('');
   try{
    await api(endpoint,'POST',{message:draft,connectionId:selected.connectionId,model:selected.model,thinkingLevel});
-   setDraft('');setData(await api(endpoint));
+   setDraft('');
+   scrollToBottom(false);
+   setData(await api(endpoint));
   }catch(e){setError((e as Error).message);}finally{setBusy(false);}
  };
+
  const stop=async()=>{
   setBusy(true);setError('');try{await api(endpoint+'/stop','POST',{});setData(await api(endpoint));}catch(e){setError((e as Error).message);}finally{setBusy(false);}
  };
+
  const jobs=(state.jobs||[]).filter((j:Item)=>j.projectId===projectId&&(j.projectThreadId===data?.thread?.id||j.parentProjectThreadId===data?.thread?.id));
+
+ const runIds=new Set((data?.runs||[]).map((r:Item)=>r.id));
+ const messages=(data?.messages||[]).filter((m:Item)=>!m.runId||!runIds.has(m.runId));
+ const timeline=[
+  ...messages.map((m:Item)=>({...m,entryType:'message'})),
+  ...(data?.runs||[]).map((r:Item)=>({...r,entryType:'run'}))
+ ].sort((a:Item,b:Item)=>{
+  const ta=new Date(a.created||0).getTime();
+  const tb=new Date(b.created||0).getTime();
+  if(ta!==tb)return ta-tb;
+  const diff=(a.created||'').localeCompare(b.created||'');
+  if(diff!==0)return diff;
+  if(a.role==='user'&&b.role!=='user')return -1;
+  if(a.role!=='user'&&b.role==='user')return 1;
+  return 0;
+ });
+
  return <section className="project-conversation" aria-label={changeId?'Change coordinator conversation':'Project coordinator conversation'}>
-  <header className="section-head"><div><h3>{changeId?'Change conversation':'Project conversation'}</h3><p className="muted">Plan here. Repository work runs in linked Docker tasks.</p></div>{running?<span><Spinner/> Coordinating…</span>:null}</header>
+  <header className="section-head">
+   <div>
+    <h3>{changeId?'Change conversation':'Project conversation'}</h3>
+    <p className="muted">Plan here. Repository work runs in linked Docker tasks.</p>
+   </div>
+   {running?<span className="live-activity-bar" style={{fontSize:12,padding:'4px 10px'}}><Loader2 size={12} className="spin tone-live-text"/> Coordinating…</span>:null}
+  </header>
   <ErrorNote>{error}</ErrorNote>
   {!data&&!error?<Spinner/>:null}
-  <div className="conversation-messages" aria-live="polite" aria-relevant="additions text">
-   {data?.messages?.length===0?<p className="muted">Discuss requirements, ask about the project, or delegate a task. This conversation is shared with project members.</p>:null}
-   {[...(data?.messages||[]).filter((m:Item)=>!m.runId).map((m:Item)=>({...m,entryType:'message'})),...(data?.runs||[]).map((r:Item)=>({...r,entryType:'run'}))].sort((a:Item,b:Item)=>a.created.localeCompare(b.created)).map((entry:Item)=>{
-    if(entry.entryType==='message')return <article key={entry.id} className={`conversation-message message-${entry.role}`}><strong>{entry.role==='user'?'Operator':'Coordinator'}</strong><Markdown>{entry.text}</Markdown></article>;
+  <div
+   ref={streamWrapRef}
+   className="conversation-messages"
+   aria-live="polite"
+   aria-relevant="additions text"
+   onScroll={handleStreamScroll}
+   onWheel={handleStreamWheel}
+  >
+   <div ref={streamInnerRef} style={{display:'flex',flexDirection:'column',gap:12}}>
+   {timeline.length===0?<p className="muted">Discuss requirements, ask about the project, or delegate a task. This conversation is shared with project members.</p>:null}
+   {timeline.map((entry:Item)=>{
+    if(entry.entryType==='message'){
+     const isUser=entry.role==='user';
+     return (
+      <article key={entry.id} className={cx('turn',isUser?'turn-user':'turn-agent','conversation-message',`message-${entry.role}`)}>
+       <header className="turn-meta">
+        <span className="turn-author">{isUser?'Operator':<><Sparkles size={12}/>Coordinator</>}</span>
+        {entry.created&&<span className="muted-meta">{ago(entry.created)}</span>}
+       </header>
+       <Markdown>{entry.text}</Markdown>
+      </article>
+     );
+    }
+
     const run=entry;
+    const tools=correlateRunTools(run.events);
+    const thinkingText=(run.events||[]).filter((e:Item)=>e.type==='thinking').map((e:Item)=>e.data).join('');
+    const isLiveThinking=run.status==='running'&&(run.events||[]).at(-1)?.type==='thinking';
+    const activity=getRunActivity(run,tools);
     const answer=data?.messages?.find((m:Item)=>m.runId===run.id);
     const text=answer?.text||(run.events||[]).filter((e:Item)=>e.type==='text').map((e:Item)=>e.data).join('');
-    return <article key={run.id} className="conversation-message message-assistant">
-     <strong>Coordinator</strong>
-     {text?<Markdown>{text}</Markdown>:run.status==='running'?<p className="muted"><Spinner/> Working…</p>:null}
-     {run.error?<ErrorNote>{run.error}</ErrorNote>:null}
-     <details className="conversation-run"><summary>Coordinator activity · <Status value={run.status}/></summary>
-      {(run.events||[]).filter((e:Item)=>!['text','result'].includes(e.type)).map((e:Item)=><details key={e.seq}><summary>{e.type==='tool'?e.data?.name:e.type==='tool_result'?`${e.data?.name} result`:e.type}</summary><pre>{typeof e.data==='string'?e.data:JSON.stringify(e.data,null,2)}</pre></details>)}
-     </details>
-    </article>;
+    const runJobs=(state.jobs||[]).filter((j:Item)=>j.projectRunId===run.id||j.parentRunId===run.id);
+
+    return (
+     <article key={run.id} className="turn turn-agent conversation-message message-assistant">
+      <header className="turn-meta">
+       <span className="turn-author"><Sparkles size={12}/>Coordinator</span>
+       {run.created&&<span className="muted-meta">{ago(run.created)}</span>}
+       <span className="muted-meta">
+        {run.status==='running'?(
+         <span style={{display:'inline-flex',alignItems:'center',gap:5}}>
+          <Loader2 size={12} className="spin tone-live-text"/>
+          <span>{activity}</span>
+         </span>
+        ):(
+         <Status value={run.status}/>
+        )}
+       </span>
+      </header>
+
+      {thinkingText?(
+       <ThinkingBlock
+        text={thinkingText}
+        isLive={isLiveThinking}
+        defaultOpen={run.status==='running'}
+       />
+      ):null}
+
+      {tools.length>0?(
+       <div className="trace-tools-list">
+        {tools.map((tool,idx)=>(
+         <CoordinatorToolView
+          key={tool.toolCallId||idx}
+          tool={tool}
+          isRunning={!tool.result&&run.status==='running'}
+         />
+        ))}
+       </div>
+      ):null}
+
+      {text?(
+       <Markdown>{text}</Markdown>
+      ):run.status==='running'?(
+       <div className="live-activity-bar">
+        {isLiveThinking?(
+         <Brain size={14} className="pulse-icon tone-warn-text"/>
+        ):(
+         <Spinner size={14}/>
+        )}
+        <span>{isLiveThinking?`Reasoning through solution… (${thinkingText.length.toLocaleString()} chars)`:activity}</span>
+       </div>
+      ):null}
+
+      {run.error?<ErrorNote>{run.error}</ErrorNote>:null}
+
+      {runJobs.length>0?(
+       <div className="admin-session-cards stack-xs" style={{marginTop:'0.75rem'}}>
+        {runJobs.map((j:Item)=>(
+         <div key={j.id} className="admin-session-card">
+          <div className="admin-session-card-left">
+           <div className="admin-session-card-title-row">
+            <Sparkles size={14} style={{color:'var(--accent)'}}/>
+            <strong style={{fontSize:'13px'}}>{j.title}</strong>
+            <span className="tag tag-sm" style={{textTransform:'capitalize'}}>{j.status}</span>
+           </div>
+          </div>
+          <button type="button" className="btn btn-sm btn-primary" onClick={()=>go('sessions',j.id)}>
+           <span>Open Session</span>
+          </button>
+         </div>
+        ))}
+       </div>
+      ):null}
+     </article>
+    );
    })}
+   </div>
   </div>
+  <ScrollToBottomButton />
   {jobs.length?<div className="conversation-jobs"><h4>Delegated tasks</h4>{jobs.map((j:Item)=><button key={j.id} type="button" className="btn btn-sm" onClick={()=>go('sessions',j.id)}>{j.title} · <Status value={j.status}/></button>)}</div>:null}
   {canEdit?<form className="composer-card" onSubmit={send}>
    <textarea aria-label="Message project coordinator" className="composer-textarea" rows={3} value={draft} onChange={e=>setDraft(e.target.value)} placeholder="Discuss or delegate project work…" onKeyDown={e=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();e.currentTarget.form?.requestSubmit();}}}/>

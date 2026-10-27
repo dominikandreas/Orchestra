@@ -210,3 +210,18 @@ test('PATCH /api/jobs/:id updates connection, model, and thinking effort, and ac
  assert.equal(stored.provider,'agy');
  assert.equal(stored.thinkingLevel,'medium');
 });
+
+test('models.json override config applies thinking effort and reasoning support to gemini-3.8-flash', async () => {
+ const providers = await import('../src/server/providers.js');
+ const r = await providers.runtime();
+ const copilot = r.getModel('github-copilot', 'gemini-3.8-flash');
+ if (copilot) {
+  assert.equal((copilot.compat as any)?.supportsReasoningEffort, true);
+  assert.ok(copilot.thinkingLevelMap);
+ }
+ const google = r.getModel('google', 'gemini-3.8-flash');
+ if (google) {
+  assert.equal(google.reasoning, true);
+  assert.equal(google.thinkingLevelMap?.minimal, 'minimal');
+ }
+});

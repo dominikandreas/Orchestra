@@ -9,9 +9,10 @@ import { useAttachmentState, AttachmentInput, MessageAttachments } from './attac
 import { isSubagent, SubagentCard, getSubagentActivityText, parseSubagentInfo, formatToolData } from './subagent.js';
 import { Markdown } from './markdown.js';
 import { VoiceButton } from './voice.js';
-import { thinkingLevels, thinkingLabel, ago, short, cx, type Item } from './lib.js';
+import { thinkingLevels, thinkingLabel, ago, short, cx, modelsFor, type Item } from './lib.js';
 import { ThinkingBlock } from './session-view.js';
 import { Status, Dot, Modal, Confirm } from './ui.js';
+import { useChatScroll } from './chat-scroll.js';
 
 type Api = (path: string, method?: string, data?: any) => Promise<any>;
 const label = (v?: string) => v ? v.replaceAll('_', ' ').replace(/^\w/, x => x.toUpperCase()) : '';
@@ -146,14 +147,24 @@ export function SystemAssistantPage({
  const [localCatalog, setLocalCatalog] = useState<Item[]>(catalog || []);
  const attachmentState = useAttachmentState();
  const end = useRef<HTMLDivElement>(null);
- const streamWrapRef = useRef<HTMLDivElement>(null);
+
+ const {
+  streamWrapRef,
+  streamInnerRef,
+  isAtBottomRef,
+  handleStreamScroll,
+  handleStreamWheel,
+  scrollToBottom,
+  ScrollToBottomButton
+ } = useChatScroll([chat.messages.length, chat.runs.at(-1)?.events?.length, tab, thread]);
 
  // Sync thread when initialThreadId changes
  useEffect(() => {
   if (initialThreadId !== undefined && initialThreadId !== thread) {
    setThread(initialThreadId);
+   scrollToBottom(false);
   }
- }, [initialThreadId]);
+ }, [initialThreadId, thread, scrollToBottom]);
 
  const load = useCallback(async () => {
   try {
@@ -187,13 +198,7 @@ export function SystemAssistantPage({
   return () => { live = false; clearInterval(timer); };
  }, [api, thread]);
 
- useEffect(() => {
-  if (chat.messages.length) {
-   if (streamWrapRef.current) {
-    streamWrapRef.current.scrollTop = streamWrapRef.current.scrollHeight;
-   }
-  }
- }, [chat.messages.length, chat.runs.at(-1)?.events?.length, tab]);
+
 
  const connections = state.connections.filter((c: Item) => c.status === 'connected' && (c.ownerId === me.id || c.shared));
  const selected = connections.find((c: Item) => c.id === connection) || connections[0];
@@ -218,10 +223,34 @@ export function SystemAssistantPage({
  };
 
  useEffect(() => {
-  if (!connection && connections[0]?.id) {
-   setConnection(connections[0].id);
+  if (connections.length > 0 && (!connection || !connections.some((c: Item) => c.id === connection))) {
+   const fallback = connections[0].id;
+   setConnection(fallback);
+   localStorage.setItem('orchestra.admin.connection', fallback);
   }
- }, [connections.length]);
+ }, [connections, connection]);
+
+ const syncedThreadRef = useRef<string | null>(null);
+ useEffect(() => {
+  if (thread && thread !== syncedThreadRef.current && data.threads?.length) {
+   const found = data.threads.find((t: Item) => t.id === thread);
+   if (found) {
+    syncedThreadRef.current = thread;
+    if (found.connectionId && connections.some((c: Item) => c.id === found.connectionId)) {
+     setConnection(found.connectionId);
+     localStorage.setItem('orchestra.admin.connection', found.connectionId);
+    }
+    if (found.model) {
+     setModel(found.model);
+     localStorage.setItem('orchestra.admin.model', found.model);
+    }
+    if (found.thinkingLevel) {
+     setThinkingLevel(found.thinkingLevel);
+     localStorage.setItem('orchestra.admin.thinkingLevel', found.thinkingLevel);
+    }
+   }
+  }
+ }, [thread, data.threads, connections]);
 
  useEffect(() => { if (catalog?.length) setLocalCatalog(catalog); }, [catalog]);
  useEffect(() => {
@@ -231,7 +260,7 @@ export function SystemAssistantPage({
  }, [api, selected?.provider]);
 
  const activeCatalog = localCatalog.length ? localCatalog : catalog;
- const models: Item[] = selected?.models || selected?.config?.models || activeCatalog.find(p => p.id === selected?.provider)?.models || [];
+ const models: Item[] = modelsFor(selected, activeCatalog);
 
  useEffect(() => {
   if (selected && models.length > 0 && (!model || !models.some(m => m.id === model))) {
@@ -276,6 +305,7 @@ export function SystemAssistantPage({
    localStorage.setItem('orchestra.admin.model', found.model);
   }
   setChat({ messages: [], runs: [] });
+  scrollToBottom(false);
  };
 
  const createThread = async () => {
@@ -593,6 +623,7 @@ export function SystemAssistantPage({
   localStorage.setItem('orchestra.admin.thinkingLevel', thinkingLevel);
   setMessage('');
   attachmentState.clear();
+  scrollToBottom(false);
   setChat(await api(`/admin/threads/${id}`));
  });
 
@@ -1065,6 +1096,35 @@ export function SystemAssistantPage({
 
        <div className="assistant-sub-toolbar-right">
         <select
+         aria-label="Model provider"
+         className="select-compact assistant-provider-select"
+         value={selected?.id || connection || ''}
+         onChange={e => {
+          const nextId = e.target.value;
+          setConnection(nextId);
+          localStorage.setItem('orchestra.admin.connection', nextId);
+          const nextConn = connections.find((c: Item) => c.id === nextId);
+          const nextModels = modelsFor(nextConn, activeCatalog);
+          if (nextModels.length > 0) {
+           const nextModel = nextModels[0]?.id || '';
+           setModel(nextModel);
+           localStorage.setItem('orchestra.admin.model', nextModel);
+          }
+         }}
+         title={selected ? `Provider: ${selected.name || selected.provider}` : 'Select model provider'}
+        >
+         {connections.length === 0 ? (
+          <option value="">No provider connected</option>
+         ) : (
+          connections.map((c: Item) => (
+           <option key={c.id} value={c.id}>
+            {c.name || c.provider}
+           </option>
+          ))
+         )}
+        </select>
+
+        <select
          aria-label="Model"
          className="select-compact assistant-model-select"
          value={model}
@@ -1073,8 +1133,17 @@ export function SystemAssistantPage({
           setModel(nextModel);
           localStorage.setItem('orchestra.admin.model', nextModel);
          }}
+         title={model ? `Model: ${models.find((m: Item) => m.id === model)?.name || model}` : 'Select model'}
         >
-         {models.map((m: Item) => <option key={m.id} value={m.id}>{m.name || m.id}</option>)}
+         {models.length === 0 ? (
+          <option value="">No models available</option>
+         ) : (
+          models.map((m: Item) => (
+           <option key={m.id} value={m.id}>
+            {m.name || m.id}
+           </option>
+          ))
+         )}
         </select>
 
         <select
@@ -1152,8 +1221,13 @@ export function SystemAssistantPage({
     {/* Tab: Chat */}
     {tab === 'chat' && (
      <div className="assistant-chat-pane">
-      <div ref={streamWrapRef} className="assistant-stream-wrap">
-       <div className="assistant-stream-inner">
+      <div
+       ref={streamWrapRef}
+       className="assistant-stream-wrap"
+       onScroll={handleStreamScroll}
+       onWheel={handleStreamWheel}
+      >
+       <div ref={streamInnerRef} className="assistant-stream-inner">
         {!chat.messages.length && (
          <div className="card padded stack-sm" style={{ padding: '2rem 1.5rem', textAlign: 'center', maxWidth: 640, margin: '2rem auto' }}>
           <Sparkles size={24} style={{ margin: '0 auto', color: 'var(--accent)' }}/>
@@ -1190,6 +1264,8 @@ export function SystemAssistantPage({
         <div ref={end}/>
        </div>
       </div>
+
+      <ScrollToBottomButton />
 
       <div className="assistant-composer-wrap">
        {editingMessageId && (

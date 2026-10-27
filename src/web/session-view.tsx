@@ -2,7 +2,7 @@ import React,{useState,useEffect,useCallback,useRef} from 'react';
 import {
  ArrowLeft,ArrowRight,GitBranch,GitFork,GitPullRequest,Sparkles,Bot,
  Check,AlertCircle,Square,Play,Rocket,Archive,Pencil,Terminal,
- FileCode2,CheckCheck,SlidersHorizontal,Brain,Clock,Layers
+ FileCode2,CheckCheck,SlidersHorizontal,Brain,Clock,Layers,ChevronDown,Loader2,Copy
 } from 'lucide-react';
 import {api,token,ago,short,kindLabel,thinkingLevels,thinkingLabel,modelsFor,cx,type Item} from './lib';
 import {Status,Dot,Tabs,Modal,Field,Spinner,Empty,ErrorNote,useWorkspace} from './ui';
@@ -10,6 +10,7 @@ import {Markdown} from './markdown';
 import {MessageAttachments} from './attachments';
 import {isSubagent,SubagentCard,getSubagentActivityText,parseSubagentInfo,formatToolData} from './subagent';
 import {SessionComposer} from './composer';
+import {useChatScroll} from './chat-scroll';
 
 export function SwitchModelModal({item,onClose,onSaved}:{item:Item,onClose:()=>void,onSaved:(model:string,resumed:boolean)=>Promise<void>}){
  const {state,catalog}=useWorkspace();
@@ -118,10 +119,23 @@ export function ThinkingBlock({
 }){
  const [userOpen,setUserOpen]=useState<boolean|null>(null);
  const scrollRef=useRef<HTMLDivElement>(null);
+ const isAtBottomRef=useRef<boolean>(true);
  const isOpen = userOpen !== null ? userOpen : (defaultOpen !== undefined ? defaultOpen : isLive);
 
+ const handleScroll = () => {
+  if (!scrollRef.current) return;
+  const { scrollTop, scrollHeight, clientHeight } = scrollRef.current;
+  isAtBottomRef.current = scrollHeight - scrollTop - clientHeight <= 30;
+ };
+
+ const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+  if (e.deltaY < 0) {
+   isAtBottomRef.current = false;
+  }
+ };
+
  useEffect(()=>{
-  if(isLive && isOpen && scrollRef.current){
+  if(isLive && isOpen && scrollRef.current && isAtBottomRef.current){
    scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
   }
  },[text,isLive,isOpen]);
@@ -130,7 +144,14 @@ export function ThinkingBlock({
   <details
    className={cx('trace-thinking',isLive&&'trace-thinking-live')}
    open={isOpen}
-   onToggle={e=>setUserOpen((e.currentTarget as HTMLDetailsElement).open)}
+   onToggle={e=>{
+    const nextOpen = (e.currentTarget as HTMLDetailsElement).open;
+    setUserOpen(nextOpen);
+    if(nextOpen){
+     isAtBottomRef.current = true;
+     if(scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    }
+   }}
   >
    <summary>
     <Brain size={13} className={isLive?'pulse-icon tone-warn-text':''}/>
@@ -140,7 +161,7 @@ export function ThinkingBlock({
      {text.length.toLocaleString()} chars
     </span>
    </summary>
-   <div className="trace-thinking-body" ref={scrollRef}>
+   <div className="trace-thinking-body" ref={scrollRef} onScroll={handleScroll} onWheel={handleWheel}>
     <div className="trace-thinking-stream">
      {text}
      {isLive&&<span className="streaming-cursor"/>}
@@ -179,7 +200,16 @@ export function SessionView({id}:{id:string}){
  const [forking,setForking]=useState(false);
  const [diffData,setDiffData]=useState<Item|null>(null);
  const [loadingDiff,setLoadingDiff]=useState(false);
- const endRef=useRef<HTMLDivElement>(null);
+ const [copiedId,setCopiedId]=useState<string|null>(null);
+
+ const {
+  streamWrapRef,
+  streamInnerRef,
+  handleStreamScroll,
+  handleStreamWheel,
+  scrollToBottom,
+  ScrollToBottomButton
+ } = useChatScroll([events.length, tab, item?.status, item?.result]);
 
  const load=useCallback(async()=>{
   try{
@@ -216,10 +246,11 @@ export function SessionView({id}:{id:string}){
   setDiffData(null);
   setTab('conversation');
   setEditingTitle(false);
+  scrollToBottom(false);
   void load();
   const t=setInterval(load,3000);
   return ()=>clearInterval(t);
- },[load]);
+ },[load, id, scrollToBottom]);
 
  useEffect(()=>{
   if(tab==='changes')void loadDiff();
@@ -264,12 +295,6 @@ export function SessionView({id}:{id:string}){
   return ()=>controller.abort();
  },[id]);
 
- useEffect(()=>{
-  if(tab==='conversation'){
-   endRef.current?.scrollIntoView({behavior:'smooth',block:'nearest'});
-  }
- },[events.length,tab,item?.status]);
-
  if(error){
   return (
    <div className="page-body">
@@ -284,71 +309,239 @@ export function SessionView({id}:{id:string}){
 
  const repo=state.repos.find((r:Item)=>r.id===item.repoId);
  const agent=(state.agents||[]).find((a:Item)=>a.id===item.agentId);
+ const author=(state.users||[]).find((u:Item)=>u.id===item.authorId);
+ const authorName=author?.name||'Operator';
  const parentFork=item.forkedFrom?state.jobs.find((j:Item)=>j.id===item.forkedFrom):null;
  const childForks=state.jobs.filter((j:Item)=>j.forkedFrom===item.id);
  const parentJob=item.parentJobId?state.jobs.find((j:Item)=>j.id===item.parentJobId):null;
  const childJobs=state.jobs.filter((j:Item)=>j.parentJobId===item.id);
 
- // Correlate event stream into structured conversation entries
- const transcript:any[]=[];
- for(const e of events){
-  if(e.type==='text'){
-   if(transcript.at(-1)?.type==='text')transcript.at(-1).data+=e.data;
-   else transcript.push({...e});
-  }else if(e.type==='thinking'){
-   if(transcript.at(-1)?.type==='thinking')transcript.at(-1).data+=e.data;
-   else transcript.push({...e});
-  }else if(e.type==='tool'){
-   transcript.push({
-    ...e,
-    toolId:e.data?.id||e.data?.callId||e.data?.toolCallId,
-    name:e.data?.name||'tool',
-    args:e.data?.args,
-    partialUpdate:''
+ type SessionTurn =
+  | {
+     kind: 'user';
+     id: string | number;
+     text: string;
+     mode?: string;
+     created?: string;
+     images?: any[];
+     attachments?: any[];
+    }
+  | {
+     kind: 'agent';
+     id: string | number;
+     created?: string;
+     thinking: string;
+     tools: any[];
+     actions: any[];
+     text: string;
+     notices: string[];
+     error?: string;
+     status?: string;
+     isRunning: boolean;
+     isLiveThinking: boolean;
+    };
+
+ const turns: SessionTurn[] = [];
+
+ let hasInitialUserTurn = false;
+ const initialPromptText = (item.prompt || '').split('\n\n--- Attachment:')[0] || item.prompt;
+ if (item.prompt) {
+  turns.push({
+   kind: 'user',
+   id: 'initial-prompt',
+   text: initialPromptText,
+   mode: 'prompt',
+   created: item.created,
+   images: item.images,
+   attachments: item.attachments
+  });
+  hasInitialUserTurn = true;
+ }
+
+ for (const e of events) {
+  if (['usage', 'status', 'session', 'final_text'].includes(e.type)) {
+   continue;
+  }
+
+  if (e.type === 'action_decided') {
+   const actionId = e.data?.actionId;
+   for (const t of turns) {
+    if (t.kind === 'agent') {
+     const act = t.actions.find((a: any) => a.actionId === actionId);
+     if (act) act.isDecided = true;
+    }
+   }
+   continue;
+  }
+
+  if (e.type === 'user') {
+   const isFirstPromptEvent = (e.data?.mode === 'prompt' || (!e.data?.mode && e.data?.text?.trim() === initialPromptText?.trim()));
+   if (hasInitialUserTurn && isFirstPromptEvent && turns.length > 0 && turns[0].kind === 'user') {
+    turns[0].id = e.seq ?? turns[0].id;
+    if (e.created) turns[0].created = e.created;
+    if (e.data?.text) turns[0].text = e.data.text.split('\n\n--- Attachment:')[0] || e.data.text;
+    if (e.data?.images) turns[0].images = e.data.images;
+    if (e.data?.attachments) turns[0].attachments = e.data.attachments;
+    continue;
+   }
+   turns.push({
+    kind: 'user',
+    id: e.seq ?? `user-${turns.length}`,
+    text: e.data?.text || '',
+    mode: e.data?.mode || 'followup',
+    created: e.created,
+    images: e.data?.images,
+    attachments: e.data?.attachments
    });
-  }else if(e.type==='tool_update'){
-   const toolId=e.data?.id||e.data?.callId||e.data?.toolCallId;
-   const target=transcript.slice().reverse().find(t=>t.type==='tool'&&(toolId?t.toolId===toolId:true));
-   if(target){
-    if(e.data?.args)target.args=e.data.args;
-    target.partialUpdate=(e.data?.partialResult?formatToolData(e.data.partialResult):'')||(target.partialUpdate||'')+(typeof e.data?.update==='string'?e.data.update:JSON.stringify(e.data?.update||''));
+   continue;
+  }
+
+  let lastTurn = turns.at(-1);
+  if (!lastTurn || lastTurn.kind !== 'agent') {
+   lastTurn = {
+    kind: 'agent',
+    id: `agent-${turns.length}`,
+    created: e.created,
+    thinking: '',
+    tools: [],
+    actions: [],
+    text: '',
+    notices: [],
+    error: undefined,
+    status: undefined,
+    isRunning: false,
+    isLiveThinking: false
+   };
+   turns.push(lastTurn);
+  }
+
+  const agentTurn = lastTurn as Extract<SessionTurn, { kind: 'agent' }>;
+  if (!agentTurn.created && e.created) agentTurn.created = e.created;
+
+  if (e.type === 'thinking') {
+   agentTurn.thinking += (typeof e.data === 'string' ? e.data : '');
+  } else if (e.type === 'tool') {
+   agentTurn.tools.push({
+    toolCallId: e.data?.id || e.data?.callId || e.data?.toolCallId,
+    name: e.data?.name || 'tool',
+    args: e.data?.args,
+    partialUpdate: ''
+   });
+  } else if (e.type === 'tool_update') {
+   const toolId = e.data?.id || e.data?.callId || e.data?.toolCallId;
+   const target = agentTurn.tools.slice().reverse().find((t: any) => toolId ? t.toolCallId === toolId : true);
+   if (target) {
+    if (e.data?.args) target.args = e.data.args;
+    target.partialUpdate = (e.data?.partialResult ? formatToolData(e.data.partialResult) : '') ||
+     (target.partialUpdate || '') + (typeof e.data?.update === 'string' ? e.data.update : JSON.stringify(e.data?.update || ''));
    }
-  }else if(e.type==='tool_result'){
-   const toolId=e.data?.id||e.data?.callId||e.data?.toolCallId;
-   const target=transcript.slice().reverse().find(t=>t.type==='tool'&&(toolId?t.toolId===toolId:!t.result));
-   if(target){
-    target.result=e.data?.result;
-    target.isError=e.data?.isError;
-    target.durationMs=e.data?.durationMs;
-   }else{
-    transcript.push({...e});
+  } else if (e.type === 'tool_result') {
+   const toolId = e.data?.id || e.data?.callId || e.data?.toolCallId;
+   const target = agentTurn.tools.slice().reverse().find((t: any) => toolId ? t.toolCallId === toolId : !t.result);
+   if (target) {
+    target.result = e.data?.result;
+    target.isError = e.data?.isError;
+    target.durationMs = e.data?.durationMs;
+   } else {
+    agentTurn.tools.push({
+     toolCallId: toolId,
+     name: e.data?.name || 'tool',
+     result: e.data?.result,
+     isError: e.data?.isError,
+     durationMs: e.data?.durationMs
+    });
    }
-  }else{
-   transcript.push({...e});
+  } else if (e.type === 'action_proposed') {
+   agentTurn.actions.push({
+    actionId: e.data?.actionId,
+    command: e.data?.command,
+    reason: e.data?.reason,
+    isDecided: events.some(x => x.type === 'action_decided' && x.data?.actionId === e.data?.actionId)
+   });
+  } else if (e.type === 'text') {
+   agentTurn.text += (typeof e.data === 'string' ? e.data : '');
+  } else if (e.type === 'result') {
+   if (!agentTurn.text && typeof e.data === 'string') {
+    agentTurn.text = e.data;
+   }
+  } else if (e.type === 'error') {
+   agentTurn.error = typeof e.data === 'string' ? e.data : JSON.stringify(e.data);
+  } else if (e.type === 'notice') {
+   if (typeof e.data === 'string') agentTurn.notices.push(e.data);
   }
  }
 
- const subagentCalls=transcript.filter(e=>e.type==='tool'&&isSubagent(e.name,e.args));
- const hasFinalInStream=transcript.some(e=>e.type==='result'||(e.type==='text'&&item.result&&e.data.trim()===item.result.trim()));
-
- const lastEvent=transcript.at(-1);
- let currentActivity='Running…';
- if(lastEvent?.type==='thinking')currentActivity='Reasoning…';
- else if(lastEvent?.type==='tool'){
-  if(isSubagent(lastEvent.name,lastEvent.args)){
-   const sInfo=parseSubagentInfo(lastEvent,item.status==='running');
-   currentActivity=sInfo?getSubagentActivityText(sInfo):'Subagent running…';
-  }else{
-   const tName=lastEvent.name;
-   if(tName==='workspace'||tName==='run_command'||tName==='bash'){
-    const cmd=lastEvent.args?.command||lastEvent.args?.cmd||'';
-    currentActivity=cmd?`Running: ${cmd.slice(0,55)}`:'Running command…';
-   }else{
-    currentActivity=`Running ${tName}…`;
+ const lastTurn = turns.at(-1);
+ if (!lastTurn || lastTurn.kind !== 'agent') {
+  if (item.status === 'running' || item.status === 'queued') {
+   turns.push({
+    kind: 'agent',
+    id: `agent-${turns.length}`,
+    created: item.updated || item.created,
+    thinking: '',
+    tools: [],
+    actions: [],
+    text: '',
+    notices: [],
+    error: item.error || undefined,
+    status: item.status,
+    isRunning: item.status === 'running',
+    isLiveThinking: false
+   });
+  } else if (turns.length === 1 && turns[0].kind === 'user' && (item.result || item.error)) {
+   turns.push({
+    kind: 'agent',
+    id: `agent-${turns.length}`,
+    created: item.updated || item.created,
+    thinking: '',
+    tools: [],
+    actions: [],
+    text: item.result || '',
+    notices: [],
+    error: item.error || undefined,
+    status: item.status,
+    isRunning: false,
+    isLiveThinking: false
+   });
+  }
+ } else {
+  const agentTurn = lastTurn as Extract<SessionTurn, { kind: 'agent' }>;
+  agentTurn.status = item.status;
+  if (item.status === 'running') {
+   agentTurn.isRunning = true;
+   agentTurn.isLiveThinking = events.at(-1)?.type === 'thinking';
+  } else {
+   agentTurn.isRunning = false;
+   agentTurn.isLiveThinking = false;
+   if (!agentTurn.text && item.result) {
+    agentTurn.text = item.result;
+   }
+   if (!agentTurn.error && item.error) {
+    agentTurn.error = item.error;
    }
   }
- }else if(lastEvent?.type==='text'){
-  currentActivity='Streaming response…';
+ }
+
+ const allAgentTools = turns.flatMap(t => t.kind === 'agent' ? t.tools : []);
+ const subagentCalls = allAgentTools.filter(t => isSubagent(t.name, t.args));
+
+ let currentActivity = 'Running…';
+ const lastAgentTurn = turns.slice().reverse().find((t): t is Extract<SessionTurn, { kind: 'agent' }> => t.kind === 'agent');
+ if (lastAgentTurn && item.status === 'running') {
+  const lastTool = lastAgentTurn.tools.at(-1);
+  if (lastAgentTurn.isLiveThinking) {
+   currentActivity = 'Reasoning…';
+  } else if (lastTool && !lastTool.result) {
+   if (isSubagent(lastTool.name, lastTool.args)) {
+    const sInfo = parseSubagentInfo(lastTool, true);
+    currentActivity = sInfo ? getSubagentActivityText(sInfo) : 'Subagent running…';
+   } else {
+    const cmd = lastTool.args?.command || lastTool.args?.cmd || '';
+    currentActivity = cmd ? `Running: ${cmd.slice(0, 55)}` : `Executing ${lastTool.name}…`;
+   }
+  } else if (lastAgentTurn.text) {
+   currentActivity = 'Streaming response…';
+  }
  }
 
  const saveTitle=async()=>{
@@ -564,196 +757,314 @@ export function SessionView({id}:{id:string}){
    </header>
 
    {tab==='conversation'&&(
-    <div className="session-stream-wrap">
-     <div className="session-stream">
-      {/* Initial user prompt */}
-      <article className="turn turn-user">
-       <header className="turn-meta">
-        <span className="turn-author">Prompt</span>
-        <span className="turn-time">{ago(item.created)}</span>
-       </header>
-       <Markdown>{item.prompt?.split('\n\n--- Attachment:')[0]||item.prompt}</Markdown>
-       <MessageAttachments images={item.images} attachments={item.attachments}/>
-      </article>
-
-      {/* Streamed events */}
-      {transcript.filter((e)=>{
-       if(['usage','status','session','final_text','action_decided'].includes(e.type))return false;
-       // Avoid duplicating the initial prompt event logged at job creation
-       if(e.type==='user'&&(e.data?.mode==='prompt'||e.data?.text?.trim()===item.prompt?.trim()))return false;
-       return true;
-      }).map((e,i)=>{
-       if(e.type==='action_proposed'){
-        const isDecided=transcript.some(x=>x.type==='action_decided'&&x.data?.actionId===e.data?.actionId);
-        return (
-         <div key={i} className="card padded" style={{margin:'12px 0',borderColor:'var(--accent)',background:'var(--accent-dim)'}}>
-          <div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start',gap:12,flexWrap:'wrap'}}>
-           <div>
-            <div style={{fontWeight:600,color:'var(--accent)',display:'flex',alignItems:'center',gap:6}}>
-             <Terminal size={15}/>
-             <span>Host Terminal Command Approval Required</span>
-            </div>
-            <div style={{margin:'6px 0 4px'}}><code style={{background:'rgba(0,0,0,0.2)',padding:'2px 6px',borderRadius:4}}>{e.data?.command}</code></div>
-            {e.data?.reason&&<p className="muted" style={{fontSize:13,margin:0}}>Reason: {e.data.reason}</p>}
-           </div>
-           {isAdmin&&!isDecided&&item.status==='running'&&(
-            <div style={{display:'flex',gap:8}}>
-             <button type="button" className="btn btn-sm btn-primary" onClick={()=>void api(`/admin/actions/${e.data?.actionId}/decision`,'POST',{decision:'approve'})}>
-              Approve
-             </button>
-             <button type="button" className="btn btn-sm" onClick={()=>void api(`/admin/actions/${e.data?.actionId}/decision`,'POST',{decision:'reject'})}>
-              Reject
-             </button>
-            </div>
-           )}
-          </div>
+    <div className="session-chat-pane">
+     <div
+      ref={streamWrapRef}
+      className="session-stream-wrap"
+      onScroll={handleStreamScroll}
+      onWheel={handleStreamWheel}
+     >
+      <div ref={streamInnerRef} className="session-stream">
+       {!turns.length && (
+        <div className="card padded stack-sm" style={{ padding: '2rem 1.5rem', textAlign: 'center', maxWidth: 640, margin: '2rem auto' }}>
+         <Sparkles size={24} style={{ margin: '0 auto', color: 'var(--accent)' }}/>
+         <h2 style={{ fontSize: '15px', fontWeight: 650, margin: '4px 0' }}>{item.title}</h2>
+         <p className="muted" style={{ fontSize: '13px', margin: '0 auto 1rem' }}>
+          {repo ? `Repository: ${repo.name}` : ''} {item.model ? `· Model: ${item.model}` : ''}
+         </p>
+         <div className="trace-notice" style={{ maxWidth: 480, margin: '0 auto' }}>
+          <span>Send an instruction below to start work in this isolated workspace.</span>
          </div>
-        );
-       }
-       if(e.type==='user'){
-        return (
-         <article key={i} className="turn turn-user">
-          <header className="turn-meta">
-           <span className="turn-author">{e.data?.mode==='steer'?'Steer':e.data?.mode==='followup'?'Queued follow-up':'Follow-up'}</span>
-           {e.created&&<span className="turn-time">{ago(e.created)}</span>}
-          </header>
-          {e.data?.text&&<Markdown>{e.data.text}</Markdown>}
-          <MessageAttachments images={e.data?.images} attachments={e.data?.attachments}/>
-         </article>
-        );
-       }
-       if(e.type==='thinking'){
-        const isLive = item.status==='running' && (lastEvent===e || lastEvent?.type==='thinking');
-        return (
-         <ThinkingBlock
-          key={i}
-          text={e.data}
-          isLive={isLive}
-          defaultOpen={true}
-         />
-        );
-       }
-       if(e.type==='tool'){
-        if(isSubagent(e.name,e.args)){
-         return <SubagentCard key={i} tool={e} isRunning={!e.result&&item.status==='running'} formatToolData={formatToolData}/>;
-        }
-        const summaryArg=e.args?.command||e.args?.cmd||e.args?.Path||e.args?.path||e.args?.name||'';
-        return (
-         <details key={i} className="trace-tool" open={!e.result&&item.status==='running'}>
-          <summary>
-           {e.result!==undefined?(
-            e.isError?<AlertCircle size={13} className="tone-bad-text"/>:<Check size={13} className="tone-ok-text"/>
-           ):(
-            <Spinner size={13}/>
-           )}
-           <span className="trace-tool-name">{e.name}</span>
-           {summaryArg&&<code className="trace-tool-arg">{String(summaryArg).slice(0,95)}</code>}
-           {e.durationMs?<span className="trace-meta">{(e.durationMs/1000).toFixed(1)}s</span>:null}
-          </summary>
-          <div className="trace-tool-body">
-           {e.args&&Object.keys(e.args).length>0&&(
-            <div>
-             <div className="trace-section-label">Input</div>
-             <pre>{formatToolData(e.args)}</pre>
-            </div>
-           )}
-           {e.partialUpdate&&!e.result&&(
-            <div>
-             <div className="trace-section-label">Live output</div>
-             <pre>{formatToolData(e.partialUpdate)}</pre>
-            </div>
-           )}
-           {e.result!==undefined&&(
-            <div>
-             <div className={cx('trace-section-label',e.isError&&'tone-bad-text')}>{e.isError?'Error':'Output'}</div>
-             <pre>{formatToolData(e.result)}</pre>
-            </div>
-           )}
-          </div>
-         </details>
-        );
-       }
-       if(e.type==='tool_result'){
-        return (
-         <details key={i} className="trace-tool">
-          <summary>
-           {e.data?.isError?<AlertCircle size={13} className="tone-bad-text"/>:<Check size={13} className="tone-ok-text"/>}
-           <span className="trace-tool-name">Tool output</span>
-          </summary>
-          <div className="trace-tool-body"><pre>{formatToolData(e.data?.result)}</pre></div>
-         </details>
-        );
-       }
-       if(e.type==='text'||e.type==='result'){
-        return (
-         <article key={i} className={cx('turn','turn-agent',e.type==='result'&&'turn-final')}>
-          <header className="turn-meta">
-           <span className="turn-author"><Sparkles size={12}/>{agent?.name||'Agent'}{e.type==='result'?' · Summary':''}</span>
-           {canEdit&&(
-            <button
-             type="button"
-             className="turn-action"
-             onClick={()=>void handleFork(`${item.title} (fork)`)}
-             title="Fork session from current state"
-            >
-             <GitFork size={11}/>
-             <span>Fork</span>
-            </button>
-           )}
-          </header>
-          <Markdown>{typeof e.data==='string'?e.data:formatToolData(e.data)}</Markdown>
-         </article>
-        );
-       }
-       return (
-        <div key={i} className={cx('trace-notice',e.type==='error'&&'note-bad')}>
-         <span>{typeof e.data==='string'?e.data:JSON.stringify(e.data)}</span>
         </div>
-       );
-      })}
+       )}
 
-      {item.status==='completed'&&item.result&&!hasFinalInStream&&(
-       <article className="turn turn-agent turn-final">
-        <header className="turn-meta">
-         <span className="turn-author"><Sparkles size={12}/>{agent?.name||'Agent'} · Summary</span>
-        </header>
-        <Markdown>{item.result}</Markdown>
-       </article>
-      )}
+       {turns.map((turn, tIdx) => {
+        if (turn.kind === 'user') {
+         return (
+          <article key={turn.id} className="turn turn-user">
+           <header className="turn-meta">
+            <span className="turn-author">{turn.mode === 'steer' ? 'Steer' : turn.mode === 'followup' ? 'Queued follow-up' : turn.mode === 'resume' ? 'Resume' : authorName}</span>
+            {turn.created && <span className="muted-meta">{ago(turn.created)}</span>}
+            <div className="turn-actions-bar">
+             {turn.text && (
+              <button
+               type="button"
+               className="turn-action-btn"
+               title="Copy message"
+               onClick={() => {
+                void navigator.clipboard.writeText(turn.text);
+                setCopiedId(String(turn.id));
+                setTimeout(() => setCopiedId(null), 2000);
+               }}
+              >
+               {copiedId === String(turn.id) ? <Check size={11} className="tone-ok-text"/> : <Copy size={11}/>}
+               <span>{copiedId === String(turn.id) ? 'Copied' : 'Copy'}</span>
+              </button>
+             )}
+             {canEdit && (
+              <button
+               type="button"
+               className="turn-action-btn"
+               onClick={() => void handleFork(`${item.title} (fork)`)}
+               title="Fork session from current state"
+              >
+               <GitFork size={11}/>
+               <span>Fork</span>
+              </button>
+             )}
+            </div>
+           </header>
+           {turn.text && <Markdown>{turn.text}</Markdown>}
+           <MessageAttachments images={turn.images} attachments={turn.attachments}/>
+          </article>
+         );
+        }
 
-      {item.status==='running'&&(
-       <div className="live-activity-bar">
-        {lastEvent?.type==='thinking'?(
-         <Brain size={14} className="pulse-icon tone-warn-text"/>
-        ):(
-         <Spinner size={14}/>
-        )}
-        <span>{lastEvent?.type==='thinking'?`Reasoning through solution… (${lastEvent.data?.length?.toLocaleString()||0} chars)`:currentActivity}</span>
-       </div>
-      )}
+        const isLastAgentTurn = tIdx === turns.length - 1 || turns.slice(tIdx + 1).every(t => t.kind !== 'agent');
+        const activity = isLastAgentTurn ? currentActivity : 'Completed';
 
-      {item.status==='idle'&&(
-       <div className="trace-notice">
-        <span>Forked session ready. Send an instruction below to continue from this worktree and conversation state.</span>
-       </div>
-      )}
+        return (
+          <article key={turn.id} className="turn turn-agent">
+           <header className="turn-meta">
+            <span className="turn-author"><Sparkles size={12}/>{agent?.name || 'Agent'}</span>
+            {turn.created && <span className="muted-meta">{ago(turn.created)}</span>}
+            <span className="muted-meta">
+             {turn.isRunning ? (
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+               <Loader2 size={12} className="spin tone-live-text"/>
+               <span>{activity}</span>
+              </span>
+             ) : turn.status ? (
+              <Status value={turn.status}/>
+             ) : null}
+            </span>
+            <div className="turn-actions-bar">
+             {turn.text && (
+              <button
+               type="button"
+               className="turn-action-btn"
+               title="Copy response"
+               onClick={() => {
+                void navigator.clipboard.writeText(turn.text);
+                setCopiedId(String(turn.id));
+                setTimeout(() => setCopiedId(null), 2000);
+               }}
+              >
+               {copiedId === String(turn.id) ? <Check size={11} className="tone-ok-text"/> : <Copy size={11}/>}
+               <span>{copiedId === String(turn.id) ? 'Copied' : 'Copy'}</span>
+              </button>
+             )}
+             {canEdit && (
+              <button
+               type="button"
+               className="turn-action-btn"
+               onClick={() => void handleFork(`${item.title} (fork)`)}
+               title="Fork session from current state"
+              >
+               <GitFork size={11}/>
+               <span>Fork</span>
+              </button>
+             )}
+            </div>
+           </header>
 
-      <div ref={endRef}/>
+          {turn.thinking ? (
+           <ThinkingBlock
+            text={turn.thinking}
+            isLive={turn.isLiveThinking}
+            defaultOpen={turn.isRunning}
+           />
+          ) : null}
+
+          {turn.tools.length > 0 && (
+           turn.tools.length <= 2 ? (
+            <div className="trace-tools-list" style={{ display: 'flex', flexDirection: 'column', gap: 6, margin: '6px 0' }}>
+             {turn.tools.map((tool, idx) => {
+              if (isSubagent(tool.name, tool.args)) {
+               return (
+                <SubagentCard
+                 key={tool.toolCallId || idx}
+                 tool={tool}
+                 isRunning={!tool.result && turn.isRunning}
+                 formatToolData={formatToolData}
+                />
+               );
+              }
+              const summaryArg = tool.args?.command || tool.args?.cmd || tool.args?.Path || tool.args?.path || tool.args?.name || '';
+              return (
+               <details key={tool.toolCallId || idx} className="trace-tool" open={!tool.result && turn.isRunning}>
+                <summary>
+                 {tool.result !== undefined ? (
+                  tool.isError ? <AlertCircle size={13} className="tone-bad-text"/> : <Check size={13} className="tone-ok-text"/>
+                 ) : (
+                  <Spinner size={13}/>
+                 )}
+                 <span className="trace-tool-name">{tool.name}</span>
+                 {summaryArg && <code className="trace-tool-arg">{String(summaryArg).slice(0, 95)}</code>}
+                 {tool.durationMs ? <span className="trace-meta">{(tool.durationMs / 1000).toFixed(1)}s</span> : null}
+                </summary>
+                <div className="trace-tool-body">
+                 {tool.args && Object.keys(tool.args).length > 0 && (
+                  <div>
+                   <div className="trace-section-label">Input</div>
+                   <pre>{formatToolData(tool.args)}</pre>
+                  </div>
+                 )}
+                 {tool.partialUpdate && !tool.result && (
+                  <div>
+                   <div className="trace-section-label">Live output</div>
+                   <pre>{formatToolData(tool.partialUpdate)}</pre>
+                  </div>
+                 )}
+                 {tool.result !== undefined && (
+                  <div>
+                   <div className={cx('trace-section-label', tool.isError && 'tone-bad-text')}>{tool.isError ? 'Error' : 'Output'}</div>
+                   <pre>{formatToolData(tool.result)}</pre>
+                  </div>
+                 )}
+                </div>
+               </details>
+              );
+             })}
+            </div>
+           ) : (
+            <details className="assistant-tools-disclosure" open={turn.isRunning ? true : undefined}>
+             <summary className="assistant-tools-summary">
+              <Terminal size={12}/>
+              <span>Used {turn.tools.length} tools ({turn.tools.map(t => t.name).filter((v, i, a) => a.indexOf(v) === i).join(', ')})</span>
+              <ChevronDown size={11} className="disclosure-chevron"/>
+             </summary>
+             <div className="assistant-tools-list">
+              {turn.tools.map((tool, idx) => {
+               if (isSubagent(tool.name, tool.args)) {
+                return (
+                 <SubagentCard
+                  key={tool.toolCallId || idx}
+                  tool={tool}
+                  isRunning={!tool.result && turn.isRunning}
+                  formatToolData={formatToolData}
+                 />
+                );
+               }
+               const summaryArg = tool.args?.command || tool.args?.cmd || tool.args?.Path || tool.args?.path || tool.args?.name || '';
+               return (
+                <details key={tool.toolCallId || idx} className="trace-tool" open={!tool.result && turn.isRunning}>
+                 <summary>
+                  {tool.result !== undefined ? (
+                   tool.isError ? <AlertCircle size={13} className="tone-bad-text"/> : <Check size={13} className="tone-ok-text"/>
+                  ) : (
+                   <Spinner size={13}/>
+                  )}
+                  <span className="trace-tool-name">{tool.name}</span>
+                  {summaryArg && <code className="trace-tool-arg">{String(summaryArg).slice(0, 95)}</code>}
+                  {tool.durationMs ? <span className="trace-meta">{(tool.durationMs / 1000).toFixed(1)}s</span> : null}
+                 </summary>
+                 <div className="trace-tool-body">
+                  {tool.args && Object.keys(tool.args).length > 0 && (
+                   <div>
+                    <div className="trace-section-label">Input</div>
+                    <pre>{formatToolData(tool.args)}</pre>
+                   </div>
+                  )}
+                  {tool.partialUpdate && !tool.result && (
+                   <div>
+                    <div className="trace-section-label">Live output</div>
+                    <pre>{formatToolData(tool.partialUpdate)}</pre>
+                   </div>
+                  )}
+                  {tool.result !== undefined && (
+                   <div>
+                    <div className={cx('trace-section-label', tool.isError && 'tone-bad-text')}>{tool.isError ? 'Error' : 'Output'}</div>
+                    <pre>{formatToolData(tool.result)}</pre>
+                   </div>
+                  )}
+                 </div>
+                </details>
+               );
+              })}
+             </div>
+            </details>
+           )
+          )}
+
+          {turn.actions.map(act => (
+           <div key={act.actionId} className="card padded" style={{ margin: '12px 0', borderColor: 'var(--accent)', background: 'var(--accent-dim)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
+             <div>
+              <div style={{ fontWeight: 600, color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: 6 }}>
+               <Terminal size={15}/>
+               <span>Host Terminal Command Approval Required</span>
+              </div>
+              <div style={{ margin: '6px 0 4px' }}><code style={{ background: 'rgba(0,0,0,0.2)', padding: '2px 6px', borderRadius: 4 }}>{act.command}</code></div>
+              {act.reason && <p className="muted" style={{ fontSize: 13, margin: 0 }}>Reason: {act.reason}</p>}
+             </div>
+             {isAdmin && !act.isDecided && item.status === 'running' && (
+              <div style={{ display: 'flex', gap: 8 }}>
+               <button type="button" className="btn btn-sm btn-primary" onClick={() => void api(`/admin/actions/${act.actionId}/decision`, 'POST', { decision: 'approve' })}>
+                Approve
+               </button>
+               <button type="button" className="btn btn-sm" onClick={() => void api(`/admin/actions/${act.actionId}/decision`, 'POST', { decision: 'reject' })}>
+                Reject
+               </button>
+              </div>
+             )}
+            </div>
+           </div>
+          ))}
+
+          {turn.text ? <Markdown>{turn.text}</Markdown> : null}
+
+          {turn.isRunning && !turn.text && (
+           <div className="live-activity-bar">
+            {turn.isLiveThinking ? (
+             <Brain size={14} className="pulse-icon tone-warn-text"/>
+            ) : (
+             <Spinner size={14}/>
+            )}
+            <span>{turn.isLiveThinking ? `Reasoning through solution… (${turn.thinking.length.toLocaleString()} chars)` : activity}</span>
+           </div>
+          )}
+
+          {turn.error && <div className="note note-bad">{turn.error}</div>}
+
+          {turn.notices.map((n, ni) => (
+           <div key={ni} className="trace-notice"><span>{n}</span></div>
+          ))}
+         </article>
+        );
+       })}
+
+       {item.status==='idle'&&(
+        <div className="trace-notice">
+         <span>Forked session ready. Send an instruction below to continue from this worktree and conversation state.</span>
+        </div>
+       )}
+
+      </div>
      </div>
 
-     <SessionComposer
-      job={item}
-      repo={repo}
-      canOperate={canEdit}
-      onReload={load}
-      onOpenChange={cId=>go('changes',cId)}
-      onOpenModelModal={()=>setModelModal(true)}
-     />
+     <ScrollToBottomButton />
+
+     <div className="session-composer-wrap">
+      <div className="session-composer-inner">
+       <SessionComposer
+        job={item}
+        repo={repo}
+        canOperate={canEdit}
+        onReload={async () => {
+         scrollToBottom(false);
+         await load();
+        }}
+        onOpenChange={cId=>go('changes',cId)}
+        onOpenModelModal={()=>setModelModal(true)}
+       />
+      </div>
+     </div>
     </div>
    )}
 
    {tab==='changes'&&(
-    <div className="page-body">
+    <div className="session-tab-pane page-body">
      <div className="toolbar-row">
       <div className="diff-summary-meta">
        <GitBranch size={14}/>
@@ -821,7 +1132,7 @@ export function SessionView({id}:{id:string}){
    )}
 
    {tab==='hierarchy'&&(
-    <div className="page-body">
+    <div className="session-tab-pane page-body">
      <div className="grid-2">
       <section className="card padded">
        <h3 className="section-title"><GitFork size={14}/><span>Session Lineage & Forks</span></h3>
@@ -884,7 +1195,7 @@ export function SessionView({id}:{id:string}){
    )}
 
    {tab==='checks'&&(
-    <div className="page-body">
+    <div className="session-tab-pane page-body">
      {item.checks?.length?(
       <div className="stack-sm">
        {item.checks.map((c:Item)=>(

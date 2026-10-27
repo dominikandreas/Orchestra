@@ -6,7 +6,7 @@ import {
  SlidersHorizontal,Clock,Layers,AlertCircle,Server
 } from 'lucide-react';
 import {
- api,ago,short,label,cx,autonomyModes,autonomyLabel,jobKinds,kindLabel,
+ api,ago,short,label,cx,autonomyModes,autonomyLabel,jobKinds,kindLabel,isPromptOptionalKind,
  triggers,triggerLabel,thinkingLevels,thinkingLabel,modelsFor,
  activeStatuses,attentionStatuses,lifetimeOptions,formatLifetime,type Item
 } from './lib';
@@ -390,6 +390,7 @@ export function WorkflowModal({workflow,onClose}:{workflow?:Item,onClose:()=>voi
  const [autonomy,setAutonomy]=useState(workflow?.autonomy||'prepare');
  const [enabled,setEnabled]=useState(workflow?.enabled??true);
  const {busy,error,submit}=useSubmit();
+ const isPromptOptional=isPromptOptionalKind(kind);
 
  return (
   <Modal
@@ -402,7 +403,7 @@ export function WorkflowModal({workflow,onClose}:{workflow?:Item,onClose:()=>voi
      <button
       type="button"
       className="btn btn-primary"
-      disabled={busy||!name.trim()||!prompt.trim()||!repoId}
+      disabled={busy||!name.trim()||(!isPromptOptional&&!prompt.trim())||!repoId}
       onClick={()=>void submit(async()=>{
        if(workflow){
         await api(`/workflows/${workflow.id}`,'PATCH',{
@@ -475,7 +476,7 @@ export function WorkflowModal({workflow,onClose}:{workflow?:Item,onClose:()=>voi
     </Field>
    )}
    <Field label="Instructions">
-    <textarea rows={4} required value={prompt} onChange={e=>setPrompt(e.target.value)} placeholder="Instructions executed when this trigger fires…"/>
+    <textarea rows={4} required={!isPromptOptional} value={prompt} onChange={e=>setPrompt(e.target.value)} placeholder={isPromptOptional?"Optional instructions executed when this trigger fires…":"Instructions executed when this trigger fires…"}/>
    </Field>
    <div className="form-grid-2">
     <Field label="Thinking effort">
@@ -1758,16 +1759,22 @@ export function AutomationsPage(){
  );
 }
 
-export function DeploymentsPage(){
+export function DeploymentsPage({initialCategory}:{initialCategory?:'containers'|'external'}={}){
  const {state,project,modal,close,run,refresh,notify,canEdit,isAdmin,go}=useWorkspace();
- const [category,setCategory]=useState<'containers'|'external'>('containers');
+ const [category,setCategory]=useState<'containers'|'external'>(initialCategory||'containers');
  const [tab,setTab]=useState<'all'|'active'|'stopped'>('all');
  const [query,setQuery]=useState('');
+
+ useEffect(()=>{
+  if(initialCategory&&initialCategory!==category){
+   setCategory(initialCategory);
+  }
+ },[initialCategory]);
 
  const deployments=(state.deployments||state.previews||[]).filter((d:Item)=>project==='all'||d.projectId===project);
  const externalDeployments=(state.externalDeployments||[]).filter((d:Item)=>project==='all'||d.projectId===project);
  const repos=(state.repos||[]).filter((r:Item)=>project==='all'||r.projectId===project);
- const findRepo=(id:string)=>state.repos.find((r:Item)=>r.id===id);
+ const findRepo=(id:string)=>(state.repos||[]).find((r:Item)=>r.id===id);
 
  const isActive=(d:Item)=>['running','starting'].includes(d.status);
 

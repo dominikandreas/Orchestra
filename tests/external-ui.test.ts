@@ -34,3 +34,41 @@ test('deployment UI links by prompt, reviews exact code, pins operations, escape
  await click('Onboarding job');assert.ok(calls.some(c=>c.job==='job'));
  }finally{await act(async()=>root.unmount());dom.window.close();}
 });
+
+test('ExternalDeployments safely handles missing status and malformed records without crashing',async()=>{
+ const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});
+ Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+ const {createRoot}=await import('react-dom/client');
+ const host=document.getElementById('root')!,root=createRoot(host);
+ const malformedDeployments=[
+  {id:'dep-1',name:'Legacy Dep 1'},
+  {id:'dep-2',name:'Legacy Dep 2',status:undefined,repoId:'missing-repo'},
+  {id:'dep-3',status:'needs_approval',repoId:'r1'}
+ ];
+ const props={
+  api:async()=>({operations:[],versions:[]}),
+  deployments:malformedDeployments,
+  repos:[{id:'r1',name:'Repo 1'}],
+  jobs:[],
+  admin:false,
+  refresh:async()=>{},
+  openJob:()=>{}
+ };
+ try{
+  await act(async()=>{root.render(React.createElement(ExternalDeployments,props))});
+  assert.match(host.textContent!,/Legacy Dep 1/);
+  assert.match(host.textContent!,/Legacy Dep 2/);
+  assert.match(host.textContent!,/unknown/);
+ }finally{await act(async()=>root.unmount());dom.window.close();}
+});
+
+test('parseRoute handles /external-deployments alias and tab routing',async()=>{
+ const {parseRoute}=await import('../src/web/routes.js');
+ const r1=parseRoute('/external-deployments');
+ assert.equal(r1.page,'deployments');
+ assert.equal(r1.query.category,'external');
+
+ const r2=parseRoute('/deployments','?tab=external');
+ assert.equal(r2.page,'deployments');
+ assert.equal(r2.query.tab,'external');
+});

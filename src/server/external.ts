@@ -120,5 +120,6 @@ export async function runExternalOperation(id:string):Promise<void> {
 function killGroup(child:ChildProcess){if(child.pid)try{process.kill(-child.pid,'SIGKILL')}catch{child.kill('SIGKILL')}}
 export function recoverExternalOperations():void {
  for(const op of all('externalOperations').filter(o=>['running','ready'].includes(o.status)))put('externalOperations',{id:op.id,status:'interrupted',error:'Service restarted; inspect for partial effects. Operations are never automatically replayed.'});
+ for(const d of all('externalDeployments')){if(!d.status)put('externalDeployments',{id:d.id,status:d.approvedDigest?'linked':d.connectionId?'needs_approval':'failed'});}
 }
 export function shutdownExternalOperations():void {stopping=true;for(const [id,child] of active){put('externalOperations',{id,status:'interrupted',error:'Service stopped; inspect for partial effects before retrying'});killGroup(child)}}

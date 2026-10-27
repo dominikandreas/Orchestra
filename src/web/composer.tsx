@@ -1,6 +1,6 @@
 import React,{useState,useEffect,useRef} from 'react';
 import {Bot,Sparkles,Brain,Shield,GitBranch,ArrowUp,CornerDownLeft,Square,GitPullRequest,SlidersHorizontal,FolderGit2,Wrench} from 'lucide-react';
-import {api,autonomyModes,autonomyLabel,jobKinds,kindLabel,thinkingLevels,thinkingLabel,modelsFor,imagePayload,cx,type Item} from './lib';
+import {api,autonomyModes,autonomyLabel,jobKinds,kindLabel,isPromptOptionalKind,thinkingLevels,thinkingLabel,modelsFor,imagePayload,cx,type Item} from './lib';
 import {Picker,Popover,Field,Spinner,ErrorNote,useWorkspace} from './ui';
 import {useAttachmentState,AttachmentInput} from './attachments';
 import {VoiceButton} from './voice';
@@ -108,12 +108,13 @@ export function NewSessionComposer({
  const modelChoices=buildModelChoices(state.connections,catalog,repo);
  const currentModelKey=connectionId&&model?`${connectionId}::${model}`:'';
  const selectedModelLabel=model||(repo?.model?`${repo.model}`:'Default model');
+ const isPromptOptional=isPromptOptionalKind(kind);
 
  const handleSubmit=async(e?:React.FormEvent)=>{
   e?.preventDefault();
   if(!repo?.id){setError('Connect a repository first.');return;}
   const text=prompt.trim()||(attachments.images.length||attachments.attachments.length?'(See attachments)':'');
-  if(!text||busy)return;
+  if(!text&&!isPromptOptional)return;
   setBusy(true);setError('');
   try{
    const job=await api('/jobs','POST',{
@@ -121,8 +122,8 @@ export function NewSessionComposer({
     changeId:defaultChangeId||undefined,
     agentId:agentId||undefined,
     kind,
-    title:title.trim()||prompt.trim().split('\n')[0].slice(0,90)||'Session',
-    prompt:text,
+    title:title.trim()||(prompt.trim()?prompt.trim().split('\n')[0].slice(0,90):undefined),
+    prompt:text||undefined,
     connectionId:connectionId||undefined,
     model:model||undefined,
     thinkingLevel,
@@ -167,7 +168,7 @@ export function NewSessionComposer({
     autoFocus={autoFocus}
     rows={compact?3:4}
     className="composer-textarea"
-    placeholder={repo?`Instruct an agent in ${repo.name}… (Markdown & LaTeX supported, ⌘Enter to send)`:'Connect a repository to start a session…'}
+    placeholder={isPromptOptional?`Optional instructions for ${kindLabel(kind).toLowerCase()}… (leave empty for default, ⌘Enter to send)`:(repo?`Instruct an agent in ${repo.name}… (Markdown & LaTeX supported, ⌘Enter to send)`:'Connect a repository to start a session…')}
     value={prompt}
     onChange={e=>setPrompt(e.target.value)}
     onKeyDown={e=>{
@@ -296,7 +297,7 @@ export function NewSessionComposer({
      <button
       type="submit"
       className="btn btn-primary btn-sm"
-      disabled={busy||!repo||(!prompt.trim()&&!attachments.images.length&&!attachments.attachments.length)}
+      disabled={busy||!repo||(!isPromptOptional&&!prompt.trim()&&!attachments.images.length&&!attachments.attachments.length)}
      >
       {busy?<Spinner size={13}/>:<ArrowUp size={14}/>}
       <span>Start session</span>

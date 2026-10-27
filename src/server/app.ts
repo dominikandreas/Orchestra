@@ -7,7 +7,7 @@ import {structuredChangeDiff,structuredChangeFileDiff} from './structured-diff.j
 import {proposeAction,decideAction,draftPlugin} from './admin-control.js';
 import Fastify from 'fastify';
 import ts from 'typescript';
-import {registerSelf,prepareDeployment,activateDeployment,rollbackDeployment,restartApp} from './self.js';
+import {selfStatus,registerSelf,prepareDeployment,activateDeployment,rollbackDeployment,restartApp} from './self.js';
 import fastifyStatic from '@fastify/static';
 import { z } from 'zod';
 import { resolve,join } from 'node:path';
@@ -326,7 +326,7 @@ export async function createApp(){const app=Fastify({logger:false,forceCloseConn
  app.post('/api/resources/:id/deactivate',async(req:any)=>{const r=entity(req,'resources',req.params.id,true);if(r.kind==='extension'||!r.projectId)needAdmin(req);audit(user(req).id,'resource.deactivate',r.id);return put('resources',{id:r.id,active:false});});
  app.patch('/api/resources/:id',async(req:any)=>{const r=entity(req,'resources',req.params.id,true);if(r.kind==='extension'||!r.projectId)needAdmin(req);const b=body(req,z.object({active:z.boolean().optional(),name:str.optional(),description:z.string().max(1000).optional(),content:z.string().min(1).max(200000).optional()}));if(b.active===true){if(r.kind==='extension'){const content=b.content||r.content;const parsed=ts.transpileModule(content,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext},reportDiagnostics:true});if(parsed.diagnostics?.some(d=>d.category===ts.DiagnosticCategory.Error))throw Error('Extension has TypeScript syntax errors. Fix the draft before activation.');await mkdir(join(dataDir,'extensions'),{recursive:true});const path=join(dataDir,'extensions',`${r.id}.ts`);await writeFile(path,content,{mode:0o600});put('resources',{id:r.id,path});}for(const old of all('resources').filter(x=>(x.projectId||undefined)===(r.projectId||undefined)&&x.name===(b.name||r.name)))put('resources',{id:old.id,active:false});audit(user(req).id,'resource.activate',r.id);}else if(b.active===false){audit(user(req).id,'resource.deactivate',r.id);}return put('resources',{id:r.id,...b});});
  app.delete('/api/resources/:id',async(req:any)=>{const r=entity(req,'resources',req.params.id,true);if(r.kind==='extension'||!r.projectId)needAdmin(req);if(r.path){try{await rm(r.path,{force:true});}catch{}}del('resources',r.id);audit(user(req).id,'resource.delete',r.id);return {ok:true,id:r.id};});
- app.get('/api/self',req=>{needAdmin(req);return {repo:all('repos').find(r=>r.self),deployments:all('releases')};});
+ app.get('/api/self',req=>{needAdmin(req);return selfStatus();});
  app.post('/api/self/register',async req=>{needAdmin(req);return registerSelf()});
  app.post('/api/self/build',async req=>{needAdmin(req);const b=body(req,z.object({changeId:id}));return prepareDeployment(b.changeId,user(req).id)});
  app.post('/api/self/activate',async req=>{needAdmin(req);const b=body(req,z.object({id}));return activateDeployment(b.id,user(req).id)});

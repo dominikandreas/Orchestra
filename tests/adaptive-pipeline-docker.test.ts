@@ -20,7 +20,7 @@ test(`${mode} pipeline executes real Docker tasks and reaches ready without auto
   res.writeHead(200,{'Content-Type':'text/event-stream'});
   const send=(delta:any,finish:any=null)=>res.write(`data: ${JSON.stringify({id:'pipeline-fixture',object:'chat.completion.chunk',created:Math.floor(Date.now()/1000),model:'fixture',choices:[{index:0,delta,finish_reason:finish}]})}\n\n`);
   const last=input.messages.at(-1);
-  if(mode==='adaptive'&&last.role==='user'&&JSON.stringify(last.content).includes('Orchestra: the')){const text=JSON.stringify(last.content);const stage=['research','implement','review','test'].find(s=>text.includes('the '+s+' stage'))!;const next={research:'implement',implement:'test',test:'review',review:'done'}[stage]!;send({role:'assistant',tool_calls:[{index:0,id:'next-stage',type:'function',function:{name:'choose_next_stage',arguments:JSON.stringify({stage:next,reason:'Fixture evidence supports '+next})}}]});send({},'tool_calls');
+  if(mode==='adaptive'&&last.role==='user'&&JSON.stringify(last.content).includes('Orchestra: the')){const text=JSON.stringify(last.content);const stage=['research','implement','review','test'].find(s=>text.includes('the '+s+' stage'))!;const next={research:'implement',implement:'review',test:'done',review:'test'}[stage]!;send({role:'assistant',tool_calls:[{index:0,id:'next-stage',type:'function',function:{name:'choose_next_stage',arguments:JSON.stringify({stage:next,reason:'Fixture evidence supports '+next})}}]});send({},'tool_calls');
   }else if(!hasTool){
    const review=input.tools?.some((t:any)=>t.function.name==='submit_review');
    send({role:'assistant',tool_calls:[{index:0,id:'fixture-tool',type:'function',function:{name:review?'submit_review':'workspace',arguments:JSON.stringify(review?{body:'Fixture design/review evidence.',verdict:'approved'}:{command:"printf 'pipeline implementation\\n' > result.txt"})}}]});
@@ -53,7 +53,7 @@ test(`${mode} pipeline executes real Docker tasks and reaches ready without auto
     assert.equal(await g.git(finished.path,'status','--porcelain'),'');
    }
   }
-  assert.deepEqual(stages,mode==='fixed'?['design','research','implement','review','test']:['research','implement','test','review']);
+  assert.deepEqual(stages,mode==='fixed'?['design','research','implement','review','test']:['research','implement','review','test']);
   assert.equal(p.getChangePipeline(change.id)!.status,'ready');
   assert.equal(s.get('changes',change.id)!.status,'open');
   assert.equal(await g.git(repo.path,'show',`${change.source}:result.txt`),'pipeline implementation');

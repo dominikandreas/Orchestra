@@ -4,7 +4,7 @@ A private software orchestration workspace with Pi agents, local change requests
 
 ## Run
 
-Requires Node.js 22.19+ (24 recommended), Git, and a running Docker daemon accessible to the service user.
+Requires Node.js 22.22.2+ or 24.15.0+ (24 recommended), Git, and a running Docker daemon accessible to the service user.
 
 ```sh
 npm ci
@@ -102,3 +102,5 @@ Ask it to improve Orchestra itself to create a normal `adapt` job against the re
 **Pi plugins** manages packages through Pi's `DefaultPackageManager` and supports custom TypeScript extension drafts. Installation, updates, removal, and enabling/disabling extensions require approval. Extensions are pinned to the draft content digest at approval; package requests show the exact source (use a version or commit pin for reproducible installs). Packages and custom extensions apply to the admin assistant's next turn. Repository agents retain their separate project resource configuration.
 
 Host commands are shown with their exact command, working directory, timeout, and reason under **Approvals**. Only an active administrator can approve; execution is recorded once with output and status. Installing or enabling a Pi plugin authorizes trusted host code, including install scripts and later extension execution with the service user's permissions. The built-in assistant has no unrestricted shell/edit tool and cannot approve its own requests. Approval results are included in its next turn; send a follow-up message to continue after deciding an action.
+
+Self-improvement, release approval, and source synchronization: see [the workflow guide](docs/self-improvement.md).

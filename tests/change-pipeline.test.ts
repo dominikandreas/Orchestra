@@ -221,3 +221,19 @@ test('routes expose persistent pipeline, enforce write access, and stop cancels 
     assert.equal((await app.inject({ method: 'POST', url: `${url}/stop` })).json().status, 'stopped');
   } finally { await app.close(); }
 });
+
+
+test('adaptive decisions require reasons, cannot skip revision gates, and schedule once',()=>{
+ const f=fixture();f.start({mode:'adaptive',initialStage:'implement'});f.complete({pipelineDecision:{stage:'done',reason:'Implementation complete'}});
+ assert.equal(f.state().stage,'test');const id=f.job().id;f.tick();assert.equal(f.job().id,id);
+ f.check();assert.equal(f.state().status,'blocked');
+});
+test('missing agent decision blocks instead of inventing a sequence',()=>{const f=fixture();f.start({mode:'adaptive'});f.complete();assert.equal(f.state().status,'blocked');assert.equal(f.calls.length,1);});
+test('explicit incomplete stage model settings are rejected',()=>{const f=fixture();assert.throws(()=>f.start({mode:'adaptive',stages:{research:{model:'missing'}}}));assert.throws(()=>f.start({stages:{research:{connectionId:'missing'}}}));});
+test('planning cannot declare existing code changes complete without gates',()=>{const f=fixture();f.start({mode:'adaptive'});f.complete({pipelineDecision:{stage:'done',reason:'Looks fine'}});assert.equal(f.state().status,'blocked');});
+test('adaptive independent review and test decisions reach ready only with current evidence',()=>{
+ const f=fixture();f.start({mode:'adaptive',initialStage:'implement'});f.complete({pipelineDecision:{stage:'review',reason:'Independent review needed'}});
+ store.put('reviews',{jobId:f.job().id,changeId:f.change.id,sourceSha:'source',targetSha:'target',verdict:'approved'});f.complete({pipelineDecision:{stage:'test',reason:'Need test evidence'}});
+ store.put('checks',{jobId:f.job().id,changeId:f.change.id,sourceSha:'source',targetSha:'target',status:'passed'});f.complete({pipelineDecision:{stage:'done',reason:'Current tests and independent review passed'}});
+ assert.equal(f.state().status,'ready');assert.equal(f.state().decisions.length,3);f.tick();assert.equal(f.calls.length,3);
+});

@@ -1,3 +1,4 @@
+import {PipelineDefaults,SelfReleaseStatus} from './self-workflow';
 import React,{useState,useEffect} from 'react';
 import {
  Plus,Sparkles,GitPullRequest,GitBranch,GitFork,FolderGit2,Bot,Zap,Rocket,
@@ -2557,6 +2558,8 @@ export function SettingsPage({onTriggerReload,reloading}:{onTriggerReload:()=>vo
       </div>
      </div>
 
+     <PipelineDefaults/>
+     <SelfReleaseStatus/>
      {selfData.repo&&(
       <section className="card padded stack-sm">
        <Field label="Build release from merged change request">

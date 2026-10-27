@@ -2,9 +2,52 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import { enqueue, signalJob } from './jobs.js';
-import { all, get, put, hash, transaction, canOperate, canProject, type Row } from './store.js';
+import { all, get, put, hash, admin, transaction, canOperate, canProject, type Row } from './store.js';
 
-export type PipelineStage = 'design' | 'research' | 'implement' | 'review' | 'test' | 'address';
+import { PIPELINE_STAGES,PIPELINE_DECISIONS,adaptiveStagePrompt,type PipelineStage,type PipelineDecision } from './pipeline-stages.js';
+export { PIPELINE_STAGES,PIPELINE_DECISIONS,adaptiveStagePrompt } from './pipeline-stages.js';
+export type { PipelineStage,PipelineDecision } from './pipeline-stages.js';
+const stageEnum = z.enum(['design', 'research', 'implement', 'review', 'test', 'address']);
+const thinkingEnum = z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh']);
+const stageModelSchema = z.object({
+  connectionId: z.string().min(1).max(200).nullable().optional(),
+  model: z.string().min(1).max(200).nullable().optional(),
+  thinkingLevel: thinkingEnum.nullable().optional(),
+}).strict().refine(v=>Boolean(v.connectionId)===Boolean(v.model),'Set both connection and model, or inherit both');
+const stageDefaultsSchema = z.object({
+  stages: z.partialRecord(stageEnum, stageModelSchema).default({}),
+}).strict();
+const STAGE_DEFAULTS_ID = 'pipelineStageDefaults';
+/** Installation-wide default model per pipeline stage. Empty entries fall back to the
+ * pipeline's own selection, then the repository default. */
+export function pipelineStageDefaults(): Record<string, { connectionId?: string | null; model?: string | null; thinkingLevel?: string | null }> {
+  return get('system', STAGE_DEFAULTS_ID)?.stages || {};
+}
+export async function savePipelineStageDefaults(input: unknown, user: Row) {
+  if (!user || user.disabled || !admin(user)) throw Error('Active administrator access required');
+  const parsed = stageDefaultsSchema.parse(input ?? {});
+  const stages: Record<string, any> = {};
+  for (const [stage, value] of Object.entries(parsed.stages)) {
+    if (!value) continue;
+    const entry = { connectionId: value.connectionId || null, model: value.model || null, thinkingLevel: value.thinkingLevel || null };
+    if(entry.connectionId){const c=get('connections',entry.connectionId);if(!c||c.status!=='connected'||c.ownerId!==user.id&&!c.shared)throw Error('Stage connection is unavailable');if(!entry.model)throw Error('Choose an explicit model for a stage connection');const {runtime}=await import('./providers.js');if(!(await runtime(c.id)).getModel(c.provider,entry.model))throw Error(`Configured model for ${stage} is unavailable`);}
+    if (entry.model && !entry.connectionId) throw Error(`Choose a connection for the ${stage} stage model`);
+    if (entry.connectionId || entry.thinkingLevel) stages[stage] = entry;
+  }
+  return put('system', { id: STAGE_DEFAULTS_ID, stages, updatedBy: user.id }).stages;
+}
+/** Resolve the model for one stage: per-pipeline stage override, installation stage
+ * default, pipeline-wide selection, then (inside enqueue) the repository default. */
+export function stageModel(p: Row, stage: PipelineStage) {
+  const override = p.settings?.stages?.[stage] || {};
+  const fallback = pipelineStageDefaults()[stage] || {};
+  const pick = override.connectionId ? override : fallback.connectionId ? fallback : null;
+  return {
+    connectionId: pick?.connectionId || p.settings?.connectionId || undefined,
+    model: pick ? (pick.model || undefined) : (p.settings?.model || undefined),
+    thinkingLevel: override.thinkingLevel || fallback.thinkingLevel || p.settings?.thinkingLevel || undefined,
+  };
+}
 // Dispatch must be synchronous and persist to the same store: enqueue and the pointer
 // commit together. Agents are executed only by the existing jobs queue, never here.
 export type PipelineDependencies = {
@@ -17,11 +60,17 @@ const settingsSchema = z.object({
   thinkingLevel: z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh']).optional(),
   autonomy: z.enum(['approve', 'prepare', 'auto']).optional(),
   prompt: z.string().trim().max(20000).optional(),
+  /** fixed: design → research → implement → review → test. adaptive: the agent picks each follow-up stage. */
+  mode: z.enum(['fixed', 'adaptive']).optional(),
+  initialStage: stageEnum.optional(),
+  maxStages: z.number().int().min(2).max(40).optional(),
+  stages: z.partialRecord(stageEnum, stageModelSchema).optional(),
 }).strict();
 const activeStatuses = ['queued', 'running', 'awaiting_approval'];
+const restartable = ['stopped', 'ready', 'finished'];
 const instructions: Record<PipelineStage, string> = {
   design: 'Design the requested change. Output a design artifact with goals, constraints, alternatives, acceptance criteria and risks. Read only: do not edit files, commit code or implement anything.',
-  research: 'Research the design against the repository. Output an artifact with relevant files, existing patterns, feasibility, dependencies and a concrete implementation and test plan. Read only: do not edit files, commit code or implement anything.',
+  research: 'Research the request (and any prior design) against the repository. Output an artifact with relevant files, existing patterns, feasibility, dependencies and a concrete implementation and test plan. Read only: do not edit files, commit code or implement anything.',
   implement: 'Implement the design and research plan on the existing change source branch. Do not merge. Include evidence and remaining risks.',
   review: 'Independently review this exact change for correctness, regressions and test coverage. Record an honest verdict with submit_review; approve only with no unresolved concerns. Do not edit files or merge.',
   test: 'Run the configured repository tests against the candidate merge. Do not merge.',
@@ -51,13 +100,14 @@ export function startChangePipeline(changeId: string, input: unknown, user: Row)
     if (change.status !== 'open') throw Error('Change request is closed');
     if (change.conflict === true) throw Error('Resolve the actual merge conflict before starting a pipeline');
     const old = getChangePipeline(changeId);
-    if (old && !['stopped', 'ready'].includes(old.status)) throw Error('A pipeline already exists; stop it before restarting');
+    if (old && !restartable.includes(old.status)) throw Error('A pipeline already exists; stop it before restarting');
     if (old?.currentJobId && activeStatuses.includes(get('jobs', old.currentJobId)?.status))
       throw Error('The previous pipeline task is still active');
     return put('changePipelines', {
       id: changeId, changeId, repoId: repo.id, projectId: repo.projectId,
       authorId: user.id, runId: randomUUID(), settings,
-      status: 'running', stage: 'design', repairCycles: 0, maxRepairCycles: 3,
+      status: 'running', stage: settings.initialStage || (settings.mode === 'adaptive' ? 'research' : 'design'),
+      mode: settings.mode || 'fixed', stageCount: 0, decisions: [], repairCycles: 0, maxRepairCycles: 3,
       currentJobId: null, reason: null, evidence: old?.evidence || [],
       started: new Date().toISOString(), finished: null, reviewPassed: false,
     });
@@ -82,22 +132,24 @@ function dispatch(p: Row, change: Row, user: Row, dependencies: PipelineDependen
   const stage = p.stage as PipelineStage;
   const readOnly = stage === 'design' || stage === 'research';
   const context = p.evidence.filter((e: any) => e.runId === p.runId);
+  const adaptive = p.mode === 'adaptive';
+  const selected = stageModel(p, stage);
   const job = (dependencies.enqueue || enqueue)({
     repoId: p.repoId, changeId: readOnly ? undefined : change.id,
     kind: readOnly ? 'review' : stage,
     title: `${stage}: ${change.title}`,
     // Even read-only planning starts from the existing source, not repo.base.
     sourceBranch: change.source, targetBranch: readOnly ? change.source : change.target,
-    connectionId: p.settings.connectionId || undefined, model: p.settings.model || undefined,
-    thinkingLevel: p.settings.thinkingLevel,
+    connectionId: selected.connectionId, model: selected.model,
+    thinkingLevel: selected.thinkingLevel,
     autonomy: p.settings.autonomy === 'approve' ? 'approve' : 'prepare',
     tools: ['workspace'], mcpServers: [],
-    prompt: `${instructions[stage]}\nChange: ${change.title}\nSource: ${change.source} (${change.sourceSha}); target: ${change.target} (${change.targetSha}).\nRequest: ${p.settings.prompt || change.description || ''}\nPrior stage artifacts and evidence:\n${JSON.stringify(context)}`,
+    prompt: `${instructions[stage]}${adaptive ? `\n${adaptiveStagePrompt(stage)}` : ''}${p.nextPrompt ? `\nCoordinator note for this stage: ${p.nextPrompt}` : ''}\nChange: ${change.title}\nSource: ${change.source} (${change.sourceSha}); target: ${change.target} (${change.targetSha}).\nRequest: ${p.settings.prompt || change.description || ''}\nPrior stage artifacts and evidence:\n${JSON.stringify(context)}`,
   }, user);
   const threadId=hash(JSON.stringify(['project-conversation',p.projectId,change.id]));
   if(!get('projectThreads',threadId))put('projectThreads',{id:threadId,projectId:p.projectId,changeId:change.id,title:'Change conversation'});
-  put('jobs', { id: job.id, projectThreadId:threadId,parentProjectThreadId:p.parentProjectThreadId||threadId,parentRunId:p.parentRunId, pipelineId: p.id, pipelineRunId: p.runId, pipelineStage: stage, pipelineRepairCycle: p.repairCycles });
-  return put('changePipelines', { id: p.id, currentJobId: job.id, reason: null });
+  put('jobs', { id: job.id, projectThreadId:threadId,parentProjectThreadId:p.parentProjectThreadId||threadId,parentRunId:p.parentRunId, pipelineId: p.id, pipelineRunId: p.runId, pipelineStage: stage, pipelineRepairCycle: p.repairCycles, pipelineMode: p.mode || 'fixed' });
+  return put('changePipelines', { id: p.id, currentJobId: job.id, reason: null, nextPrompt: null, stageCount: (p.stageCount || 0) + 1 });
 }
 function currentEvidence(kind: string, job: Row, change: Row) {
   return all(kind).filter(e => e.jobId === job.id && e.changeId === change.id &&
@@ -118,6 +170,7 @@ function step(id: string, dependencies: PipelineDependencies) {
   if (!user || user.disabled || !repo || !canOperate(user, repo.projectId)) return pause(p, 'Job owner access was revoked');
   if (!change || change.status !== 'open') return pause(p, 'Change request is closed or missing');
   if (change.conflict === true) return pause(p, 'Actual merge conflict requires human resolution');
+  if (!p.currentJobId && (p.stageCount||0)>=(p.settings?.maxStages||16))return pause(p,'Stage budget exhausted','blocked');
   if (!p.currentJobId) return dispatch(p, change, user, dependencies);
   const job = get('jobs', p.currentJobId);
   if (!job) return pause(p, 'Current job is missing');
@@ -126,16 +179,18 @@ function step(id: string, dependencies: PipelineDependencies) {
   const checks = currentEvidence('checks', job, change);
   const evidence = {
     runId: p.runId, stage: p.stage, cycle: p.repairCycles, jobId: job.id,
-    status: job.status, result: job.result, error: job.error,
+    status: job.status, result: job.result, error: job.error, connectionId:job.connectionId, model:job.model, thinkingLevel:job.thinkingLevel,
     sourceSha: job.sourceSha, targetSha: job.targetSha,
     reviews: reviews.map(r => ({ id: r.id, verdict: r.verdict, body: r.body })),
     checks: checks.map(c => ({ id: c.id, status: c.status, log: c.log, exitCode: c.exitCode })),
+    decision: job.pipelineDecision || undefined,
   };
   // Record a terminal task once, even when subsequent polls remain paused.
   p = put('changePipelines', { id: p.id, evidence: [...p.evidence, evidence] });
   if (['blocked', 'cancelled', 'interrupted'].includes(job.status)) return pause(p, `Task ${job.status}: ${job.error || job.id}`);
   if (job.status !== 'completed' && !(p.stage === 'test' && job.status === 'failed'))
     return pause(p, `Task did not complete: ${job.status}`);
+  if (p.mode === 'adaptive') return adaptiveStep(p, job, change, repo, user, reviews, checks, dependencies);
   let next: PipelineStage;
   switch (p.stage as PipelineStage) {
     case 'design':
@@ -169,6 +224,91 @@ function step(id: string, dependencies: PipelineDependencies) {
   return dispatch(p, change, user, dependencies);
 }
 
+const fallbackNext: Record<PipelineStage, PipelineStage> = {
+  research: 'implement', design: 'implement', implement: 'test', address: 'test', review: 'address', test: 'review',
+};
+/** Latest gate evidence for the current revision across this run, independent of order. */
+function gates(p: Row, change: Row) {
+  const runJobs = new Set(p.evidence.filter((e: any) => e.runId === p.runId).map((e: any) => e.jobId));
+  const fresh = (kind: string) => all(kind)
+    .filter(e => runJobs.has(e.jobId) && e.changeId === change.id && e.sourceSha === change.sourceSha && e.targetSha === change.targetSha)
+    .sort((a, b) => String(b.created).localeCompare(String(a.created)));
+  const reviews = fresh('reviews');
+  const checks = fresh('checks');
+  return {
+    reviewed: reviews.length > 0, reviewApproved: reviews.length > 0 && reviews[0].verdict === 'approved',
+    tested: checks.length > 0, testsPassed: checks.length > 0 && checks[0].status === 'passed',
+  };
+}
+function adaptiveStep(p: Row, job: Row, change: Row, repo: Row, user: Row, reviews: Row[], checks: Row[], dependencies: PipelineDependencies) {
+  const stage = p.stage as PipelineStage;
+  const codeStages = p.evidence.some((e: any) => e.runId === p.runId && ['implement', 'address'].includes(e.stage));
+  let next: PipelineDecision;
+  let reason = '';
+  let chosenBy: 'agent' | 'orchestra' = 'orchestra';
+  if (stage === 'test') {
+    if (!repo.testCommand || checks.some(c => c.status === 'not_run')) return pause(p, 'Tests are not configured or were not run', 'blocked');
+    if (!checks.length) return pause(p, 'Test evidence is missing or stale');
+    if (!checks.every(c => ['passed', 'failed'].includes(c.status))) return pause(p, 'Tests did not finish', 'blocked');
+    const decision=job.pipelineDecision;if(!decision||!PIPELINE_DECISIONS.includes(decision.stage)||!String(decision.reason||'').trim())return pause(p,'Test agent did not choose a valid follow-up','blocked');next=decision.stage;reason=decision.reason;chosenBy='agent';
+  } else {
+    if ((stage === 'design' || stage === 'research') && !String(job.result || '').trim()) return pause(p, 'Planning artifact is missing');
+    if (stage === 'review' && !reviews.length) return pause(p, 'Review evidence is missing or stale');
+    const decision = job.pipelineDecision;
+    if (decision && PIPELINE_DECISIONS.includes(decision.stage) && String(decision.reason||'').trim()) {
+      next = decision.stage; reason = String(decision.reason || '').slice(0, 2000); chosenBy = 'agent';
+      if (decision.prompt) p = put('changePipelines', { id: p.id, nextPrompt: String(decision.prompt).slice(0, 4000) });
+    } else {
+      return pause(p, 'Agent did not supply a valid follow-up decision and reason; resume explicitly.', 'blocked');
+    }
+  }
+  if (next === 'stop') {
+    p = put('changePipelines', { id: p.id, decisions: [...(p.decisions || []), { from: stage, to: next, reason, chosenBy, jobId: job.id, at: new Date().toISOString() }] });
+    return put('changePipelines', { id: p.id, status: 'paused', currentJobId: null, reason: `Agent handed back: ${reason || 'no reason given'}` });
+  }
+  if (next === 'done') {
+    const g = gates(p, change);
+    if (!codeStages && !(g.reviewApproved && g.testsPassed)) {
+      if(change.sourceSha!==change.targetSha)return pause(p,'Completion rejected: existing code changes require tests and independent review','blocked');
+      // Planning-only requests with an empty change may finish without merge gates.
+      p = put('changePipelines', { id: p.id, decisions: [...(p.decisions || []), { from: stage, to: next, reason, chosenBy, jobId: job.id, at: new Date().toISOString() }] });
+      return put('changePipelines', { id: p.id, status: 'finished', currentJobId: null, reason: reason || 'Completed without code changes', finished: new Date().toISOString() });
+    }
+    if (g.reviewApproved && g.testsPassed) {
+      p = put('changePipelines', { id: p.id, decisions: [...(p.decisions || []), { from: stage, to: next, reason, chosenBy, jobId: job.id, at: new Date().toISOString() }] });
+      return put('changePipelines', { id: p.id, status: 'ready', reason: null, currentJobId: null, reviewPassed: true,
+        reviewSourceSha: change.sourceSha, reviewTargetSha: change.targetSha, finished: new Date().toISOString() });
+    }
+    // Never finish without gates: route to the missing gate instead.
+    reason = `${reason ? `${reason} — ` : ''}done rejected: ${!g.testsPassed ? 'passing tests' : 'an approved review'} for the current revision ${g.testsPassed ? 'is' : 'are'} missing`;
+    next = !g.testsPassed ? 'test' : g.reviewed && !g.reviewApproved ? 'address' : 'review';
+    chosenBy = 'orchestra';
+  }
+  if (stage === 'review') p = put('changePipelines', { id: p.id, reviewPassed: reviews.every(r => r.verdict === 'approved'), reviewSourceSha: change.sourceSha, reviewTargetSha: change.targetSha });
+  p = put('changePipelines', { id: p.id, decisions: [...(p.decisions || []), { from: stage, to: next, reason, chosenBy, jobId: job.id, at: new Date().toISOString() }] });
+  if ((p.stageCount || 0) >= (p.settings?.maxStages || 16)) return pause(p, `Maximum of ${p.settings?.maxStages || 16} stages reached`, 'blocked');
+  if (next === 'address') {
+    if (p.repairCycles >= (p.maxRepairCycles || 3)) return pause(p, `Maximum of ${p.maxRepairCycles || 3} repair cycles exhausted`, 'blocked');
+    p = put('changePipelines', { id: p.id, repairCycles: p.repairCycles + 1, reviewPassed: false });
+  }
+  p = put('changePipelines', { id: p.id, stage: next, currentJobId: null });
+  return dispatch(p, change, user, dependencies);
+}
+/** Resume a paused/blocked pipeline at a stage chosen by a human or coordinator. */
+export function resumeChangePipeline(changeId: string, input: unknown, user: Row) {
+  const body = z.object({ stage: stageEnum, prompt: z.string().trim().max(4000).optional() }).strict().parse(input ?? {});
+  return transaction(() => {
+    const { change } = access(changeId, user);
+    const p = getChangePipeline(changeId);
+    if (!p) throw Error('Pipeline not found');
+    if (change.status !== 'open') throw Error('Change request is closed');
+    if (!['paused', 'blocked', 'finished', 'ready'].includes(p.status)) throw Error('Only a paused, blocked, finished or ready pipeline can be resumed');
+    if (p.currentJobId && activeStatuses.includes(get('jobs', p.currentJobId)?.status)) throw Error('The current pipeline task is still active');
+    return put('changePipelines', { id: p.id, status: 'running', stage: body.stage, currentJobId: null, reason: null, finished: null,
+      nextPrompt: body.prompt || null, decisions: [...(p.decisions || []), { from: p.stage, to: body.stage, reason: body.prompt || 'Resumed manually', chosenBy: 'human', at: new Date().toISOString() }] });
+  });
+}
+
 /** Schedule from the server queue poll. Safe to call repeatedly or after restart. */
 export function advanceChangePipelines(dependencies: PipelineDependencies = {}) {
   for (const p of all('changePipelines').filter(p => ['running','ready'].includes(p.status))) {
@@ -193,4 +333,10 @@ export function registerChangePipelineRoutes(app: FastifyInstance, dependencies:
     return { pipeline: getChangePipeline(req.params.id) || null };
   });
   app.post('/api/changes/:id/pipeline/stop', (req: any) => stopChangePipeline(req.params.id, req.user, dependencies));
+  app.post('/api/changes/:id/pipeline/resume', (req: any) => resumeChangePipeline(req.params.id, req.body, req.user));
+  app.get('/api/pipeline-stage-defaults', (req: any) => {
+    if (!req.user || req.user.disabled) throw Error('Access denied');
+    return { stages: pipelineStageDefaults(), order: PIPELINE_STAGES };
+  });
+  app.put('/api/pipeline-stage-defaults', async(req: any) => ({ stages: await savePipelineStageDefaults(req.body, req.user), order: PIPELINE_STAGES }));
 }

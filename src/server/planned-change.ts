@@ -17,6 +17,8 @@ const schema = z.object({
   model: text.optional(),
   thinkingLevel: z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh']).optional(),
   startPipeline: z.boolean().default(true),
+  mode:z.enum(['fixed','adaptive']).optional(),
+  initialStage:z.enum(['research','design','implement','test','review','address']).optional(),
 }).strict();
 
 function access(projectId: string, repoId: string, actorId: string) {
@@ -80,6 +82,7 @@ export async function planProjectChange(projectId: string, input: unknown, user:
       // and do not poll/dispatch here: a missing provider can block the queue later.
       const pipeline = settings.startPipeline ? startChangePipeline(saved.id, {
         connectionId: settings.connectionId, model: settings.model, thinkingLevel: settings.thinkingLevel,
+        mode:settings.mode,initialStage:settings.initialStage,
         autonomy: fresh.repo.autonomy === 'approve' ? 'approve' : 'prepare', prompt,
       }, fresh.user) : null;
       emitBranchUpdated(repo.id, source);

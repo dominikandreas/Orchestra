@@ -5,7 +5,8 @@ import {mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
-test('design-first pipeline executes real Docker tasks and reaches ready without auto-merging',{
+const mode:string='fixed';
+test(`${mode} pipeline executes real Docker tasks and reaches ready without auto-merging`,{
  skip:(process.env.ORCHESTRA_DOCKER_TEST||process.env.RELAY_DOCKER_TEST)!=='1',timeout:180000
 },async()=>{
  const root=await mkdtemp(join(tmpdir(),'orchestra-pipeline-docker-'));
@@ -18,7 +19,9 @@ test('design-first pipeline executes real Docker tasks and reaches ready without
   const input=JSON.parse(body),hasTool=input.messages.some((m:any)=>m.role==='tool');
   res.writeHead(200,{'Content-Type':'text/event-stream'});
   const send=(delta:any,finish:any=null)=>res.write(`data: ${JSON.stringify({id:'pipeline-fixture',object:'chat.completion.chunk',created:Math.floor(Date.now()/1000),model:'fixture',choices:[{index:0,delta,finish_reason:finish}]})}\n\n`);
-  if(!hasTool){
+  const last=input.messages.at(-1);
+  if(mode==='adaptive'&&last.role==='user'&&JSON.stringify(last.content).includes('Orchestra: the')){const text=JSON.stringify(last.content);const stage=['research','implement','review','test'].find(s=>text.includes('the '+s+' stage'))!;const next={research:'implement',implement:'test',test:'review',review:'done'}[stage]!;send({role:'assistant',tool_calls:[{index:0,id:'next-stage',type:'function',function:{name:'choose_next_stage',arguments:JSON.stringify({stage:next,reason:'Fixture evidence supports '+next})}}]});send({},'tool_calls');
+  }else if(!hasTool){
    const review=input.tools?.some((t:any)=>t.function.name==='submit_review');
    send({role:'assistant',tool_calls:[{index:0,id:'fixture-tool',type:'function',function:{name:review?'submit_review':'workspace',arguments:JSON.stringify(review?{body:'Fixture design/review evidence.',verdict:'approved'}:{command:"printf 'pipeline implementation\\n' > result.txt"})}}]});
    send({},'tool_calls');
@@ -34,7 +37,7 @@ test('design-first pipeline executes real Docker tasks and reaches ready without
   const connection=s.put('connections',{name:'Local fixture',provider:'pipeline-fixture',ownerId:user.id,status:'connected',secret:s.encrypt({type:'api_key',key:'fixture-only'}),config:{name:'Pipeline fixture',api:'openai-completions',baseUrl:`http://127.0.0.1:${(server.address() as any).port}/v1`,models:[{id:'fixture',name:'Fixture',reasoning:false,input:['text'],contextWindow:64000,maxTokens:2048,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}}]}});
   let repo=await g.importRepository(source,'Pipeline repository',project.id);
   repo=s.put('repos',{id:repo.id,autonomy:'auto',requireReview:true,testCommand:'test -f result.txt && cat result.txt',connectionId:connection.id,model:'fixture'});
-  const change=await planProjectChange(project.id,{repoId:repo.id,title:'Design before implementation',description:'Create result.txt after research.',connectionId:connection.id,model:'fixture'},user);
+  const change=await planProjectChange(project.id,{repoId:repo.id,title:'Design before implementation',description:'Create result.txt after research.',connectionId:connection.id,model:'fixture',mode},user);
   assert.equal(change.sourceSha,change.targetSha);
   const stages:string[]=[];
   for(let attempt=0;attempt<12;attempt++){
@@ -50,12 +53,12 @@ test('design-first pipeline executes real Docker tasks and reaches ready without
     assert.equal(await g.git(finished.path,'status','--porcelain'),'');
    }
   }
-  assert.deepEqual(stages,['design','research','implement','review','test']);
+  assert.deepEqual(stages,mode==='fixed'?['design','research','implement','review','test']:['research','implement','test','review']);
   assert.equal(p.getChangePipeline(change.id)!.status,'ready');
   assert.equal(s.get('changes',change.id)!.status,'open');
   assert.equal(await g.git(repo.path,'show',`${change.source}:result.txt`),'pipeline implementation');
   await assert.rejects(()=>g.git(repo.path,'show','main:result.txt'));
-  assert.equal(p.getChangePipeline(change.id)!.evidence.length,5);
+  assert.equal(p.getChangePipeline(change.id)!.evidence.length,mode==='fixed'?5:4);
  }finally{
   await new Promise<void>(r=>server.close(()=>r()));s.db.close();await rm(root,{recursive:true,force:true});
  }

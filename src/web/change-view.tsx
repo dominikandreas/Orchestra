@@ -37,7 +37,7 @@ function ChangePipeline({id,repo,pipeline,open,onChange}:{id:string,repo?:Item,p
  const act=async(stop=false)=>{
   if(busy)return;setBusy(true);setError('');++request.current;
   try{
-   const result=await api(`/changes/${id}/pipeline${stop?'/stop':''}`,'POST',stop?{}:{connectionId:chosen?.connectionId,model:chosen?.model,thinkingLevel:thinking??repo?.thinkingLevel??'off'});
+   const result=await api(`/changes/${id}/pipeline${stop?'/stop':''}`,'POST',stop?{}:{mode:'adaptive',initialStage:'research',connectionId:chosen?.connectionId,model:chosen?.model,thinkingLevel:thinking??repo?.thinkingLevel??'off'});
    ++request.current;setFallback(result.pipeline??result);await onChange();
   }catch(e){setError((e as Error).message);}finally{setBusy(false);}
  };
@@ -46,8 +46,10 @@ function ChangePipeline({id,repo,pipeline,open,onChange}:{id:string,repo?:Item,p
   {p?.reason&&<p className="muted">{p.reason}</p>}
   <ol className="change-pipeline-stages">{['design','research','implement','review','test','address'].map(stage=>{
    const evidence=(p?.evidence||[]).filter((e:Item)=>e.runId===p?.runId&&e.stage===stage);
-   return <li key={stage}><strong>{label(stage)}</strong><span>{p?.stage===stage?`Current · ${p.status}`:evidence.length?'Evidence recorded':'Not recorded'}</span>{evidence.map((e:Item,i:number)=><details key={`${e.jobId}:${i}`}><summary>{e.status} · cycle {e.cycle}</summary><button type="button" className="btn btn-sm" onClick={()=>go('sessions',e.jobId)}>Open task evidence</button><pre>{e.error||e.result||'No artifact recorded'}</pre>{e.sourceSha&&<small>{short(e.sourceSha)} → {short(e.targetSha)}</small>}</details>)}</li>;
+   return <li key={stage}><strong>{label(stage)}</strong><span>{p?.stage===stage?`Current · ${p.status}`:evidence.length?'Evidence recorded':'Not recorded'}</span>{evidence.map((e:Item,i:number)=><details key={`${e.jobId}:${i}`}><summary>{e.status} · cycle {e.cycle} · {e.model||'No model (test command)'}</summary><button type="button" className="btn btn-sm" onClick={()=>go('sessions',e.jobId)}>Open task evidence</button><pre>{e.error||e.result||'No artifact recorded'}</pre>{e.sourceSha&&<small>{short(e.sourceSha)} → {short(e.targetSha)}</small>}</details>)}</li>;
   })}</ol>
+  {p?.decisions?.length>0&&<details><summary>Stage transitions and reasons</summary>{p!.decisions.map((d:Item,i:number)=><p key={i}>{d.from} → {d.to} · {d.chosenBy}: {d.reason}</p>)}</details>}
+  {canEdit&&open&&['paused','blocked','finished'].includes(p?.status)&&<button className="btn btn-sm" onClick={async()=>{try{await api(`/changes/${id}/pipeline/resume`,'POST',{stage:p!.stage,prompt:'Resume after inspecting the previous failure.'});await onChange()}catch(e){setError((e as Error).message)}}}>Resume current stage</button>}
   {p?.currentJobId&&<button type="button" className="btn btn-sm" onClick={()=>go('sessions',p.currentJobId)}>Open current pipeline task</button>}
   {canEdit&&open&&<div className="change-pipeline-controls">
    <label>Pipeline model <select aria-label="Pipeline model" value={chosen?.value||''} disabled={busy} onChange={e=>setSelection(e.target.value)}>{!choices.length&&<option value="">Connect a model provider</option>}{choices.map(c=><option key={c.value} value={c.value}>{c.label} · {c.hint}</option>)}</select></label>

@@ -9,6 +9,7 @@ import { runtime } from './providers.js';
 import { startSandbox,stopSandbox,dockerExec } from './docker.js';
 import { proposeAction } from './admin-control.js';
 import { connectMcpServers,selectMcpServers,type ActiveMcpSession } from './mcp.js';
+import { PIPELINE_DECISIONS,adaptiveStagePrompt } from './pipeline-stages.js';
 const id=process.argv[2],job=get('jobs',id)!,repo=get('repos',job.repoId)!;
 if(job?.path){try{process.chdir(job.path);}catch{}}
 let session:any;let mcpSession:ActiveMcpSession|undefined;const container=`relay-job-${id}`;
@@ -16,18 +17,9 @@ process.on('disconnect',()=>{void stopSandbox(container).finally(()=>process.exi
 const send=(type:string,data:any)=>process.send?.({type,data});
 process.on('message',async(m:any)=>{try{if(m.type==='cancel'){await session?.abort();await stopSandbox(container);process.exit(0);}else if(m.type==='update_settings'){if(m.thinkingLevel&&session?.setThinkingLevel)session.setThinkingLevel(m.thinkingLevel);}else if(m.type==='steer')await session?.steer(m.text,m.images);else if(m.type==='followup')await session?.followUp(m.text,m.images);}catch(e){send('notice',String(e))}});
 try {
- await startSandbox(container,job.path,repo.image,job.kind==='review'||!!job.deploymentId);send('notice','Isolated workspace ready');
+ await startSandbox(container,job.path,repo.image,['review','test'].includes(job.kind)||!!job.deploymentId);send('notice','Isolated workspace ready');
  const mr=await runtime(job.connectionId);
  let model=mr.getModel(job.provider,job.model);
- if(!model&&job.model){
-  const clean=job.model.trim().toLowerCase().replace(/\s+/g,'-');
-  const base=clean.replace(/-(high|medium|low)$/,'');
-  model=mr.getModel(job.provider,clean)||mr.getModel(job.provider,base)||mr.getModel(job.provider,`${base}-medium`)||mr.getModel(job.provider,`${base}-high`)||mr.getModel(job.provider,`${base}-low`);
-  if(!model){
-   const allModels=mr.getModels(job.provider);
-   model=allModels.find((m:any)=>m.id.toLowerCase()===clean||m.name.toLowerCase()===job.model.toLowerCase());
-  }
- }
  if(!model)throw Error('Selected model is not available. Choose a model in repository settings.');
  const resources=job.deploymentId?[]:all('resources').filter(x=>(!x.projectId||x.projectId===repo.projectId)&&x.active);
  const agent=job.agentId?get('agents',job.agentId):undefined;
@@ -99,7 +91,11 @@ try {
   additionalTools.push(...mcpSession.tools);
  }
  if(job.deploymentId){additionalTools.length=0;additionalTools.push({name:'propose_deployment_connection',label:'Propose deployment connection',description:'Save an unapproved, immutable host connection draft. This never executes the connection or authorizes operations.',parameters:Type.Object({content:Type.String(),notes:Type.String(),checkoutPaths:Type.Array(Type.String())}),execute:async(_id:string,args:any)=>{const user=get('users',job.authorId);if(!user)throw Error('Job owner unavailable');requireExternalAdmin(user);const c=saveConnectionDraft(job.deploymentId,args,user,id);return {content:[{type:'text',text:`Draft ${c.id} saved, digest ${c.digest}. Administrator review is required before any host execution.`}],details:{id:c.id,digest:c.digest}};}});}
- if(job.kind==='review')additionalTools.push({name:'submit_review',label:'Submit review',description:'Record your final review against these exact revisions. Approve only when there are no unresolved correctness concerns.',parameters:Type.Object({body:Type.String(),verdict:Type.Union([Type.Literal('approved'),Type.Literal('changes_requested'),Type.Literal('commented')])}),execute:async(_id:string,args:any)=>{send('review',args);return {content:[{type:'text',text:'Review recorded.'}],details:{}};}});
+ const planningStage=['design','research'].includes(job.pipelineStage);
+ const adaptiveStage=job.pipelineMode==='adaptive'&&job.pipelineId&&job.pipelineStage;
+ let decision:any=null;let choosingNext=false;
+ if(adaptiveStage)additionalTools.push({name:'choose_next_stage',label:'Choose next pipeline stage',description:`Choose the follow-up stage of this adaptive Orchestra pipeline once your ${job.pipelineStage} stage is complete. Orchestra validates the choice: done is rejected until an approved review and passing tests exist for the current revision.`,parameters:Type.Object({stage:Type.Union(PIPELINE_DECISIONS.map(x=>Type.Literal(x))),reason:Type.String({description:'Why this stage is the right follow-up'}),prompt:Type.Optional(Type.String({description:'Optional focused instructions for the next stage agent'}))}),execute:async(_id:string,args:any)=>{if(!choosingNext||decision)throw Error('Choose once, only after Orchestra requests the follow-up.');if(!String(args.reason||'').trim())throw Error('A transition reason is required');decision={stage:args.stage,reason:String(args.reason||'').slice(0,2000),prompt:args.prompt?String(args.prompt).slice(0,4000):undefined};send('pipeline_decision',decision);return {content:[{type:'text',text:`Next stage recorded: ${args.stage}. Finish your turn now.`}],details:decision};}});
+ if(job.kind==='review'&&!planningStage)additionalTools.push({name:'submit_review',label:'Submit review',description:'Record your final review against these exact revisions. Approve only when there are no unresolved correctness concerns.',parameters:Type.Object({body:Type.String(),verdict:Type.Union([Type.Literal('approved'),Type.Literal('changes_requested'),Type.Literal('commented')])}),execute:async(_id:string,args:any)=>{send('review',args);return {content:[{type:'text',text:'Review recorded.'}],details:{}};}});
  const shell=createBashToolDefinition('/workspace',{exposeSessionEnvironment:false,operations:{exec:async(cmd,_cwd,options)=>{const user=get('users',job.authorId);if(!user||user.disabled||!canOperate(user,repo.projectId))throw Error('Job owner access was revoked');if(job.deploymentId)requireExternalAdmin(user);return dockerExec(container,cmd,options.onData,options.signal,options.timeout)}}});shell.name='workspace';shell.description='Run bash inside the isolated repository container. Use shell commands to read, edit, and test files in /workspace.';
  const activeToolNames=[...(enableWorkspace?['workspace']:[]),...additionalTools.map(t=>t.name),...loader.getExtensions().extensions.flatMap(e=>[...e.tools.keys()])];
  const activeCustomTools=[...(enableWorkspace?[shell as any]:[]),...additionalTools];
@@ -143,5 +139,11 @@ try {
   session.setThinkingLevel(effectiveThinking);
  }
  const promptImages=job.images?.map((img:any)=>({type:'image' as const,data:img.data,mimeType:img.mimeType||'image/png'}));
- await session.prompt(`${job.context||''}\n\n${job.resumePrompt||job.prompt}\n${job.kind==='review'?'Use submit_review to record your final verdict.':job.kind==='adapt'?'Use propose_resource and propose_workflow to save changes as drafts. For modifications to Orchestra itself, edit source code as an ordinary change request.':''}`,promptImages?.length?{images:promptImages}:undefined);const last=session.messages.filter((m:any)=>m.role==='assistant').at(-1);if(last?.stopReason==='error'||last?.stopReason==='aborted')throw Error(last.errorMessage||'Provider request did not complete');const finalRes=session.getLastAssistantText();if(finalRes)send('result',finalRes);
+ await session.prompt(`${job.context||''}\n\n${job.resumePrompt||job.prompt}\n${job.kind==='review'&&!planningStage?'Use submit_review to record your final verdict.':job.kind==='adapt'?'Use propose_resource and propose_workflow to save changes as drafts. For modifications to Orchestra itself, edit source code as an ordinary change request.':''}`,promptImages?.length?{images:promptImages}:undefined);const last=session.messages.filter((m:any)=>m.role==='assistant').at(-1);if(last?.stopReason==='error'||last?.stopReason==='aborted')throw Error(last.errorMessage||'Provider request did not complete');const finalRes=session.getLastAssistantText();if(finalRes)send('result',finalRes);
+  // Orchestra asks the stage agent for its follow-up once the stage work is done.
+  choosingNext=true;if(adaptiveStage)session.setActiveToolsByName(['choose_next_stage']);
+  for(let attempt=0;adaptiveStage&&!decision&&attempt<2;attempt++){
+   await session.prompt(`Orchestra: the ${job.pipelineStage} stage has finished. ${adaptiveStagePrompt(job.pipelineStage)} Call choose_next_stage now; do not do further work.`);
+   const l=session.messages.filter((m:any)=>m.role==='assistant').at(-1);if(l?.stopReason==='error'||l?.stopReason==='aborted')break;
+  }
 }catch(e){send('failure',String(e));process.exitCode=1;}finally{await mcpSession?.close().catch(()=>{});session?.dispose();await stopSandbox(container);process.disconnect?.();}

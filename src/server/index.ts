@@ -1,3 +1,4 @@
+import {startSelfAutomation} from './self-automation.js';
 import {recoverAdminRuns,shutdownAdmin} from './admin-agent.js';
 import {recoverExternalOperations,shutdownExternalOperations} from './external.js';
 import { createApp } from './app.js';
@@ -17,8 +18,8 @@ for(const p of all('deployments').concat(all('previews')).filter(p=>p.status==='
 recoverAdminRuns();
 recoverExternalOperations();
 ensureDefaultConnections();
-const app=await createApp();await app.listen({host,port});const previewServer=servePreviews(host);startQueue();
+const app=await createApp();await app.listen({host,port});const previewServer=servePreviews(host);startQueue();const stopSelfAutomation=startSelfAutomation();
 const url=process.env.RELAY_BASE_URL||`${process.env.RELAY_TLS_CERT?'https':'http'}://localhost:${port}`;
 console.log(`Orchestra is running at ${url}`);
 if(!all('users').length){const path=join(dataDir,'bootstrap-url');if(!existsSync(path)){const inv=issueInvite(undefined,'owner',[],24);writeFileSync(path,`${url}/onboarding#${inv.token}`,{mode:0o600});}console.log(`Setup link saved to ${path}`);}
-const shutdown=async()=>{shutdownExternalOperations();await shutdownAdmin();await shutdownJobs();previewServer.close();await app.close();process.exit(0)};process.on('SIGTERM',shutdown);process.on('SIGINT',shutdown);
+const shutdown=async()=>{stopSelfAutomation();shutdownExternalOperations();await shutdownAdmin();await shutdownJobs();previewServer.close();await app.close();process.exit(0)};process.on('SIGTERM',shutdown);process.on('SIGINT',shutdown);

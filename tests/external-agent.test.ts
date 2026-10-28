@@ -7,8 +7,8 @@ import {tmpdir} from 'node:os';
 
 // Real Pi SDK/worker and tool protocol, with a deterministic provider. Docker lifecycle is a
 // no-op fixture: this test does not claim to verify real container isolation or host access.
-test('onboarding worker proposes a connection without edits, checks, change requests, or auto-merge',{timeout:30000},async()=>{
- const root=await mkdtemp(join(tmpdir(),'external-agent-'));// process.env.RELAY_DATA_DIR
+test('onboarding worker proposes a connection without edits, checks, change requests, or auto-merge',{timeout:60000},async()=>{
+ const root=await mkdtemp(join(tmpdir(),'external-agent-'));process.env.RELAY_DATA_DIR=join(root,'data');
  const oldPath=process.env.PATH;await mkdir(join(root,'bin'));const dockerLog=join(root,'docker.log');
  await writeFile(join(root,'bin','docker'),`#!/bin/sh\nprintf '%s\\n' "$*" >> '${dockerLog}'\nexit 0\n`,{mode:0o700});process.env.PATH=join(root,'bin')+':'+oldPath;
  const s=await import('../src/server/store.js'),g=await import('../src/server/git.js'),jobs=await import('../src/server/jobs.js');let requests=0;

@@ -8,9 +8,9 @@ Settings → system releases includes stage model defaults. Resolution: per-pipe
 
 ## Build, approve, activate
 
-A merged Orchestra change has a `mergedSha`; it is not automatically running. Select it under system releases or use the merged change's build action. A reconciled managed-main revision can also be prepared with **Build and test managed main** (`POST /api/self/build-revision` with its exact `sha`); the server requires that commit to be an ancestor of managed main. The release worktree is pinned to that SHA. Docker runs `npm ci && npm test && npm run build` and an HTTP health probe with isolated data. Build output/errors remain in the release record. Only successful evidence bound to that SHA permits activation; source changes invalidate it.
+A merged Orchestra change has a `mergedSha`; it is not automatically running. Select it under system releases or use the merged change's build action. A reconciled managed-main revision can also be prepared with **Build and test managed main** (`POST /api/self/build-revision` with its exact `sha`); the server requires that commit to be an ancestor of managed main. The release worktree is pinned to that SHA. Docker runs `npm ci && npm run build && ORCHESTRA_TEST_CONCURRENCY=2 npm test` and an HTTP health probe with isolated data. Build output/errors remain in the release record. Only successful evidence bound to that SHA permits activation; source changes invalidate it.
 
-Choose **Approve activation** explicitly to select that release and restart. Until then the old process keeps running. The dashboard distinguishes source tips, prepared releases, selected release and the running process's startup revision. Rollback selects the previous checkout and restarts after explicit approval. The launcher also restores the previous checkout on early startup failure. No operation claims a merge activated code.
+Activation and rollback require explicit approval even in a YOLO assistant conversation. Choose **Approve activation** explicitly to select that release and restart. Until then the old process keeps running. The dashboard distinguishes source tips, prepared releases, selected release and the running process's startup revision. Rollback selects the previous checkout and restarts after explicit approval. The launcher also restores the previous checkout on early startup failure. No operation claims a merge activated code.
 
 ## Source synchronization
 
@@ -35,7 +35,7 @@ A three-way comparison using the original snapshot exposed overlapping old/new a
 
 ### Recorded verification (2026-10-28)
 
-- `ORCHESTRA_DOCKER_TEST=1 npm test`: **147 passed, 0 failed, 0 skipped**, including real worker forks, fixed/adaptive Docker pipelines and read-only Git metadata checks.
+- `ORCHESTRA_DOCKER_TEST=1 npm test`: **148 passed, 0 failed, 0 skipped**, including real worker forks, fixed/adaptive Docker pipelines and read-only Git metadata checks.
 - `npm run build`: **passed** (TypeScript and Vite); Vite reports a large-bundle warning.
 - `git diff --check`: passed.
 - Production-provider task `934a0311-e517-468d-ba0f-4fe7de05f09e`: **completed**, verified `/workspace`, Git HEAD `a2e81befc33b8c2bad2d3078d43f897a9f21012b` and `package.json`, no edits. It used the existing OpenAI connection and `gpt-6-astra` selection through the actual runner.
@@ -43,3 +43,5 @@ A three-way comparison using the original snapshot exposed overlapping old/new a
 - Independent review completed; all reported blockers were addressed and the final review found none. This is session review evidence, not a fabricated Orchestra review record.
 
 The original startup failure was an absent shared `pipeline-stages.ts` source module referenced by an incomplete local edit. The intentional `.js` TypeScript import specifiers were retained. Real-job testing also found that mounting the worktree gitdir outside its common repository broke `commondir` resolution on container Git 2.39; the mount now preserves that relative layout and remains read-only.
+
+Clean release validation additionally exposed and fixed tests depending on untracked model configuration and pre-existing browser assets. Fixtures now provide their own inputs; release tests run with bounded concurrency. The installation model configuration remains local and discoverable from an activated release through the stable installation path.

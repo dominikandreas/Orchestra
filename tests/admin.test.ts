@@ -299,3 +299,5 @@ test('interrupted assistant run is positioned chronologically and not at the bot
  assert.equal(timeline[3].kind,'message');
  assert.equal(timeline[3].data.text,'Response 2');
 });
+
+test('deployment activation and rollback always require explicit approval even in YOLO',()=>{const t=agent.createAdminThread(owner.id);s.put('adminThreads',{id:t.id,permissionMode:'yolo'});for(const action of [{kind:'deploy',deploymentId:t.id,sha:'abc'},{kind:'rollback',selection:'abc'}]){const a=control.proposeAction(owner.id,'Explicit deployment approval',action,t.id);assert.equal(a.status,'awaiting_approval');assert.equal(a.approvalMode,'manual');}});

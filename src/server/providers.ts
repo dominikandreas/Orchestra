@@ -20,6 +20,7 @@ export function resolveModelsPath(): string {
   join(dataDir, 'models.json'),
   join(adminDir, 'models.json'),
   join(getAgentDir(), 'models.json'),
+  ...(process.env.ORCHESTRA_INSTALLATION?[join(process.env.ORCHESTRA_INSTALLATION,'models.json')]:[]),
   resolve('models.json'),
  ].filter((p): p is string => Boolean(p));
  return candidates.find(p => existsSync(p)) ?? join(dataDir, 'models.json');

@@ -7,7 +7,7 @@
     "dev": "tsx watch src/server/index.ts",
     "build": "tsc --noEmit && vite build",
     "start": "tsx src/server/index.ts",
-    "test": "NODE_ENV=test RELAY_DATA_DIR=$(node -e 'const os=require(\"os\"),fs=require(\"fs\"),path=require(\"path\");console.log(fs.mkdtempSync(path.join(os.tmpdir(),\"relay-suite-\")));') tsx --test tests/*.test.ts",
+    "test": "NODE_ENV=test RELAY_DATA_DIR=$(node -e 'const os=require(\"os\"),fs=require(\"fs\"),path=require(\"path\");console.log(fs.mkdtempSync(path.join(os.tmpdir(),\"relay-suite-\")));') tsx --test --test-concurrency=${ORCHESTRA_TEST_CONCURRENCY:-4} tests/*.test.ts",
     "cli": "tsx src/server/cli.ts"
   },
   "dependencies": {

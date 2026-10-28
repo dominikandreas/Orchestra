@@ -1,6 +1,6 @@
 import {test,before,after} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
@@ -12,7 +12,7 @@ const {createApp}=await import('../src/server/app.js');
 
 let app:any,token:string;
 before(async()=>{
- app=await createApp();
+ await mkdir(join(dir,'dist'));await writeFile(join(dir,'dist','index.html'),'<!doctype html><html><body>SPA fixture</body></html>');const cwd=process.cwd();try{process.chdir(dir);app=await createApp();}finally{process.chdir(cwd)}
  const inv=store.issueInvite(undefined,'owner');
  const r=store.redeemInvite(inv.token,'Owner');
  token=r.token;

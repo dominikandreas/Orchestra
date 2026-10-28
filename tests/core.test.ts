@@ -211,17 +211,9 @@ test('PATCH /api/jobs/:id updates connection, model, and thinking effort, and ac
  assert.equal(stored.thinkingLevel,'medium');
 });
 
-test('models.json override config applies thinking effort and reasoning support to gemini-3.8-flash', async () => {
- const providers = await import('../src/server/providers.js');
- const r = await providers.runtime();
- const copilot = r.getModel('github-copilot', 'gemini-3.8-flash');
- if (copilot) {
-  assert.equal((copilot.compat as any)?.supportsReasoningEffort, true);
-  assert.ok(copilot.thinkingLevelMap);
- }
- const google = r.getModel('google', 'gemini-3.8-flash');
- if (google) {
-  assert.equal(google.reasoning, true);
-  assert.equal(google.thinkingLevelMap?.minimal, 'minimal');
- }
+test('models.json overrides use an explicit isolated configuration', async () => {
+ const providers=await import('../src/server/providers.js');const file=join(dir,'fixture-models.json');const prior=process.env.ORCHESTRA_MODELS_PATH;
+ await writeFile(file,JSON.stringify({providers:{'github-copilot':{modelOverrides:{'gemini-3.8-flash':{reasoning:true,compat:{supportsReasoningEffort:true},thinkingLevelMap:{low:'low',medium:'medium',high:'high'}}}},google:{modelOverrides:{'gemini-3.8-flash':{reasoning:true,thinkingLevelMap:{minimal:'minimal',low:'low',medium:'medium',high:'high'}}}}}}));
+ process.env.ORCHESTRA_MODELS_PATH=file;
+ try{const r=await providers.runtime();const copilot=r.getModel('github-copilot','gemini-3.8-flash')!;assert.ok(copilot);assert.equal((copilot.compat as any)?.supportsReasoningEffort,true);assert.ok(copilot.thinkingLevelMap);const google=r.getModel('google','gemini-3.8-flash')!;assert.ok(google);assert.equal(google.reasoning,true);assert.equal(google.thinkingLevelMap?.minimal,'minimal');}finally{if(prior===undefined)delete process.env.ORCHESTRA_MODELS_PATH;else process.env.ORCHESTRA_MODELS_PATH=prior;}
 });

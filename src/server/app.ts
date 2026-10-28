@@ -7,7 +7,7 @@ import {structuredChangeDiff,structuredChangeFileDiff} from './structured-diff.j
 import {proposeAction,decideAction,draftPlugin} from './admin-control.js';
 import Fastify from 'fastify';
 import ts from 'typescript';
-import {selfStatus,registerSelf,prepareDeployment,activateDeployment,rollbackDeployment,restartApp} from './self.js';
+import {selfStatus,registerSelf,prepareMainRelease,prepareDeployment,activateDeployment,rollbackDeployment,restartApp} from './self.js';
 import fastifyStatic from '@fastify/static';
 import { z } from 'zod';
 import { resolve,join } from 'node:path';
@@ -328,6 +328,7 @@ export async function createApp(){const app=Fastify({logger:false,forceCloseConn
  app.delete('/api/resources/:id',async(req:any)=>{const r=entity(req,'resources',req.params.id,true);if(r.kind==='extension'||!r.projectId)needAdmin(req);if(r.path){try{await rm(r.path,{force:true});}catch{}}del('resources',r.id);audit(user(req).id,'resource.delete',r.id);return {ok:true,id:r.id};});
  app.get('/api/self',req=>{needAdmin(req);return selfStatus();});
  app.post('/api/self/register',async req=>{needAdmin(req);return registerSelf()});
+ app.post('/api/self/build-revision',async req=>{needAdmin(req);const b=body(req,z.object({sha:z.string().regex(/^[0-9a-f]{40}$/)}));return prepareMainRelease(b.sha,user(req).id)});
  app.post('/api/self/build',async req=>{needAdmin(req);const b=body(req,z.object({changeId:id}));return prepareDeployment(b.changeId,user(req).id)});
  app.post('/api/self/activate',async req=>{needAdmin(req);const b=body(req,z.object({id}));return activateDeployment(b.id,user(req).id)});
  app.post('/api/self/rollback',async req=>{needAdmin(req);return rollbackDeployment(user(req).id)});

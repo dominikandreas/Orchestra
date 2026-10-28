@@ -1,0 +1,7 @@
+import {test} from 'node:test';import assert from 'node:assert/strict';import {mkdtemp,writeFile,rm} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join} from 'node:path';
+test('Docker preserves worktree Git layout and keeps metadata read-only',{skip:process.env.ORCHESTRA_DOCKER_TEST!=='1'},async()=>{
+ const root=await mkdtemp(join(tmpdir(),'orchestra-git-layout-'));process.env.RELAY_DATA_DIR=join(root,'data');
+ const g=await import('../src/server/git.js'),s=await import('../src/server/store.js'),d=await import('../src/server/docker.js');const name='orchestra-git-layout-'+process.pid;
+ try{const source=join(root,'source');await g.command('git',['init','-b','main',source]);await g.git(source,'config','user.name','Test');await g.git(source,'config','user.email','test@localhost');await writeFile(join(source,'file'),'original');await g.git(source,'add','.');await g.git(source,'commit','-m','base');const repo=await g.importRepository(source,'Test','project');const path=await g.createWorktree(repo,'fixture','main');const sha=await g.git(path,'rev-parse','HEAD');await d.startSandbox(name,path,'node:24-bookworm',true);let out='';const result=await d.dockerExec(name,'git rev-parse HEAD && git status --porcelain',b=>out+=b);assert.equal(result.exitCode,0);assert.equal(out.trim(),sha);assert.notEqual((await d.dockerExec(name,'touch "$GIT_DIR/forbidden"',()=>{})).exitCode,0);
+ }finally{await d.stopSandbox(name);s.db.close();await rm(root,{recursive:true,force:true})}
+});

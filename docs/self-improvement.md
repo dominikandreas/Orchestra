@@ -8,7 +8,7 @@ Settings → system releases includes stage model defaults. Resolution: per-pipe
 
 ## Build, approve, activate
 
-A merged Orchestra change has a `mergedSha`; it is not automatically running. Select it under system releases or use the merged change's build action. The release worktree is pinned to that SHA. Docker runs `npm ci && npm test && npm run build` and an HTTP health probe with isolated data. Build output/errors remain in the release record. Only successful evidence bound to that SHA permits activation; source changes invalidate it.
+A merged Orchestra change has a `mergedSha`; it is not automatically running. Select it under system releases or use the merged change's build action. A reconciled managed-main revision can also be prepared with **Build and test managed main** (`POST /api/self/build-revision` with its exact `sha`); the server requires that commit to be an ancestor of managed main. The release worktree is pinned to that SHA. Docker runs `npm ci && npm test && npm run build` and an HTTP health probe with isolated data. Build output/errors remain in the release record. Only successful evidence bound to that SHA permits activation; source changes invalidate it.
 
 Choose **Approve activation** explicitly to select that release and restart. Until then the old process keeps running. The dashboard distinguishes source tips, prepared releases, selected release and the running process's startup revision. Rollback selects the previous checkout and restarts after explicit approval. The launcher also restores the previous checkout on early startup failure. No operation claims a merge activated code.
 
@@ -32,3 +32,14 @@ A three-way comparison using the original snapshot exposed overlapping old/new a
 ## Verification
 
 `ORCHESTRA_DOCKER_TEST=1 npm test` exercises actual `fork(worker.ts)` + tsx + Pi + Docker for fixed and adaptive pipelines using a deterministic model endpoint; it does not simulate successful jobs by database edits. The production-provider verification task is separately recorded in the dashboard. `npm run build` verifies TypeScript and builds the browser app. Deployment activation remains a separate approval.
+
+### Recorded verification (2026-10-28)
+
+- `ORCHESTRA_DOCKER_TEST=1 npm test`: **147 passed, 0 failed, 0 skipped**, including real worker forks, fixed/adaptive Docker pipelines and read-only Git metadata checks.
+- `npm run build`: **passed** (TypeScript and Vite); Vite reports a large-bundle warning.
+- `git diff --check`: passed.
+- Production-provider task `934a0311-e517-468d-ba0f-4fe7de05f09e`: **completed**, verified `/workspace`, Git HEAD `a2e81befc33b8c2bad2d3078d43f897a9f21012b` and `package.json`, no edits. It used the existing OpenAI connection and `gpt-6-astra` selection through the actual runner.
+- Earlier verification `c5aab30f-a3d4-4b5d-8196-8ed322791294` reached the model but was cancelled during the old snapshot's automatic test command. `59ac15d5-5137-4a0b-a168-ac162d220d2c` completed and exposed the Git metadata layout defect; its reported failure was retained. No failed history was rewritten.
+- Independent review completed; all reported blockers were addressed and the final review found none. This is session review evidence, not a fabricated Orchestra review record.
+
+The original startup failure was an absent shared `pipeline-stages.ts` source module referenced by an incomplete local edit. The intentional `.js` TypeScript import specifiers were retained. Real-job testing also found that mounting the worktree gitdir outside its common repository broke `commondir` resolution on container Git 2.39; the mount now preserves that relative layout and remains read-only.

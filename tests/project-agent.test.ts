@@ -117,3 +117,38 @@ test('POST rejects foreign project-shared connections; only project operators ca
  assert.equal(s.get('projectRuns',run.id)?.status,'cancelled');
  const interrupted=s.put('projectRuns',{threadId:thread.id,status:'running'});agent.recoverProjectRuns();assert.equal(s.get('projectRuns',interrupted.id)?.status,'interrupted');
 });
+
+test('coordinator knowledge saves are audited, project-scoped and reject revoked writes waiting on the lock',async()=>{
+ const m=await import('../src/server/project-metadata.js'),g=await import('../src/server/git.js');
+ const thread=agent.projectThread(operator.id,project.id);
+ const run=s.put('projectRuns',{threadId:thread.id,projectId:project.id,authorId:operator.id,status:'running'});
+ const invokeFor=(r:any,name:string,args:any)=>agent.projectTools(r,{connectionId:connection.id,model:'fixture'}).find(t=>t.name===name)!.execute('fixture',args);
+ const invoke=(name:string,args:any)=>invokeFor(run,name,args);
+ const first=await m.projectKnowledge(project),args={path:'knowledge.md',content:'Coordinator agreement',revision:first.revision};
+ for(const actor of [viewer,outsider]){
+  const denied=s.put('projectRuns',{projectId:project.id,authorId:actor.id,status:'running'});
+  await assert.rejects(()=>invokeFor(denied,'save_project_knowledge',args),/access denied/);
+ }
+ for(const revision of [undefined,'',' '])await assert.rejects(()=>invoke('save_project_knowledge',{...args,revision}),/revision is required/);
+ // Supplying another project never redirects the project-bound coordinator.
+ const saved=JSON.parse((await invoke('save_project_knowledge',{...args,projectId:otherProject.id})).content[0].text);
+ assert.equal(saved.projectId,project.id);
+ assert.equal(s.all('audit').filter(a=>a.action==='project.knowledge.update'&&a.target===`${project.id}:knowledge.md`&&a.actor===operator.id).length,1);
+ await assert.rejects(()=>invoke('save_project_knowledge',{...args,content:'stale'}),/changed/);
+ const history=await m.projectMetadataHistory(project.id),auditCount=s.all('audit').length;
+ for(const revoke of ['membership','provider','turn']){
+  let release!:()=>void,entered!:()=>void;const held=new Promise<void>(r=>entered=r);
+  const lock=g.locked(`project-metadata:${project.id}`,async()=>{entered();await new Promise<void>(r=>release=r);});await held;
+  const pending=invoke('save_project_knowledge',{...args,content:revoke,revision:saved.revision});
+  const rejected=assert.rejects(pending,/access denied|revoked|no longer running/);
+  await new Promise(r=>setTimeout(r,10));
+  if(revoke==='membership')s.put('users',{id:operator.id,projects:[]});
+  if(revoke==='provider')s.put('connections',{id:connection.id,status:'disconnected'});
+  if(revoke==='turn')s.put('projectRuns',{id:run.id,status:'cancelled'});
+  release();await lock;await rejected;
+  s.put('users',{id:operator.id,projects:[project.id]});s.put('connections',{id:connection.id,status:'connected'});s.put('projectRuns',{id:run.id,status:'running'});
+  assert.deepEqual(await m.projectMetadataHistory(project.id),history);
+ }
+ assert.equal(s.all('audit').length,auditCount);assert.equal((await m.projectKnowledge(project)).revision,saved.revision);
+ s.put('projectRuns',{id:run.id,status:'completed'});
+});

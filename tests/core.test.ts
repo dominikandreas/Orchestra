@@ -35,6 +35,22 @@ test('credentials encrypted and state endpoint redacts secrets',async()=>{const 
 test('last owner is protected and non-admin cannot activate extensions',async()=>{assert.equal((await request('PATCH',`/api/users/${owner.id}`,ownerToken,{disabled:true})).statusCode,400);const r=store.put('resources',{projectId:project.id,kind:'extension',name:'ext',content:'export default ()=>{}'});assert.equal((await request('POST',`/api/resources/${r.id}/activate`,viewerToken,{})).statusCode,400);});
 test('workflow thinking effort is validated and persisted into triggered jobs',async()=>{const w=await request('POST','/api/workflows',ownerToken,{repoId:repo.id,name:'Deep review',prompt:'Review',kind:'review',trigger:'change_created',thinkingLevel:'high'});assert.equal(w.statusCode,200,w.body);assert.equal(w.json().thinkingLevel,'high');const invalid=await request('POST','/api/workflows',ownerToken,{repoId:repo.id,name:'Bad',prompt:'Review',kind:'review',trigger:'change_created',thinkingLevel:'invalid'});assert.equal(invalid.statusCode,400);const {emitAutomation}=await import('../src/server/jobs.js');const c=store.put('changes',{repoId:repo.id,projectId:project.id,source:'relay/deep',target:'main',sourceSha:'x',targetSha:'y',status:'open'});emitAutomation('change_created',c);const job=store.all('jobs').find(j=>j.workflowId===w.json().id);assert.equal(job?.thinkingLevel,'high');const patched=await request('PATCH',`/api/workflows/${w.json().id}`,ownerToken,{thinkingLevel:'xhigh',name:'Updated deep review'});assert.equal(patched.statusCode,200);assert.equal(patched.json().thinkingLevel,'xhigh');assert.equal(patched.json().name,'Updated deep review');const patchInvalid=await request('PATCH',`/api/workflows/${w.json().id}`,ownerToken,{thinkingLevel:'invalid'});assert.equal(patchInvalid.statusCode,400);const delRes=await request('DELETE',`/api/workflows/${w.json().id}`,ownerToken);assert.equal(delRes.statusCode,200);assert.equal(store.get('workflows',w.json().id),undefined);});
 test('automation events deduplicate and suppress their originating workflow',async()=>{const {emitAutomation}=await import('../src/server/jobs.js');const w=store.put('workflows',{repoId:repo.id,projectId:project.id,name:'Review',kind:'review',trigger:'change_created',enabled:true,authorId:owner.id,prompt:'Review changes'});const c=store.put('changes',{repoId:repo.id,projectId:project.id,source:'relay/feature',target:'main',sourceSha:'a',targetSha:'b',status:'open'});const count=store.all('jobs').length;emitAutomation('change_created',c);emitAutomation('change_created',c);assert.equal(store.all('jobs').length,count+1);emitAutomation('change_created',{...c,id:'other',originWorkflowId:w.id});assert.equal(store.all('jobs').length,count+1);});
+test('gpt-6.1-terra is discoverable and selectable through the Pi OpenAI catalog',async()=>{
+ const {runtime}=await import('../src/server/providers.js');
+ const models=await runtime();
+ const model=models.getModel('openai','gpt-6.1-terra');
+ assert.ok(model);
+ assert.equal(model.id,'gpt-6.1-terra');
+ assert.equal(model.name,'GPT-6.1 Terra');
+ assert.equal(model.provider,'openai');
+ assert.equal(model.api,'openai-responses');
+ const res=await request('GET','/api/providers',ownerToken);
+ assert.equal(res.statusCode,200);
+ const openai=res.json().find((provider:any)=>provider.id==='openai');
+ assert.ok(openai);
+ assert.ok(openai.models.some((entry:any)=>entry.id==='gpt-6.1-terra'&&entry.name==='GPT-6.1 Terra'));
+});
+
 test('provider catalog is Pi-backed and self-update APIs require admin',async()=>{const r=await request('GET','/api/providers',ownerToken);assert.equal(r.statusCode,200);assert.ok(r.json().some((p:any)=>p.id==='anthropic'&&p.models.length));assert.equal((await request('GET','/api/self',viewerToken)).statusCode,400);assert.equal((await request('POST','/api/self/restart',viewerToken,{})).statusCode,400);const restartRes=await request('POST','/api/self/restart',ownerToken,{});assert.equal(restartRes.statusCode,200);assert.equal(restartRes.json().ok,true);assert.ok(store.all('audit').some(a=>a.action==='app.restart'&&a.actor===owner.id));});
 test('known provider secrets are redacted from event streams',()=>{store.put('connections',{secret:store.encrypt({key:'fixture-super-secret',type:'api_key'})});store.event('redaction','error','Failed with key fixture-super-secret');assert.equal(store.events('redaction')[0].data,'Failed with key [REDACTED]');});
 

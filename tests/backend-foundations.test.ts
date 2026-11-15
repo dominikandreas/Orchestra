@@ -110,8 +110,28 @@ test('project knowledge is independent, versioned, bounded, and protected agains
  assert.ok((await readFile(join(m.projectMetadataPath('standalone'),'project.json'),'utf8')).includes('Concurrent'));
  const project={id:'files-project',name:'Knowledge files'};
  assert.equal((await g.projectKnowledge(project)).files[0].path,'knowledge.md');
- await g.saveProjectKnowledge(project,'docs/design.md','Design knowledge','editor');
+ await g.saveProjectKnowledge(project,'docs/design.md','Design knowledge','editor',(await g.projectKnowledge(project)).revision);
  assert.equal((await g.projectKnowledge(project)).files.find(f=>f.path==='docs/design.md')?.content,'Design knowledge');
  for(const path of ['../escape','/absolute','a/../b','.git/config','a\\b','a\0b'])await assert.rejects(()=>g.saveProjectKnowledge(project,path,'unsafe'),/Invalid knowledge path/);
  assert.equal((await m.projectMetadataHistory(project.id)).length,2);
+});
+
+test('knowledge save requires a revision, preserves unrelated metadata and has one concurrent winner',async()=>{
+ const project={id:'knowledge-cas',name:'Keep name',description:'Keep description'},author=store.put('users',{name:'Editor',role:'operator'});
+ const initial=await m.ensureProjectKnowledge(project);
+ const seeded=await m.updateProjectMetadata(project.id,{files:{'knowledge.md':initial.metadata.knowledge,'unrelated.md':'Keep file'}},initial.revision);
+ for(const revision of [undefined,'',' '])await assert.rejects(()=>m.saveProjectKnowledge(project,'knowledge.md','No',author,revision),/revision is required/);
+ await assert.rejects(()=>m.saveProjectKnowledge(project,'knowledge.md','x'.repeat(m.MAX_PROJECT_METADATA_BYTES),author,seeded.revision),/size limit/);
+ const results=await Promise.allSettled(['One','Two'].map(content=>m.saveProjectKnowledge(project,'knowledge.md',content,author,seeded.revision)));
+ assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
+ const winner=results.find(r=>r.status==='fulfilled') as PromiseFulfilledResult<Awaited<ReturnType<typeof m.saveProjectKnowledge>>>;
+ const current=await m.readProjectMetadata(project.id,winner.value.revision);
+ assert.equal(current.metadata.knowledge,winner.value.files.find(f=>f.path==='knowledge.md')?.content);
+ assert.equal(current.metadata.files?.['knowledge.md'],current.metadata.knowledge);assert.equal(current.metadata.files?.['unrelated.md'],'Keep file');
+ assert.equal(current.metadata.name,project.name);assert.equal(current.metadata.description,project.description);
+ const history=await m.projectMetadataHistory(project.id);assert.equal(history.length,3);assert.equal(history[0].revision,current.revision);
+ assert.equal((await m.readProjectMetadata(project.id,seeded.revision)).metadata.files?.['unrelated.md'],'Keep file');
+ await m.saveProjectKnowledge(project,'knowledge.md',current.metadata.knowledge,author,current.revision);
+ assert.deepEqual(await m.projectMetadataHistory(project.id),history);
+ assert.equal(store.all('audit').filter(a=>a.action==='project.knowledge.update'&&a.target===`${project.id}:knowledge.md`).length,1);
 });

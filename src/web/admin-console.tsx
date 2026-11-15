@@ -9,7 +9,7 @@ import { useAttachmentState, AttachmentInput, MessageAttachments } from './attac
 import { isSubagent, SubagentCard, getSubagentActivityText, parseSubagentInfo, formatToolData } from './subagent.js';
 import { Markdown } from './markdown.js';
 import { VoiceButton } from './voice.js';
-import { thinkingLevels, thinkingLabel, ago, short, cx, modelsFor, type Item } from './lib.js';
+import { thinkingLevels, thinkingLabel, ago, short, cx, modelsFor, subscribeSse, onInvalidate, imagePayload, type Item } from './lib.js';
 import { ThinkingBlock } from './session-view.js';
 import { Status, Dot, Modal, Confirm } from './ui.js';
 import { useChatScroll } from './chat-scroll.js';
@@ -145,6 +145,8 @@ export function SystemAssistantPage({
  const [pluginName, setPluginName] = useState('');
  const [content, setContent] = useState('');
  const [localCatalog, setLocalCatalog] = useState<Item[]>(catalog || []);
+ const [actionLogs, setActionLogs] = useState<Record<string, { loading?: boolean; log?: string; error?: string }>>({});
+ const [skillContents, setSkillContents] = useState<Record<string, { loading?: boolean; content?: string; error?: string }>>({});
  const attachmentState = useAttachmentState();
  const end = useRef<HTMLDivElement>(null);
 
@@ -166,37 +168,105 @@ export function SystemAssistantPage({
   }
  }, [initialThreadId, thread, scrollToBottom]);
 
- const load = useCallback(async () => {
+ const loadSnapshot = useCallback(async () => {
   try {
-   const d = await api('/admin');
+   const d = await api('/admin?view=summary');
    setData(d);
-   if (thread) {
-    const c = await api(`/admin/threads/${thread}`);
-    setChat(c);
-   }
+  } catch (e: any) {
+   setError(e.message);
+  }
+ }, [api]);
+
+ const loadThread = useCallback(async (targetId?: string) => {
+  const tid = targetId ?? thread;
+  if (!tid) return;
+  try {
+   const c = await api(`/admin/threads/${tid}?view=summary&coalesce=1`);
+   setChat(c);
   } catch (e: any) {
    setError(e.message);
   }
  }, [api, thread]);
 
+ const load = useCallback(async () => {
+  await Promise.all([loadSnapshot(), thread ? loadThread(thread) : Promise.resolve()]);
+ }, [loadSnapshot, loadThread, thread]);
+
+ const loadActionLog = useCallback(async (actionId: string) => {
+  setActionLogs(prev => {
+   if (prev[actionId]?.log !== undefined || prev[actionId]?.loading) return prev;
+   return { ...prev, [actionId]: { loading: true } };
+  });
+  try {
+   const res = await api(`/admin/actions/${actionId}/log`);
+   setActionLogs(prev => ({ ...prev, [actionId]: { log: res.log || '', loading: false } }));
+  } catch (e: any) {
+   setActionLogs(prev => ({ ...prev, [actionId]: { error: e.message, loading: false } }));
+  }
+ }, [api]);
+
+ const loadSkillContent = useCallback(async (skillId: string) => {
+  setSkillContents(prev => {
+   if (prev[skillId]?.content !== undefined || prev[skillId]?.loading) return prev;
+   return { ...prev, [skillId]: { loading: true } };
+  });
+  try {
+   const res = await api(`/resources/${skillId}`);
+   setSkillContents(prev => ({ ...prev, [skillId]: { content: res.content || '', loading: false } }));
+  } catch (e: any) {
+   setSkillContents(prev => ({ ...prev, [skillId]: { error: e.message, loading: false } }));
+  }
+ }, [api]);
+
  useEffect(() => {
-  let live = true;
-  const poll = async () => {
-   try {
-    const d = await api('/admin');
-    if (live) setData(d);
-    if (thread) {
-     const c = await api(`/admin/threads/${thread}`);
-     if (live) setChat(c);
+  void loadSnapshot();
+  const offInvalidate = onInvalidate(
+   ['adminThreads', 'adminRuns', 'adminActions', 'adminPlugins', 'jobs', 'resources'],
+   () => { void loadSnapshot(); }
+  );
+  return () => offInvalidate();
+ }, [loadSnapshot]);
+
+ useEffect(() => {
+  if (!thread) return;
+  let sseConnected = false;
+  void loadThread(thread);
+  const unsubscribe = subscribeSse(`/api/admin/threads/${thread}/events`, {
+   onStatusChange: (connected) => { sseConnected = connected; },
+   onEvent: (eventName, payload) => {
+    if (eventName === 'ready') return;
+    if (eventName === 'thread_update') {
+     void loadThread(thread);
+     return;
     }
-   } catch (e: any) {
-    if (live) setError(e.message);
+    if (eventName === 'run_event' && payload?.runId) {
+     setChat((prev: Item) => {
+      const runs = Array.isArray(prev.runs) ? prev.runs : [];
+      const idx = runs.findIndex((r: Item) => r.id === payload.runId);
+      const ev = { seq: payload.seq, job: payload.runId, type: payload.type, data: payload.data, created: payload.created };
+      if (idx === -1) {
+       return { ...prev, runs: [...runs, { id: payload.runId, threadId: thread, status: 'running', created: payload.created, events: [ev] }] };
+      }
+      const existing = runs[idx];
+      const existingEvents = Array.isArray(existing.events) ? existing.events : [];
+      if (typeof ev.seq === 'number' && existingEvents.some((x: any) => x.seq === ev.seq)) return prev;
+      const updatedRuns = [...runs];
+      updatedRuns[idx] = { ...existing, events: [...existingEvents, ev] };
+      return { ...prev, runs: updatedRuns };
+     });
+    }
    }
+  });
+  const fallbackTimer = setInterval(() => {
+   if (!sseConnected && document.visibilityState === 'visible') {
+    void load();
+   }
+  }, 30000);
+  return () => {
+   unsubscribe();
+   clearInterval(fallbackTimer);
   };
-  void poll();
-  const timer = setInterval(poll, 2500);
-  return () => { live = false; clearInterval(timer); };
- }, [api, thread]);
+ }, [thread, loadThread, load]);
 
 
 
@@ -429,7 +499,7 @@ export function SystemAssistantPage({
    setCompactInstructions('');
    const beforeStr = res.tokensBefore ? `${formatTokenCount(res.tokensBefore)} tokens summarized` : 'history summarized';
    setSuccessNotice(`Context compacted: ${beforeStr}`);
-   const refreshed = await api(`/admin/threads/${thread}`);
+   const refreshed = await api(`/admin/threads/${thread}?view=summary&coalesce=1`);
    setChat(refreshed);
    setTimeout(() => setSuccessNotice(null), 6000);
   } catch (err: any) {
@@ -615,7 +685,7 @@ export function SystemAssistantPage({
    model,
    thinkingLevel,
    context,
-   images: attachmentState.images.map(img => ({ type: 'image', data: img.data, mimeType: img.mimeType, name: img.name, url: img.url })),
+   images: imagePayload(attachmentState.images),
    attachments: attachmentState.attachments
   });
   localStorage.setItem('orchestra.admin.connection', selected?.id || connection);
@@ -624,7 +694,7 @@ export function SystemAssistantPage({
   setMessage('');
   attachmentState.clear();
   scrollToBottom(false);
-  setChat(await api(`/admin/threads/${id}`));
+  setChat(await api(`/admin/threads/${id}?view=summary&coalesce=1`));
  });
 
  type TimelineEntry =
@@ -1176,7 +1246,7 @@ export function SystemAssistantPage({
             onSelectThread?.(id);
            }
            await api(`/admin/threads/${id}`, 'PATCH', { permissionMode: nextMode });
-           setChat(await api(`/admin/threads/${id}`));
+           setChat(await api(`/admin/threads/${id}?view=summary&coalesce=1`));
           });
          }}
         >
@@ -1465,10 +1535,16 @@ export function SystemAssistantPage({
            </div>
           )}
 
-          {a.log && (
-           <details>
+          {(a.log || a.hasLog) && (
+           <details onToggle={e => {
+            if ((e.currentTarget as HTMLDetailsElement).open && a.hasLog && a.log === undefined) {
+             void loadActionLog(a.id);
+            }
+           }}>
             <summary className="muted-meta" style={{ cursor: 'pointer', padding: '2px 0' }}>Show execution output</summary>
-            <pre className="terminal" style={{ maxHeight: '200px', marginTop: '4px' }}>{a.log}</pre>
+            <pre className="terminal" style={{ maxHeight: '200px', marginTop: '4px' }}>
+             {actionLogs[a.id]?.loading ? 'Loading output…' : actionLogs[a.id]?.error || a.log || actionLogs[a.id]?.log || ''}
+            </pre>
            </details>
           )}
 
@@ -1514,7 +1590,7 @@ export function SystemAssistantPage({
          </div>
          <div className="toolbar-actions">
           {p.name === 'npm:agy-pi' && p.status === 'enabled' && !connections.some((c: Item) => c.provider === 'agy') && (
-           <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={async () => { await api('/connections', 'POST', { name: 'Agy CLI', provider: 'agy', shared: true }); await refresh(); setData(await api('/admin')); }}>Connect Agy</button>
+           <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={async () => { await api('/connections', 'POST', { name: 'Agy CLI', provider: 'agy', shared: true }); await refresh(); setData(await api('/admin?view=summary')); }}>Connect Agy</button>
           )}
           {p.kind === 'extension' ? (
            <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void requestAction({ kind: p.status === 'enabled' ? 'extension_disable' : 'extension_enable', pluginId: p.id, digest: p.digest }, `${p.status === 'enabled' ? 'Disable' : 'Enable'} ${p.name}`)}>
@@ -1629,12 +1705,16 @@ export function SystemAssistantPage({
            </p>
           )}
 
-          <details style={{ marginTop: 4 }}>
+          <details style={{ marginTop: 4 }} onToggle={e => {
+           if ((e.currentTarget as HTMLDetailsElement).open && s.contentTruncated) {
+            void loadSkillContent(s.id);
+           }
+          }}>
            <summary className="muted-meta" style={{ cursor: 'pointer', fontSize: 12 }}>
-            View skill instructions ({s.content?.length || 0} chars)
+            View skill instructions ({s.contentLength ?? s.content?.length ?? 0} chars)
            </summary>
            <pre className="code-snippet" style={{ maxHeight: 240, overflowY: 'auto', marginTop: 6, fontSize: 12 }}>
-            {s.content}
+            {skillContents[s.id]?.loading ? 'Loading skill instructions…' : skillContents[s.id]?.error || skillContents[s.id]?.content || s.content}
            </pre>
           </details>
          </article>
@@ -1898,13 +1978,16 @@ export function AdminConsole({
  onPendingCount?: (count: number) => void;
 }) {
  useEffect(() => {
-  if (onPendingCount) {
-   api('/admin').then(d => {
-    const pending = d.actions?.filter((a: Item) => a.status === 'awaiting_approval')?.length || 0;
-    onPendingCount(pending);
-   }).catch(() => {});
+  if (!onPendingCount) return;
+  if (typeof state.adminPendingCount === 'number') {
+   onPendingCount(state.adminPendingCount);
+   return;
   }
- }, [api, onPendingCount]);
+  api('/admin?view=summary').then(d => {
+   const pending = d.actions?.filter((a: Item) => a.status === 'awaiting_approval')?.length || 0;
+   onPendingCount(pending);
+  }).catch(() => {});
+ }, [api, onPendingCount, state.adminPendingCount]);
 
  if (!open) return null;
 

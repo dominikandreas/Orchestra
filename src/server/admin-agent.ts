@@ -2,9 +2,10 @@ import { createAgentSession,DefaultResourceLoader,SessionManager,SettingsManager
 import { Type } from 'typebox';
 import { z } from 'zod';
 import { mkdir,readFile } from 'node:fs/promises';
-import { existsSync,readFileSync,writeFileSync,readdirSync } from 'node:fs';
+import { existsSync,readFileSync,writeFileSync,readdirSync,statSync } from 'node:fs';
 import { join,resolve } from 'node:path';
-import { all,get,put,del,audit,event,events,copyEvents,dataDir,redact,hash,type Row } from './store.js';
+import { all,get,put,del,audit,event,events,allEvents,maxEventSeq,copyEvents,dataDir,redact,hash,type Row } from './store.js';
+import { coalesceEvents,summarizeAction,summarizeJob,summarizeMessage,summarizePlugin,summarizeResource } from './protocol.js';
 import { runtime,usable } from './providers.js';
 import { enqueue,signalJob } from './jobs.js';
 import { diffChange } from './git.js';
@@ -14,12 +15,38 @@ import { registerSelf,prepareDeployment } from './self.js';
 import { adminDir,requireAdministrator,proposeAction,draftPlugin,pluginPaths,packageManager } from './admin-control.js';
 const active=new Map<string,any>();
 const starting=new Set<string>();
-export function adminSnapshot(userId:string){requireAdministrator(userId);const byDate=(a:Row,b:Row)=>new Date(b.updated||b.created).getTime()-new Date(a.updated||a.created).getTime();return {threads:all('adminThreads').filter(t=>t.authorId===userId).sort(byDate),runs:all('adminRuns').filter(t=>t.authorId===userId).sort(byDate),actions:all('adminActions').sort(byDate),plugins:all('adminPlugins'),selfJobs:all('jobs').filter(j=>get('repos',j.repoId)?.self),deployments:all('releases'),skills:all('resources').filter(r=>r.kind==='skill')};}
+const tokenCache=new Map<string,{mtimeMs:number;size:number;value:{tokens:{input:number;output:number;cacheRead:number;cacheWrite:number;total:number};compactions:any[]}}>();
+export function adminSnapshot(userId:string,options:{summary?:boolean}={}){
+ requireAdministrator(userId);
+ const byDate=(a:Row,b:Row)=>new Date(b.updated||b.created).getTime()-new Date(a.updated||a.created).getTime();
+ const threads=all('adminThreads').filter(t=>t.authorId===userId).sort(byDate);
+ const actions=all('adminActions').sort(byDate);
+ const plugins=all('adminPlugins');
+ const selfJobs=all('jobs').filter(j=>get('repos',j.repoId)?.self);
+ const skills=all('resources').filter(r=>r.kind==='skill');
+ if(options.summary){
+  return {
+   threads:threads.map(({sessionFile,...t})=>t),
+   runs:[],
+   actions:actions.map(summarizeAction),
+   plugins:plugins.map(summarizePlugin),
+   selfJobs:selfJobs.map(summarizeJob),
+   deployments:[],
+   skills:skills.map(summarizeResource)
+  };
+ }
+ return {threads,runs:all('adminRuns').filter(t=>t.authorId===userId).sort(byDate),actions,plugins,selfJobs,deployments:all('releases'),skills};
+}
 export function getThreadTokensAndCompactions(sessionFile?:string){
  const tokens={input:0,output:0,cacheRead:0,cacheWrite:0,total:0};
  const compactions:any[]=[];
  if(!sessionFile||!existsSync(sessionFile))return {tokens,compactions};
  try{
+  const st=statSync(sessionFile);
+  const cached=tokenCache.get(sessionFile);
+  if(cached&&cached.mtimeMs===st.mtimeMs&&cached.size===st.size){
+   return cached.value;
+  }
   const raw=readFileSync(sessionFile,'utf8');
   const lines=raw.trim().split('\n').filter(Boolean);
   for(const l of lines){
@@ -38,21 +65,47 @@ export function getThreadTokensAndCompactions(sessionFile?:string){
    }catch{}
   }
   tokens.total=tokens.input+tokens.output+tokens.cacheRead+tokens.cacheWrite;
+  const value={tokens,compactions};
+  if(tokenCache.size>=100){const first=tokenCache.keys().next().value;if(first)tokenCache.delete(first);}
+  tokenCache.set(sessionFile,{mtimeMs:st.mtimeMs,size:st.size,value});
+  return value;
  }catch{}
  return {tokens,compactions};
 }
-export function adminThread(id:string,userId:string){
- requireAdministrator(userId);const t=get('adminThreads',id);if(!t||t.authorId!==userId)throw Error('Conversation access denied');
+export function resolveAdminThreadSessionFile(t:Row):string|undefined{
  let sf=t.sessionFile;
  if(!sf||!existsSync(sf)){
-  const dir=join(adminDir,'sessions',id);
+  const dir=join(adminDir,'sessions',t.id);
   if(existsSync(dir)){
    try{const files=readdirSync(dir).filter(f=>f.endsWith('.jsonl'));if(files.length>0)sf=join(dir,files[0]);}catch{}
   }
  }
+ return sf;
+}
+export function adminThread(id:string,userId:string,options:{summary?:boolean;coalesce?:boolean}={}){
+ requireAdministrator(userId);const t=get('adminThreads',id);if(!t||t.authorId!==userId)throw Error('Conversation access denied');
+ const sf=resolveAdminThreadSessionFile(t);
  const {tokens,compactions}=getThreadTokensAndCompactions(sf);
  const byCreated=(a:Row,b:Row)=>{const diff=(a.created||'').localeCompare(b.created||'');if(diff!==0)return diff;if(a.role==='user'&&b.role==='assistant')return -1;if(a.role==='assistant'&&b.role==='user')return 1;return 0;};
- return {...t,tokens,compactions,messages:all('adminMessages').filter(m=>m.threadId===id).sort(byCreated),runs:all('adminRuns').filter(r=>r.threadId===id).map(r=>({...r,events:events(r.id)})).sort(byCreated)};
+ const rawMessages=all('adminMessages').filter(m=>m.threadId===id).sort(byCreated);
+ const rawRuns=all('adminRuns').filter(r=>r.threadId===id).sort(byCreated);
+ if(options.summary||options.coalesce){
+  const finalizedRunIds=new Set(rawMessages.filter(m=>m.role==='assistant'&&m.runId).map(m=>m.runId));
+  const {sessionFile:_sf,...safeThread}=t;
+  const messages=options.summary?rawMessages.map(summarizeMessage):rawMessages;
+  const runs=rawRuns.map(r=>{
+   const rawEv=allEvents(r.id);
+   const maxSeq=rawEv.at(-1)?.seq||maxEventSeq(r.id);
+   if(options.summary&&finalizedRunIds.has(r.id)){
+    const {events:coalesced}=coalesceEvents(rawEv.filter(e=>e.type==='thinking'));
+    return {...r,events:coalesced,maxSeq};
+   }
+   const {events:coalesced}=coalesceEvents(rawEv,{stripNoise:true,dropFinalDuplicates:true});
+   return {...r,events:coalesced,maxSeq};
+  });
+  return {...safeThread,tokens,compactions,messages,runs};
+ }
+ return {...t,tokens,compactions,messages:rawMessages,runs:rawRuns.map(r=>({...r,events:events(r.id)}))};
 }
 export function createAdminThread(userId:string){requireAdministrator(userId);return put('adminThreads',{authorId:userId,title:'New conversation',permissionMode:'manual'});}
 export function deleteAdminThread(id:string,userId:string){requireAdministrator(userId);const t=get('adminThreads',id);if(!t||t.authorId!==userId)throw Error('Conversation access denied');del('adminThreads',id);for(const child of all('adminThreads').filter(c=>c.parentThreadId===id))put('adminThreads',{id:child.id,parentThreadId:null});for(const m of all('adminMessages').filter(m=>m.threadId===id))del('adminMessages',m.id);for(const r of all('adminRuns').filter(r=>r.threadId===id))del('adminRuns',r.id);for(const a of all('adminActions').filter(a=>a.threadId===id))del('adminActions',a.id);return {ok:true,id};}

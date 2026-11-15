@@ -1,0 +1,397 @@
+import { createHash } from 'node:crypto';
+import type { FastifyReply, FastifyRequest } from 'fastify';
+import { get, canProject, admin, type Row } from './store.js';
+
+export const SUMMARY_PROMPT_LIMIT = 300;
+export const SUMMARY_RESOURCE_PREVIEW_LIMIT = 300;
+export const SUMMARY_EVIDENCE_RESULT_LIMIT = 1000;
+
+/** Generate a short strong-safe ETag token from one or more inputs. */
+export function makeEtag(...parts: unknown[]): string {
+ const hash = createHash('sha1');
+ for (const part of parts) hash.update(typeof part === 'string' ? part : JSON.stringify(part ?? null)).update('\0');
+ return `"${hash.digest('base64url')}"`;
+}
+
+function normalizeEtagToken(token: string): string {
+ const trimmed = token.trim();
+ return trimmed.startsWith('W/') ? trimmed.slice(2).trim() : trimmed;
+}
+
+/** Check If-None-Match and send 304 Not Modified when unchanged. */
+export function sendNotModifiedIfMatch(req: FastifyRequest, reply: FastifyReply, etag: string): boolean {
+ reply.header('ETag', etag);
+ reply.header('Cache-Control', 'private, no-cache');
+ const header = req.headers['if-none-match'];
+ if (!header) return false;
+ const target = normalizeEtagToken(etag);
+ const candidates = String(header).split(',').map(normalizeEtagToken);
+ if (candidates.includes('*') || candidates.includes(target)) {
+  reply.code(304).send();
+  return true;
+ }
+ return false;
+}
+
+/** Strip inline file data payloads from attachment descriptors when only metadata is needed. */
+export function summarizeAttachments(attachments: any[] | undefined): any[] | undefined {
+ if (!Array.isArray(attachments)) return attachments;
+ return attachments.map((att) => {
+  if (!att || typeof att !== 'object') return att;
+  const { data, ...meta } = att;
+  const size = typeof meta.size === 'number' ? meta.size : (typeof data === 'string' ? data.length : undefined);
+  return size !== undefined ? { ...meta, size } : meta;
+ });
+}
+
+/** Drop redundant data: URLs when raw base64 data + mimeType are already present. */
+export function compactImages(images: any[] | undefined): any[] | undefined {
+ if (!Array.isArray(images)) return images;
+ return images.map((img) => {
+  if (!img || typeof img !== 'object') return img;
+  if (typeof img.url === 'string' && img.url.startsWith('data:') && typeof img.data === 'string') {
+   const { url: _redundantUrl, ...rest } = img;
+   return rest;
+  }
+  return img;
+ });
+}
+
+function trimJobPrompt(prompt: unknown): string | undefined {
+ if (typeof prompt !== 'string') return undefined;
+ const base = prompt.split('\n\n--- Attachment:')[0] || prompt;
+ return base.length > SUMMARY_PROMPT_LIMIT ? base.slice(0, SUMMARY_PROMPT_LIMIT) : base;
+}
+
+/** Lightweight job projection for workspace state and list views. */
+export function summarizeJob(job: Row): Record<string, any> {
+ const {
+  context: _context,
+  resumePrompt: _resumePrompt,
+  images: _images,
+  attachments: _attachments,
+  result: _result,
+  sessionFile: _sessionFile,
+  prompt,
+  ...rest
+ } = job;
+ const preview = trimJobPrompt(prompt);
+ return preview !== undefined ? { ...rest, prompt: preview } : rest;
+}
+
+/** Slim job projection for SessionView detail polling/loading without context or attachment blobs. */
+export function summarizeJobDetail(job: Row): Record<string, any> {
+ const {
+  context: _context,
+  resumePrompt: _resumePrompt,
+  sessionFile: _sessionFile,
+  prompt,
+  images,
+  attachments,
+  ...rest
+ } = job;
+ return {
+  ...rest,
+  ...(typeof prompt === 'string' ? { prompt: prompt.split('\n\n--- Attachment:')[0] || prompt } : {}),
+  ...(images !== undefined ? { images: compactImages(images) } : {}),
+  ...(attachments !== undefined ? { attachments: summarizeAttachments(attachments) } : {})
+ };
+}
+
+/** Check projection that omits bulky test logs until explicitly requested. */
+export function summarizeCheck(check: Row): Record<string, any> {
+ const { log, ...rest } = check;
+ const logStr = typeof log === 'string' ? log : '';
+ return {
+  ...rest,
+  hasLog: Boolean(logStr),
+  logLength: logStr.length
+ };
+}
+
+/** Pipeline projection that omits full check logs and truncates large stage artifacts. */
+export function summarizePipeline(pipeline: Row | null): Record<string, any> | null {
+ if (!pipeline) return null;
+ if (!Array.isArray(pipeline.evidence)) return pipeline;
+ return {
+  ...pipeline,
+  evidence: pipeline.evidence.map((ev: any) => {
+   const result = typeof ev?.result === 'string' ? ev.result : '';
+   const truncated = result.length > SUMMARY_EVIDENCE_RESULT_LIMIT;
+   return {
+    ...ev,
+    ...(typeof ev?.result === 'string'
+     ? {
+        result: truncated ? `${result.slice(0, SUMMARY_EVIDENCE_RESULT_LIMIT)}\n…` : result,
+        ...(truncated ? { resultTruncated: true, resultLength: result.length } : {})
+       }
+     : {}),
+    ...(Array.isArray(ev?.checks)
+     ? {
+        checks: ev.checks.map((c: any) => {
+         const { log, ...checkRest } = c || {};
+         const len = typeof log === 'string' ? log.length : 0;
+         return { ...checkRest, hasLog: len > 0, logLength: len };
+        })
+       }
+     : {})
+   };
+  })
+ };
+}
+
+export function summarizeComment(comment: Row): Record<string, any> {
+ const { images, attachments, ...rest } = comment;
+ return {
+  ...rest,
+  ...(images !== undefined ? { images: compactImages(images) } : {}),
+  ...(attachments !== undefined ? { attachments: summarizeAttachments(attachments) } : {})
+ };
+}
+
+export function summarizeMessage(msg: Row): Record<string, any> {
+ const { images, attachments, ...rest } = msg;
+ return {
+  ...rest,
+  ...(images !== undefined ? { images: compactImages(images) } : {}),
+  ...(attachments !== undefined ? { attachments: summarizeAttachments(attachments) } : {})
+ };
+}
+
+export function summarizeResource(resource: Row): Record<string, any> {
+ const text = typeof resource.content === 'string' ? resource.content : '';
+ return {
+  ...resource,
+  content: text.slice(0, SUMMARY_RESOURCE_PREVIEW_LIMIT),
+  contentLength: text.length,
+  contentTruncated: text.length > SUMMARY_RESOURCE_PREVIEW_LIMIT
+ };
+}
+
+export function summarizeMcpServer(server: Record<string, any>): Record<string, any> {
+ if (!Array.isArray(server.tools)) return server;
+ return {
+  ...server,
+  tools: server.tools.map((tool: any) => {
+   if (!tool || typeof tool !== 'object') return tool;
+   const { inputSchema: _schema, ...meta } = tool;
+   return meta;
+  })
+ };
+}
+
+export function summarizeAction(action: Row): Record<string, any> {
+ const { log, ...rest } = action;
+ const len = typeof log === 'string' ? log.length : 0;
+ return { ...rest, hasLog: len > 0, logLength: len };
+}
+
+export function summarizePlugin(plugin: Row): Record<string, any> {
+ const { content, ...rest } = plugin;
+ const len = typeof content === 'string' ? content.length : 0;
+ return { ...rest, ...(len ? { hasContent: true, contentLength: len } : {}) };
+}
+
+export function summarizeRelease(release: Row): Record<string, any> {
+ const { log, ...rest } = release;
+ const len = typeof log === 'string' ? log.length : 0;
+ return { ...rest, hasLog: len > 0, logLength: len };
+}
+
+const IGNORED_UI_EVENTS = new Set(['usage', 'status', 'session', 'final_text']);
+
+function extractToolCallId(data: any): string | undefined {
+ return data?.toolCallId || data?.id || data?.callId;
+}
+
+export interface CoalesceResult {
+ events: any[];
+ maxSeq: number;
+}
+
+/** Coalesce streaming text/thinking deltas and drop superseded progress events without losing the highest seq. */
+export function coalesceEvents(
+ rows: any[],
+ options: { stripNoise?: boolean; dropFinalDuplicates?: boolean; stripToolOutputsForCompleted?: boolean } = {}
+): CoalesceResult {
+ if (!rows.length) return { events: [], maxSeq: 0 };
+ const completedToolIds = new Set<string>();
+ const lastPendingUpdateIndex = new Map<string, number>();
+
+ for (let i = rows.length - 1; i >= 0; i--) {
+  const r = rows[i];
+  if (r.type === 'tool_result') {
+   const tid = extractToolCallId(r.data);
+   if (tid) completedToolIds.add(tid);
+  } else if (r.type === 'tool_update') {
+   const tid = extractToolCallId(r.data);
+   if (tid && !completedToolIds.has(tid) && !lastPendingUpdateIndex.has(tid)) {
+    lastPendingUpdateIndex.set(tid, i);
+   }
+  }
+ }
+
+ const out: any[] = [];
+ let maxSeq = 0;
+ let turnText = '';
+
+ for (let i = 0; i < rows.length; i++) {
+  const row = rows[i];
+  if (row.seq > maxSeq) maxSeq = row.seq;
+  if (options.stripNoise && IGNORED_UI_EVENTS.has(row.type)) continue;
+
+  if (row.type === 'tool_update') {
+   const tid = extractToolCallId(row.data);
+   if (tid && (completedToolIds.has(tid) || lastPendingUpdateIndex.get(tid) !== i)) continue;
+  }
+
+  if (row.type === 'user') {
+   turnText = '';
+   const data = row.data && typeof row.data === 'object'
+    ? {
+       ...row.data,
+       ...(row.data.images !== undefined ? { images: compactImages(row.data.images) } : {}),
+       ...(row.data.attachments !== undefined ? { attachments: summarizeAttachments(row.data.attachments) } : {})
+      }
+    : row.data;
+   out.push({ ...row, data });
+   continue;
+  }
+
+  if ((row.type === 'text' || row.type === 'thinking') && typeof row.data === 'string') {
+   if (row.type === 'text') turnText += row.data;
+   const prev = out.at(-1);
+   if (prev && prev.type === row.type && typeof prev.data === 'string') {
+    prev.data += row.data;
+    prev.seq = row.seq;
+    continue;
+   }
+   out.push({ ...row });
+   continue;
+  }
+
+  if (row.type === 'result' && options.dropFinalDuplicates && typeof row.data === 'string') {
+   if (turnText && (turnText === row.data || turnText.endsWith(row.data))) continue;
+  }
+
+  out.push({ ...row });
+ }
+
+ return { events: out, maxSeq };
+}
+
+export interface SseConnection {
+ send(data: unknown, eventName?: string, eventId?: string | number): void;
+ comment(text: string): void;
+ close(): void;
+ isClosed(): boolean;
+}
+
+/** Open a Fastify hijacked Server-Sent Events stream with keepalive heartbeat and automatic teardown. */
+export function openSseStream(
+ reply: FastifyReply,
+ heartbeatMs: number,
+ onCleanup: () => void,
+ onHeartbeat?: () => boolean | void
+): SseConnection {
+ reply.hijack();
+ reply.raw.writeHead(200, {
+  'Content-Type': 'text/event-stream; charset=utf-8',
+  'Cache-Control': 'no-cache, no-transform',
+  Connection: 'keep-alive',
+  'X-Accel-Buffering': 'no'
+ });
+
+ let closed = false;
+ const cleanup = () => {
+  if (closed) return;
+  closed = true;
+  clearInterval(timer);
+  try {
+   onCleanup();
+  } catch {}
+  try {
+   if (!reply.raw.writableEnded) reply.raw.end();
+  } catch {}
+ };
+
+ const writeRaw = (chunk: string) => {
+  if (closed || reply.raw.writableEnded || reply.raw.destroyed) {
+   cleanup();
+   return;
+  }
+  try {
+   reply.raw.write(chunk);
+  } catch {
+   cleanup();
+  }
+ };
+
+ const timer = setInterval(() => {
+  if (onHeartbeat && onHeartbeat() === false) {
+   cleanup();
+   return;
+  }
+  writeRaw(': heartbeat\n\n');
+ }, heartbeatMs);
+ timer.unref?.();
+
+ reply.raw.on('close', cleanup);
+ reply.raw.on('error', cleanup);
+
+ return {
+  send(data: unknown, eventName?: string, eventId?: string | number) {
+   let msg = '';
+   if (eventId !== undefined) msg += `id: ${eventId}\n`;
+   if (eventName) msg += `event: ${eventName}\n`;
+   msg += `data: ${JSON.stringify(data)}\n\n`;
+   writeRaw(msg);
+  },
+  comment(text: string) {
+   writeRaw(`: ${text}\n\n`);
+  },
+  close: cleanup,
+  isClosed: () => closed
+ };
+}
+
+const ADMIN_ONLY_KINDS = new Set([
+ 'adminThreads',
+ 'adminActions',
+ 'adminPlugins',
+ 'releases',
+ 'selfAutomation',
+ 'adminMessages',
+ 'adminRuns'
+]);
+
+/** Determine whether a store change event falls inside the authenticated user's visibility boundary. */
+export function isChangeVisibleToUser(ev: any, userId: string): Row | undefined {
+ const u = get('users', userId);
+ if (!u || u.disabled) return undefined;
+ if (ADMIN_ONLY_KINDS.has(ev.kind)) {
+  if (!admin(u)) return undefined;
+  if ((ev.kind === 'adminThreads' || ev.kind === 'adminRuns') && ev.authorId && ev.authorId !== u.id) {
+   return undefined;
+  }
+  if (ev.kind === 'adminMessages' && ev.threadId) {
+   const thread = get('adminThreads', ev.threadId);
+   if (thread?.authorId && thread.authorId !== u.id) return undefined;
+  }
+  return u;
+ }
+ if (ev.kind === 'connections') {
+  const c = get('connections', ev.id);
+  if (c && c.ownerId !== u.id && !admin(u) && !(c.shared && (c.projects || []).some((p: string) => canProject(u, p)))) {
+   return undefined;
+  }
+  return u;
+ }
+ if (ev.projectId && !canProject(u, ev.projectId)) {
+  return undefined;
+ }
+ if (ev.kind === 'projects' && ev.id && !canProject(u, ev.id)) {
+  return undefined;
+ }
+ return u;
+}

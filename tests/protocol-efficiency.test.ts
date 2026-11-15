@@ -1,0 +1,564 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { gunzipSync } from 'node:zlib';
+
+const root = await mkdtemp(join(tmpdir(), 'orchestra-protocol-'));
+process.env.RELAY_DATA_DIR = join(root, 'data');
+process.env.ORCHESTRA_DATA_DIR = process.env.RELAY_DATA_DIR;
+delete process.env.RELAY_TLS_CERT;
+delete process.env.RELAY_TLS_KEY;
+
+const store = await import('../src/server/store.js');
+const git = await import('../src/server/git.js');
+const metadata = await import('../src/server/project-metadata.js');
+const { createApp } = await import('../src/server/app.js');
+const { coalesceEvents } = await import('../src/server/protocol.js');
+
+const projectA = store.put('projects', { name: 'Protocol Project A' });
+const projectB = store.put('projects', { name: 'Protocol Project B' });
+const owner = store.put('users', { name: 'Owner', role: 'owner', projects: [] });
+const inviteAdmin = store.redeemInvite(store.issueInvite(owner.id).token, 'Owner Device');
+const operatorA = store.redeemInvite(store.issueInvite(undefined, 'operator', [projectA.id]).token, 'Op A');
+const outsiderB = store.redeemInvite(store.issueInvite(undefined, 'operator', [projectB.id]).token, 'Op B');
+
+let app: Awaited<ReturnType<typeof createApp>>;
+let baseUrl = '';
+let repoA: any;
+let changeA: any;
+
+const req = (method: string, url: string, token = inviteAdmin.token, headers: Record<string, string> = {}, payload?: unknown) =>
+ app.inject({ method: method as any, url, headers: { authorization: `Bearer ${token}`, ...headers }, payload: payload as any });
+
+async function readSseUntil(
+ url: string,
+ token: string,
+ predicate: (events: { event: string; data: any; id?: string }[]) => boolean,
+ timeoutMs = 4000
+) {
+ const controller = new AbortController();
+ const timer = setTimeout(() => controller.abort(), timeoutMs);
+ const collected: { event: string; data: any; id?: string }[] = [];
+ try {
+  const res = await fetch(baseUrl + url, {
+   headers: { authorization: `Bearer ${token}` },
+   signal: controller.signal
+  });
+  assert.equal(res.status, 200);
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+  let buf = '';
+  while (!predicate(collected)) {
+   const { value, done } = await reader.read();
+   if (done) break;
+   buf += decoder.decode(value, { stream: true });
+   let match: RegExpExecArray | null;
+   while ((match = /\r?\n\r?\n/.exec(buf)) !== null) {
+    const block = buf.slice(0, match.index);
+    buf = buf.slice(match.index + match[0].length);
+    if (!block.trim()) continue;
+    let eventName = 'message';
+    let id: string | undefined;
+    const dataLines: string[] = [];
+    for (const line of block.split(/\r?\n/)) {
+     if (!line || line.startsWith(':')) continue;
+     if (line.startsWith('event:')) eventName = line.slice(6).trim();
+     else if (line.startsWith('id:')) id = line.slice(3).trim();
+     else if (line.startsWith('data:')) dataLines.push(line.slice(5).replace(/^ /, ''));
+    }
+    if (dataLines.length) {
+     collected.push({ event: eventName, data: JSON.parse(dataLines.join('\n')), id });
+     if (predicate(collected)) {
+      controller.abort();
+      return collected;
+     }
+    }
+   }
+  }
+  return collected;
+ } catch (e: any) {
+  if (predicate(collected)) return collected;
+  throw e;
+ } finally {
+  clearTimeout(timer);
+  controller.abort();
+ }
+}
+
+before(async () => {
+ app = await createApp();
+ await app.listen({ host: '127.0.0.1', port: 0 });
+ const addr = app.server.address() as any;
+ baseUrl = `http://127.0.0.1:${addr.port}`;
+
+ const seedRepo = join(root, 'seed-repo-a');
+ await mkdir(seedRepo, { recursive: true });
+ await git.command('git', ['init', '-b', 'main', seedRepo]);
+ await git.git(seedRepo, 'config', 'user.name', 'Test');
+ await git.git(seedRepo, 'config', 'user.email', 'test@example.com');
+ await writeFile(join(seedRepo, 'README.md'), 'hello\n');
+ await git.git(seedRepo, 'add', '.');
+ await git.git(seedRepo, 'commit', '-m', 'init');
+ repoA = await git.importRepository(seedRepo, 'repo-a', projectA.id, 'main');
+
+ const wt = await git.createWorktree(repoA, 'feature-a', 'main');
+ await writeFile(join(wt, 'app.ts'), 'export const value = 1;\n');
+ await mkdir(join(wt, 'dist'), { recursive: true });
+ await writeFile(join(wt, 'dist', 'bundle.js'), 'console.log("generated");\n');
+ await git.git(wt, 'add', '.');
+ await git.git(wt, 'commit', '-m', 'feature commit');
+ changeA = await git.createChange(repoA, 'relay/feature-a', 'main', 'Feature A', operatorA.user.id);
+});
+
+after(async () => {
+ await app?.close();
+ await rm(root, { recursive: true, force: true });
+});
+
+test('/api/state?view=summary omits heavy blobs, deduplicates previews/providers, and returns 304 on matching ETag', async () => {
+ const bigText = 'x'.repeat(25000);
+ const bigImg = 'aGVsbG8=';
+ const job = store.put('jobs', {
+  repoId: repoA.id,
+  projectId: projectA.id,
+  authorId: owner.id,
+  kind: 'implement',
+  title: 'Heavy Job',
+  prompt: `Inspect module\n\n--- Attachment: huge.txt ---\n${bigText}`,
+  context: { projectKnowledge: bigText, diff: bigText },
+  resumePrompt: bigText,
+  result: bigText,
+  sessionFile: '/tmp/fake-session.jsonl',
+  images: [{ type: 'image', data: bigImg, mimeType: 'image/png', url: `data:image/png;base64,${bigImg}` }],
+  attachments: [{ name: 'huge.txt', size: bigText.length, type: 'text/plain', data: bigText }],
+  status: 'completed'
+ });
+ const res = store.put('resources', {
+  projectId: projectA.id,
+  name: 'big-skill',
+  kind: 'skill',
+  content: 'S'.repeat(5000),
+  active: true,
+  version: 1
+ });
+ const mcp = store.put('mcpServers', {
+  projectId: projectA.id,
+  name: 'SchemaHeavy',
+  type: 'sse',
+  url: 'https://example.invalid/sse',
+  enabled: true,
+  tools: [{ name: 'search', description: 'Search docs', inputSchema: { type: 'object', properties: { blob: { description: bigText } } } }]
+ });
+ store.put('deployments', { projectId: projectA.id, repoId: repoA.id, status: 'running', branch: 'main' });
+ const action = store.put('adminActions', {
+  authorId: owner.id,
+  reason: 'Pending host check',
+  action: { kind: 'host', command: 'echo ok' },
+  status: 'awaiting_approval',
+  log: bigText
+ });
+
+ const fullRes = await req('GET', '/api/state');
+ assert.equal(fullRes.statusCode, 200);
+ const full = fullRes.json();
+ assert.ok(Array.isArray(full.providers) && full.providers.length > 0);
+ assert.equal(full.jobs.find((j: any) => j.id === job.id).context.projectKnowledge, bigText);
+
+ const sumRes = await req('GET', '/api/state?view=summary');
+ assert.equal(sumRes.statusCode, 200);
+ const etag = sumRes.headers.etag as string;
+ assert.ok(etag);
+ const sum = sumRes.json();
+ assert.equal(sum.providers, undefined);
+ assert.deepEqual(sum.previews, []);
+ assert.ok(sum.deployments.length >= 1);
+ assert.equal(sum.adminPendingCount, 1);
+
+ const sumJob = sum.jobs.find((j: any) => j.id === job.id);
+ assert.equal(sumJob.title, 'Heavy Job');
+ assert.equal(sumJob.prompt, 'Inspect module');
+ assert.equal(sumJob.context, undefined);
+ assert.equal(sumJob.resumePrompt, undefined);
+ assert.equal(sumJob.images, undefined);
+ assert.equal(sumJob.attachments, undefined);
+ assert.equal(sumJob.result, undefined);
+ assert.equal(sumJob.sessionFile, undefined);
+
+ const sumSkill = sum.resources.find((r: any) => r.id === res.id);
+ assert.equal(sumSkill.content.length, 300);
+ assert.equal(sumSkill.contentLength, 5000);
+ assert.equal(sumSkill.contentTruncated, true);
+
+ const sumMcp = sum.mcpServers.find((m: any) => m.id === mcp.id);
+ assert.equal(sumMcp.tools[0].name, 'search');
+ assert.equal(sumMcp.tools[0].inputSchema, undefined);
+
+ // Conditional 304 when unchanged
+ const notMod = await req('GET', '/api/state?view=summary', inviteAdmin.token, { 'if-none-match': etag });
+ assert.equal(notMod.statusCode, 304);
+ assert.equal(notMod.body, '');
+
+ // Invalidated after mutation
+ store.put('adminActions', { id: action.id, status: 'approved' });
+ const refreshed = await req('GET', '/api/state?view=summary', inviteAdmin.token, { 'if-none-match': etag });
+ assert.equal(refreshed.statusCode, 200);
+ assert.equal(refreshed.json().adminPendingCount, 0);
+
+ // Gzip compression when requested
+ const gzRes = await req('GET', '/api/state', inviteAdmin.token, { 'accept-encoding': 'gzip' });
+ assert.equal(gzRes.statusCode, 200);
+ assert.equal(gzRes.headers['content-encoding'], 'gzip');
+ const parsedGz = JSON.parse(gunzipSync(gzRes.rawPayload).toString('utf8'));
+ assert.equal(parsedGz.projects.length, full.projects.length);
+
+ // Cleanup test-specific heavy records
+ store.del('jobs', job.id);
+ store.del('resources', res.id);
+ store.del('mcpServers', mcp.id);
+ store.del('adminActions', action.id);
+});
+
+test('GET /api/stream delivers scoped invalidation batches only to authorized users', async () => {
+ const adminEventsPromise = readSseUntil(
+  '/api/stream',
+  inviteAdmin.token,
+  (evs) => evs.some((e) => e.event === 'invalidate' && e.data.kinds.includes('jobs'))
+ );
+ const outsiderEventsPromise = readSseUntil(
+  '/api/stream',
+  outsiderB.token,
+  (evs) => evs.some((e) => e.event === 'invalidate' && e.data.kinds.includes('projects'))
+ );
+
+ // Wait briefly until SSE streams connect
+ await new Promise((r) => setTimeout(r, 80));
+ const jA = store.put('jobs', { repoId: repoA.id, projectId: projectA.id, authorId: operatorA.user.id, kind: 'implement', title: 'Scoped Job', status: 'queued' });
+ const aAct = store.put('adminActions', { authorId: owner.id, reason: 'Admin only', status: 'awaiting_approval', action: { kind: 'host', command: 'true' } });
+ // Emit an event visible to project B outsider to terminate outsider's waiter after checking project A wasn't leaked
+ await new Promise((r) => setTimeout(r, 120));
+ const pB2 = store.put('projects', { id: projectB.id, name: 'Protocol Project B Updated' });
+
+ const [adminEvs, outsiderEvs] = await Promise.all([adminEventsPromise, outsiderEventsPromise]);
+ assert.ok(adminEvs.some((e) => e.event === 'ready'));
+ assert.ok(adminEvs.some((e) => e.event === 'invalidate' && e.data.ids.includes(jA.id)));
+ assert.ok(!outsiderEvs.some((e) => e.event === 'invalidate' && (e.data.ids.includes(jA.id) || e.data.ids.includes(aAct.id))));
+ assert.ok(outsiderEvs.some((e) => e.event === 'invalidate' && e.data.ids.includes(pB2.id)));
+
+ store.del('jobs', jA.id);
+ store.del('adminActions', aAct.id);
+});
+
+test('job detail summary, coalescing >500 events, lazy check logs, structured job diff, and SSE events', async () => {
+ const attBlob = 'FILE_CONTENT_'.repeat(500);
+ const imgData = 'iVBORw0KGgo=';
+ const wtPath = await git.createWorktree(repoA, 'job-wt', 'main');
+ await writeFile(join(wtPath, 'src.txt'), 'line 1\nline 2\n');
+ await writeFile(join(wtPath, 'untracked.txt'), 'new untracked file\n');
+ await mkdir(join(wtPath, 'dist'), { recursive: true });
+ await writeFile(join(wtPath, 'dist', 'out.min.js'), 'minified()\n');
+
+ const job = store.put('jobs', {
+  repoId: repoA.id,
+  projectId: projectA.id,
+  authorId: operatorA.user.id,
+  kind: 'implement',
+  title: 'Coalesced Job',
+  prompt: `Build feature\n\n--- Attachment: spec.txt ---\n${attBlob}`,
+  context: { huge: attBlob },
+  path: wtPath,
+  baseSha: await git.revision(repoA, 'main'),
+  status: 'running'
+ });
+ store.event(job.id, 'user', {
+  text: 'hello',
+  images: [{ type: 'image', data: imgData, mimeType: 'image/png', url: `data:image/png;base64,${imgData}` }],
+  attachments: [{ name: 'spec.txt', size: attBlob.length, data: attBlob }]
+ });
+ for (let i = 0; i < 300; i++) store.event(job.id, 'thinking', `t${i} `);
+ store.event(job.id, 'tool', { toolCallId: 'tc1', name: 'bash', args: { command: 'ls' } });
+ store.event(job.id, 'tool_update', { toolCallId: 'tc1', partialResult: 'step 1' });
+ store.event(job.id, 'tool_update', { toolCallId: 'tc1', partialResult: 'step 2' });
+ store.event(job.id, 'tool_result', { toolCallId: 'tc1', name: 'bash', result: 'ok', isError: false });
+ for (let i = 0; i < 300; i++) store.event(job.id, 'text', `chunk${i} `);
+ store.event(job.id, 'usage', { total: 100 });
+ store.event(job.id, 'final_text', Array.from({ length: 300 }, (_, i) => `chunk${i} `).join(''));
+ store.event(job.id, 'result', Array.from({ length: 300 }, (_, i) => `chunk${i} `).join(''));
+
+ const checkLogBody = 'PASS log '.repeat(500);
+ const check = store.put('checks', {
+  jobId: job.id,
+  changeId: changeA.id,
+  sourceSha: changeA.sourceSha,
+  targetSha: changeA.targetSha,
+  status: 'passed',
+  log: checkLogBody
+ });
+
+ // Default route keeps compatibility (returns events up to 500 and full check logs)
+ const defRes = await req('GET', `/api/jobs/${job.id}`, operatorA.token);
+ assert.equal(defRes.statusCode, 200);
+ assert.equal(defRes.json().events.length, 500);
+ assert.equal(defRes.json().checks[0].log, checkLogBody);
+
+ // Summary + coalesce compacts >600 raw events cleanly without losing chunks or maxSeq
+ const sumRes = await req('GET', `/api/jobs/${job.id}?view=summary&coalesce=1`, operatorA.token);
+ assert.equal(sumRes.statusCode, 200);
+ const sum = sumRes.json();
+ assert.equal(sum.context, undefined);
+ assert.equal(sum.prompt, 'Build feature');
+ assert.equal(sum.checks[0].log, undefined);
+ assert.equal(sum.checks[0].hasLog, true);
+ assert.equal(sum.checks[0].logLength, checkLogBody.length);
+ assert.ok(sum.maxSeq > 600);
+ assert.equal(sum.events.filter((e: any) => e.type === 'tool_update').length, 0);
+ assert.equal(sum.events.filter((e: any) => e.type === 'usage').length, 0);
+ assert.equal(sum.events.filter((e: any) => e.type === 'result').length, 0);
+ assert.equal(sum.events.filter((e: any) => e.type === 'thinking')[0].data.startsWith('t0 t1'), true);
+ assert.ok(sum.events.filter((e: any) => e.type === 'text')[0].data.includes('chunk299 '));
+ assert.equal(sum.events[0].data.images[0].url, undefined);
+ assert.equal(sum.events[0].data.attachments[0].data, undefined);
+
+ // includeEvents=false metadata-only fetch
+ const metaRes = await req('GET', `/api/jobs/${job.id}?view=summary&includeEvents=false`, operatorA.token);
+ assert.equal(metaRes.statusCode, 200);
+ assert.equal(metaRes.json().events, undefined);
+ assert.equal(metaRes.json().maxSeq, sum.maxSeq);
+
+ // Lazy check log authorization & 304 ETag
+ assert.equal((await req('GET', `/api/checks/${check.id}/log`, outsiderB.token)).statusCode, 400);
+ const ckRes = await req('GET', `/api/checks/${check.id}/log`, operatorA.token);
+ assert.equal(ckRes.statusCode, 200);
+ assert.equal(ckRes.json().log, checkLogBody);
+ assert.equal((await req('GET', `/api/checks/${check.id}/log`, operatorA.token, { 'if-none-match': ckRes.headers.etag as string })).statusCode, 304);
+
+ // Structured job diff hides generated files by default and loads individual files lazily
+ const filesRes = await req('GET', `/api/jobs/${job.id}/files`, operatorA.token);
+ assert.equal(filesRes.statusCode, 200);
+ const filesData = filesRes.json();
+ assert.equal(filesData.counts.hidden, 1);
+ assert.ok(filesData.files.some((f: any) => f.path === 'untracked.txt' && f.status === '?'));
+ const singleUntracked = await req('GET', `/api/jobs/${job.id}/file?path=untracked.txt`, operatorA.token);
+ assert.equal(singleUntracked.statusCode, 200);
+ assert.ok(singleUntracked.json().patch.includes('+new untracked file'));
+
+ // SSE job events pushes new delta and job_update when status changes
+ const ssePromise = readSseUntil(
+  `/api/jobs/${job.id}/events?view=summary&after=${sum.maxSeq}`,
+  operatorA.token,
+  (evs) => evs.some((e) => e.event === 'message' && e.data.type === 'text') && evs.some((e) => e.event === 'job_update')
+ );
+ await new Promise((r) => setTimeout(r, 80));
+ store.event(job.id, 'text', 'live-sse-token');
+ store.put('jobs', { id: job.id, status: 'completed' });
+ const jobSseEvents = await ssePromise;
+ assert.ok(jobSseEvents.some((e) => e.event === 'ready'));
+ assert.ok(jobSseEvents.some((e) => e.data?.data === 'live-sse-token'));
+ assert.ok(jobSseEvents.some((e) => e.event === 'job_update'));
+
+ store.del('jobs', job.id);
+ store.del('checks', check.id);
+});
+
+test('knowledge lazy loading, change summary, admin summary/thread SSE, and project conversation SSE', async () => {
+ // 1. Knowledge lazy loading
+ await metadata.saveProjectKnowledge(projectA, 'notes/arch.md', 'Architecture body', operatorA.user);
+ const listRes = await req('GET', `/api/projects/${projectA.id}/knowledge?includeContent=false`, operatorA.token);
+ assert.equal(listRes.statusCode, 200);
+ const listData = listRes.json();
+ assert.ok(listData.files.some((f: any) => f.path === 'notes/arch.md' && f.content === undefined && f.size === 'Architecture body'.length));
+ assert.equal((await req('GET', `/api/projects/${projectA.id}/knowledge?includeContent=false`, operatorA.token, { 'if-none-match': listRes.headers.etag as string })).statusCode, 304);
+
+ const fileRes = await req('GET', `/api/projects/${projectA.id}/knowledge?path=${encodeURIComponent('notes/arch.md')}`, operatorA.token);
+ assert.equal(fileRes.statusCode, 200);
+ assert.equal(fileRes.json().content, 'Architecture body');
+
+ // 2. Change summary + evidence/check lazy load
+ const bigArtifact = 'A'.repeat(3000);
+ const pipe = store.put('changePipelines', {
+  id: changeA.id,
+  projectId: projectA.id,
+  changeId: changeA.id,
+  repoId: repoA.id,
+  status: 'paused',
+  stage: 'implement',
+  runId: 'run-1',
+  repairCycles: 0,
+  maxRepairCycles: 3,
+  evidence: [{
+   runId: 'run-1',
+   stage: 'implement',
+   cycle: 0,
+   jobId: 'job-ev-1',
+   status: 'completed',
+   result: bigArtifact,
+   checks: [{ id: 'ck-ev-1', status: 'passed', log: bigArtifact }]
+  }]
+ });
+ const chRes = await req('GET', `/api/changes/${changeA.id}?view=summary&includeDiff=false`);
+ assert.equal(chRes.statusCode, 200);
+ const chData = chRes.json();
+ assert.equal(chData.diff, undefined);
+ assert.equal(chData.pipeline.evidence[0].resultTruncated, true);
+ assert.equal(chData.pipeline.evidence[0].checks[0].log, undefined);
+ assert.equal(chData.pipeline.evidence[0].checks[0].hasLog, true);
+ const evFull = await req('GET', `/api/changes/${changeA.id}/pipeline/evidence/job-ev-1`);
+ assert.equal(evFull.statusCode, 200);
+ assert.equal(evFull.json().result, bigArtifact);
+ assert.equal((await req('GET', `/api/changes/${changeA.id}?view=summary&includeDiff=false`, inviteAdmin.token, { 'if-none-match': chRes.headers.etag as string })).statusCode, 304);
+
+ // 3. Admin snapshot summary + resource lazy fetch + admin thread coalescing & SSE
+ const plugin = store.put('adminPlugins', { name: 'ext-1', kind: 'extension', status: 'enabled', content: 'export default () => {};' + ' '.repeat(2000) });
+ const skill = store.put('resources', { name: 'admin-skill', kind: 'skill', content: 'Rule '.repeat(200), active: true, version: 1 });
+ const adminSnapRes = await req('GET', '/api/admin?view=summary');
+ assert.equal(adminSnapRes.statusCode, 200);
+ const adminSnap = adminSnapRes.json();
+ assert.deepEqual(adminSnap.runs, []);
+ assert.deepEqual(adminSnap.deployments, []);
+ assert.equal(adminSnap.plugins.find((p: any) => p.id === plugin.id).content, undefined);
+ assert.equal(adminSnap.skills.find((s: any) => s.id === skill.id).contentTruncated, true);
+ const fullSkillRes = await req('GET', `/api/resources/${skill.id}`);
+ assert.equal(fullSkillRes.statusCode, 200);
+ assert.equal(fullSkillRes.json().content, skill.content);
+
+ const thread = store.put('adminThreads', { authorId: owner.id, title: 'Proto Thread', permissionMode: 'manual' });
+ const run = store.put('adminRuns', { threadId: thread.id, authorId: owner.id, status: 'running' });
+ store.event(run.id, 'thinking', 'part1 ');
+ store.event(run.id, 'thinking', 'part2');
+ const tRes = await req('GET', `/api/admin/threads/${thread.id}?view=summary&coalesce=1`);
+ assert.equal(tRes.statusCode, 200);
+ assert.equal(tRes.json().runs[0].events.length, 1);
+ assert.equal(tRes.json().runs[0].events[0].data, 'part1 part2');
+ assert.equal((await req('GET', `/api/admin/threads/${thread.id}?view=summary&coalesce=1`, inviteAdmin.token, { 'if-none-match': tRes.headers.etag as string })).statusCode, 304);
+
+ const adminSsePromise = readSseUntil(
+  `/api/admin/threads/${thread.id}/events`,
+  inviteAdmin.token,
+  (evs) => evs.some((e) => e.event === 'run_event' && e.data.data === 'streamed-delta') && evs.some((e) => e.event === 'thread_update')
+ );
+ await new Promise((r) => setTimeout(r, 80));
+ store.event(run.id, 'text', 'streamed-delta');
+ store.put('adminMessages', { threadId: thread.id, role: 'assistant', text: 'streamed-delta', runId: run.id });
+ store.put('adminRuns', { id: run.id, threadId: thread.id, authorId: owner.id, status: 'completed' });
+ const adminSse = await adminSsePromise;
+ assert.ok(adminSse.some((e) => e.event === 'run_event' && e.data.runId === run.id));
+ assert.ok(adminSse.some((e) => e.event === 'thread_update'));
+
+ // 4. Project conversation summary + ETag + SSE
+ const convInit = await req('GET', `/api/projects/${projectA.id}/conversation?view=summary`, operatorA.token);
+ assert.equal(convInit.statusCode, 200);
+ const convThread = convInit.json().thread;
+ assert.equal((await req('GET', `/api/projects/${projectA.id}/conversation?view=summary`, operatorA.token, { 'if-none-match': convInit.headers.etag as string })).statusCode, 304);
+
+ const convSsePromise = readSseUntil(
+  `/api/projects/${projectA.id}/conversation/events`,
+  operatorA.token,
+  (evs) => evs.some((e) => e.event === 'run_event' && e.data.data === 'coord-delta') && evs.some((e) => e.event === 'conversation_update')
+ );
+ await new Promise((r) => setTimeout(r, 80));
+ const pRun = store.put('projectRuns', { threadId: convThread.id, projectId: projectA.id, status: 'running' });
+ store.event(pRun.id, 'text', 'coord-delta');
+ store.put('projectMessages', { threadId: convThread.id, projectId: projectA.id, role: 'assistant', text: 'coord-delta', runId: pRun.id });
+ store.put('projectRuns', { id: pRun.id, threadId: convThread.id, projectId: projectA.id, status: 'completed' });
+ const convSse = await convSsePromise;
+ assert.ok(convSse.some((e) => e.event === 'run_event' && e.data.data === 'coord-delta'));
+ assert.ok(convSse.some((e) => e.event === 'conversation_update'));
+
+ store.del('changePipelines', pipe.id);
+ store.del('adminPlugins', plugin.id);
+ store.del('resources', skill.id);
+ store.del('adminThreads', thread.id);
+ store.del('adminRuns', run.id);
+
+ // 5. External deployment summary + lazy version content & operation log + /api/self summary
+ const ext = store.put('externalDeployments', {
+  projectId: projectA.id,
+  repoId: repoA.id,
+  name: 'Prod Host',
+  status: 'linked',
+  policy: 'manual'
+ });
+ const ver = store.put('externalConnections', {
+  deploymentId: ext.id,
+  projectId: projectA.id,
+  repoId: repoA.id,
+  contractVersion: 1,
+  version: 1,
+  content: 'export async function inspect() { return { ok: true }; }\n' + ' '.repeat(1500),
+  notes: 'Initial script',
+  checkoutPaths: [],
+  digest: 'a'.repeat(64)
+ });
+ store.put('externalDeployments', { id: ext.id, connectionId: ver.id, approvedDigest: ver.digest });
+ const op = store.put('externalOperations', {
+  deploymentId: ext.id,
+  projectId: projectA.id,
+  operation: 'status',
+  status: 'completed',
+  digest: ver.digest,
+  log: 'EXT_LOG_LINE\n'.repeat(200)
+ });
+ const extSumRes = await req('GET', `/api/external-deployments/${ext.id}?view=summary`);
+ assert.equal(extSumRes.statusCode, 200);
+ const extSum = extSumRes.json();
+ assert.equal(extSum.versions[0].content, undefined);
+ assert.equal(extSum.versions[0].hasContent, true);
+ assert.equal(extSum.operations[0].log, undefined);
+ assert.equal(extSum.operations[0].hasLog, true);
+ assert.equal((await req('GET', `/api/external-deployments/${ext.id}?view=summary`, inviteAdmin.token, { 'if-none-match': extSumRes.headers.etag as string })).statusCode, 304);
+ const verRes = await req('GET', `/api/external-deployments/${ext.id}/versions/${ver.id}`);
+ assert.equal(verRes.statusCode, 200);
+ assert.ok(verRes.json().content.includes('inspect'));
+ const opLogRes = await req('GET', `/api/external-operations/${op.id}/log`);
+ assert.equal(opLogRes.statusCode, 200);
+ assert.ok(opLogRes.json().log.includes('EXT_LOG_LINE'));
+
+ const release = store.put('releases', { sha: '0'.repeat(40), status: 'ready', log: 'BUILD_OK\n'.repeat(200) });
+ const selfSumRes = await req('GET', '/api/self?view=summary');
+ assert.equal(selfSumRes.statusCode, 200);
+ const selfRel = selfSumRes.json().deployments.find((d: any) => d.id === release.id);
+ assert.equal(selfRel.log, undefined);
+ assert.equal(selfRel.hasLog, true);
+ assert.equal((await req('GET', '/api/self?view=summary', inviteAdmin.token, { 'if-none-match': selfSumRes.headers.etag as string })).statusCode, 304);
+ const selfLogRes = await req('GET', `/api/self/releases/${release.id}/log`);
+ assert.equal(selfLogRes.statusCode, 200);
+ assert.ok(selfLogRes.json().log.includes('BUILD_OK'));
+
+ store.del('externalOperations', op.id);
+ store.del('externalConnections', ver.id);
+ store.del('externalDeployments', ext.id);
+ store.del('releases', release.id);
+});
+
+test('coalesceEvents merges consecutive deltas and eliminates superseded tool updates cleanly', () => {
+ const rows = [
+  { seq: 1, job: 'j', type: 'session', data: { file: 'x' }, created: 't1' },
+  { seq: 2, job: 'j', type: 'thinking', data: 'a', created: 't2' },
+  { seq: 3, job: 'j', type: 'thinking', data: 'b', created: 't3' },
+  { seq: 4, job: 'j', type: 'tool', data: { toolCallId: 't1', name: 'bash' }, created: 't4' },
+  { seq: 5, job: 'j', type: 'tool_update', data: { toolCallId: 't1', partialResult: 'u1' }, created: 't5' },
+  { seq: 6, job: 'j', type: 'tool_update', data: { toolCallId: 't1', partialResult: 'u2' }, created: 't6' },
+  { seq: 7, job: 'j', type: 'tool_result', data: { toolCallId: 't1', result: 'done' }, created: 't7' },
+  { seq: 8, job: 'j', type: 'tool', data: { toolCallId: 't2', name: 'bash' }, created: 't8' },
+  { seq: 9, job: 'j', type: 'tool_update', data: { toolCallId: 't2', partialResult: 'old' }, created: 't9' },
+  { seq: 10, job: 'j', type: 'tool_update', data: { toolCallId: 't2', partialResult: 'latest' }, created: 't10' },
+  { seq: 11, job: 'j', type: 'text', data: 'hi ', created: 't11' },
+  { seq: 12, job: 'j', type: 'text', data: 'world', created: 't12' },
+  { seq: 13, job: 'j', type: 'result', data: 'hi world', created: 't13' },
+  { seq: 14, job: 'j', type: 'final_text', data: 'hi world', created: 't14' }
+ ];
+ const res = coalesceEvents(rows, { stripNoise: true, dropFinalDuplicates: true });
+ assert.equal(res.maxSeq, 14);
+ assert.deepEqual(
+  res.events.map((e) => [e.type, e.seq, typeof e.data === 'string' ? e.data : e.data.partialResult ?? e.data.toolCallId]),
+  [
+   ['thinking', 3, 'ab'],
+   ['tool', 4, 't1'],
+   ['tool_result', 7, 't1'],
+   ['tool', 8, 't2'],
+   ['tool_update', 10, 'latest'],
+   ['text', 12, 'hi world']
+  ]
+ );
+});

@@ -4,7 +4,8 @@ import { z } from 'zod';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
-import { all,get,put,canProject,canOperate,dataDir,event,events,redact,hash,type Row } from './store.js';
+import { all,get,put,canProject,canOperate,dataDir,event,events,allEvents,maxEventSeq,eventBus,redact,hash,type Row } from './store.js';
+import { coalesceEvents,makeEtag,openSseStream,sendNotModifiedIfMatch,summarizeMessage } from './protocol.js';
 import { runtime,usable } from './providers.js';
 import { enqueue,signalJob } from './jobs.js';
 import * as git from './git.js';
@@ -43,10 +44,28 @@ function runEvents(id:string){
  const result:any[]=[];let after=0;
  for(;;){const page=events(id,after);result.push(...page);if(page.length<500)return result;after=page.at(-1)!.seq;}
 }
-export function projectConversation(userId:string,projectId:string,changeId?:string){
+export function projectConversationTag(userId:string,projectId:string,changeId?:string,view?:string){
+ const stored=projectThread(userId,projectId,changeId);
+ const messages=all('projectMessages').filter(m=>m.threadId===stored.id);
+ const runs=all('projectRuns').filter(r=>r.threadId===stored.id);
+ const latestRunSeq=runs.reduce((max,r)=>Math.max(max,maxEventSeq(r.id)),0);
+ return makeEtag('proj-conv',view||'full',stored.updated,messages.map(m=>`${m.id}:${m.updated}`),runs.map(r=>`${r.id}:${r.status}:${r.updated}`),latestRunSeq);
+}
+export function projectConversation(userId:string,projectId:string,changeId?:string,options:{summary?:boolean}={}){
  const stored=projectThread(userId,projectId,changeId);
  const {sessionFile,...thread}=stored;
- return redact({thread,messages:all('projectMessages').filter(m=>m.threadId===thread.id),runs:all('projectRuns').filter(r=>r.threadId===thread.id).map(r=>({...r,events:runEvents(r.id)}))});
+ const messages=all('projectMessages').filter(m=>m.threadId===thread.id);
+ const rawRuns=all('projectRuns').filter(r=>r.threadId===thread.id);
+ if(options.summary){
+  const finalizedRunIds=new Set(messages.filter(m=>m.role==='assistant'&&m.runId).map(m=>m.runId));
+  const runs=rawRuns.map(r=>{
+   const {events:coalesced,maxSeq}=coalesceEvents(allEvents(r.id),{stripNoise:true,dropFinalDuplicates:true});
+   const pruned=finalizedRunIds.has(r.id)?coalesced.filter(e=>e.type!=='text'&&e.type!=='result'):coalesced;
+   return {...r,events:pruned,maxSeq};
+  });
+  return redact({thread,messages:messages.map(summarizeMessage),runs});
+ }
+ return redact({thread,messages,runs:rawRuns.map(r=>({...r,events:runEvents(r.id)}))});
 }
 export function startProjectTurn(userId:string,projectId:string,changeId:string|undefined,input:unknown){
  const {user}=projectAgentAccess(userId,projectId,true),b=projectMessageSchema.parse(input);
@@ -169,7 +188,54 @@ export function registerProjectAgentRoutes(app:FastifyInstance){
    return {userId:req.user.id,projectId:kind==='projects'?row.id:row.projectId,changeId:kind==='changes'?row.id:undefined};
   };
   const path=`/api/${kind}/:id/conversation`;
-  app.get(path,(req:any)=>{const s=scope(req);return projectConversation(s.userId,s.projectId,s.changeId);});
+  app.get(path,(req:any,reply)=>{
+   const s=scope(req);
+   const summary=req.query?.view==='summary';
+   const etag=projectConversationTag(s.userId,s.projectId,s.changeId,summary?'summary':'full');
+   if(sendNotModifiedIfMatch(req,reply,etag))return;
+   return projectConversation(s.userId,s.projectId,s.changeId,{summary});
+  });
+  app.get(path+'/events',(req:any,reply)=>{
+   const s=scope(req);
+   const thread=projectThread(s.userId,s.projectId,s.changeId);
+   const activeListeners=new Map<string,(e:any)=>void>();
+   const attachRun=(runId:string)=>{
+    if(activeListeners.has(runId))return;
+    const channel=`event:${runId}`;
+    const fn=(e:any)=>{
+     if(e.type==='usage'||e.type==='status'||e.type==='session')return;
+     sse.send({runId,...e},'run_event',e.seq);
+    };
+    activeListeners.set(runId,fn);
+    eventBus.on(channel,fn);
+   };
+   const detachRun=(runId:string)=>{
+    const fn=activeListeners.get(runId);
+    if(!fn)return;
+    eventBus.off(`event:${runId}`,fn);
+    activeListeners.delete(runId);
+   };
+   const detachAll=()=>{
+    eventBus.off('change',onChange);
+    for(const runId of [...activeListeners.keys()])detachRun(runId);
+   };
+   const onChange=(ev:any)=>{
+    if((ev.kind==='projectMessages'||ev.kind==='projectRuns')&&ev.threadId===thread.id){
+     if(ev.kind==='projectRuns'){const r=get('projectRuns',ev.id);if(r?.status==='running')attachRun(r.id);else detachRun(ev.id);}
+     sse.send({revision:ev.revision,kind:ev.kind,id:ev.id},'conversation_update',ev.revision);
+    }else if(ev.kind==='projectThreads'&&ev.id===thread.id){
+     sse.send({revision:ev.revision,kind:ev.kind,id:ev.id},'conversation_update',ev.revision);
+    }
+   };
+   const sse=openSseStream(reply,20000,detachAll,()=>{
+    try{projectAgentAccess(s.userId,s.projectId);return true;}catch{return false;}
+   });
+   eventBus.on('change',onChange);
+   for(const r of all('projectRuns').filter(r=>r.threadId===thread.id&&r.status==='running')){
+    attachRun(r.id);
+   }
+   sse.send({threadId:thread.id},'ready');
+  });
   app.post(path,(req:any)=>{const s=scope(req);return startProjectTurn(s.userId,s.projectId,s.changeId,req.body);});
   app.post(path+'/stop',(req:any)=>{const s=scope(req);return stopProjectTurn(s.userId,s.projectId,s.changeId);});
  }

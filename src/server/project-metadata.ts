@@ -85,10 +85,20 @@ export async function ensureProjectKnowledge(project:{id:string;name?:string;des
   return initializeProjectMetadata(project.id,{name:project.name||'Project',description:project.description||'',knowledge:'# Project knowledge\n\n'});
  });
 }
-export async function projectKnowledge(project:{id:string;name?:string;description?:string}){
+export type ProjectKnowledgeFile={path:string;content?:string;size?:number};
+export async function projectKnowledge(project:{id:string;name?:string;description?:string},options:{includeContent?:boolean;path:string}):Promise<{projectId:string;revision:string;path:string;content:string}>;
+export async function projectKnowledge(project:{id:string;name?:string;description?:string},options?:{includeContent?:boolean;path?:undefined}):Promise<{projectId:string;revision:string;files:ProjectKnowledgeFile[]}>;
+export async function projectKnowledge(project:{id:string;name?:string;description?:string},options?:{includeContent?:boolean;path?:string}):Promise<{projectId:string;revision:string;path:string;content:string}|{projectId:string;revision:string;files:ProjectKnowledgeFile[]}>;
+export async function projectKnowledge(project:{id:string;name?:string;description?:string},options:{includeContent?:boolean;path?:string}={}):Promise<{projectId:string;revision:string;path:string;content:string}|{projectId:string;revision:string;files:ProjectKnowledgeFile[]}>{
  const state=await ensureProjectKnowledge(project);
  const files=state.metadata.files??{'knowledge.md':state.metadata.knowledge};
- return {projectId:project.id,revision:state.revision,files:Object.entries(files).map(([path,content])=>({path,content}))};
+ if(options.path!==undefined){
+  const safePath=knowledgePath(options.path);
+  if(!Object.prototype.hasOwnProperty.call(files,safePath))throw Error('Knowledge file not found');
+  return {projectId:project.id,revision:state.revision,path:safePath,content:files[safePath]};
+ }
+ const includeContent=options.includeContent!==false;
+ return {projectId:project.id,revision:state.revision,files:Object.entries(files).map(([path,content])=>includeContent?{path,content}:{path,size:typeof content==='string'?content.length:0})};
 }
 export async function saveProjectKnowledge(project:{id:string;name?:string;description?:string},path:string,content:string,author?:{id?:string;name?:string}|string,expectedRevision?:string,authorize?:()=>void){
  knowledgePath(path);if(typeof content!=='string')throw Error('Invalid knowledge content');

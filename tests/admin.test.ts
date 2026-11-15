@@ -8,8 +8,23 @@ const root=await mkdtemp(join(tmpdir(),'orchestra-admin-test-'));process.env.REL
 const s=await import('../src/server/store.js');const control=await import('../src/server/admin-control.js');const agent=await import('../src/server/admin-agent.js');const {createApp}=await import('../src/server/app.js');
 let app:any,owner:any,ownerToken:string,viewerToken:string,connection:any,repo:any;const requests:any[]=[];
 const marker=join(root,'approved.txt');
+let knowledgeProject:any;const publishedKnowledge='# Agreed project decisions\n\nCanonical metadata only.\n';
 const server=http.createServer(async(req,res)=>{let body='';for await(const b of req)body+=b;const parsed=JSON.parse(body);requests.push(parsed);const hasTool=parsed.messages.some((m:any)=>m.role==='tool');const text=parsed.messages.filter((m:any)=>m.role==='user').map((m:any)=>JSON.stringify(m.content)).join('\n');
  res.writeHead(200,{'Content-Type':'text/event-stream'});const chunk=(delta:any,finish:any=null)=>res.write(`data: ${JSON.stringify({id:'admin-fixture',object:'chat.completion.chunk',created:Math.floor(Date.now()/1000),model:'fixture',choices:[{index:0,delta,finish_reason:finish}]})}\n\n`);
+ if(text.includes('knowledge-only fixture')){
+  const results=parsed.messages.filter((m:any)=>m.role==='tool');
+  const initial=results[0]?JSON.parse(results[0].content):undefined;
+  const saved=results[1]?JSON.parse(results[1].content):undefined;
+  const steps=[{name:'project_knowledge',args:{projectId:knowledgeProject.id}},
+   {name:'save_project_knowledge',args:{projectId:knowledgeProject.id,path:'knowledge.md',content:publishedKnowledge,revision:initial?.revision}},
+   {name:'project_knowledge',args:{projectId:knowledgeProject.id}},
+   {name:'project_knowledge_history',args:{projectId:knowledgeProject.id}},
+   {name:'project_knowledge_revision',args:{projectId:knowledgeProject.id,revision:saved?.revision}}];
+  const step=steps[results.length];
+  if(step){chunk({role:'assistant',tool_calls:[{index:0,id:`knowledge_${results.length}`,type:'function',function:{name:step.name,arguments:JSON.stringify(step.args)}}]});chunk({},'tool_calls');}
+  else{chunk({role:'assistant',content:`Canonical metadata verified for ${knowledgeProject.id}, knowledge.md, revision ${saved.revision}.`});chunk({},'stop');}
+  res.end('data: [DONE]\n\n');return;
+ }
  if(!hasTool && parsed.tools?.length){let name='workspace_state',args:any={};if(text.includes('host fixture')){name='request_admin_action';args={reason:'Write a test marker after approval',action:JSON.stringify({kind:'host',command:`printf approved > '${marker}'`,cwd:root,timeout:10})};}else if(text.includes('orchestrate fixture')){name='start_job';args={repoId:repo.id,title:'Contextual improvement',prompt:'Implement fixture change',kind:'implement',reviewAfter:true,autonomy:'auto'};}else if(text.includes('self fixture')){name='start_job';args={self:true,title:'Improve Orchestra fixture',prompt:'Adapt the app',kind:'adapt',reviewAfter:true};}else if(text.includes('plugin fixture'))name='extension_ping';chunk({role:'assistant',tool_calls:[{index:0,id:'call_admin',type:'function',function:{name,arguments:JSON.stringify(args)}}]});chunk({},'tool_calls');}else{chunk({role:'assistant',content:'Fixture request handled. Check tracked work and approvals.'});chunk({},'stop');}res.end('data: [DONE]\n\n');
 });
 const request=(method:string,url:string,token=ownerToken,payload?:any)=>app.inject({method,url,headers:{authorization:`Bearer ${token}`},payload});
@@ -301,3 +316,58 @@ test('interrupted assistant run is positioned chronologically and not at the bot
 });
 
 test('deployment activation and rollback always require explicit approval even in YOLO',()=>{const t=agent.createAdminThread(owner.id);s.put('adminThreads',{id:t.id,permissionMode:'yolo'});for(const action of [{kind:'deploy',deploymentId:t.id,sha:'abc'},{kind:'rollback',selection:'abc'}]){const a=control.proposeAction(owner.id,'Explicit deployment approval',action,t.id);assert.equal(a.status,'awaiting_approval');assert.equal(a.approvalMode,'manual');}});
+
+
+test('real Pi metadata-only workflow publishes and verifies without repository, code job, build or deployment',async()=>{
+ const m=await import('../src/server/project-metadata.js');
+ knowledgeProject=s.put('projects',{name:'Knowledge only',description:'Preserve description'});
+ const initial=await m.createProjectMetadata(knowledgeProject.id,{name:knowledgeProject.name,description:knowledgeProject.description,knowledge:'Before'});
+ const seeded=await m.updateProjectMetadata(knowledgeProject.id,{files:{'knowledge.md':'Before','other.md':'Preserve this'}},initial.revision);
+ const kinds=['projects','repos','jobs','changes','changePipelines','releases','adminActions','selfAutomationRuns'];
+ const before=Object.fromEntries(kinds.map(k=>[k,s.all(k)]));
+ const thread=await chat('knowledge-only fixture: publish agreed knowledge, not code',{projectId:knowledgeProject.id});
+ const readback=await m.projectKnowledge(knowledgeProject),state=await m.readProjectMetadata(knowledgeProject.id);
+ assert.notEqual(readback.revision,seeded.revision);assert.equal(state.metadata.knowledge,publishedKnowledge);
+ assert.equal(state.metadata.files?.['knowledge.md'],publishedKnowledge);assert.equal(state.metadata.files?.['other.md'],'Preserve this');
+ assert.equal(state.metadata.name,knowledgeProject.name);assert.equal(state.metadata.description,knowledgeProject.description);
+ assert.equal((await m.projectMetadataHistory(knowledgeProject.id))[0].revision,readback.revision);
+ for(const kind of kinds)assert.deepEqual(s.all(kind),before[kind],kind);
+ assert.equal(s.all('audit').filter(a=>a.action==='project.knowledge.update'&&a.target===`${knowledgeProject.id}:knowledge.md`).length,1);
+ const run=thread.runs[0],calls=s.events(run.id).filter(e=>e.type==='tool').map(e=>e.data.name);
+ assert.deepEqual(calls,['project_knowledge','save_project_knowledge','project_knowledge','project_knowledge_history','project_knowledge_revision']);
+ const wire=requests.at(-1),prompt=JSON.stringify(wire.messages.filter((m:any)=>m.role==='system'||m.role==='developer'));
+ for(const rule of ['metadata-only requests never start_job','Proposed text is a draft','matching readback and history evidence','self=true','authenticated project knowledge editor/API'])assert.ok(prompt.includes(rule),rule);
+ assert.ok(thread.messages.some((m:any)=>m.role==='assistant'&&m.text.includes(readback.revision)));
+});
+
+test('System Assistant knowledge tools validate scope, revisions and live administrator/turn access',async()=>{
+ const m=await import('../src/server/project-metadata.js'),g=await import('../src/server/git.js');
+ const user=s.put('users',{role:'admin',name:'Knowledge administrator'}),project=s.put('projects',{name:'Guarded'});
+ const thread=agent.createAdminThread(user.id),run=s.put('adminRuns',{threadId:thread.id,authorId:user.id,status:'running'});
+ const tools=agent.adminTools(run,{connectionId:connection.id,model:'fixture'});
+ const invoke=async(name:string,args:any)=>JSON.parse((await tools.find(t=>t.name===name)!.execute('knowledge',args)).content[0].text);
+ for(const projectId of [undefined,'','../invalid','missing-project',23])await assert.rejects(()=>invoke('project_knowledge',{projectId}));
+ const first=await invoke('project_knowledge',{projectId:project.id}),args={projectId:project.id,path:'knowledge.md',content:'Agreed',revision:first.revision};
+ for(const patch of [{revision:undefined},{revision:''},{revision:' '},{revision:1},{path:42},{content:42},{path:'../escape'}])await assert.rejects(()=>invoke('save_project_knowledge',{...args,...patch}));
+ const saved=await invoke('save_project_knowledge',args);
+ await assert.rejects(()=>invoke('save_project_knowledge',{...args,content:'Stale'}),/changed/);
+ assert.equal((await invoke('save_project_knowledge',{...args,revision:saved.revision})).revision,saved.revision);
+ const history=await m.projectMetadataHistory(project.id),auditCount=s.all('audit').length;
+ // Block the persistence lock, start a save, then revoke the actor before it acquires the lock.
+ for(const revoke of ['disabled','demoted','cancelled','deleted-project']){
+  let release!:()=>void,entered!:()=>void;const held=new Promise<void>(r=>entered=r);
+  const lock=g.locked(`project-metadata:${project.id}`,async()=>{entered();await new Promise<void>(r=>release=r);});await held;
+  const pending=invoke('save_project_knowledge',{...args,revision:saved.revision,content:revoke});
+  const rejected=assert.rejects(pending,/administrator|no longer running|access denied/);
+  await new Promise(r=>setTimeout(r,10));
+  if(revoke==='disabled')s.put('users',{id:user.id,disabled:true});
+  if(revoke==='demoted')s.put('users',{id:user.id,role:'operator',projects:[project.id]});
+  if(revoke==='cancelled')s.put('adminRuns',{id:run.id,status:'cancelled'});
+  if(revoke==='deleted-project')s.del('projects',project.id);
+  release();await lock;await rejected;
+  s.put('users',{id:user.id,role:'admin',disabled:false});s.put('adminRuns',{id:run.id,status:'running'});s.put('projects',project);
+  assert.deepEqual(await m.projectMetadataHistory(project.id),history);assert.equal((await m.projectKnowledge(project)).revision,saved.revision);
+ }
+ assert.equal(s.all('audit').length,auditCount);
+ s.put('adminRuns',{id:run.id,status:'completed'});
+});

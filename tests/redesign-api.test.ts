@@ -48,7 +48,7 @@ test('knowledge works without a code repository, versions writes and enforces pr
  assert.equal(s.all('repos').filter(r=>r.projectId===project.id).length,0);
  const initial=ok(await request('GET',path));assert.equal(initial.projectId,project.id);assert.match(initial.revision,/^[a-f0-9]{40,64}$/);assert.ok(initial.files.some((f:any)=>f.path==='knowledge.md'));
  const content='# Decisions\n\nLiteral <script> and Unicode: café.\n';
- const saved=ok(await request('PUT',path,operator,{path:'decisions/architecture.md',content}));
+ const saved=ok(await request('PUT',path,operator,{path:'decisions/architecture.md',content,revision:initial.revision}));
  assert.notEqual(saved.revision,initial.revision);
  const read=ok(await request('GET',path,viewer));assert.equal(read.files.find((f:any)=>f.path==='decisions/architecture.md')?.content,content);
  const historical=await metadata.readProjectMetadata(project.id,initial.revision);
@@ -60,7 +60,9 @@ test('knowledge works without a code repository, versions writes and enforces pr
  refused(await request('PUT',path,operator,{path:'decisions/architecture.md',content:'stale overwrite',revision:initial.revision}));
  refused(await request('PUT',path,viewer,{path:'decisions/architecture.md',content:'viewer overwrite'}));
  refused(await request('GET',path,outsider));refused(await request('PUT',path,outsider,{path:'private.md',content:'no'}));
- for(const invalid of ['../escape.md','/absolute.md','a/../escape.md','.git/config','a\\b.md'])refused(await request('PUT',path,operator,{path:invalid,content:'no'}));
+ for(const revision of [undefined,'','   '])refused(await request('PUT',path,operator,{path:'knowledge.md',content:'unguarded',revision}));
+ for(const invalid of ['../escape.md','/absolute.md','a/../escape.md','.git/config','a\\b.md'])refused(await request('PUT',path,operator,{path:invalid,content:'no',revision:read.revision}));
+ const updates=s.all('audit').filter(a=>a.action==='project.knowledge.update'&&a.target===`${project.id}:decisions/architecture.md`);assert.equal(updates.length,1);assert.equal(updates[0].actor,operator.user.id);
  const final=ok(await request('GET',path));assert.equal(final.revision,read.revision);assert.equal(s.all('repos').filter(r=>r.projectId===project.id).length,0);
 });
 

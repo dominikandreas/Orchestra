@@ -363,7 +363,8 @@ test('job detail summary, coalescing >500 events, lazy check logs, structured jo
 
 test('knowledge lazy loading, change summary, admin summary/thread SSE, and project conversation SSE', async () => {
  // 1. Knowledge lazy loading
- await metadata.saveProjectKnowledge(projectA, 'notes/arch.md', 'Architecture body', operatorA.user);
+ const initialKnowledge = await metadata.ensureProjectKnowledge(projectA);
+ await metadata.saveProjectKnowledge(projectA, 'notes/arch.md', 'Architecture body', operatorA.user, initialKnowledge.revision);
  const listRes = await req('GET', `/api/projects/${projectA.id}/knowledge?includeContent=false`, operatorA.token);
  assert.equal(listRes.statusCode, 200);
  const listData = listRes.json();

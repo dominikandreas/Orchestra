@@ -37,9 +37,25 @@ function approvedConnection(d:Row):Row {
  if(!c||d.approvedDigest!==c.digest)throw Error('Exact-content administrator approval is required');
  return c;
 }
-export function externalDetail(user:Row,id:string) {
+export function externalDetail(user:Row,id:string,options:{summary?:boolean}={}) {
  const d=externalAccess(user,id);
- return {...d,connection:get('externalConnections',d.connectionId),versions:all('externalConnections').filter(c=>c.deploymentId===id),operations:all('externalOperations').filter(o=>o.deploymentId===id).sort((a,b)=>b.created.localeCompare(a.created)).slice(0,50)};
+ const rawVersions=all('externalConnections').filter(c=>c.deploymentId===id);
+ const rawOps=all('externalOperations').filter(o=>o.deploymentId===id).sort((a,b)=>b.created.localeCompare(a.created)).slice(0,50);
+ const versions=options.summary?rawVersions.map(({content,...rest})=>({...rest,hasContent:typeof content==='string'&&content.length>0,contentLength:typeof content==='string'?content.length:0})):rawVersions;
+ const operations=options.summary?rawOps.map(({log,...rest})=>({...rest,hasLog:typeof log==='string'&&log.length>0,logLength:typeof log==='string'?log.length:0})):rawOps;
+ return {...d,connection:get('externalConnections',d.connectionId),versions,operations};
+}
+export function externalVersionDetail(user:Row,deploymentId:string,versionId:string) {
+ externalAccess(user,deploymentId);
+ const v=get('externalConnections',versionId);
+ if(!v||v.deploymentId!==deploymentId)throw Error('Connection version not found');
+ return v;
+}
+export function externalOperationLog(user:Row,operationId:string) {
+ const o=get('externalOperations',operationId);
+ if(!o)throw Error('Operation not found');
+ externalAccess(user,o.deploymentId);
+ return {id:o.id,log:o.log||'',error:o.error||'',truncated:Boolean(o.truncated)};
 }
 export function setExternalPolicy(id:string,policy:'manual'|'yolo',user:Row):Row {
  externalAccess(user,id,true);audit(user.id,`external.policy.${policy}`,id);return put('externalDeployments',{id,policy});

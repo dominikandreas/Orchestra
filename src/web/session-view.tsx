@@ -4,7 +4,7 @@ import {
  Check,AlertCircle,Square,Play,Rocket,Archive,Pencil,Terminal,
  FileCode2,CheckCheck,SlidersHorizontal,Brain,Clock,Layers,ChevronDown,Loader2,Copy
 } from 'lucide-react';
-import {api,token,ago,short,kindLabel,thinkingLevels,thinkingLabel,modelsFor,cx,type Item} from './lib';
+import {api,ago,short,kindLabel,thinkingLevels,thinkingLabel,modelsFor,cx,subscribeSse,type Item} from './lib';
 import {Status,Dot,Tabs,Modal,Field,Spinner,Empty,ErrorNote,useWorkspace} from './ui';
 import {Markdown} from './markdown';
 import {MessageAttachments} from './attachments';
@@ -200,7 +200,15 @@ export function SessionView({id}:{id:string}){
  const [forking,setForking]=useState(false);
  const [diffData,setDiffData]=useState<Item|null>(null);
  const [loadingDiff,setLoadingDiff]=useState(false);
+ const [selectedDiffPath,setSelectedDiffPath]=useState<string>('');
+ const [showHiddenDiff,setShowHiddenDiff]=useState(false);
+ const [fileDiff,setFileDiff]=useState<Item|null>(null);
+ const [loadingFileDiff,setLoadingFileDiff]=useState(false);
+ const [checkLogs,setCheckLogs]=useState<Record<string,{log?:string;loading?:boolean;error?:string}>>({});
  const [copiedId,setCopiedId]=useState<string|null>(null);
+ const [sseReadyForId,setSseReadyForId]=useState<string|null>(null);
+ const afterRef=useRef(0);
+ const sseConnectedRef=useRef(false);
 
  const {
   streamWrapRef,
@@ -211,18 +219,34 @@ export function SessionView({id}:{id:string}){
   ScrollToBottomButton
  } = useChatScroll([events.length, tab, item?.status, item?.result]);
 
+ const refreshMeta=useCallback(async()=>{
+  try{
+   const x=await api(`/jobs/${id}?view=summary&includeEvents=false`);
+   setItem(x);
+   if(typeof x.maxSeq==='number'&&x.maxSeq>afterRef.current){
+    const delta=await api(`/jobs/${id}?view=summary&coalesce=1&after=${afterRef.current}`);
+    if(delta.events?.length){
+     afterRef.current=Math.max(afterRef.current,delta.maxSeq||delta.events.at(-1)?.seq||0);
+     setEvents(old=>{
+      const known=new Set(old.map((e:any)=>e.seq));
+      const added=delta.events.filter((e:any)=>!known.has(e.seq));
+      return added.length?[...old,...added].sort((a:any,b:any)=>a.seq-b.seq):old;
+     });
+    }
+   }
+  }catch(e){
+   setError((e as Error).message);
+  }
+ },[id]);
+
  const load=useCallback(async()=>{
   try{
-   const x=await api(`/jobs/${id}`);
+   const x=await api(`/jobs/${id}?view=summary&coalesce=1`);
    setItem(x);
-   if(x.events){
-    setEvents(old=>{
-     if(!old.length)return x.events;
-     const known=new Set(old.map((e:any)=>e.seq));
-     const added=x.events.filter((e:any)=>!known.has(e.seq));
-     return added.length?[...old,...added].sort((a:any,b:any)=>a.seq-b.seq):old;
-    });
-   }
+   const nextEvents=Array.isArray(x.events)?x.events:[];
+   afterRef.current=x.maxSeq||nextEvents.at(-1)?.seq||0;
+   setEvents(nextEvents);
+   setSseReadyForId(id);
   }catch(e){
    setError((e as Error).message);
   }
@@ -231,69 +255,96 @@ export function SessionView({id}:{id:string}){
  const loadDiff=useCallback(async()=>{
   setLoadingDiff(true);
   try{
-   const d=await api(`/jobs/${id}/diff`);
+   const d=await api(`/jobs/${id}/files?includeHidden=${showHiddenDiff?'true':'false'}&offset=0&limit=100`);
    setDiffData(d);
+   setSelectedDiffPath(prev=>{
+    const files=d?.files||[];
+    if(prev&&files.some((f:Item)=>f.path===prev))return prev;
+    return files[0]?.path||'';
+   });
   }catch{
    setDiffData(null);
   }finally{
    setLoadingDiff(false);
   }
- },[id]);
+ },[id,showHiddenDiff]);
+
+ useEffect(()=>{
+  if(tab!=='changes'||!selectedDiffPath){setFileDiff(null);return;}
+  let alive=true;
+  setLoadingFileDiff(true);
+  void api(`/jobs/${id}/file?path=${encodeURIComponent(selectedDiffPath)}&includeHidden=${showHiddenDiff?'true':'false'}`)
+   .then(res=>{if(alive)setFileDiff(res);})
+   .catch(()=>{if(alive)setFileDiff(null);})
+   .finally(()=>{if(alive)setLoadingFileDiff(false);});
+  return ()=>{alive=false;};
+ },[id,tab,selectedDiffPath,showHiddenDiff,diffData?.headSha]);
+
+ const loadCheckLog=useCallback(async(checkId:string)=>{
+  setCheckLogs(prev=>{
+   if(prev[checkId]?.log!==undefined||prev[checkId]?.loading)return prev;
+   return {...prev,[checkId]:{loading:true}};
+  });
+  try{
+   const res=await api(`/checks/${checkId}/log`);
+   setCheckLogs(prev=>({...prev,[checkId]:{log:res.log||'',loading:false}}));
+  }catch(e){
+   setCheckLogs(prev=>({...prev,[checkId]:{error:(e as Error).message,loading:false}}));
+  }
+ },[]);
 
  useEffect(()=>{
   setItem(null);
   setEvents([]);
   setDiffData(null);
+  setSelectedDiffPath('');
+  setFileDiff(null);
+  setCheckLogs({});
+  afterRef.current=0;
+  setSseReadyForId(null);
   setTab('conversation');
   setEditingTitle(false);
   scrollToBottom(false);
   void load();
-  const t=setInterval(load,3000);
-  return ()=>clearInterval(t);
  },[load, id, scrollToBottom]);
 
  useEffect(()=>{
-  if(tab==='changes')void loadDiff();
- },[tab,loadDiff,item?.status,item?.updated]);
-
- // Live SSE stream for active session events
- useEffect(()=>{
-  const controller=new AbortController();
-  let after=0;
-  const connect=async()=>{
-   while(!controller.signal.aborted){
-    try{
-     const res=await fetch(`/api/jobs/${id}/events?after=${after}`,{
-      headers:{Authorization:`Bearer ${token()}`},
-      signal:controller.signal
-     });
-     if(!res.ok)break;
-     const reader=res.body!.getReader();
-     const decoder=new TextDecoder();
-     let buf='';
-     while(true){
-      const {value,done}=await reader.read();
-      if(done)break;
-      buf+=decoder.decode(value,{stream:true});
-      let end;
-      while((end=buf.indexOf('\n\n'))>=0){
-       const block=buf.slice(0,end);
-       buf=buf.slice(end+2);
-       const dataLine=block.split('\n').find(s=>s.startsWith('data: '));
-       if(dataLine){
-        const e=JSON.parse(dataLine.slice(6));
-        after=e.seq;
-        setEvents(old=>old.some(x=>x.seq===e.seq)?old:[...old,e]);
-       }
-      }
-     }
-    }catch{}
-    if(!controller.signal.aborted)await new Promise(r=>setTimeout(r,2000));
+  if(tab==='checks'&&item?.checks?.length){
+   for(const c of item.checks){
+    if(c.status==='failed'&&c.hasLog&&!c.log)void loadCheckLog(c.id);
    }
-  };
-  void connect();
-  return ()=>controller.abort();
- },[id]);
+  }
+ },[tab,item?.checks,loadCheckLog]);
+
+ useEffect(()=>{
+  if(tab==='changes')void loadDiff();
+ },[tab,loadDiff,item?.status]);
+
+ // Live SSE stream for active session events and metadata changes
+ useEffect(()=>{
+  if(sseReadyForId!==id)return;
+  const unsubscribe=subscribeSse(
+   ()=>`/api/jobs/${id}/events?view=summary&coalesce=1&after=${afterRef.current}`,
+   {
+    onStatusChange:(connected)=>{sseConnectedRef.current=connected;},
+    onEvent:(eventName,e)=>{
+     if(eventName==='ready')return;
+     if(eventName==='job_update'){
+      void refreshMeta();
+      return;
+     }
+     if(typeof e?.seq==='number'){
+      if(e.seq>afterRef.current)afterRef.current=e.seq;
+      setEvents(old=>old.some(x=>x.seq===e.seq)?old:[...old,e]);
+     }
+    }
+   }
+  );
+  const fallbackTimer=setInterval(()=>{
+   if(!sseConnectedRef.current&&document.visibilityState==='visible')void refreshMeta();
+  },30000);
+  return ()=>{unsubscribe();clearInterval(fallbackTimer);sseConnectedRef.current=false;};
+ },[id,sseReadyForId,refreshMeta]);
 
  if(error){
   return (
@@ -1101,32 +1152,48 @@ export function SessionView({id}:{id:string}){
       </div>
      </div>
 
-     {(diffData?.files?.length||diffData?.untracked?.length)?(
-      <div className="diff-file-strip">
-       {diffData?.files?.map((f:Item)=>(
-        <span key={f.path} className="diff-file-chip">
-         <FileCode2 size={12}/>
-         <span>{f.path}</span>
-         {(f.additions>0||f.deletions>0)&&(
-          <small>
-           {f.additions>0&&<span className="tone-ok-text">+{f.additions}</span>}
-           {f.deletions>0&&<span className="tone-bad-text"> -{f.deletions}</span>}
-          </small>
-         )}
-        </span>
-       ))}
-       {diffData?.untracked?.map((u:string)=>(
-        <span key={u} className="diff-file-chip">
-         <FileCode2 size={12}/>
-         <span>{u}</span>
-         <small className="muted-meta">untracked</small>
-        </span>
-       ))}
-      </div>
+     {(diffData?.files?.length||diffData?.counts?.hidden)?(
+      <>
+       <div className="toolbar" style={{padding:'0 0 8px'}}>
+        <label className="muted-meta" style={{display:'inline-flex',alignItems:'center',gap:6}}>
+         <input type="checkbox" checked={showHiddenDiff} onChange={e=>setShowHiddenDiff(e.target.checked)}/>
+         <span>Show dependency / generated files{diffData?.counts?.hidden?` (${diffData.counts.hidden})`:''}</span>
+        </label>
+       </div>
+       <div className="diff-file-strip">
+        {diffData?.files?.map((f:Item)=>(
+         <button
+          type="button"
+          key={f.path}
+          className={cx('diff-file-chip',selectedDiffPath===f.path&&'selected')}
+          onClick={()=>setSelectedDiffPath(f.path)}
+          style={{cursor:'pointer'}}
+         >
+          <FileCode2 size={12}/>
+          <span>{f.path}</span>
+          {(f.additions>0||f.deletions>0)&&(
+           <small>
+            {f.additions>0&&<span className="tone-ok-text">+{f.additions}</span>}
+            {f.deletions>0&&<span className="tone-bad-text"> -{f.deletions}</span>}
+           </small>
+          )}
+          {f.status==='?'&&<small className="muted-meta">untracked</small>}
+         </button>
+        ))}
+       </div>
+      </>
      ):null}
 
      <div className="card">
-      <DiffBlock diff={diffData?.diff}/>
+      {loadingFileDiff?(
+       <div className="padded"><Spinner size={14}/> <span>Loading file diff…</span></div>
+      ):fileDiff?.tooLarge?(
+       <div className="padded muted">File exceeds preview size limit; no text downloaded.</div>
+      ):fileDiff?.file?.binary?(
+       <div className="padded muted">Binary file; no text diff available.</div>
+      ):(
+       <DiffBlock diff={fileDiff?.patch}/>
+      )}
      </div>
     </div>
    )}
@@ -1198,16 +1265,25 @@ export function SessionView({id}:{id:string}){
     <div className="session-tab-pane page-body">
      {item.checks?.length?(
       <div className="stack-sm">
-       {item.checks.map((c:Item)=>(
-        <details key={c.id} className="card check-card" open={c.status==='failed'}>
-         <summary>
-          <Status value={c.status}/>
-          <code>{short(c.sourceSha)}</code>
-          <span className="muted-meta">{ago(c.created)}</span>
-         </summary>
-         <pre className="terminal">{c.log||'No test output recorded.'}</pre>
-        </details>
-       ))}
+       {item.checks.map((c:Item)=>{
+        const lazy=checkLogs[c.id];
+        const logText=c.log!==undefined?c.log:lazy?.log;
+        return (
+         <details
+          key={c.id}
+          className="card check-card"
+          open={c.status==='failed'}
+          onToggle={e=>{if((e.currentTarget as HTMLDetailsElement).open&&c.hasLog&&logText===undefined)void loadCheckLog(c.id);}}
+         >
+          <summary>
+           <Status value={c.status}/>
+           <code>{short(c.sourceSha)}</code>
+           <span className="muted-meta">{ago(c.created)}</span>
+          </summary>
+          <pre className="terminal">{lazy?.loading?'Loading output…':lazy?.error||logText||'No test output recorded.'}</pre>
+         </details>
+        );
+       })}
       </div>
      ):(
       <Empty icon={CheckCheck} title="No checks recorded">

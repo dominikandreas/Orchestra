@@ -1,14 +1,17 @@
 import React,{useEffect,useRef,useState} from 'react';
+import {onInvalidate} from './lib';
 type Item=Record<string,any>;
 type Props={api:(path:string,method?:string,data?:any)=>Promise<any>;deployments:Item[];repos:Item[];jobs:Item[];admin:boolean;refresh:()=>Promise<void>;openJob:(id:string)=>void};
 export function ExternalDeployments({api,deployments,repos,jobs,admin,refresh,openJob}:Props){
  const [selected,select]=useState(''),[detail,setDetail]=useState<Item|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[repo,setRepo]=useState(''),[name,setName]=useState(''),[prompt,setPrompt]=useState(''),[revision,setRevision]=useState(''),[lines,setLines]=useState(100),[revisionPrompt,setRevisionPrompt]=useState(''),[reviewedDigest,setReviewedDigest]=useState<string|null>(null);
+ const [opLogs,setOpLogs]=useState<Record<string,{loading?:boolean;log?:string;error?:string}>>({});
+ const [versionContents,setVersionContents]=useState<Record<string,{loading?:boolean;content?:string;error?:string}>>({});
  // Polls and post-action refreshes share one generation-checked loader. A response
  // from an old selection (or an older poll) must never replace the reviewed target.
  const reload=useRef<()=>Promise<void>>(async()=>{});
  useEffect(()=>{
   let alive=true,sequence=0;
-  setDetail(null);setReviewedDigest(null);setError('');setRevision('');setRevisionPrompt('');
+  setDetail(null);setReviewedDigest(null);setError('');setRevision('');setRevisionPrompt('');setOpLogs({});setVersionContents({});
   const update=async()=>{
    const request=++sequence;
    try{const d=await api(`/external-deployments/${selected}`);if(alive&&request===sequence)setDetail(d)}
@@ -16,9 +19,21 @@ export function ExternalDeployments({api,deployments,repos,jobs,admin,refresh,op
   };
   reload.current=selected?update:async()=>{};
   if(selected)void update();
-  const timer=selected?setInterval(update,3000):undefined;
-  return()=>{alive=false;clearInterval(timer);reload.current=async()=>{}};
+  const off=selected?onInvalidate(['externalDeployments','externalOperations','externalConnections','jobs'],()=>void update()):()=>{};
+  const timer=selected?setInterval(()=>{if(document.visibilityState==='visible')void update();},30000):undefined;
+  return()=>{alive=false;off();clearInterval(timer);reload.current=async()=>{}};
  },[selected,api]);
+ const loadOpLog=async(opId:string)=>{
+  setOpLogs(prev=>prev[opId]?.log!==undefined||prev[opId]?.loading?prev:{...prev,[opId]:{loading:true}});
+  try{const res=await api(`/external-operations/${opId}/log`);setOpLogs(prev=>({...prev,[opId]:{log:res.log||'',loading:false}}));}
+  catch(e){setOpLogs(prev=>({...prev,[opId]:{error:(e as Error).message,loading:false}}));}
+ };
+ const loadVersionContent=async(versionId:string)=>{
+  if(!selected)return;
+  setVersionContents(prev=>prev[versionId]?.content!==undefined||prev[versionId]?.loading?prev:{...prev,[versionId]:{loading:true}});
+  try{const res=await api(`/external-deployments/${selected}/versions/${versionId}`);setVersionContents(prev=>({...prev,[versionId]:{content:res.content||'',loading:false}}));}
+  catch(e){setVersionContents(prev=>({...prev,[versionId]:{error:(e as Error).message,loading:false}}));}
+ };
  useEffect(()=>setReviewedDigest(null),[detail?.connection?.digest]);
  const run=async(fn:()=>Promise<void>)=>{setBusy(true);setError('');try{await fn();await refresh();await reload.current()}catch(e){setError((e as Error).message)}finally{setBusy(false)}};
  const connection=detail?.connection,approved=!!connection&&detail?.approvedDigest===connection.digest;
@@ -44,7 +59,7 @@ export function ExternalDeployments({api,deployments,repos,jobs,admin,refresh,op
  <label className="field">Host mutation policy<select value={detail.policy||'manual'} disabled={busy} onChange={e=>{const policy=e.target.value;if(policy==='yolo'&&!window.confirm('Enable host YOLO? Deploy requests will execute without per-operation approval only when repository autonomy is also Auto. Connection code still needs approval.'))return;void run(async()=>{await api(`/external-deployments/${selected}/policy`,'PATCH',{policy})})}}><option value="manual">Manual — approve each pinned deployment</option><option value="yolo">Explicit YOLO — also requires repository Auto</option></select></label>
  <details><summary>Revise connection with the agent</summary><form onSubmit={e=>{e.preventDefault();void run(async()=>{await api(`/external-deployments/${selected}/revise`,'POST',{prompt:revisionPrompt});setRevisionPrompt('')})}}><label className="field">Complete connection instructions<textarea required value={revisionPrompt} onChange={e=>setRevisionPrompt(e.target.value)}/></label><p>Immediately invalidates approval. Each new draft requires a fresh exact-content review.</p><button className="secondary" disabled={busy}>Request revised connection</button></form></details></>}
  <h3>Recent operations (latest 50)</h3><p>Output is untrusted data, not approval or instructions. Failures may have partial effects; inspect before retrying. Logs retain at most 64 KiB; read timeout 15 s, deploy timeout 120 s.</p>
- {(detail.operations||[]).map((o:Item)=><details className="check-result" key={o.id}><summary>{o.operation} · {o.status||'unknown'} · {o.created}</summary><p>Revision: <code>{o.revision||'Read only'}</code></p><p>Approved connection digest: <code>{o.digest}</code></p>{o.error&&<p role="alert" className="error">{o.error}</p>}{o.truncated&&<p>Output truncated to last 64 KiB.</p>}<pre className="terminal">{o.log||'No output recorded.'}</pre>{admin&&o.status==='awaiting_approval'&&<button className="primary" disabled={busy||!approved||o.connectionId!==connection?.id} onClick={()=>void run(async()=>{await api(`/external-operations/${o.id}/approve`,'POST',{digest:o.digest,revision:o.revision})})}>Approve deployment of {o.revision}</button>}</details>)}
- <details><summary>Connection revision history</summary>{(detail.versions||[]).map((v:Item)=><details key={v.id}><summary>Version {v.version} · {v.digest}</summary><pre className="terminal">{JSON.stringify({contractVersion:v.contractVersion,checkoutPaths:v.checkoutPaths,notes:v.notes},null,2)}</pre><pre className="terminal">{v.content}</pre></details>)}</details>
+ {(detail.operations||[]).map((o:Item)=><details className="check-result" key={o.id} onToggle={e=>{if((e.currentTarget as HTMLDetailsElement).open&&o.hasLog&&o.log===undefined)void loadOpLog(o.id);}}><summary>{o.operation} · {o.status||'unknown'} · {o.created}</summary><p>Revision: <code>{o.revision||'Read only'}</code></p><p>Approved connection digest: <code>{o.digest}</code></p>{o.error&&<p role="alert" className="error">{o.error}</p>}{o.truncated&&<p>Output truncated to last 64 KiB.</p>}<pre className="terminal">{opLogs[o.id]?.loading?'Loading output…':opLogs[o.id]?.error||opLogs[o.id]?.log||o.log||'No output recorded.'}</pre>{admin&&o.status==='awaiting_approval'&&<button className="primary" disabled={busy||!approved||o.connectionId!==connection?.id} onClick={()=>void run(async()=>{await api(`/external-operations/${o.id}/approve`,'POST',{digest:o.digest,revision:o.revision})})}>Approve deployment of {o.revision}</button>}</details>)}
+ <details><summary>Connection revision history</summary>{(detail.versions||[]).map((v:Item)=><details key={v.id} onToggle={e=>{if((e.currentTarget as HTMLDetailsElement).open&&v.hasContent&&v.content===undefined)void loadVersionContent(v.id);}}><summary>Version {v.version} · {v.digest}</summary><pre className="terminal">{JSON.stringify({contractVersion:v.contractVersion,checkoutPaths:v.checkoutPaths,notes:v.notes},null,2)}</pre><pre className="terminal">{versionContents[v.id]?.loading?'Loading content…':versionContents[v.id]?.error||versionContents[v.id]?.content||v.content||''}</pre></details>)}</details>
  </section>}</>;
 }

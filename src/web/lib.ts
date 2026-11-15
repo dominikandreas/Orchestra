@@ -2,11 +2,120 @@ import {requestOptions} from './request';
 export type Item=Record<string,any>;
 
 export const token=()=>localStorage.getItem('relay.device');
+const etagCache=new Map<string,{etag:string;data:any}>();
+let etagToken='';
+export function clearApiCache(){etagCache.clear();}
+
 export async function api(path:string,method='GET',data?:any){
- const r=await fetch('/api'+path,requestOptions(method,token()||undefined,data));
+ const tok=token()||'';
+ if(tok!==etagToken){etagCache.clear();etagToken=tok;}
+ const upper=method.toUpperCase();
+ const opts=requestOptions(upper,tok||undefined,data);
+ const cached=upper==='GET'?etagCache.get(path):undefined;
+ if(cached?.etag){
+  opts.headers={...(opts.headers as Record<string,string>), 'If-None-Match':cached.etag};
+ }
+ const r=await fetch('/api'+path,opts);
+ if(r.status===304&&cached)return cached.data;
  const b=await r.json().catch(()=>({}));
- if(!r.ok)throw Error(b.error||`Request failed (${r.status})`);
+ if(!r.ok){
+  if(r.status===401)etagCache.clear();
+  throw Error(b.error||`Request failed (${r.status})`);
+ }
+ if(upper==='GET'){
+  const etag=r.headers.get('etag');
+  if(etag){
+   if(etagCache.size>=64&&!etagCache.has(path)){
+    const first=etagCache.keys().next().value;
+    if(first!==undefined)etagCache.delete(first);
+   }
+   etagCache.set(path,{etag,data:b});
+  }
+ }
  return b;
+}
+
+export type InvalidateDetail={revision?:number;kinds?:string[];ids?:string[]};
+const INVALIDATE_EVENT='orchestra:invalidate';
+export function emitInvalidate(detail:InvalidateDetail){
+ if(typeof window!=='undefined'){
+  window.dispatchEvent(new CustomEvent<InvalidateDetail>(INVALIDATE_EVENT,{detail}));
+ }
+}
+export function onInvalidate(kinds:string[],handler:(detail:InvalidateDetail)=>void){
+ if(typeof window==='undefined')return ()=>{};
+ const kindSet=new Set(kinds);
+ const listener=(ev:Event)=>{
+  const detail=(ev as CustomEvent<InvalidateDetail>).detail||{};
+  if(!detail.kinds?.length||detail.kinds.some(k=>kindSet.has(k)))handler(detail);
+ };
+ window.addEventListener(INVALIDATE_EVENT,listener);
+ return ()=>window.removeEventListener(INVALIDATE_EVENT,listener);
+}
+
+/** Subscribe to an authenticated Server-Sent Events stream with automatic reconnect and block parsing. */
+export function subscribeSse(
+ getUrl:string|(()=>string),
+ options:{
+  onEvent:(eventName:string,data:any,id?:string)=>void;
+  onStatusChange?:(connected:boolean)=>void;
+  reconnectMs?:number;
+ }
+):()=>void{
+ const controller=new AbortController();
+ const baseDelay=options.reconnectMs??2000;
+ let delay=baseDelay;
+ const connect=async()=>{
+  while(!controller.signal.aborted){
+   try{
+    const url=typeof getUrl==='function'?getUrl():getUrl;
+    const tok=token();
+    const res=await fetch(url,{
+     headers:tok?{Authorization:`Bearer ${tok}`}:{},
+     signal:controller.signal
+    });
+    if(!res.ok||!res.body){
+     options.onStatusChange?.(false);
+     if(res.status===401||res.status===403||res.status===404)break;
+     throw Error(`SSE failed (${res.status})`);
+    }
+    options.onStatusChange?.(true);
+    delay=baseDelay;
+    const reader=res.body.getReader();
+    const decoder=new TextDecoder();
+    let buf='';
+    while(true){
+     const {value,done}=await reader.read();
+     if(done)break;
+     buf+=decoder.decode(value,{stream:true});
+     let match:RegExpExecArray|null;
+     while((match=/\r?\n\r?\n/.exec(buf))!==null){
+      const block=buf.slice(0,match.index);
+      buf=buf.slice(match.index+match[0].length);
+      if(!block.trim())continue;
+      let eventName='message',eventId:string|undefined;
+      const dataLines:string[]=[];
+      for(const line of block.split(/\r?\n/)){
+       if(!line||line.startsWith(':'))continue;
+       if(line.startsWith('event:'))eventName=line.slice(6).trim();
+       else if(line.startsWith('id:'))eventId=line.slice(3).trim();
+       else if(line.startsWith('data:'))dataLines.push(line.slice(5).replace(/^ /,''));
+      }
+      if(!dataLines.length)continue;
+      try{
+       options.onEvent(eventName,JSON.parse(dataLines.join('\n')),eventId);
+      }catch{}
+     }
+    }
+   }catch{}
+   options.onStatusChange?.(false);
+   if(controller.signal.aborted)break;
+   await new Promise(r=>setTimeout(r,delay));
+   delay=Math.min(delay*2,15000);
+  }
+ };
+ void connect();
+ return ()=>controller.abort();
 }
 
 export function ago(s?:string|number){
@@ -82,7 +191,10 @@ export function modelName(id?:string,connection?:Item,catalog:Item[]=[]){
  return modelsFor(connection,catalog).find(m=>m.id===id)?.name||id;
 }
 
-export const imagePayload=(images:Item[])=>images.map(img=>({type:'image',data:img.data,mimeType:img.mimeType,name:img.name,url:img.url}));
+export const imagePayload=(images:Item[])=>images.map(img=>{
+ const hasInlineUrl=typeof img.url==='string'&&img.url.startsWith('data:')&&typeof img.data==='string';
+ return {type:'image',data:img.data,mimeType:img.mimeType,name:img.name,...(!hasInlineUrl&&img.url?{url:img.url}:{})};
+});
 
 export const lifetimeOptions = [
   { value: 30, label: '30 minutes idle (default)' },

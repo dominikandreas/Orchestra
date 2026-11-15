@@ -9,10 +9,26 @@ mkdirSync(dataDir,{recursive:true,mode:0o700});
 export const db=new DatabaseSync(join(dataDir,'relay.sqlite'));
 db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS records(kind TEXT NOT NULL,id TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(kind,id)); CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,job TEXT NOT NULL,type TEXT NOT NULL,data TEXT NOT NULL,created TEXT NOT NULL); CREATE INDEX IF NOT EXISTS events_job ON events(job,seq); PRAGMA user_version=1;`);
 export type Row={id:string;created:string;updated:string;[key:string]:any};
+let revision=1;
+export function storeRevision(){return revision;}
+function emitChange(kind:string,id:string,row?:Row){
+ revision++;
+ eventBus.emit('change',{
+  revision,
+  kind,
+  id,
+  projectId:row?.projectId,
+  changeId:row?.changeId,
+  threadId:row?.threadId,
+  jobId:row?.jobId,
+  deploymentId:row?.deploymentId,
+  authorId:row?.authorId
+ });
+}
 export function all(kind:string):Row[]{return (db.prepare('SELECT data FROM records WHERE kind=?').all(kind) as any[]).map(r=>JSON.parse(r.data));}
 export function get(kind:string,id:string):Row|undefined{if(!id)return undefined;const r=db.prepare('SELECT data FROM records WHERE kind=? AND id=?').get(kind,id) as any;return r?JSON.parse(r.data):undefined;}
-export function put(kind:string,entry:Partial<Row>&{id?:string}):Row{const old=entry.id?get(kind,entry.id):undefined;const now=new Date().toISOString();const row={id:randomUUID(),created:now,...old,...entry,updated:now} as Row;db.prepare('INSERT OR REPLACE INTO records(kind,id,data) VALUES(?,?,?)').run(kind,row.id,JSON.stringify(row));return row;}
-export function del(kind:string,id:string){db.prepare('DELETE FROM records WHERE kind=? AND id=?').run(kind,id);}
+export function put(kind:string,entry:Partial<Row>&{id?:string}):Row{const old=entry.id?get(kind,entry.id):undefined;const now=new Date().toISOString();const row={id:randomUUID(),created:now,...old,...entry,updated:now} as Row;db.prepare('INSERT OR REPLACE INTO records(kind,id,data) VALUES(?,?,?)').run(kind,row.id,JSON.stringify(row));emitChange(kind,row.id,row);return row;}
+export function del(kind:string,id:string){const old=get(kind,id);db.prepare('DELETE FROM records WHERE kind=? AND id=?').run(kind,id);if(old)emitChange(kind,id,old);}
 export function transaction<T>(fn:()=>T):T{db.exec('BEGIN IMMEDIATE');try{const result=fn();db.exec('COMMIT');return result;}catch(e){db.exec('ROLLBACK');throw e;}}
 export const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 export const token=()=>randomBytes(32).toString('base64url');
@@ -22,7 +38,7 @@ export function decrypt(value:string){const b=Buffer.from(value,'base64'),d=crea
 import { EventEmitter } from 'node:events';
 
 export const eventBus = new EventEmitter();
-eventBus.setMaxListeners(200);
+eventBus.setMaxListeners(500);
 
 export function event(job:string,type:string,data:any){
  const now = new Date().toISOString();
@@ -32,6 +48,8 @@ export function event(job:string,type:string,data:any){
  eventBus.emit(`event:${job}`, { seq, job, type, data: redacted, created: now });
 }
 export function events(job:string,after=0){return (db.prepare('SELECT * FROM events WHERE job=? AND seq>? ORDER BY seq LIMIT 500').all(job,after) as any[]).map(r=>({...r,data:JSON.parse(r.data)}));}
+export function allEvents(job:string,after=0){return (db.prepare('SELECT * FROM events WHERE job=? AND seq>? ORDER BY seq').all(job,after) as any[]).map(r=>({...r,data:JSON.parse(r.data)}));}
+export function maxEventSeq(job:string):number{const row=db.prepare('SELECT COALESCE(MAX(seq),0) AS maxSeq FROM events WHERE job=?').get(job) as any;return Number(row?.maxSeq||0);}
 export function copyEvents(fromJob:string,toJob:string){db.prepare('INSERT INTO events(job,type,data,created) SELECT ?,type,data,created FROM events WHERE job=? ORDER BY seq').run(toJob,fromJob);}
 // Match against the JSON-encoded form so quotes and newlines in the query line up with stored text.
 export function searchEvents(q:string,types:string[],limit=2000){const pattern='%'+JSON.stringify(q).slice(1,-1).replace(/[\\%_]/g,m=>'\\'+m)+'%';return (db.prepare(`SELECT seq,job,type,data FROM events WHERE type IN (${types.map(()=>'?').join(',')}) AND data LIKE ? ESCAPE '\\' ORDER BY seq DESC LIMIT ?`).all(...types,pattern,limit) as any[]).map(r=>({...r,data:JSON.parse(r.data)}));}

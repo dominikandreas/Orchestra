@@ -2,7 +2,7 @@ import { fork,type ChildProcess } from 'node:child_process';
 import { requireExternalAdmin } from './external.js';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdtemp,mkdir,rm,stat,cp,copyFile } from 'node:fs/promises';
+import { mkdtemp,mkdir,rm,stat,cp,copyFile,readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join,dirname,basename } from 'node:path';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
@@ -10,7 +10,8 @@ import { all,get,put,event,audit,canOperate,canProject,copyEvents,redact,dataDir
 import { createWorktree,git,locked,createChange,refreshChange,mergeChange,revision,syncRepository,diffChange,emitBranchUpdated } from './git.js';
 import { syncDeployments } from './deployments.js';
 import { advanceChangePipelines } from './change-pipeline.js';
-import { gitOutput } from './git-process.js';
+import { gitOutput,GitCommandError } from './git-process.js';
+import { hiddenDiffReason,parseDiffHunks,MAX_DIFF_FILE_BYTES,MAX_DIFF_PATCH_BYTES,type DiffOptions,type DiffFile,type DiffHunk } from './structured-diff.js';
 import { projectKnowledge } from './project-metadata.js';
 import { usable } from './providers.js';
 import { startSandbox,stopSandbox,dockerExec } from './docker.js';
@@ -255,6 +256,50 @@ export async function jobDiff(job:Row){
   const [diff,stats,names,others]=await Promise.all([git(job.path,'diff','--no-ext-diff','--no-color','--no-renames',base),git(job.path,'diff','--numstat','--no-renames',base),git(job.path,'diff','--name-status','--no-renames',base),git(job.path,'ls-files','--others','--exclude-standard','-z')]);
   const status=new Map(names.split('\n').filter(Boolean).map(l=>{const [s,...p]=l.split('\t');return [p.join('\t'),s] as [string,string];}));
   return {base,head,diff:diff.length>400000?diff.slice(0,400000)+'\n… diff truncated …':diff,truncated:diff.length>400000,files:numstat(stats).map(f=>({path:f.path,status:status.get(f.path)||'M',additions:f.additions,deletions:f.deletions,binary:f.binary})),untracked:others.split('\0').filter(Boolean)};
+}
+async function jobDiffManifest(job:Row){
+  if(!job.path||!existsSync(job.path))return {baseSha:null as string|null,headSha:null as string|null,files:[] as DiffFile[],untracked:[] as string[]};
+  const repo=get('repos',job.repoId)!;const target=(job.targetBranch&&job.targetBranch!=='auto')?job.targetBranch:repo.base;
+  const headSha=await git(job.path,'rev-parse','HEAD');
+  const baseSha=job.baseSha||await git(job.path,'merge-base','HEAD',`refs/heads/${target}`).catch(()=>headSha);
+  const [stats,names,others]=await Promise.all([git(job.path,'diff','--numstat','--no-renames',baseSha),git(job.path,'diff','--name-status','--no-renames',baseSha),git(job.path,'ls-files','--others','--exclude-standard','-z')]);
+  const status=new Map(names.split('\n').filter(Boolean).map(l=>{const [s,...p]=l.split('\t');return [p.join('\t'),s] as [string,string];}));
+  const untracked=others.split('\0').filter(Boolean);
+  const trackedFiles:DiffFile[]=numstat(stats).map(f=>{const hiddenReason=hiddenDiffReason(f.path);return {path:f.path,status:status.get(f.path)||'M',additions:f.additions,deletions:f.deletions,binary:f.binary,hidden:hiddenReason!==null,hiddenReason};});
+  const untrackedFiles:DiffFile[]=untracked.map(p=>{const hiddenReason=hiddenDiffReason(p);return {path:p,status:'?',additions:0,deletions:0,binary:false,hidden:hiddenReason!==null,hiddenReason};});
+  return {baseSha,headSha,files:[...trackedFiles,...untrackedFiles],untracked};
+}
+export async function structuredJobDiff(job:Row,options:DiffOptions={}){
+  const {baseSha,headSha,files,untracked}=await jobDiffManifest(job);
+  const hiddenFiles=files.filter(f=>f.hidden).length;
+  const visible=options.includeHidden?files:files.filter(f=>!f.hidden);
+  const offset=Math.min(Math.max(0,options.offset||0),files.length),limit=Math.min(Math.max(1,options.limit||100),500);
+  const page=visible.slice(offset,offset+limit);
+  return {baseSha,headSha,files:page,untracked,counts:{total:files.length,hidden:hiddenFiles,visible:files.length-hiddenFiles,matching:visible.length,returned:page.length},offset,limit,hasMore:offset+limit<visible.length};
+}
+export async function structuredJobFileDiff(job:Row,path:string,options:Pick<DiffOptions,'includeHidden'>={}){
+  const {baseSha,headSha,files}=await jobDiffManifest(job);
+  const file=files.find(f=>f.path===path);if(!file)throw Error('File is not in this diff');
+  const result={baseSha,headSha,file,hunks:[] as DiffHunk[],patch:'',tooLarge:false};
+  if(file.hidden&&!options.includeHidden)return {...result,hidden:true};
+  if(file.binary)return {...result,hidden:false};
+  if(file.status==='?'){
+   const st=await stat(join(job.path,path));
+   if(st.size>MAX_DIFF_FILE_BYTES)return {...result,tooLarge:true,hidden:false};
+   const buf=await readFile(join(job.path,path));
+   if(buf.includes(0))return {...result,file:{...file,binary:true},hidden:false};
+   const lines=buf.toString('utf8').split('\n');
+   const patch=`@@ -0,0 +1,${lines.length} @@\n`+lines.map(l=>`+${l}`).join('\n');
+   return {...result,patch,hunks:parseDiffHunks(patch),hidden:false};
+  }
+  if(file.status!=='D'){
+   const workPath=join(job.path,path);
+   if(existsSync(workPath)&&(await stat(workPath)).size>MAX_DIFF_FILE_BYTES)return {...result,tooLarge:true,hidden:false};
+  }
+  try{
+   const patch=await gitOutput(job.path,['diff','--no-ext-diff','--no-color','--unified=3','--no-renames',baseSha!,'--',path],MAX_DIFF_PATCH_BYTES);
+   return {...result,patch,hunks:parseDiffHunks(patch),hidden:false};
+  }catch(e){if(e instanceof GitCommandError&&e.code===null&&e.message==='Git output exceeds size limit')return {...result,tooLarge:true,hidden:false};throw e;}
 }
 let polling=false;
 export function startQueue(){for(const j of all('jobs').filter(j=>j.status==='running'))put('jobs',{id:j.id,status:'interrupted',error:'Service restarted. Resume to continue from the saved session.'});setInterval(()=>{if(polling)return;polling=true;try{advanceChangePipelines();const runningRepos=new Set([...active.keys()].map(id=>get('jobs',id)?.repoId));for(const j of all('jobs').filter(j=>j.status==='queued').sort((a,b)=>a.created.localeCompare(b.created))){if(active.size>=2)break;if(runningRepos.has(j.repoId))continue;runningRepos.add(j.repoId);void runJob(j);}}finally{polling=false}},1000).unref();setInterval(()=>void scanAutomation().catch(e=>put('system',{id:'automation',error:String(e)})),30000).unref();setInterval(()=>void syncDeployments().catch(()=>{}),20000).unref();}

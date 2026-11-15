@@ -2,13 +2,13 @@ import { mkdir, writeFile, rm,rename } from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { dataDir } from './store.js';
+import { audit,dataDir } from './store.js';
 import { locked } from './git.js';
 import { commitId, gitOutput } from './git-process.js';
 
 export type ProjectMetadata={name:string;description:string;knowledge:string;files?:Record<string,string>};
 function knowledgePath(path:string){
- if(!path||path.length>240||path.includes('\\')||path.startsWith('/')||path.split('/').some(s=>!s||s==='.'||s==='..'||s.toLowerCase()==='.git')||/[\x00-\x1f\x7f]/.test(path))throw Error('Invalid knowledge path');
+ if(typeof path!=='string'||!path||path.length>240||path.includes('\\')||path.startsWith('/')||path.split('/').some(s=>!s||s==='.'||s==='..'||s.toLowerCase()==='.git')||/[\x00-\x1f\x7f]/.test(path))throw Error('Invalid knowledge path');
  return path;
 }
 export const MAX_PROJECT_METADATA_BYTES=256*1024;
@@ -85,22 +85,40 @@ export async function ensureProjectKnowledge(project:{id:string;name?:string;des
   return initializeProjectMetadata(project.id,{name:project.name||'Project',description:project.description||'',knowledge:'# Project knowledge\n\n'});
  });
 }
-export async function projectKnowledge(project:{id:string;name?:string;description?:string}){
+function knowledgeFiles(state:{projectId:string;revision:string;metadata:ProjectMetadata}){
+ const files=state.metadata.files??{'knowledge.md':state.metadata.knowledge};
+ return {projectId:state.projectId,revision:state.revision,files:Object.entries(files).map(([path,content])=>({path,content}))};
+}
+export type ProjectKnowledgeFile={path:string;content?:string;size?:number};
+export async function projectKnowledge(project:{id:string;name?:string;description?:string},options:{includeContent?:boolean;path:string}):Promise<{projectId:string;revision:string;path:string;content:string}>;
+export async function projectKnowledge(project:{id:string;name?:string;description?:string},options?:{includeContent?:boolean;path?:undefined}):Promise<{projectId:string;revision:string;files:ProjectKnowledgeFile[]}>;
+export async function projectKnowledge(project:{id:string;name?:string;description?:string},options?:{includeContent?:boolean;path?:string}):Promise<{projectId:string;revision:string;path:string;content:string}|{projectId:string;revision:string;files:ProjectKnowledgeFile[]}>;
+export async function projectKnowledge(project:{id:string;name?:string;description?:string},options:{includeContent?:boolean;path?:string}={}):Promise<{projectId:string;revision:string;path:string;content:string}|{projectId:string;revision:string;files:ProjectKnowledgeFile[]}>{
  const state=await ensureProjectKnowledge(project);
  const files=state.metadata.files??{'knowledge.md':state.metadata.knowledge};
- return {projectId:project.id,revision:state.revision,files:Object.entries(files).map(([path,content])=>({path,content}))};
+ if(options.path!==undefined){
+  const safePath=knowledgePath(options.path);
+  if(!Object.prototype.hasOwnProperty.call(files,safePath))throw Error('Knowledge file not found');
+  return {projectId:state.projectId,revision:state.revision,path:safePath,content:files[safePath]};
+ }
+ const includeContent=options.includeContent!==false;
+ return includeContent?knowledgeFiles(state):{projectId:state.projectId,revision:state.revision,files:Object.entries(files).map(([path,content])=>({path,size:typeof content==='string'?content.length:0}))};
 }
 export async function saveProjectKnowledge(project:{id:string;name?:string;description?:string},path:string,content:string,author?:{id?:string;name?:string}|string,expectedRevision?:string,authorize?:()=>void){
  knowledgePath(path);if(typeof content!=='string')throw Error('Invalid knowledge content');
+ if(typeof expectedRevision!=='string'||!expectedRevision.trim())throw Error('Project knowledge revision is required');
  return locked(`project-knowledge:${project.id}`,async()=>{
   authorize?.();
   const current=await ensureProjectKnowledge(project);
   authorize?.();
-  if(expectedRevision&&current.revision!==expectedRevision)throw Error('Project knowledge changed. Reload before saving.');
+  if(current.revision!==expectedRevision)throw Error('Project knowledge changed. Reload before saving.');
   const files=Object.fromEntries(Object.entries(current.metadata.files??{'knowledge.md':current.metadata.knowledge}));
   Object.defineProperty(files,path,{value:content,enumerable:true,configurable:true,writable:true});
-  await updateProjectMetadata(project.id,{files,...(path==='knowledge.md'?{knowledge:content}:{})},current.revision,typeof author==='string'?{name:author}:author,authorize);
-  return projectKnowledge(project);
+  const saved=await updateProjectMetadata(project.id,{files,...(path==='knowledge.md'?{knowledge:content}:{})},current.revision,typeof author==='string'?{name:author}:author,authorize);
+  // Audit only persisted changes; retries/no-ops do not create duplicate update events.
+  if(saved.revision!==current.revision&&typeof author==='object'&&author.id)audit(author.id,'project.knowledge.update',`${project.id}:${path}`);
+  // Return this save's revision, not a later HEAD from a concurrent metadata writer.
+  return knowledgeFiles(saved);
  });
 }
 export async function projectMetadataHistory(projectId:string,limit=30){

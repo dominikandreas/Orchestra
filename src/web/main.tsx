@@ -9,7 +9,7 @@ import '@fontsource-variable/inter';
 import '@fontsource-variable/jetbrains-mono';
 import './style.css';
 import {parseRoute,buildUrl} from './routes';
-import {api,token,label,cx,activeStatuses,attentionStatuses,type Item} from './lib';
+import {api,token,label,cx,activeStatuses,attentionStatuses,subscribeSse,emitInvalidate,type Item} from './lib';
 import {WorkspaceContext,Dot,Spinner} from './ui';
 import {SessionView} from './session-view';
 import {ChangeView} from './change-view';
@@ -54,10 +54,19 @@ function App(){
   setTimeout(()=>setToast(prev=>prev?.text===text?null:prev),4500);
  },[]);
 
+ const STATE_KINDS=new Set([
+  'projects','repos','changes','jobs','workflows','agents',
+  'adminThreads','adminRuns','adminActions','deployments','previews',
+  'externalDeployments','resources','mcpServers','connections','users'
+ ]);
+ const stateRevisionRef=useRef<number>(0);
+
  const refresh=useCallback(async()=>{
   try{
-   const st=await api('/state');
-   setState(st);
+   const st=await api('/state?view=summary');
+   if(typeof st?.revision==='number')stateRevisionRef.current=st.revision;
+   setState(prev=>prev===st?prev:st);
+   if(typeof st?.adminPendingCount==='number')setAdminPending(st.adminPendingCount);
    if(Array.isArray(st.providers)&&st.providers.length>0)setCatalog(st.providers);
   }catch{}
  },[]);
@@ -81,8 +90,35 @@ function App(){
  useEffect(()=>{
   if(!me)return;
   void api('/providers').then(setCatalog).catch(()=>{});
-  const t=setInterval(refresh,3500);
-  return ()=>clearInterval(t);
+  let streamConnected=false;
+  const unsubscribe=subscribeSse('/api/stream',{
+   onStatusChange:(connected)=>{streamConnected=connected;},
+   onEvent:(eventName,detail)=>{
+    if(eventName==='ready'){
+     if(typeof detail?.revision==='number'&&stateRevisionRef.current!==0&&detail.revision!==stateRevisionRef.current){
+      void refresh();
+     }
+     return;
+    }
+    if(eventName==='invalidate'){
+     emitInvalidate(detail||{});
+     const kinds:string[]=Array.isArray(detail?.kinds)?detail.kinds:[];
+     if(!kinds.length||kinds.some(k=>STATE_KINDS.has(k))){
+      void refresh();
+     }
+    }
+   }
+  });
+  const onVisible=()=>{if(document.visibilityState==='visible')void refresh();};
+  document.addEventListener('visibilitychange',onVisible);
+  const fallbackTimer=setInterval(()=>{
+   if(!streamConnected&&document.visibilityState==='visible')void refresh();
+  },30000);
+  return ()=>{
+   unsubscribe();
+   document.removeEventListener('visibilitychange',onVisible);
+   clearInterval(fallbackTimer);
+  };
  },[me,refresh]);
 
  const navigate=useCallback((

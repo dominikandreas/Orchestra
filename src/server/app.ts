@@ -1,5 +1,5 @@
 import {selfAutomationState,configureSelfAutomation,retrySelfAutomation} from './self-automation.js';
-import {adminSnapshot,adminThread,createAdminThread,startAdminTurn,stopAdminTurn,deleteAdminThread,editAdminMessage,deleteAdminMessage,forkAdminThread,compactAdminThread} from './admin-agent.js';
+import {adminSnapshot,adminThread,createAdminThread,startAdminTurn,stopAdminTurn,deleteAdminThread,editAdminMessage,deleteAdminMessage,forkAdminThread,compactAdminThread,resolveAdminThreadSessionFile} from './admin-agent.js';
 import {registerWorkspaceRoutes} from './workspace.js';
 import {registerProjectAgentRoutes} from './project-agent.js';
 import {registerPlannedChangeRoutes} from './planned-change.js';
@@ -9,20 +9,24 @@ import {structuredChangeDiff,structuredChangeFileDiff} from './structured-diff.j
 import {proposeAction,decideAction,draftPlugin} from './admin-control.js';
 import Fastify from 'fastify';
 import ts from 'typescript';
-import {selfStatus,registerSelf,prepareMainRelease,prepareDeployment,activateDeployment,rollbackDeployment,restartApp} from './self.js';
+import {selfStatus,selfReleaseLog,registerSelf,prepareMainRelease,prepareDeployment,activateDeployment,rollbackDeployment,restartApp} from './self.js';
 import fastifyStatic from '@fastify/static';
 import { z } from 'zod';
 import { resolve,join } from 'node:path';
-import { existsSync,readFileSync } from 'node:fs';
+import { existsSync,readFileSync,statSync } from 'node:fs';
 import { readFile,writeFile,mkdir,rm } from 'node:fs/promises';
-import { all,get,put,del,hash,admin,canProject,canOperate,issueInvite,redeemInvite,audit,event,events,eventBus,searchEvents,encrypt,dataDir,installationDeviceId,type Row } from './store.js';
+import { gzip } from 'node:zlib';
+import { promisify } from 'node:util';
+import { all,get,put,del,hash,admin,canProject,canOperate,issueInvite,redeemInvite,audit,event,events,allEvents,maxEventSeq,storeRevision,eventBus,searchEvents,encrypt,dataDir,installationDeviceId,type Row } from './store.js';
 import { importRepository,createLocalRepository,branches,branchDetails,createBranch,deleteBranch,repoTree,repoBlob,streamRepoRaw,repoCommits,createChange,diffChange,refreshChange,mergeChange,command,git,syncRepository,revision } from './git.js';
 import { runtime,safeConnection,usable } from './providers.js';
-import { enqueue,signalJob,emitAutomation,maybeAutoMerge,submitChangeForJob,updateJobSettings,forkJob,jobDiff,visibleAgent } from './jobs.js';
+import { enqueue,signalJob,emitAutomation,maybeAutoMerge,submitChangeForJob,updateJobSettings,forkJob,jobDiff,structuredJobDiff,structuredJobFileDiff,visibleAgent } from './jobs.js';
 import { startDeployment,stopDeployment,restartDeployment,configureDeployment,removeDeployment,cleanupStoppedDeployments,deploymentLink,registerDeploymentIngress,migratePreviewsToDeployments,startPreview,stopPreview,previewLink,registerPreviewIngress } from './deployments.js';
 import { connectionContract } from './external-contract.js';
-import { externalAccess,externalDetail,saveConnectionDraft,approveConnection,requestExternalOperation,approveExternalOperation,setExternalPolicy } from './external.js';
+import { externalAccess,externalDetail,externalVersionDetail,externalOperationLog,saveConnectionDraft,approveConnection,requestExternalOperation,approveExternalOperation,setExternalPolicy } from './external.js';
 import { syncMcpServerTools,safeMcpServer } from './mcp.js';
+import { coalesceEvents,isChangeVisibleToUser,makeEtag,openSseStream,sendNotModifiedIfMatch,summarizeCheck,summarizeComment,summarizeJob,summarizeJobDetail,summarizeMcpServer,summarizePipeline,summarizeResource } from './protocol.js';
+const gzipAsync=promisify(gzip);
 const str=z.string().trim().min(1).max(20000),id=z.string().uuid();
 const mode=z.enum(['approve','prepare','auto']);
 const kind=z.enum(['implement','review','address','conflict','test','coverage','improve','adapt','system']);
@@ -38,7 +42,20 @@ export async function createApp(){const app=Fastify({logger:false,forceCloseConn
  registerDeploymentIngress(app);
  migratePreviewsToDeployments();
  app.setErrorHandler((err:any,_req,reply)=>{reply.code(err.statusCode||400).send({error:err instanceof z.ZodError?err.issues.map(i=>`${i.path.join('.')}: ${i.message}`).join('; '):err.message});});
- app.addHook('onSend',async(_req,reply,payload)=>{reply.header('X-Content-Type-Options','nosniff').header('Referrer-Policy','no-referrer').header('X-Frame-Options','DENY').header('Content-Security-Policy',"default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self' blob:; frame-ancestors 'none'");return payload;});
+ app.addHook('onSend',async(req,reply,payload)=>{
+  reply.header('X-Content-Type-Options','nosniff').header('Referrer-Policy','no-referrer').header('X-Frame-Options','DENY').header('Content-Security-Policy',"default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self' blob:; frame-ancestors 'none'");
+  if(req.method==='HEAD'||reply.statusCode===304||reply.hasHeader('content-encoding'))return payload;
+  const accept=String(req.headers['accept-encoding']||'');
+  if(!/\bgzip\b/i.test(accept))return payload;
+  const ct=String(reply.getHeader('content-type')||'');
+  if(!/^(application\/json|text\/(?!event-stream)|application\/javascript|text\/css)/i.test(ct))return payload;
+  const buf=typeof payload==='string'?Buffer.from(payload,'utf8'):Buffer.isBuffer(payload)?payload:null;
+  if(!buf||buf.length<1024)return payload;
+  reply.header('Content-Encoding','gzip');
+  reply.header('Vary','Accept-Encoding');
+  reply.removeHeader('content-length');
+  return gzipAsync(buf);
+ });
  app.addHook('preHandler',async(req:any,reply)=>{const route=req.routeOptions.url||req.url; if(!route.startsWith('/api/')||['/api/health','/api/setup','/api/redeem'].includes(route))return;const raw=req.headers.authorization?.replace(/^Bearer /,'')||(typeof req.query?.token==='string'?req.query.token:undefined);const d=raw&&all('devices').find(d=>d.hash===hash(raw));const u=d&&get('users',d.userId);if(!u||u.disabled)return reply.code(401).send({error:'Sign in with a device invitation.'});req.user=u;req.device=d;});
  const user=(req:any):Row=>req.user;const needAdmin=(req:any)=>{if(!admin(user(req)))throw Error('Administrator access required')};
  const entity=(req:any,type:string,key:string,write=false)=>{const r=get(type,key);if(!r)throw Error('Not found');const projectId=type==='projects'?r.id:r.projectId;const allowed=!projectId?(write?admin(user(req)):true):(write?canOperate(user(req),projectId):canProject(user(req),projectId));if(!allowed)throw Error('Project access denied');return r;};
@@ -53,27 +70,68 @@ export async function createApp(){const app=Fastify({logger:false,forceCloseConn
  const attempts=new Map<string,{n:number,until:number}>();
  app.post('/api/redeem',async(req,reply)=>{const key=req.ip,prev=attempts.get(key);if(prev&&prev.until>Date.now()&&prev.n>=20)return reply.code(429).send({error:'Too many attempts. Try again in a minute.'});attempts.set(key,{n:prev&&prev.until>Date.now()?prev.n+1:1,until:Date.now()+60000});const b=body(req,z.object({token:str,name:z.string().trim().min(1).max(80)}));return redeemInvite(b.token,b.name)});
  app.get('/api/me',(req:any)=>({user:req.user,deviceId:req.device.id}));
- app.get('/api/state',async(req)=>{
+ app.get('/api/state',async(req:any,reply)=>{
   const u=user(req);
+  const summary=req.query?.view==='summary';
+  const includeProviders=summary?req.query?.includeProviders==='true':true;
+  const etag=makeEtag('state',storeRevision(),u.id,u.role,u.projects||[],summary?'summary':'full',includeProviders?'p1':'p0');
+  if(sendNotModifiedIfMatch(req,reply,etag))return;
   const visible=(x:Row)=>!x.projectId||canProject(u,x.projectId);
-  const r=await runtime();
-  const providers=r.getProviders().map(p=>({id:p.id,name:p.name,methods:r.hasConfiguredAuth(p.id)||(p as any).baseUrl?.startsWith('cli:')?[]:[...(p.auth.apiKey?.login?['api_key']:[]),...(p.auth.oauth?['oauth']:[])],models:r.getModels(p.id).map(m=>({id:m.id,name:m.name}))}));
+  const r=includeProviders?await runtime():undefined;
+  const providers=r?r.getProviders().map(p=>({id:p.id,name:p.name,methods:r.hasConfiguredAuth(p.id)||(p as any).baseUrl?.startsWith('cli:')?[]:[...(p.auth.apiKey?.login?['api_key']:[]),...(p.auth.oauth?['oauth']:[])],models:r.getModels(p.id).map(m=>({id:m.id,name:m.name}))})):undefined;
+  const rawJobs=all('jobs').filter(visible);
+  const rawResources=all('resources').filter(visible);
+  const rawDeployments=all('deployments').concat(all('previews')).filter(visible);
+  const rawMcp=all('mcpServers').filter(s=>!s.projectId||canProject(u,s.projectId)).map(s=>safeMcpServer(s,u));
+  const rawConnections=all('connections').filter(c=>c.ownerId===u.id||admin(u)||c.shared&&(c.projects||[]).some((p:string)=>canProject(u,p))).map(c=>safeConnection(c,r));
   return {
+   revision:storeRevision(),
    projects:all('projects').filter(p=>canProject(u,p.id)),
    repos:all('repos').filter(visible),
    changes:all('changes').filter(visible),
-   jobs:all('jobs').filter(visible),
+   jobs:summary?rawJobs.map(summarizeJob):rawJobs,
    workflows:all('workflows').filter(visible),
    agents:all('agents').filter(a=>!a.projectId||canProject(u,a.projectId)),
    threads:admin(u)?all('adminThreads').filter(t=>t.authorId===u.id).map(t=>({id:t.id,title:t.title,updated:t.updated,created:t.created,permissionMode:t.permissionMode,parentThreadId:t.parentThreadId,running:all('adminRuns').some(row=>row.threadId===t.id&&row.status==='running')})):[],
-   previews:all('deployments').concat(all('previews')).filter(visible),
-   deployments:all('deployments').concat(all('previews')).filter(visible),
+   ...(admin(u)?{adminPendingCount:all('adminActions').filter(a=>a.status==='awaiting_approval').length}:{}),
+   previews:summary?[]:rawDeployments,
+   deployments:rawDeployments,
    externalDeployments:all('externalDeployments').filter(visible),
-   resources:all('resources').filter(visible),
-   mcpServers:all('mcpServers').filter(s=>!s.projectId||canProject(u,s.projectId)).map(s=>safeMcpServer(s,u)),
-   connections:all('connections').filter(c=>c.ownerId===u.id||admin(u)||c.shared&&(c.projects||[]).some((p:string)=>canProject(u,p))).map(c=>safeConnection(c,r)),
-   providers
+   resources:summary?rawResources.map(summarizeResource):rawResources,
+   mcpServers:summary?rawMcp.map(summarizeMcpServer):rawMcp,
+   connections:rawConnections,
+   ...(providers!==undefined?{providers}:{})
   };
+ });
+ app.get('/api/stream',(req:any,reply)=>{
+  const u=user(req),deviceId=req.device.id;
+  const dirtyKinds=new Set<string>();
+  const dirtyIds=new Set<string>();
+  let latestRev=storeRevision();
+  let flushTimer:ReturnType<typeof setTimeout>|undefined;
+  const flush=()=>{
+   flushTimer=undefined;
+   if(sse.isClosed()||dirtyKinds.size===0)return;
+   sse.send({revision:latestRev,kinds:[...dirtyKinds],ids:[...dirtyIds].slice(0,100)},'invalidate',latestRev);
+   dirtyKinds.clear();dirtyIds.clear();
+  };
+  const onChange=(ev:any)=>{
+   if(!ev||ev.kind==='locks'||ev.kind==='triggers')return;
+   if(!isChangeVisibleToUser(ev,u.id))return;
+   latestRev=Math.max(latestRev,ev.revision||0);
+   dirtyKinds.add(ev.kind);
+   if(ev.id)dirtyIds.add(ev.id);
+   if(!flushTimer){flushTimer=setTimeout(flush,60);flushTimer.unref?.();}
+  };
+  const sse=openSseStream(reply,25000,()=>{
+   if(flushTimer)clearTimeout(flushTimer);
+   eventBus.off('change',onChange);
+  },()=>{
+   const current=get('users',u.id),dev=get('devices',deviceId);
+   return Boolean(current&&!current.disabled&&dev);
+  });
+  eventBus.on('change',onChange);
+  sse.send({revision:latestRev},'ready',latestRev);
  });
  // External host integrations are deliberately separate from app releases and previews.
  app.post('/api/external-deployments',req=>{needAdmin(req);const b=body(req,z.object({repoId:id,name:str,prompt:str}));const r=entity(req,'repos',b.repoId,true);if(r.status!=='ready')throw Error('Repository is not ready');
@@ -81,7 +139,23 @@ export async function createApp(){const app=Fastify({logger:false,forceCloseConn
   try{const j=enqueue({repoId:r.id,kind:'deployment_connection',title:`Connect deployment: ${b.name}`,prompt:b.prompt,autonomy:'prepare'},user(req));put('jobs',{id:j.id,deploymentId:d.id});audit(user(req).id,'external.link.request',d.id);return put('externalDeployments',{id:d.id,jobId:j.id})}catch(e){put('externalDeployments',{id:d.id,status:'failed',error:String(e)});throw e}
  });
  app.get('/api/external-deployments/contract',()=>({contract:connectionContract}));
- app.get('/api/external-deployments/:id',(req:any)=>externalDetail(user(req),req.params.id));
+ app.get('/api/external-deployments/:id',(req:any,reply)=>{
+  const summary=req.query?.view!=='full';
+  const d=externalAccess(user(req),req.params.id);
+  const etag=makeEtag('external',req.params.id,summary?'summary':'full',storeRevision(),d.updated);
+  if(sendNotModifiedIfMatch(req,reply,etag))return;
+  return externalDetail(user(req),req.params.id,{summary});
+ });
+ app.get('/api/external-deployments/:id/versions/:versionId',(req:any,reply)=>{
+  const v=externalVersionDetail(user(req),req.params.id,req.params.versionId);
+  if(sendNotModifiedIfMatch(req,reply,makeEtag('ext-ver',v.id,v.updated)))return;
+  return v;
+ });
+ app.get('/api/external-operations/:id/log',(req:any,reply)=>{
+  const op=externalOperationLog(user(req),req.params.id);
+  if(sendNotModifiedIfMatch(req,reply,makeEtag('ext-op-log',op.id,op.log.length,op.error)))return;
+  return op;
+ });
  app.post('/api/external-deployments/:id/revise',(req:any)=>{const d=externalAccess(user(req),req.params.id,true);const b=body(req,z.object({prompt:str}));if(d.jobId&&['queued','running','awaiting_approval'].includes(get('jobs',d.jobId)?.status))throw Error('Finish or cancel the current onboarding job first');const j=enqueue({repoId:d.repoId,kind:'deployment_connection',title:`Revise connection: ${d.name}`,prompt:b.prompt,autonomy:'prepare'},user(req));put('jobs',{id:j.id,deploymentId:d.id});audit(user(req).id,'external.connection.revise',d.id);return put('externalDeployments',{id:d.id,jobId:j.id,status:'authoring',approvedDigest:null,approvedBy:null,approvedAt:null});});
  app.post('/api/external-deployments/:id/draft',(req:any)=>saveConnectionDraft(req.params.id,req.body,user(req)));
  app.post('/api/external-deployments/:id/approve',(req:any)=>{const b=body(req,z.object({digest:z.string().regex(/^[0-9a-f]{64}$/)}));return approveConnection(req.params.id,b.digest,user(req))});
@@ -193,8 +267,16 @@ export async function createApp(){const app=Fastify({logger:false,forceCloseConn
   return {ok:true,tools};
  });
  app.post('/api/projects',async req=>{needAdmin(req);const p=put('projects',body(req,z.object({name:str,description:z.string().max(2000).default('')})));try{await ensureProjectKnowledge(p);return p;}catch(e){del('projects',p.id);throw e;}});
- app.get('/api/projects/:id/knowledge',async(req:any)=>{const p=entity(req,'projects',req.params.id);return projectKnowledge(p);});
- app.put('/api/projects/:id/knowledge',async(req:any)=>{const p=entity(req,'projects',req.params.id,true);const b=body(req,z.object({path:z.string().min(1).max(240),content:z.string().max(256*1024),revision:z.string().optional()}));const result=await saveProjectKnowledge(p,b.path,b.content,user(req),b.revision,()=>guardProjectWrite(req,p.id));audit(user(req).id,'project.knowledge.update',`${p.id}:${b.path}`);return result;});
+ app.get('/api/projects/:id/knowledge',async(req:any,reply)=>{
+  const p=entity(req,'projects',req.params.id);
+  const includeContent=req.query?.includeContent!=='false';
+  const path=typeof req.query?.path==='string'?req.query.path:undefined;
+  const result=await projectKnowledge(p,{includeContent,path});
+  const etag=makeEtag('knowledge',p.id,result.revision,includeContent?'c1':'c0',path||'');
+  if(sendNotModifiedIfMatch(req,reply,etag))return;
+  return result;
+ });
+ app.put('/api/projects/:id/knowledge',async(req:any)=>{const p=entity(req,'projects',req.params.id,true);const b=body(req,z.object({path:z.string().min(1).max(240),content:z.string().max(256*1024),revision:z.string().trim().min(1)}));const result=await saveProjectKnowledge(p,b.path,b.content,user(req),b.revision,()=>guardProjectWrite(req,p.id));return result;});
  app.get('/api/projects/:id/knowledge/history',async(req:any)=>{const p=entity(req,'projects',req.params.id);await ensureProjectKnowledge(p);return {history:await projectMetadataHistory(p.id)};});
  app.get('/api/projects/:id/knowledge/revision/:revision',async(req:any)=>{const p=entity(req,'projects',req.params.id);await ensureProjectKnowledge(p);return readProjectMetadata(p.id,req.params.revision);});
  app.patch('/api/projects/:id',async req=>{needAdmin(req);const p=entity(req,'projects',(req.params as any).id,true);const b=body(req,z.object({name:str.optional(),description:z.string().max(2000).optional()}));const metadata=await ensureProjectKnowledge(p);await updateProjectMetadata(p.id,b,metadata.revision,user(req),()=>{guardProjectWrite(req,p.id);const actor=get('users',user(req).id)!;if(!admin(actor))throw Error('Administrator access required');});audit(user(req).id,'project.update',p.id);return put('projects',{id:p.id,...b});});
@@ -213,10 +295,54 @@ export async function createApp(){const app=Fastify({logger:false,forceCloseConn
  app.get('/api/repos/:id/commits',async(req:any)=>{const r=entity(req,'repos',req.params.id);const q=req.query||{};const limit=parseInt(q.limit as string,10)||30;return {commits:await repoCommits(r,q.ref,limit)};});
  app.get('/api/repos/:id/activity',async(req:any)=>{const r=entity(req,'repos',req.params.id);const repoChanges=all('changes').filter(c=>c.repoId===r.id);const changeIds=new Set(repoChanges.map(c=>c.id));const reviews=all('reviews').filter(rv=>changeIds.has(rv.changeId)).sort((a,b)=>b.created.localeCompare(a.created));const checks=all('checks').filter(ck=>changeIds.has(ck.changeId)).sort((a,b)=>b.created.localeCompare(a.created));return {reviews,checks};});
  app.post('/api/changes',async req=>{const b=body(req,z.object({repoId:id,source:str,target:str,title:str}));const r=entity(req,'repos',b.repoId,true);const c=await createChange(r,b.source,b.target,b.title,user(req).id);emitAutomation('change_created',c);return c;});
- app.get('/api/changes/:id',async(req:any)=>{let c=entity(req,'changes',req.params.id);let mergeCheckError:string|undefined;if(c.status==='open'){try{c=await refreshChange(c);}catch(e){mergeCheckError=e instanceof Error?e.message:String(e);}}return {...c,...(mergeCheckError?{conflict:null,mergeCheckError}:{}),...(req.query.includeDiff==='false'?{}:{diff:await diffChange(c,{includeGenerated:req.query.includeGenerated==='true'})}),pipeline:getChangePipeline(c.id)||null,comments:all('comments').filter(x=>x.changeId===c.id),reviews:all('reviews').filter(x=>x.changeId===c.id),checks:all('checks').filter(x=>x.changeId===c.id)}});
+ const changeRefreshAt=new Map<string,number>();
+ app.get('/api/changes/:id',async(req:any,reply)=>{
+  let c=entity(req,'changes',req.params.id);
+  const summary=req.query?.view==='summary';
+  const includeDiff=req.query.includeDiff!=='false';
+  const includeGenerated=req.query.includeGenerated==='true';
+  let mergeCheckError:string|undefined;
+  const now=Date.now();
+  const shouldRefresh=c.status==='open'&&(!summary||req.query?.refresh==='true'||now-(changeRefreshAt.get(c.id)||0)>10000);
+  if(shouldRefresh){
+   changeRefreshAt.set(c.id,now);
+   try{c=await refreshChange(c);}catch(e){mergeCheckError=e instanceof Error?e.message:String(e);}
+  }
+  const pipeline=getChangePipeline(c.id)||null;
+  const comments=all('comments').filter(x=>x.changeId===c.id);
+  const reviews=all('reviews').filter(x=>x.changeId===c.id);
+  const checks=all('checks').filter(x=>x.changeId===c.id);
+  const etag=makeEtag('change',c.id,summary?'summary':'full',includeDiff,includeGenerated,mergeCheckError||'',c.updated,c.sourceSha,c.targetSha,c.conflict,pipeline?.updated,comments.map(x=>`${x.id}:${x.updated}`),reviews.map(x=>`${x.id}:${x.updated}`),checks.map(x=>`${x.id}:${x.updated}`));
+  if(sendNotModifiedIfMatch(req,reply,etag))return;
+  return {
+   ...c,
+   ...(mergeCheckError?{conflict:null,mergeCheckError}:{}),
+   ...(includeDiff?{diff:await diffChange(c,{includeGenerated})}:{}),
+   pipeline:summary?summarizePipeline(pipeline):pipeline,
+   comments:summary?comments.map(summarizeComment):comments,
+   reviews,
+   checks:summary?checks.map(summarizeCheck):checks
+  };
+ });
+ app.get('/api/changes/:id/pipeline/evidence/:jobId',(req:any,reply)=>{
+  const c=entity(req,'changes',req.params.id);
+  const pipeline=getChangePipeline(c.id);
+  const ev=(pipeline?.evidence||[]).find((e:any)=>e.jobId===req.params.jobId);
+  if(!ev)throw Error('Evidence not found');
+  if(sendNotModifiedIfMatch(req,reply,makeEtag('evidence',c.id,ev.jobId,pipeline?.updated)))return;
+  return ev;
+ });
+ app.get('/api/checks/:id/log',(req:any,reply)=>{
+  const ck=get('checks',req.params.id);
+  if(!ck)throw Error('Check not found');
+  const projectId=get('jobs',ck.jobId)?.projectId||get('changes',ck.changeId)?.projectId;
+  if(!projectId||!canProject(user(req),projectId))throw Error('Project access denied');
+  if(sendNotModifiedIfMatch(req,reply,makeEtag('check-log',ck.id,ck.updated,ck.status)))return;
+  return {id:ck.id,status:ck.status,exitCode:ck.exitCode,log:ck.log||''};
+ });
  app.get('/api/changes/:id/files',async(req:any)=>{const c=entity(req,'changes',req.params.id);const q=z.object({includeHidden:z.enum(['true','false']).optional(),offset:z.coerce.number().int().nonnegative().optional(),limit:z.coerce.number().int().min(1).max(500).optional()}).parse(req.query);return structuredChangeDiff(c,{includeHidden:q.includeHidden==='true',offset:q.offset,limit:q.limit});});
  app.get('/api/changes/:id/file',async(req:any)=>{const c=entity(req,'changes',req.params.id);const q=z.object({path:z.string().min(1),includeHidden:z.enum(['true','false']).optional()}).parse(req.query);return structuredChangeFileDiff(c,q.path,{includeHidden:q.includeHidden==='true'});});
- app.post('/api/changes/:id/refresh',async(req:any)=>{const c=await refreshChange(entity(req,'changes',req.params.id,true));emitAutomation('change_updated',c);return c});
+ app.post('/api/changes/:id/refresh',async(req:any)=>{const existing=entity(req,'changes',req.params.id,true);changeRefreshAt.set(existing.id,Date.now());const c=await refreshChange(existing);emitAutomation('change_updated',c);return c});
  app.post('/api/changes/:id/force-merge',async(req:any)=>{needAdmin(req);entity(req,'changes',req.params.id,true);const b=z.object({sourceSha:z.string().min(1),targetSha:z.string().min(1),reason:z.string().trim().min(1).max(2000)}).parse(req.body);return mergeChange(req.params.id,{...b,force:{actorId:user(req).id,reason:b.reason}});});
  app.post('/api/changes/:id/merge',async(req:any)=>{entity(req,'changes',req.params.id,true);const r=await mergeChange(req.params.id);audit(user(req).id,'change.merge',r.id);return r;});
  app.post('/api/changes/:id/close',async(req:any)=>{const c=entity(req,'changes',req.params.id,true);if(c.status!=='open')throw Error('Only open change requests can be closed');const updated=put('changes',{id:c.id,status:'closed',closedBy:user(req).id,closedAt:new Date().toISOString()});audit(user(req).id,'change.close',c.id);return updated;});
@@ -237,46 +363,79 @@ export async function createApp(){const app=Fastify({logger:false,forceCloseConn
   const comment=put('comments',{...b,...(file?{file,path:file,side:b.side||'new',targetSha:c.targetSha}:{}),changeId:c.id,projectId:c.projectId,authorId:user(req).id,author:user(req).name,sourceSha:c.sourceSha});emitAutomation('comment',c,comment.id);return comment});
  app.post('/api/changes/:id/review',async(req:any)=>{const c=entity(req,'changes',req.params.id,true);const b=body(req,z.object({body:str,verdict:z.enum(['approved','changes_requested','commented'])}));const review=put('reviews',{...b,changeId:c.id,authorId:user(req).id,sourceSha:c.sourceSha,targetSha:c.targetSha,ai:false});await maybeAutoMerge(c.id);return review;});
  app.post('/api/jobs',req=>{const b=body(req,z.object({repoId:id,changeId:optId,agentId:optId,title:str.optional(),prompt:z.string().trim().max(20000).optional(),kind:kind.optional(),autonomy:optMode,connectionId:z.string().optional(),model:z.string().optional(),thinkingLevel:optThinking,targetBranch:z.string().optional(),sourceBranch:z.string().optional(),images:z.array(imageSchema).optional(),attachments:z.array(attachmentSchema).optional()}));return enqueue({...b,changeId:b.changeId||undefined,agentId:b.agentId||undefined,autonomy:b.autonomy||undefined,thinkingLevel:b.thinkingLevel||undefined},user(req));});
- app.get('/api/jobs/:id',(req:any)=>{const j=entity(req,'jobs',req.params.id);return {...j,events:events(j.id),checks:all('checks').filter(x=>x.jobId===j.id)};});
+ app.get('/api/jobs/:id',(req:any,reply)=>{
+  const j=entity(req,'jobs',req.params.id);
+  const summary=req.query?.view==='summary';
+  const includeEvents=req.query?.includeEvents!=='false';
+  const after=Number(req.query?.after)||0;
+  const coalesce=req.query?.coalesce==='1'||req.query?.coalesce==='true';
+  const checks=all('checks').filter(x=>x.jobId===j.id);
+  const latestSeq=maxEventSeq(j.id);
+  const etag=makeEtag('job',j.id,summary?'summary':'full',includeEvents?'e1':'e0',after,coalesce?'c1':'c0',j.updated,includeEvents?latestSeq:0,checks.map(c=>`${c.id}:${c.updated}:${c.status}`));
+  if(sendNotModifiedIfMatch(req,reply,etag))return;
+  if(!summary&&includeEvents&&!coalesce&&after===0){
+   return {...j,events:events(j.id),checks};
+  }
+  const projectedJob=summary?summarizeJobDetail(j):j;
+  const projectedChecks=summary?checks.map(summarizeCheck):checks;
+  if(!includeEvents){
+   return {...projectedJob,checks:projectedChecks,maxSeq:latestSeq};
+  }
+  if(coalesce){
+   const rawEvents=allEvents(j.id,after);
+   const {events:coalesced,maxSeq}=coalesceEvents(rawEvents,{stripNoise:summary,dropFinalDuplicates:summary});
+   return {...projectedJob,events:coalesced,maxSeq:Math.max(latestSeq,maxSeq),checks:projectedChecks};
+  }
+  return {...projectedJob,events:events(j.id,after),maxSeq:latestSeq,checks:projectedChecks};
+ });
  app.get('/api/jobs/:id/diff',async(req:any)=>jobDiff(entity(req,'jobs',req.params.id)));
+ app.get('/api/jobs/:id/files',async(req:any)=>{
+  const j=entity(req,'jobs',req.params.id);
+  const q=z.object({includeHidden:z.enum(['true','false']).optional(),offset:z.coerce.number().int().nonnegative().optional(),limit:z.coerce.number().int().min(1).max(500).optional()}).parse(req.query);
+  return structuredJobDiff(j,{includeHidden:q.includeHidden==='true',offset:q.offset,limit:q.limit});
+ });
+ app.get('/api/jobs/:id/file',async(req:any)=>{
+  const j=entity(req,'jobs',req.params.id);
+  const q=z.object({path:z.string().min(1),includeHidden:z.enum(['true','false']).optional()}).parse(req.query);
+  return structuredJobFileDiff(j,q.path,{includeHidden:q.includeHidden==='true'});
+ });
  app.get('/api/jobs/:id/events',async(req:any,reply)=>{
   const j=entity(req,'jobs',req.params.id);
   let after=Number(req.query.after)||0;
-  reply.hijack();
-  reply.raw.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive'});
-  const sendPast=()=>{
-   const current=get('users',user(req).id);
-   if(!current||current.disabled||!canProject(current,j.projectId)){reply.raw.end();return false;}
-   for(const e of events(j.id,after)){
-    reply.raw.write(`id: ${e.seq}\ndata: ${JSON.stringify(e)}\n\n`);
-    after=Math.max(after,e.seq);
-   }
-   return true;
-  };
-  if(!sendPast())return;
+  const coalesce=req.query?.coalesce==='1'||req.query?.coalesce==='true';
+  const summary=req.query?.view==='summary';
   const channel=`event:${j.id}`;
+  const isAuthorized=()=>{
+   const current=get('users',user(req).id);
+   return Boolean(current&&!current.disabled&&canProject(current,j.projectId));
+  };
   const onNewEvent=(e:any)=>{
-   if(e.seq>after){
-    const current=get('users',user(req).id);
-    if(!current||current.disabled||!canProject(current,j.projectId)){reply.raw.end();return;}
-    reply.raw.write(`id: ${e.seq}\ndata: ${JSON.stringify(e)}\n\n`);
-    after=e.seq;
+   if(e.seq<=after)return;
+   if(!isAuthorized()){sse.close();return;}
+   after=e.seq;
+   if(summary&&['usage','status','session','final_text'].includes(e.type))return;
+   sse.send(e,undefined,e.seq);
+  };
+  const onChange=(ev:any)=>{
+   if((ev.kind==='jobs'&&ev.id===j.id)||(ev.kind==='checks'&&ev.jobId===j.id)){
+    if(!isAuthorized()){sse.close();return;}
+    sse.send({revision:ev.revision,kind:ev.kind,id:ev.id},'job_update',ev.revision);
    }
   };
-  eventBus.on(channel,onNewEvent);
-  const heartbeat=setInterval(()=>{
-   try{
-    sendPast();
-    reply.raw.write(': heartbeat\n\n');
-   }catch{
-    clearInterval(heartbeat);
-    eventBus.off(channel,onNewEvent);
-   }
-  },5000);
-  reply.raw.on('close',()=>{
-   clearInterval(heartbeat);
+  const sse=openSseStream(reply,15000,()=>{
    eventBus.off(channel,onNewEvent);
-  });
+   eventBus.off('change',onChange);
+  },isAuthorized);
+  const pastRaw=allEvents(j.id,after);
+  const pastList=coalesce?coalesceEvents(pastRaw,{stripNoise:summary,dropFinalDuplicates:summary}).events:pastRaw;
+  for(const e of pastList){
+   if(e.seq>after)after=e.seq;
+   if(!summary||!['usage','status','session','final_text'].includes(e.type))sse.send(e,undefined,e.seq);
+  }
+  if(pastRaw.length)after=Math.max(after,pastRaw.at(-1)!.seq);
+  sse.send({after},'ready');
+  eventBus.on(channel,onNewEvent);
+  eventBus.on('change',onChange);
  });
  app.patch('/api/jobs/:id',async(req:any)=>{const j=entity(req,'jobs',req.params.id,true);const b=body(req,z.object({title:z.string().trim().min(1).max(200).optional(),archived:z.boolean().optional(),connectionId:z.string().optional(),model:z.string().optional(),thinkingLevel:thinking.optional()}));const targetConnId=b.connectionId!==undefined?b.connectionId:j.connectionId;const conn=targetConnId?usable(targetConnId,user(req).id,j.projectId):undefined;const updated=put('jobs',{id:j.id,...(b.title!==undefined?{title:b.title}:{}),...(b.archived!==undefined?{archived:b.archived}:{}),...(b.connectionId!==undefined?{connectionId:b.connectionId,provider:conn?.provider}:(conn?{provider:conn.provider}:{})),...(b.model!==undefined?{model:b.model}:{}),...(b.thinkingLevel!==undefined?{thinkingLevel:b.thinkingLevel}:{})});if(b.thinkingLevel)updateJobSettings(j.id,b.thinkingLevel);audit(user(req).id,'job.configure',j.id);return updated;});
  app.post('/api/jobs/:id/fork',async(req:any)=>{const j=entity(req,'jobs',req.params.id,true);const b=req.body?body(req,z.object({title:z.string().trim().min(1).max(200).or(z.literal('')).optional()})):{};const forked=await forkJob(j,user(req),b.title||undefined);audit(user(req).id,'job.fork',forked.id);return forked;});
@@ -324,6 +483,7 @@ export async function createApp(){const app=Fastify({logger:false,forceCloseConn
  app.delete('/api/invites/:id',(req:any)=>{needAdmin(req);del('invites',req.params.id);return {ok:true}});
  app.delete('/api/devices/:id',(req:any)=>{const d=get('devices',req.params.id);if(d?.userId!==user(req).id)needAdmin(req);del('devices',req.params.id);return {ok:true}});
  app.patch('/api/users/:id',(req:any)=>{needAdmin(req);const b=body(req,z.object({role:z.enum(['owner','admin','operator','viewer']).optional(),projects:z.array(id).optional(),disabled:z.boolean().optional()}));const target=get('users',req.params.id);if(!target)throw Error('User not found');if((target.role==='owner'||b.role==='owner')&&user(req).role!=='owner')throw Error('Only an owner can manage owners');if(target.role==='owner'&&(b.disabled||b.role&&b.role!=='owner')&&all('users').filter(u=>u.role==='owner'&&!u.disabled).length===1)throw Error('Keep at least one active owner');return put('users',{id:target.id,...b});});
+ app.get('/api/resources/:id',(req:any,reply)=>{const r=entity(req,'resources',req.params.id);if(sendNotModifiedIfMatch(req,reply,makeEtag('resource',r.id,r.updated)))return;return r;});
  app.post('/api/resources',req=>{const b=body(req,z.object({projectId:id.optional(),name:str,kind:z.enum(['prompt','skill','extension']),content:z.string().min(1).max(200000),parentId:id.optional()}));if(b.projectId)entity(req,'projects',b.projectId,true);else needAdmin(req);return put('resources',{...b,authorId:user(req).id,active:false,version:all('resources').filter(r=>(r.projectId||undefined)===(b.projectId||undefined)&&r.name===b.name).length+1});});
  app.post('/api/resources/:id/activate',async(req:any)=>{const r=entity(req,'resources',req.params.id,true);if(r.kind==='extension'||!r.projectId)needAdmin(req);if(r.kind==='extension'){const parsed=ts.transpileModule(r.content,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext},reportDiagnostics:true});if(parsed.diagnostics?.some(d=>d.category===ts.DiagnosticCategory.Error))throw Error('Extension has TypeScript syntax errors. Fix the draft before activation.');await mkdir(join(dataDir,'extensions'),{recursive:true});const path=join(dataDir,'extensions',`${r.id}.ts`);await writeFile(path,r.content,{mode:0o600});put('resources',{id:r.id,path});}for(const old of all('resources').filter(x=>(x.projectId||undefined)===(r.projectId||undefined)&&x.name===r.name))put('resources',{id:old.id,active:false});audit(user(req).id,'resource.activate',r.id);return put('resources',{id:r.id,active:true});});
  app.post('/api/resources/:id/deactivate',async(req:any)=>{const r=entity(req,'resources',req.params.id,true);if(r.kind==='extension'||!r.projectId)needAdmin(req);audit(user(req).id,'resource.deactivate',r.id);return put('resources',{id:r.id,active:false});});
@@ -332,17 +492,98 @@ export async function createApp(){const app=Fastify({logger:false,forceCloseConn
  app.get('/api/self/automation',req=>{needAdmin(req);return selfAutomationState()});
  app.put('/api/self/automation',req=>{needAdmin(req);const b=body(req,z.object({enabled:z.boolean()}));return configureSelfAutomation(b.enabled,user(req).id)});
  app.post('/api/self/automation/:id/retry',(req:any)=>{needAdmin(req);return retrySelfAutomation(req.params.id,user(req).id)});
- app.get('/api/self',req=>{needAdmin(req);return selfStatus();});
+ app.get('/api/self',async(req:any,reply)=>{needAdmin(req);const summary=req.query?.view==='summary';const result=await selfStatus({summary});if(sendNotModifiedIfMatch(req,reply,makeEtag('self',summary?'summary':'full',result)))return;return result;});
+ app.get('/api/self/releases/:id/log',(req:any,reply)=>{needAdmin(req);const result=selfReleaseLog(req.params.id);if(sendNotModifiedIfMatch(req,reply,makeEtag('self-log',result.id,result.log.length,result.error)))return;return result;});
  app.post('/api/self/register',async req=>{needAdmin(req);return registerSelf()});
  app.post('/api/self/build-revision',async req=>{needAdmin(req);const b=body(req,z.object({sha:z.string().regex(/^[0-9a-f]{40}$/)}));return prepareMainRelease(b.sha,user(req).id)});
  app.post('/api/self/build',async req=>{needAdmin(req);const b=body(req,z.object({changeId:id}));return prepareDeployment(b.changeId,user(req).id)});
  app.post('/api/self/activate',async req=>{needAdmin(req);const b=body(req,z.object({id}));return activateDeployment(b.id,user(req).id)});
  app.post('/api/self/rollback',async req=>{needAdmin(req);return rollbackDeployment(user(req).id)});
  app.post('/api/self/restart',async req=>{needAdmin(req);return restartApp(user(req).id)});
- app.get('/api/admin',req=>{needAdmin(req);return adminSnapshot(user(req).id)});
+ app.get('/api/admin',(req:any,reply)=>{
+  needAdmin(req);
+  const summary=req.query?.view==='summary';
+  const u=user(req);
+  const etag=makeEtag('admin',u.id,summary?'summary':'full',storeRevision());
+  if(sendNotModifiedIfMatch(req,reply,etag))return;
+  return adminSnapshot(u.id,{summary});
+ });
  app.post('/api/admin/threads',req=>{needAdmin(req);return createAdminThread(user(req).id)});
  app.patch('/api/admin/threads/:id',async(req:any)=>{needAdmin(req);adminThread(req.params.id,user(req).id);const b=z.object({permissionMode:z.enum(['manual','yolo'])}).parse(req.body);audit(user(req).id,'admin.mode.'+b.permissionMode,req.params.id);return put('adminThreads',{id:req.params.id,...b});});
- app.get('/api/admin/threads/:id',(req:any)=>{needAdmin(req);return adminThread(req.params.id,user(req).id)});
+ app.get('/api/admin/threads/:id',(req:any,reply)=>{
+  needAdmin(req);
+  const u=user(req),id=req.params.id;
+  const summary=req.query?.view==='summary';
+  const coalesce=req.query?.coalesce==='1'||req.query?.coalesce==='true';
+  const t=get('adminThreads',id);
+  if(!t||t.authorId!==u.id)throw Error('Conversation access denied');
+  const sf=resolveAdminThreadSessionFile(t);
+  let sfStamp='';
+  if(sf&&existsSync(sf)){try{const st=statSync(sf);sfStamp=`${st.mtimeMs}:${st.size}`;}catch{}}
+  const runs=all('adminRuns').filter(r=>r.threadId===id);
+  const messages=all('adminMessages').filter(m=>m.threadId===id);
+  const runMaxSeq=runs.reduce((m,r)=>Math.max(m,maxEventSeq(r.id)),0);
+  const etag=makeEtag('admin-thread',id,summary?'s1':'s0',coalesce?'c1':'c0',t.updated,sfStamp,messages.map(m=>`${m.id}:${m.updated}`),runs.map(r=>`${r.id}:${r.status}:${r.updated}`),runMaxSeq);
+  if(sendNotModifiedIfMatch(req,reply,etag))return;
+  return adminThread(id,u.id,{summary,coalesce});
+ });
+ app.get('/api/admin/threads/:id/events',(req:any,reply)=>{
+  needAdmin(req);
+  const u=user(req),id=req.params.id;
+  const t=get('adminThreads',id);
+  if(!t||t.authorId!==u.id)throw Error('Conversation access denied');
+  const activeListeners=new Map<string,(e:any)=>void>();
+  const isAuthorized=()=>{
+   const current=get('users',u.id);
+   const thread=get('adminThreads',id);
+   return Boolean(current&&!current.disabled&&admin(current)&&thread&&thread.authorId===u.id);
+  };
+  const attachRun=(runId:string)=>{
+   if(activeListeners.has(runId))return;
+   const fn=(e:any)=>{
+    if(e.type==='usage'||e.type==='status'||e.type==='session')return;
+    if(!isAuthorized()){sse.close();return;}
+    sse.send({runId,...e},'run_event',e.seq);
+   };
+   activeListeners.set(runId,fn);
+   eventBus.on(`event:${runId}`,fn);
+  };
+  const detachRun=(runId:string)=>{
+   const fn=activeListeners.get(runId);
+   if(!fn)return;
+   eventBus.off(`event:${runId}`,fn);
+   activeListeners.delete(runId);
+  };
+  const onChange=(ev:any)=>{
+   if((ev.kind==='adminMessages'||ev.kind==='adminRuns')&&ev.threadId===id){
+    if(!isAuthorized()){sse.close();return;}
+    if(ev.kind==='adminRuns'){
+     const r=get('adminRuns',ev.id);
+     if(r?.status==='running')attachRun(ev.id);else detachRun(ev.id);
+    }
+    sse.send({revision:ev.revision,kind:ev.kind,id:ev.id},'thread_update',ev.revision);
+   }else if(ev.kind==='adminThreads'&&ev.id===id){
+    if(!isAuthorized()){sse.close();return;}
+    sse.send({revision:ev.revision,kind:ev.kind,id:ev.id},'thread_update',ev.revision);
+   }
+  };
+  const sse=openSseStream(reply,20000,()=>{
+   eventBus.off('change',onChange);
+   for(const runId of [...activeListeners.keys()])detachRun(runId);
+  },isAuthorized);
+  eventBus.on('change',onChange);
+  for(const r of all('adminRuns').filter(r=>r.threadId===id&&r.status==='running')){
+   attachRun(r.id);
+  }
+  sse.send({threadId:id},'ready');
+ });
+ app.get('/api/admin/actions/:id/log',(req:any,reply)=>{
+  needAdmin(req);
+  const a=get('adminActions',req.params.id);
+  if(!a)throw Error('Action not found');
+  if(sendNotModifiedIfMatch(req,reply,makeEtag('action-log',a.id,a.updated,a.status)))return;
+  return {id:a.id,log:a.log||'',error:a.error||''};
+ });
  app.post('/api/admin/threads/:id/messages',(req:any)=>{needAdmin(req);return startAdminTurn(req.params.id,user(req).id,req.body)});
  app.patch('/api/admin/threads/:id/messages/:messageId',async(req:any)=>{needAdmin(req);const b=body(req,z.object({text:z.string().min(1).max(50000)}));return editAdminMessage(req.params.id,req.params.messageId,user(req).id,b.text);});
  app.delete('/api/admin/threads/:id/messages/:messageId',(req:any)=>{needAdmin(req);return deleteAdminMessage(req.params.id,req.params.messageId,user(req).id);});

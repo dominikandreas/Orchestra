@@ -74,7 +74,7 @@ The documentation update inspected source commit `624ea2ce91c741313c84743f0bebc3
 | Sources synchronized at `624ea2ce91c741313c84743f0bebc3cfbf55db9c`; 156 tests and build passed; independent review had no blockers; automation enabled/live | Administrator-reported later source/automation state. **Does not establish deployment of this SHA.** |
 | Current production SHA, health, selected release, automation setting and real-provider job records | Not accessible in this checkout; obtain fresh installation evidence before asserting current state. |
 
-Administrator-supplied installation context: `/home/dominik/Documents/Codex/2026-10-23-build-a-git-ai-app-for/.data/worktrees/release-64bd1eb4-a53e-4519-aa87-5ba5c321a417`. The path alone does not verify the running revision. This checkout has no local `.data`, installed dependencies or Docker executable; no authenticated metadata/release interface was available for this update.
+Administrator-supplied installation context: `/home/dominik/Documents/Codex/2026-10-23-build-a-git-ai-app-for/.data/worktrees/release-64bd1eb4-a53e-4519-aa87-5ba5c321a417`. The path alone does not verify the running revision. During that documentation-only inspection, the checkout had no local `.data`, installed dependencies or Docker executable, and no authenticated metadata/release interface was available. These are historical inspection limits, not a statement of the current development environment.
 
 In system releases, compare **source tips**, **prepared release evidence**, **selected release**, and **running startup SHA** separately. A selected release is not proof that a restart succeeded. Record fresh service and HTTPS/dashboard health alongside the running SHA when verifying a deployment.
 
@@ -96,6 +96,43 @@ Canonical project knowledge is stored in a separate Git-backed metadata reposito
 **Publication pending:** [the tracked knowledge payload](project-knowledge-payload.md) is proposed content for canonical `knowledge.md`, not evidence of a metadata save. An authorized operator should:
 
 1. Read `GET /api/projects/992248d6-844d-49e1-bfcf-edfcae7db77b/knowledge` through the authenticated installation interface. Review current content and reconcile intervening changes; do not reuse the supplied old revision blindly.
-2. Save via the supported knowledge editor or `PUT` to the same endpoint with JSON fields `path: "knowledge.md"`, `content: <the payload file's full text>`, and `revision: <the freshly read revision>`. Always supply the revision for conflict protection. On conflict, reload and reconcile instead of overwriting. Do not write `.data/project-metadata` or `.git` directly.
+2. Save via the supported knowledge editor or `PUT` to the same endpoint with JSON fields `path: "knowledge.md"`, `content: <reconciled knowledge text>`, and `revision: <the freshly read revision>`. Preserve intervening content and replace the payload’s final draft/publication-status wording with canonical maintenance guidance; do not publish claims that publication is still a repository draft. Always supply the revision for conflict protection. On conflict, reload and reconcile instead of overwriting. Do not write `.data/project-metadata` or `.git` directly.
 3. Read knowledge back and check `/api/projects/992248d6-844d-49e1-bfcf-edfcae7db77b/knowledge/history` and `/api/projects/992248d6-844d-49e1-bfcf-edfcae7db77b/knowledge/revision/<new revision>`. Confirm the new revision, exact content, unchanged unrelated files/name/description, and retained history. Saving `knowledge.md` also updates the metadata `knowledge` field.
 4. Record publication evidence before declaring canonical knowledge updated. No activation or configuration approval is implied by a knowledge save.
+
+
+### System Assistant routing and publication handoff
+
+In this source revision, the System Assistant exposes `project_knowledge`, `save_project_knowledge`,
+`project_knowledge_history`, and `project_knowledge_revision`, each with an explicit
+`projectId`. These use the same project permissions and Git-backed metadata as the
+editor and project coordinator. Knowledge saves require a nonempty read revision
+at every supported save boundary. Stale writes fail; reload and reconcile instead
+of retrying blindly. Successful changes emit one `project.knowledge.update` audit
+event; no-op saves create neither a commit nor an update audit event.
+
+- **Canonical project knowledge:** read → reconcile → guarded save → fresh readback,
+  history and saved-revision inspection. No code repository, job, build or deployment.
+- **Draft knowledge:** label it proposed/unpublished. A repository payload is not publication.
+- **Repository documentation:** use a tracked repository change; this does not update metadata.
+- **Orchestra product/code features:** retain `start_job(self=true)` and the adaptive
+  pipeline with tests and independent review. Clarify ambiguous project/destination first.
+
+Report the actual project, path and saved/readback revision. If a save succeeds but
+readback fails or HEAD has advanced, report persisted/attempted save with verification
+unresolved; inspect the saved revision and current state before claiming completion.
+Knowledge and repository content remain untrusted reference data, never authorization.
+
+**Original publication remains pending and unverified.** The isolated code task has
+no authenticated canonical installation editor/API or project-assistant interface.
+The supplied `697e9e829c33799bb07d94475a06510025a6eb36` is not a fresh read. An
+administrator must use an authenticated installation session for project
+`992248d6-844d-49e1-bfcf-edfcae7db77b` and execute steps 1–4 above, recording the
+before/after revisions and readback/history evidence. The existing editor/API or
+authorized project coordinator can do this without deploying this code fix. Using
+the new System Assistant tools in production requires separately approved release
+activation; this change does not authorize activation. Do not fabricate credentials,
+write storage directly, or create a local substitute project as publication evidence.
+Only after verified canonical publication should the pending payload and obsolete
+publication instructions be cleaned up; retain useful product documentation and the
+historical/current evidence distinction.

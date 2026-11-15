@@ -922,7 +922,7 @@ function KnowledgeEditor({projectId,drafts}:{projectId:string,drafts:Drafts}){
  async function load(){
   setLoading(true);setError('');
   try{
-   const result=await api(base);
+   const result=await api(`${base}?includeContent=false`);
    if(!Array.isArray(result.files)||result.files.some((f:KnowledgeFile)=>!f||typeof f.path!=='string'))throw Error('Invalid knowledge file list returned by server.');
    if(!alive.current)return;
    revision.current=result.revision;

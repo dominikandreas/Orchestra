@@ -1,6 +1,6 @@
 import React,{useEffect,useState,useRef} from 'react';
 import {Sparkles,Terminal,Check,AlertCircle,Brain,Loader2} from 'lucide-react';
-import {api,thinkingLevels,ago,cx,type Item} from './lib';
+import {api,thinkingLevels,ago,cx,subscribeSse,type Item} from './lib';
 import {ErrorNote,Spinner,Status,useWorkspace} from './ui';
 import {Markdown} from './markdown';
 import {buildModelChoices} from './composer';
@@ -148,15 +148,42 @@ function Conversation({projectId,changeId}:{projectId:string,changeId?:string}){
   handleStreamWheel,
   scrollToBottom,
   ScrollToBottomButton
- } = useChatScroll([data?.messages?.length, data?.runs?.length, running]);
+ } = useChatScroll([data?.messages?.length, data?.runs?.length, data?.runs?.at(-1)?.events?.length, running]);
 
  useEffect(()=>{
-  let disposed=false,poll:ReturnType<typeof setTimeout>;
+  let disposed=false,sseConnected=false;
   const load=async()=>{
-   try{const result=await api(endpoint);if(!disposed){setData(result);setError('');}}catch(e){if(!disposed)setError((e as Error).message);}
-   finally{if(!disposed)poll=setTimeout(()=>void load(),1500);}
+   try{const result=await api(`${endpoint}?view=summary`);if(!disposed){setData(result);setError('');}}catch(e){if(!disposed)setError((e as Error).message);}
   };
-  void load();return ()=>{disposed=true;clearTimeout(poll);};
+  void load();
+  const unsubscribe=subscribeSse(`/api${endpoint}/events`,{
+   onStatusChange:(connected)=>{sseConnected=connected;},
+   onEvent:(eventName,payload)=>{
+    if(disposed||eventName==='ready')return;
+    if(eventName==='conversation_update'){void load();return;}
+    if(eventName==='run_event'&&payload?.runId){
+     setData(prev=>{
+      if(!prev)return prev;
+      const runs=Array.isArray(prev.runs)?prev.runs:[];
+      const idx=runs.findIndex((r:Item)=>r.id===payload.runId);
+      const ev={seq:payload.seq,job:payload.runId,type:payload.type,data:payload.data,created:payload.created};
+      if(idx===-1){
+       return {...prev,runs:[...runs,{id:payload.runId,status:'running',created:payload.created,events:[ev]}]};
+      }
+      const existing=runs[idx];
+      const existingEvents=Array.isArray(existing.events)?existing.events:[];
+      if(typeof ev.seq==='number'&&existingEvents.some((x:any)=>x.seq===ev.seq))return prev;
+      const updatedRuns=[...runs];
+      updatedRuns[idx]={...existing,events:[...existingEvents,ev]};
+      return {...prev,runs:updatedRuns};
+     });
+    }
+   }
+  });
+  const fallback=setInterval(()=>{
+   if(!disposed&&!sseConnected&&document.visibilityState==='visible')void load();
+  },15000);
+  return ()=>{disposed=true;unsubscribe();clearInterval(fallback);};
  },[endpoint]);
 
  const send=async(e:React.FormEvent)=>{
@@ -166,12 +193,12 @@ function Conversation({projectId,changeId}:{projectId:string,changeId?:string}){
    await api(endpoint,'POST',{message:draft,connectionId:selected.connectionId,model:selected.model,thinkingLevel});
    setDraft('');
    scrollToBottom(false);
-   setData(await api(endpoint));
+   setData(await api(`${endpoint}?view=summary`));
   }catch(e){setError((e as Error).message);}finally{setBusy(false);}
  };
 
  const stop=async()=>{
-  setBusy(true);setError('');try{await api(endpoint+'/stop','POST',{});setData(await api(endpoint));}catch(e){setError((e as Error).message);}finally{setBusy(false);}
+  setBusy(true);setError('');try{await api(endpoint+'/stop','POST',{});setData(await api(`${endpoint}?view=summary`));}catch(e){setError((e as Error).message);}finally{setBusy(false);}
  };
 
  const jobs=(state.jobs||[]).filter((j:Item)=>j.projectId===projectId&&(j.projectThreadId===data?.thread?.id||j.parentProjectThreadId===data?.thread?.id));

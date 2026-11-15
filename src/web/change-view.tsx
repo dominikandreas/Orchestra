@@ -3,7 +3,7 @@ import {
  ArrowLeft,ArrowRight,GitBranch,GitMerge,GitPullRequest,Sparkles,
  Play,Code2,RefreshCw,Check,Shield,X,Trash2,Rocket,RotateCw,CheckCheck,AlertCircle
 } from 'lucide-react';
-import {api,ago,short,label,kindLabel,imagePayload,thinkingLevels,type Item} from './lib';
+import {api,ago,short,label,kindLabel,imagePayload,thinkingLevels,onInvalidate,type Item} from './lib';
 import {Status,Dot,Tabs,Modal,Field,Spinner,Empty,ErrorNote,Confirm,useWorkspace,useSubmit} from './ui';
 import {Markdown} from './markdown';
 import {useAttachmentState,AttachmentInput,MessageAttachments} from './attachments';
@@ -23,12 +23,27 @@ function ChangePipeline({id,repo,pipeline,open,onChange}:{id:string,repo?:Item,p
  const [thinking,setThinking]=useState<string|null>(null);
  const [busy,setBusy]=useState(false),[error,setError]=useState('');
  const request=useRef(0);
+ const [evidenceDetails,setEvidenceDetails]=useState<Record<string,{loading?:boolean;result?:string;error?:string}>>({});
  useEffect(()=>{
   if(pipeline!==undefined)return;
   let disposed=false;
   const load=async()=>{const n=++request.current;try{const x=await api(`/changes/${id}/pipeline`);if(!disposed&&n===request.current)setFallback(x.pipeline);}catch(e){if(!disposed&&n===request.current)setError((e as Error).message);}};
-  void load();const timer=setInterval(load,3000);return ()=>{disposed=true;++request.current;clearInterval(timer);};
+  void load();
+  const off=onInvalidate(['changePipelines','changes','jobs'],()=>void load());
+  return ()=>{disposed=true;++request.current;off();};
  },[id,pipeline]);
+ const loadEvidence=useCallback(async(jobId:string)=>{
+  setEvidenceDetails(prev=>{
+   if(prev[jobId]?.result!==undefined||prev[jobId]?.loading)return prev;
+   return {...prev,[jobId]:{loading:true}};
+  });
+  try{
+   const ev=await api(`/changes/${id}/pipeline/evidence/${jobId}`);
+   setEvidenceDetails(prev=>({...prev,[jobId]:{result:ev.error||ev.result||'',loading:false}}));
+  }catch(e){
+   setEvidenceDetails(prev=>({...prev,[jobId]:{error:(e as Error).message,loading:false}}));
+  }
+ },[id]);
  const p=pipeline===undefined?fallback:pipeline;
  const connections=(state.connections||[]).filter((c:Item)=>c.ownerId===me.id||c.shared&&c.projects?.includes(repo?.projectId));
  const choices=buildModelChoices(connections,catalog);
@@ -46,7 +61,7 @@ function ChangePipeline({id,repo,pipeline,open,onChange}:{id:string,repo?:Item,p
   {p?.reason&&<p className="muted">{p.reason}</p>}
   <ol className="change-pipeline-stages">{['design','research','implement','review','test','address'].map(stage=>{
    const evidence=(p?.evidence||[]).filter((e:Item)=>e.runId===p?.runId&&e.stage===stage);
-   return <li key={stage}><strong>{label(stage)}</strong><span>{p?.stage===stage?`Current · ${p.status}`:evidence.length?'Evidence recorded':'Not recorded'}</span>{evidence.map((e:Item,i:number)=><details key={`${e.jobId}:${i}`}><summary>{e.status} · cycle {e.cycle} · {e.model||'No model (test command)'}</summary><button type="button" className="btn btn-sm" onClick={()=>go('sessions',e.jobId)}>Open task evidence</button><pre>{e.error||e.result||'No artifact recorded'}</pre>{e.sourceSha&&<small>{short(e.sourceSha)} → {short(e.targetSha)}</small>}</details>)}</li>;
+   return <li key={stage}><strong>{label(stage)}</strong><span>{p?.stage===stage?`Current · ${p.status}`:evidence.length?'Evidence recorded':'Not recorded'}</span>{evidence.map((e:Item,i:number)=>{const detail=evidenceDetails[e.jobId];return <details key={`${e.jobId}:${i}`} onToggle={ev=>{if((ev.currentTarget as HTMLDetailsElement).open&&e.resultTruncated&&detail?.result===undefined)void loadEvidence(e.jobId);}}><summary>{e.status} · cycle {e.cycle} · {e.model||'No model (test command)'}</summary><button type="button" className="btn btn-sm" onClick={()=>go('sessions',e.jobId)}>Open task evidence</button><pre>{detail?.loading?'Loading artifact…':detail?.error||detail?.result||e.error||e.result||'No artifact recorded'}</pre>{e.sourceSha&&<small>{short(e.sourceSha)} → {short(e.targetSha)}</small>}</details>;})}</li>;
   })}</ol>
   {p?.decisions?.length>0&&<details><summary>Stage transitions and reasons</summary>{p!.decisions.map((d:Item,i:number)=><p key={i}>{d.from} → {d.to} · {d.chosenBy}: {d.reason}</p>)}</details>}
   {canEdit&&open&&['paused','blocked','finished'].includes(p?.status)&&<button className="btn btn-sm" onClick={async()=>{try{await api(`/changes/${id}/pipeline/resume`,'POST',{stage:p!.stage,prompt:'Resume after inspecting the previous failure.'});await onChange()}catch(e){setError((e as Error).message)}}}>Resume current stage</button>}
@@ -85,11 +100,25 @@ function ChangeWorkspace({
  const commentAttachments=useAttachmentState();
  const {busy:commentBusy,submit:submitComment}=useSubmit();
  const {busy:reviewBusy,submit:submitReview}=useSubmit();
+ const [checkLogs,setCheckLogs]=useState<Record<string,{loading?:boolean;log?:string;error?:string}>>({});
+
+ const loadCheckLog=useCallback(async(checkId:string)=>{
+  setCheckLogs(prev=>{
+   if(prev[checkId]?.log!==undefined||prev[checkId]?.loading)return prev;
+   return {...prev,[checkId]:{loading:true}};
+  });
+  try{
+   const res=await api(`/checks/${checkId}/log`);
+   setCheckLogs(prev=>({...prev,[checkId]:{log:res.log||'',loading:false}}));
+  }catch(e){
+   setCheckLogs(prev=>({...prev,[checkId]:{error:(e as Error).message,loading:false}}));
+  }
+ },[]);
 
  const load=useCallback(async()=>{
   const request=++generation.current;
   try{
-   const x=await api(`/changes/${id}?includeDiff=false`);
+   const x=await api(`/changes/${id}?view=summary&includeDiff=false`);
    if(mounted.current&&request===generation.current){setItem(x);setError('');}
   }catch(e){
    if(mounted.current&&request===generation.current)setError((e as Error).message);
@@ -99,9 +128,18 @@ function ChangeWorkspace({
  useEffect(()=>{
   mounted.current=true;
   void load();
-  const t=setInterval(load,3000);
-  return ()=>{mounted.current=false;++generation.current;clearInterval(t);};
+  const off=onInvalidate(['changes','changePipelines','comments','reviews','checks','jobs'],()=>void load());
+  const fallback=setInterval(()=>{if(document.visibilityState==='visible')void load();},30000);
+  return ()=>{mounted.current=false;++generation.current;off();clearInterval(fallback);};
  },[load]);
+
+ useEffect(()=>{
+  if(tab==='checks'&&item?.checks?.length){
+   for(const c of item.checks){
+    if(c.status==='failed'&&c.hasLog&&!c.log)void loadCheckLog(c.id);
+   }
+  }
+ },[tab,item?.checks,loadCheckLog]);
 
  if(error&&!item){
   return (
@@ -434,17 +472,26 @@ function ChangeWorkspace({
      <div>
       {item.checks?.length?(
        <div className="stack-sm">
-        {item.checks.map((c:Item)=>(
-         <details key={c.id} className="card check-card" open={c.status==='failed'}>
-          <summary>
-           <Status value={c.status}/>
-           <code>{short(c.sourceSha)}</code>
-           {(c.sourceSha!==item.sourceSha||c.targetSha!==item.targetSha)&&<span className="tag">stale</span>}
-           <span className="muted-meta">{ago(c.created)}</span>
-          </summary>
-          <pre className="terminal">{c.log||'No output.'}</pre>
-         </details>
-        ))}
+        {item.checks.map((c:Item)=>{
+         const lazy=checkLogs[c.id];
+         const logText=c.log!==undefined?c.log:lazy?.log;
+         return (
+          <details
+           key={c.id}
+           className="card check-card"
+           open={c.status==='failed'}
+           onToggle={e=>{if((e.currentTarget as HTMLDetailsElement).open&&c.hasLog&&logText===undefined)void loadCheckLog(c.id);}}
+          >
+           <summary>
+            <Status value={c.status}/>
+            <code>{short(c.sourceSha)}</code>
+            {(c.sourceSha!==item.sourceSha||c.targetSha!==item.targetSha)&&<span className="tag">stale</span>}
+            <span className="muted-meta">{ago(c.created)}</span>
+           </summary>
+           <pre className="terminal">{lazy?.loading?'Loading output…':lazy?.error||logText||'No output.'}</pre>
+          </details>
+         );
+        })}
        </div>
       ):(
        <Empty icon={CheckCheck} title="No checks run">

@@ -1,10 +1,11 @@
 import {test,before,after} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,mkdir,readFile,writeFile,symlink} from 'node:fs/promises';
+import {mkdtemp,mkdir,readFile,writeFile,symlink,link} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import http from 'node:http';
 import {spawn} from 'node:child_process';
+import {renameSync,symlinkSync,writeFileSync} from 'node:fs';
 import Fastify from 'fastify';
 const root=await mkdtemp(join(tmpdir(),'orchestra-workspace-'));process.env.RELAY_DATA_DIR=join(root,'data');
 const s=await import('../src/server/store.js'),w=await import('../src/server/workspace-runtime.js'),d=await import('../src/server/workspace-data.js');
@@ -22,7 +23,7 @@ const server=http.createServer(async(req,res)=>{
  const last=parsed.messages.at(-1),text=JSON.stringify(last.content);
  if(last.role==='user'&&text.includes('EDIT-FIXTURE')){chunk({role:'assistant',tool_calls:[{index:0,id:'edit',type:'function',function:{name:'write_file',arguments:JSON.stringify({path:'direct.txt',content:'direct edit',revision:s.hash('')})}}]});chunk({},'tool_calls');}
  else if(last.role==='user'&&text.includes('SPAWN-FIXTURE')){chunk({role:'assistant',tool_calls:[{index:0,id:'spawn',type:'function',function:{name:'spawn_agent',arguments:JSON.stringify({title:'Child output',message:'Child remembers identity'})}}]});chunk({},'tool_calls');}
- else if(last.role==='user'&&text.includes('COMMAND-FIXTURE')){chunk({role:'assistant',tool_calls:[{index:0,id:'cmd',type:'function',function:{name:'bash',arguments:JSON.stringify({command:'printf approved > approved.txt',timeoutSeconds:10})}}]});chunk({},'tool_calls');}
+ else if(last.role==='user'&&text.includes('COMMAND-FIXTURE')){chunk({role:'assistant',tool_calls:[{index:0,id:'cmd',type:'function',function:{name:'bash',arguments:JSON.stringify({command:text.includes('HOLD-COMMAND-FIXTURE')?'sleep 30; printf forbidden > demoted.txt':'printf approved > approved.txt',timeoutSeconds:10})}}]});chunk({},'tool_calls');}
  else {chunk({role:'assistant',content:'Persistent named agent response.'});chunk({},'stop');}
  res.end('data: [DONE]\n\n');
 });
@@ -150,4 +151,64 @@ test('workspace never falls back to ambient model credentials; curated context r
  const turn=w.startTurn(owner.id,device.id,chat.id,input('Load sanitized context'));assert.equal((await wait(turn.id)).status,'completed');
  assert.ok(!JSON.stringify(wire.at(-1)).includes('fixture-secret-value'));assert.ok(JSON.stringify(wire.at(-1)).includes('[REDACTED]'));
  const response=await request('GET',`/sessions/${chat.id}/memory`);assert.ok(!response.body.includes('fixture-secret-value'));
+});
+
+
+test('first-turn mailbox delivery creates context without requiring an existing transcript',async()=>{
+ const persona=s.put('agents',{projectId:p.id,name:'Ada',instructions:'Ada identity'});
+ const parent=create({agentId:persona.id}),child=create({parentSessionId:parent.id,agentId:'orchestra'});
+ assert.equal(child.agentName,'Orchestra');assert.notEqual(child.identity,parent.identity);
+ const delivery=w.communicate(owner.id,device.id,parent.id,child.id,'Before first prompt');
+ const turn=w.startTurn(owner.id,device.id,child.id,input('First child turn'));
+ const done=await wait(turn.id);assert.equal(done.status,'completed',done.error);
+ assert.equal(s.get('workspaceDeliveries',delivery.id)?.status,'delivered');
+ assert.ok(JSON.stringify(wire.at(-1)).includes('Before first prompt'));
+});
+
+test('cancelled sessions cannot reopen a transcript until the previous runtime has cleaned up',async()=>{
+ const chat=create(),turn=w.startTurn(owner.id,device.id,chat.id,input('COMMAND-FIXTURE',true,true));
+ for(let n=0;n<300&&!s.all('workspaceApprovals').some(a=>a.turnId===turn.id);n++)await new Promise(r=>setTimeout(r,20));
+ await w.cancelSession(owner.id,device.id,chat.id);
+ assert.throws(()=>w.startTurn(owner.id,device.id,chat.id,input('too early')),/cleanup/);
+ await new Promise(r=>setTimeout(r,250));
+ const resumed=w.startTurn(owner.id,device.id,chat.id,input('After cancellation cleanup'));
+ assert.equal((await wait(resumed.id)).status,'completed');
+});
+
+test('host-shell authority is revalidated after administrator demotion',()=>{
+ const chat=create();const turn=s.put('workspaceTurns',{sessionId:chat.id,projectId:p.id,authorId:owner.id,deviceId:device.id,status:'running',scopeRevision:scope.revision,connectionId:connection.id,hostAuthority:true});
+ s.put('users',{id:owner.id,role:'operator',projects:[p.id]});
+ try{assert.throws(()=>w.guard(turn),/Host shell administrator authority revoked/);}
+ finally{s.put('users',{...owner});s.put('workspaceTurns',{id:turn.id,status:'completed'});}
+});
+
+
+test('scoped file I/O rejects oversized/special/hardlinked files and pins parents against symlink swaps',async()=>{
+ const map=(await d.resolveScope(p.id,scope.id))!;
+ const huge=join(map.cwd,'oversized.txt');await writeFile(huge,'x'.repeat(131073));assert.throws(()=>d.readTextFile(huge,131072),/File too large/);
+ const fifo=join(map.cwd,'pipe');await command('mkfifo',[fifo]);assert.throws(()=>d.readTextFile(fifo,131072),/Only regular/);
+ await link(join(map.cwd,'README.md'),join(map.cwd,'hardlinked'));assert.throws(()=>d.readTextFile(join(map.cwd,'hardlinked'),131072),/Only regular/);
+ const parent=join(map.cwd,'pinned'),moved=join(map.cwd,'pinned-moved'),outside=join(root,'outside-pin');await mkdir(parent);await mkdir(outside);await writeFile(join(outside,'target.txt'),'outside unchanged');
+ d.withScopedPath(map.cwd,'pinned/target.txt',false,path=>{renameSync(parent,moved);symlinkSync(outside,parent);writeFileSync(path,'inside pinned directory');});
+ assert.equal(await readFile(join(moved,'target.txt'),'utf8'),'inside pinned directory');assert.equal(await readFile(join(outside,'target.txt'),'utf8'),'outside unchanged');
+});
+
+test('large legacy knowledge is preserved without blocking new project conversations',async()=>{
+ const project=s.put('projects',{name:'Large legacy knowledge'}),knowledge='legacy knowledge '.repeat(5000);
+ const {createProjectMetadata}=await import('../src/server/project-metadata.js');const original=await createProjectMetadata(project.id,{name:project.name,knowledge});
+ await d.initializeMemory(project);const chat=w.createSession(owner.id,device.id,project.id,{}),memory=d.readMemory(chat).find(f=>f.path==='MEMORY.md')!;
+ assert.match(memory.content,/exceeds the 64 KiB/);assert.ok(Buffer.byteLength(memory.content)<=65536);
+ assert.ok((await readFile(join(d.memoryRoot(project.id),'LEGACY-KNOWLEDGE.md'),'utf8')).includes(knowledge));assert.equal(s.get('workspaceMigrations',project.id)?.sourceRevision,original.revision);
+ const turn=w.startTurn(owner.id,device.id,chat.id,input('Use curated memory'));const done=await wait(turn.id);assert.equal(done.status,'completed',done.error);
+});
+
+test('demoting the initiating administrator terminates an already approved running host process',async()=>{
+ const chat=create(),turn=w.startTurn(owner.id,device.id,chat.id,input('HOLD-COMMAND-FIXTURE',true,true));
+ try{
+  let approval:any;for(let n=0;n<300;n++){approval=s.all('workspaceApprovals').find(a=>a.turnId===turn.id);if(approval)break;await new Promise(r=>setTimeout(r,20));}assert.ok(approval);
+  w.decideWorkspaceApproval(owner.id,device.id,approval.id,true);
+  for(let n=0;n<300&&!s.all('workspaceProcesses').some(t=>t.turnId===turn.id);n++)await new Promise(r=>setTimeout(r,20));assert.ok(s.all('workspaceProcesses').some(t=>t.turnId===turn.id));
+  s.put('users',{id:owner.id,role:'operator',projects:[p.id]});const done=await wait(turn.id);assert.equal(done.status,'failed');assert.equal(s.all('workspaceProcesses').filter(t=>t.turnId===turn.id).length,0);
+  await assert.rejects(()=>readFile(join(d.checkoutPath(repo.id),'demoted.txt')),/ENOENT/);
+ }finally{s.put('users',{...owner});await w.cancelSession(owner.id,device.id,chat.id);}
 });

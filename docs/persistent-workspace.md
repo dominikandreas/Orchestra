@@ -20,7 +20,10 @@ File memory lives under DATA_DIR/workspace-memory/<projectId>/ with project
 INSTRUCTIONS.md, MEMORY.md, agents/<agentId>/IDENTITY.md and MEMORY.md, and
 subprojects/<subprojectId>/INSTRUCTIONS.md, MEMORY.md and agents/<agentId>/MEMORY.md.
 Initial project knowledge is imported with provenance once; legacy documents are
-preserved in an import file. Persona identity is snapshotted on session creation;
+preserved in an import file. If the import exceeds 64 KiB, new MEMORY.md contains
+a provenance/archive notice rather than oversized automatic context; the complete
+LEGACY-KNOWLEDGE.md and original metadata history remain untouched. Existing memory
+files are never silently truncated or replaced; oversized curated files fail visibly. Persona identity is snapshotted on session creation;
 private memory is project AND agent scoped. Applicable files are freshly loaded on
 every turn, with hashes in stream context events. Missing files read as empty;
 unreadable/oversized files fail visibly. Dedicated memory tools require the last
@@ -44,11 +47,16 @@ A durable exclusive lease serializes turns across each entire managed checkout,
 including overlapping subdirectory mappings. Children are queued and start after
 the parent releases its lease; delegation never waits while holding the checkout.
 Revocation is rechecked before tools and periodically during model/tool execution.
+Host-command administrator authority is also rechecked after approval and while
+commands run; demotion terminates tracked execution even if project access remains.
 Timeout/cancel abort model, terminate process groups/container and retain partial
 output. Restart marks pending/running turns interrupted and does not replay tools.
-Explicit new input resumes the JSONL conversation. Communications carry stable IDs,
+Explicit new input resumes the JSONL conversation only after the prior runtime
+has finished cleanup, including for conversations without a checkout. Communications carry stable IDs,
 source/destination and persona attribution. Pi custom messages deliver them at next
-turn; transcript IDs permit deduplication after a delivery crash window. Incoming
+turn; structural transcript delivery IDs permit deduplication after a delivery crash
+window. Acknowledgments require an actual persisted JSONL entry; fresh Pi sessions
+may buffer custom context until the first user message flushes it. Incoming
 messages do not autonomously start a new side-effecting turn.
 
 ## Environment evidence
@@ -114,7 +122,11 @@ the same SQLite/data directory. Memory is local persistent storage, not a cloud 
   Host commands which deliberately daemonize out of their process session can
   escape this accounting: unrestricted host authority remains an administrator
   trust boundary, not an OS sandbox. Host process recovery currently requires Linux
-  `/proc`. Two service instances sharing data are unsupported.
+  `/proc`. Scoped file tools also use no-follow directory descriptors through
+  `/proc/self/fd` to prevent parent-symlink swaps, bounded regular-file reads to
+  avoid FIFO/device hangs, and atomic file replacement. Hardlinked files are
+  rejected rather than crossing a mapping boundary. Two service instances sharing
+  data are unsupported.
 - Checkouts persist edits; there is no automatic commit, publication or deployment.
   Existing legacy work uses different checkouts. No existing source refs are moved.
 - Only built-in HTTP(S) model transports/custom network provider configs are used.
@@ -140,14 +152,17 @@ cover direct edits/resume, mapping boundaries (including broken symlinks), memor
 CAS/new-session isolation, child delegation/mailbox deduplication, exact command
 approval, provider/device/user/membership revocation, cancellation/subtree cancellation,
 tracked-process recovery, lease quarantine, unavailable sandbox and additive export.
+Follow-up regressions also cover first-turn mailbox delivery, identity switching,
+cancellation cleanup gating, administrator demotion during approved execution,
+oversized/FIFO/hardlinked files, pinned-parent symlink swaps and large legacy imports.
 JSDOM frontend tests cover deep-link reload rendering, tree/parent return, attribution,
 escaped output, memory saves, viewer controls, explicit scope/identity/sandbox selection,
 mode unavailability and stale responses. Credentials/context tests reject ambient
 model-auth fallback and redact known stored connection secrets before model requests.
 No paid/external model execution or installed project data is used by these tests.
 
-Final local full suite: **172 tests, 167 passed, 5 existing opt-in integration skips,
-0 failed** (`npm test`, ~70s). Targeted workspace tests: **15 passed, 0 skipped**
+Final local full suite: **178 tests, 173 passed, 5 existing opt-in integration skips,
+0 failed** (`npm test`, ~77s). Targeted workspace tests: **21 passed, 0 skipped**
 (real SDK/runtime + JSDOM). `npm run build` passed (TypeScript and Vite). The five
 existing skips cover adaptive/fixed Docker pipelines, the Docker Pi worker, worker
 SIGTERM shutdown and Docker worktree layout. Docker and

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, realpathSync, lstatSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync, renameSync, realpathSync, lstatSync, readdirSync, openSync, closeSync, fstatSync, readSync, constants } from 'node:fs';
 import { join, resolve, relative, dirname, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { all, get, put, del, transaction, hash, dataDir, canProject, canOperate, type Row } from './store.js';
@@ -56,7 +56,39 @@ export function filePath(root:string,path:string,write=false){
  if(!write&&!existsSync(target))throw Error('File not found');
  return target;
 }
-export function listFiles(root:string,path:string){const full=filePath(root,path||'.');return readdirSync(full,{withFileTypes:true}).filter(e=>!e.isSymbolicLink()&&!['.git','.env','.ssh','.aws'].includes(e.name)&&!e.name.startsWith('.env.')).slice(0,500).map(e=>({name:e.name,directory:e.isDirectory()}));}
+/** Bounded reads reject FIFOs/devices and hardlinks before reading any content. */
+export function readTextFile(path:string,maxBytes:number){
+ const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+ try{
+  const stat=fstatSync(fd);
+  if(!stat.isFile()||stat.nlink!==1)throw Error('Only regular, non-hardlinked files are allowed');
+  if(stat.size>maxBytes)throw Error(`File too large (limit ${maxBytes} bytes)`);
+  const buffer=Buffer.alloc(maxBytes+1);let size=0,n=0;
+  while(size<buffer.length&&(n=readSync(fd,buffer,size,buffer.length-size,null))>0)size+=n;
+  if(size>maxBytes)throw Error(`File too large (limit ${maxBytes} bytes)`);
+  return buffer.subarray(0,size).toString('utf8');
+ }finally{closeSync(fd);}
+}
+/** Pin each parent directory with no-follow opens. A sandbox background process
+ * cannot swap an already-checked parent for a symlink before a service file tool.
+ * Linux /proc is required, as for host process recovery. Callbacks are synchronous.
+ */
+export function withScopedPath<T>(root:string,path:string,createDirectories:boolean,fn:(path:string)=>T):T{
+ const target=filePath(root,path,true),parts=relative(root,target).split(sep),base=parts.pop()||'.';
+ let fd=openSync(root,constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);
+ try{
+  for(const part of parts){
+   const next=`/proc/self/fd/${fd}/${part}`;
+   if(createDirectories)try{mkdirSync(next,{mode:0o700});}catch(e:any){if(e.code!=='EEXIST')throw e;}
+   const child=openSync(next,constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);closeSync(fd);fd=child;
+  }
+  return fn(`/proc/self/fd/${fd}/${base}`);
+ }finally{closeSync(fd);}
+}
+export function listFiles(root:string,path:string){return withScopedPath(root,path||'.',false,full=>{
+ const fd=openSync(full,constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);
+ try{return readdirSync(`/proc/self/fd/${fd}`,{withFileTypes:true}).filter(e=>!e.isSymbolicLink()&&!['.git','.env','.ssh','.aws'].includes(e.name)&&!e.name.startsWith('.env.')&&!/\.(pem|key)$/i.test(e.name)).slice(0,500).map(e=>({name:e.name,directory:e.isDirectory()}));}finally{closeSync(fd);}
+});}
 export function acquireLease(root:string,turnId:string){return transaction(()=>{
  for(const l of all('workspaceLeases'))if(inside(l.root,root)||inside(root,l.root)){if(l.quarantined)throw Error('Checkout quarantined after uncertain execution cleanup; administrator must stop orphans and restart before retrying');return false;}
  put('workspaceLeases',{id:turnId,root,turnId});return true;
@@ -71,7 +103,8 @@ export async function initializeMemory(project:Row){
   if(get('workspaceMigrations',project.id))return;
   const knowledge=await projectKnowledge(project);
   const imported=`# Imported legacy knowledge\n\nSource project.json revision: ${knowledge.revision}\n\n${knowledge.files.map(f=>`## ${f.path}\n\n${f.content}`).join('\n\n')}`;
-  for(const [name,text] of [['INSTRUCTIONS.md',project.instructions||''],['MEMORY.md',imported],['LEGACY-KNOWLEDGE.md',imported]])if(!existsSync(join(root,name)))writeFileSync(join(root,name),text,{mode:0o600,flag:'wx'});
+  const initialMemory=Buffer.byteLength(imported)<=65536?imported:`# Legacy knowledge preserved\n\nSource project.json revision: ${knowledge.revision}\n\nLegacy knowledge exceeds the 64 KiB automatic context limit. Its complete content is preserved in LEGACY-KNOWLEDGE.md and the original project metadata history. Curate relevant decisions into this file intentionally; the archive is not automatically loaded.\n`;
+  for(const [name,text] of [['INSTRUCTIONS.md',project.instructions||''],['MEMORY.md',initialMemory],['LEGACY-KNOWLEDGE.md',imported]])if(!existsSync(join(root,name)))writeFileSync(join(root,name),text,{mode:0o600,flag:'wx'});
   put('workspaceMigrations',{id:project.id,version:1,sourceRevision:knowledge.revision,policy:'additive-no-overwrite'});
  });
 }
@@ -79,7 +112,7 @@ export function readMemory(session:Row,key?:string){
  const keys=memoryKeys(session);if(key&&!keys.includes(key))throw Error('Memory scope denied');
  return (key?[key]:keys).map(path=>{
   const full=filePath(memoryRoot(session.projectId),path,true);
-  const content=existsSync(full)?readFileSync(full,'utf8'):(path.endsWith('/IDENTITY.md')?session.identity:'');
+  const content=existsSync(full)?readTextFile(full,65536):(path.endsWith('/IDENTITY.md')?session.identity:'');
   if(Buffer.byteLength(content)>65536)throw Error(`Memory file too large: ${path}`);
   return {path,content,revision:hash(content),missing:!existsSync(full)};
  });

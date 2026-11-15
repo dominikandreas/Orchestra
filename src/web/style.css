@@ -3115,3 +3115,13 @@ label.field input, label.field textarea, label.field select {
     padding: 20px 10px;
   }
 }
+
+/* Unified persistent agent workspace */
+.chat-workspace{display:grid;grid-template-columns:270px minmax(0,1fr);height:100%;min-height:0;overflow:hidden}
+.chat-sessions{padding:18px;border-right:1px solid var(--border);overflow:auto;display:flex;flex-direction:column;gap:14px}
+.chat-sessions h1{font-size:20px}.chat-sessions label{display:grid;gap:5px;margin:10px 0}.chat-workspace select,.chat-workspace input:not([type=checkbox]),.chat-workspace textarea{width:100%;border:1px solid var(--border);background:var(--bg);color:inherit;border-radius:7px;padding:9px;font:inherit}
+.chat-sessions summary,.chat-conversation summary{cursor:pointer}.chat-sessions small,.chat-memory small{display:block;font-size:11px;overflow-wrap:anywhere}
+.chat-tree-item{width:100%;text-align:left;padding:10px;border:0;border-radius:6px;background:transparent;color:inherit;cursor:pointer;overflow-wrap:anywhere}.chat-tree-item small{display:block;opacity:.65}.chat-tree-item.selected{background:var(--surface-hover,rgba(128,128,128,.18))}
+.chat-conversation{display:flex;flex-direction:column;min-height:0;overflow:auto;padding:20px;gap:14px}.chat-session-header,.chat-controls{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.chat-session-header h2{font-size:18px;margin:0}.chat-session-header>div{flex:1}
+.chat-warning{padding:12px;border:1px solid #ad7b36;border-radius:8px;background:rgba(170,120,30,.08);font-size:12px}.chat-transcript{flex:1;min-height:140px}.chat-event{padding:12px 16px;margin-bottom:10px;border-radius:9px;background:rgba(128,128,128,.06);overflow-wrap:anywhere}.chat-event-user{border-left:2px solid #679bce}.chat-event small{font-weight:400;opacity:.6}.chat-event pre,.chat-warning pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;margin:8px 0}.chat-event-result{border-left:2px solid #6c9f78}.chat-composer textarea{min-height:85px;margin:8px 0}.chat-controls select{width:auto;max-width:300px}.chat-controls label{font-size:12px;display:flex;align-items:center;gap:5px}.chat-memory textarea{min-height:150px}.chat-memory{border:1px solid var(--border);padding:10px;border-radius:8px}
+@media(max-width:800px){.chat-workspace{grid-template-columns:1fr;overflow:auto;display:block}.chat-sessions{max-height:300px;border-right:0;border-bottom:1px solid var(--border)}.chat-conversation{overflow:visible}.chat-controls select{max-width:100%}}

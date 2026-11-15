@@ -1,5 +1,6 @@
 import {selfAutomationState,configureSelfAutomation,retrySelfAutomation} from './self-automation.js';
 import {adminSnapshot,adminThread,createAdminThread,startAdminTurn,stopAdminTurn,deleteAdminThread,editAdminMessage,deleteAdminMessage,forkAdminThread,compactAdminThread} from './admin-agent.js';
+import {registerWorkspaceRoutes} from './workspace.js';
 import {registerProjectAgentRoutes} from './project-agent.js';
 import {registerPlannedChangeRoutes} from './planned-change.js';
 import {registerChangePipelineRoutes,getChangePipeline} from './change-pipeline.js';
@@ -43,6 +44,7 @@ export async function createApp(){const app=Fastify({logger:false,forceCloseConn
  const entity=(req:any,type:string,key:string,write=false)=>{const r=get(type,key);if(!r)throw Error('Not found');const projectId=type==='projects'?r.id:r.projectId;const allowed=!projectId?(write?admin(user(req)):true):(write?canOperate(user(req),projectId):canProject(user(req),projectId));if(!allowed)throw Error('Project access denied');return r;};
  const guardProjectWrite=(req:any,projectId:string)=>{const actor=get('users',user(req).id);if(!actor||actor.disabled||!get('projects',projectId)||!canOperate(actor,projectId))throw Error('Project access denied');};
  const base=(req:any)=>process.env.RELAY_BASE_URL||`${process.env.RELAY_TLS_CERT?'https':'http'}://${req.headers.host}`;
+ registerWorkspaceRoutes(app);
  registerProjectAgentRoutes(app);
  registerChangePipelineRoutes(app);
  registerPlannedChangeRoutes(app);

@@ -143,3 +143,25 @@ export function safeConnection(c:any,r?:any){
  }
  return safe;
 }
+
+/** Workspace transport deliberately excludes executable provider extensions and ambient auth. */
+export async function workspaceModelRuntime(id:string){
+ const c=get('connections',id);if(!c)throw Error('Connection unavailable');
+ // A selected connection must own its credentials. Pi otherwise legitimately falls
+ // back to ambient host auth, which is not an execution grant from this user.
+ const stored=credentialStore(id);
+ const credentials:CredentialStore={...stored,read:async(provider,options)=>{
+  if(provider!==c.provider)throw Error('Workspace credential provider mismatch');
+  const credential=await stored.read(provider,options);
+  if(!credential||(credential.type==='api_key'?!credential.key?.trim():!credential.access?.trim()))throw Error('Workspace requires explicit stored connection credentials; ambient host credentials are not used');
+  return credential;
+ }};
+ await credentials.read(c.provider);
+ const r=await ModelRuntime.create({credentials,modelsPath:null,refreshOnCreate:false});
+ if(c.config){
+  if(c.config.baseUrl&&!/^https?:\/\//.test(c.config.baseUrl))throw Error('Workspace requires a network model provider; executable transports are unavailable');
+  r.registerProvider(c.provider,c.config);
+ }
+ if(!r.getProviders().some(p=>p.id===c.provider))throw Error('Provider requires an extension; unavailable in the isolated workspace runtime');
+ return r;
+}

@@ -79,3 +79,42 @@ test('navigation exposes selection and mobile disclosure; permissions remain opt
   await act(async()=>{current.click();});assert.deepEqual(selected,['c']);assert.equal(toggle.getAttribute('aria-expanded'),'false');
  }finally{await act(async()=>root.unmount());dom.window.close();}
 });
+
+test('narrow navigation creation closes, focuses new conversation and Escape restores toggle',async()=>{
+ const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost',pretendToBeVisual:true});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});Object.defineProperty(dom.window,'innerWidth',{value:375});
+ const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);
+ const session={id:'new',projectId:'p',title:'New conversation',agentName:'Ada',status:'idle',mode:'host'};
+ const api=async(path:string,method='GET')=>method==='POST'?session:path.includes('/projects/')?{sessions:[],scopes:[],agents:[],sandbox:{available:false}}:{session,turns:[],events:[],next:0,hasMore:false,approvals:[]};
+ function Harness(){const [id,setId]=React.useState<string|null>(null);return React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:id,canEdit:true,isAdmin:false,onProject:()=>{},onSession:setId});}
+ try{await act(async()=>root.render(React.createElement(Harness)));const toggle=host.querySelector('[aria-controls="chat-session-navigation"]') as HTMLButtonElement;
+  await act(async()=>toggle.click());await act(async()=>{(host.querySelector('#chat-session-navigation') as HTMLElement).dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));});assert.equal(toggle.getAttribute('aria-expanded'),'false');assert.equal(document.activeElement,toggle);
+  await act(async()=>toggle.click());await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent==='New conversation')!.click();});assert.equal(toggle.getAttribute('aria-expanded'),'false');assert.equal(document.activeElement?.tagName,'H2');assert.match(document.activeElement!.textContent!,/Ada/);
+ }finally{await act(async()=>root.unmount());dom.window.close();}
+});
+
+test('project loading, failure, recovery and viewer empty states are distinct',async()=>{
+ const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);
+ let reject:(e:Error)=>void=()=>{};let attempt=0;const api=async()=>{attempt++;if(attempt===1)return new Promise((_,r)=>{reject=r;});return {sessions:[],scopes:[],agents:[],sandbox:{available:false}};};
+ try{await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:null,canEdit:false,isAdmin:false,onProject:()=>{},onSession:()=>{}})));assert.match(host.textContent!,/Loading conversations/);assert.doesNotMatch(host.textContent!,/No conversations yet/);
+  await act(async()=>reject(Error('offline')));assert.match(host.textContent!,/Could not load conversations/);assert.doesNotMatch(host.textContent!,/No conversations yet/);
+  await act(async()=>{await new Promise(r=>setTimeout(r,1850));});assert.match(host.textContent!,/No conversations yet/);assert.doesNotMatch(host.textContent!,/Start one above/);
+ }finally{await act(async()=>root.unmount());dom.window.close();}
+});
+
+test('stream announces activity once per response and completion; formats output safely',async()=>{
+ const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);
+ const session={id:'s',projectId:'p',title:'Title',agentName:'Ada',status:'running',mode:'sandbox'};let poll=0;
+ const api=async(path:string)=>{if(path.includes('/projects/'))return {sessions:[session],scopes:[],agents:[],sandbox:{available:true}};poll++;const events=poll===2?[{seq:1,type:'text',data:{turnId:'t',text:'**Hello** '}}]:poll===3?[{seq:2,type:'text',data:{turnId:'t',text:'world'}}]:poll===4?[{seq:3,type:'result',data:{turnId:'t',text:'Hello world'}}]:[];return {session,turns:[],events,next:poll,hasMore:false,approvals:[]};};
+ try{await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s',canEdit:true,isAdmin:false,onProject:()=>{},onSession:()=>{}})));const live=host.querySelector('[aria-live="polite"]')!;assert.equal(live.textContent,'');
+  const wait=()=>act(async()=>{await new Promise(r=>setTimeout(r,730));});await wait();assert.equal(live.textContent,'Ada is responding.');assert.equal(host.querySelector('.chat-message-markdown strong')?.textContent,'Hello');await wait();assert.equal(live.textContent,'Ada is responding.');assert.match(host.textContent!,/Hello world/);await wait();assert.equal(live.textContent,'Ada completed a response.');
+  assert.match((host.querySelector('[aria-current="page"]') as HTMLElement).getAttribute('aria-label')!,/running, sandbox/);assert.equal(host.querySelector('.chat-composer a')?.getAttribute('href'),'/settings?project=p');
+ }finally{await act(async()=>root.unmount());dom.window.close();}
+});
+
+test('tool activity and long untrusted output remain readable without loading remote images',async()=>{
+ const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);
+ const session={id:'s',projectId:'p',title:'Title',agentName:'Ada',status:'idle',mode:'host'};const long='x'.repeat(5000);
+ const api=async(path:string)=>path.includes('/projects/')?{sessions:[session],scopes:[],agents:[],sandbox:{available:false}}:{session,turns:[],events:[{seq:1,type:'text',data:{turnId:'t',text:`${long}\n\n![private](https://example.com/tracker)`}},{seq:2,type:'tool',data:{name:'read_file',args:{path:'a'}}},{seq:3,type:'tool_result',data:{name:'read_file',isError:true,result:'error'}}],next:3,hasMore:false,approvals:[]};
+ try{await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s',canEdit:true,isAdmin:false,onProject:()=>{},onSession:()=>{}})));assert.ok(host.textContent!.includes(long));assert.match(host.textContent!,/Tool started: read_file/);assert.match(host.textContent!,/Tool failed: read_file/);assert.equal(host.querySelector('img'),null);assert.match(host.textContent!,/\[Image: private\]/);}
+ finally{await act(async()=>root.unmount());dom.window.close();}
+});

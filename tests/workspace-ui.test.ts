@@ -17,6 +17,7 @@ test('workspace reload renders persistent attributed tree/output, memory, mode w
  const sessions=[{id:'parent',projectId:'p',title:'Parent',agentName:'Orchestra',mode:'host',status:'idle'},{id:'child',projectId:'p',parentSessionId:'parent',title:'Child',agentName:'Ada',mode:'host',status:'idle',scopeId:'scope'}];
  const api=async(path:string,method='GET',data?:any)=>{
   calls.push({path,method,data});
+  if(path.endsWith('/connections'))return [];
   if(path==='/workspace/projects/p')return {sessions,scopes:[{id:'scope',name:'App',directory:'packages/app'}],agents:[{id:'ada',name:'Ada'}],sandbox:{available:false,reason:'Docker unavailable; no host fallback'}};
   if(path.endsWith('/memory'))return [{path:'MEMORY.md',content:'Durable decision',revision:'revision'},{path:'agents/ada/IDENTITY.md',content:'I am Ada',revision:'identity'}];
   if(path.includes('/sessions/child?'))return {session:sessions[1],turns:[],events:path.endsWith('after=0')?[{seq:1,type:'user',data:{text:'Remember'}},{seq:2,type:'communication',data:{agentName:'Orchestra',text:'<script>unsafe()</script>'}},{seq:3,type:'text',data:{turnId:'turn',agentName:'Ada',text:'Resumed output'}}]:[],next:3,hasMore:false,approvals:[]};
@@ -39,7 +40,7 @@ test('project switch rejects stale session response and does not expose old tran
  const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
  const {createRoot}=await import('react-dom/client');const root=createRoot(document.getElementById('root')!),host=document.getElementById('root')!;
  let resolveOld:(value:any)=>void=()=>{};
- const api=async(path:string)=>path.includes('/projects/')?{sessions:[],scopes:[],agents:[],sandbox:{available:false}}:new Promise(r=>{resolveOld=r;});
+ const api=async(path:string)=>path.endsWith('/connections')?[]:path.includes('/projects/')?{sessions:[],scopes:[],agents:[],sandbox:{available:false}}:new Promise(r=>{resolveOld=r;});
  const props={api,projects:[{id:'p',name:'One'},{id:'other',name:'Other'}],repos:[],connections:[],projectId:'p',sessionId:'old',canEdit:true,isAdmin:false,onProject:()=>{},onSession:()=>{}};
  try{
   await act(async()=>{root.render(React.createElement(ChatWorkspace,props));});
@@ -54,11 +55,30 @@ test('new conversation explicitly selects subproject, identity and sandbox witho
  const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
  const {createRoot}=await import('react-dom/client');const root=createRoot(document.getElementById('root')!),host=document.getElementById('root')!;
  const calls:any[]=[],navigated:string[]=[];
- const api=async(path:string,method='GET',data?:any)=>{calls.push({path,method,data});return method==='POST'?{id:'created',...data}:{sessions:[],scopes:[{id:'scope',name:'App',directory:'packages/app'}],agents:[{id:'ada',name:'Ada'}],sandbox:{available:true}};};
+ const api=async(path:string,method='GET',data?:any)=>{calls.push({path,method,data});if(path.endsWith('/connections'))return [];return method==='POST'?{id:'created',...data}:{sessions:[],scopes:[{id:'scope',name:'App',directory:'packages/app'}],agents:[{id:'ada',name:'Ada'}],sandbox:{available:true}};};
  try{
   await act(async()=>{root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'Project'}],repos:[],connections:[],projectId:'p',sessionId:null,canEdit:true,isAdmin:false,onProject:()=>{},onSession:(id:string)=>navigated.push(id)}));});
   for(const [label,value] of [['Subproject','scope'],['Agent identity','ada'],['Execution mode','sandbox']])await act(async()=>{const select=host.querySelector(`[aria-label="${label}"]`) as HTMLSelectElement;select.value=value;select.dispatchEvent(new dom.window.Event('change',{bubbles:true}));});
   await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent==='New conversation')!.click();});
   const post=calls.find(c=>c.method==='POST');assert.equal(post.path,'/workspace/projects/p/sessions');assert.deepEqual(post.data,{title:'New conversation',scopeId:'scope',agentId:'ada',mode:'sandbox',parentSessionId:undefined});assert.deepEqual(navigated,['created']);assert.ok(!calls.some(c=>/jobs|changes|stages/.test(c.path)));
+ }finally{await act(async()=>root.unmount());dom.window.close();}
+});
+
+test('workspace discovers models, switches connections and ignores stale responses',async()=>{
+ const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+ const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);let resolveA:(x:any)=>void=()=>{};const calls:any[]=[];
+ const api=async(path:string,method='GET',data?:any)=>{calls.push({path,method,data});if(path.endsWith('/connections'))return [{id:'a',name:'A'},{id:'b',name:'B'}];if(path.includes('/a/models'))return new Promise(r=>{resolveA=r;});if(path.includes('/b/models'))return {models:[{id:'b1'},{id:'b2'}]};if(path.includes('/sessions/s?'))return {session:{id:'s',projectId:'p',agentName:'Agent',mode:'host'},turns:[],events:[],next:0,hasMore:false};if(method==='POST')return {};return {sessions:[],scopes:[],agents:[]};};
+ try{
+  await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s',canEdit:true,isAdmin:false,onProject:()=>{},onSession:()=>{}})));
+  assert.match(host.textContent!,/Loading workspace models/);
+  const select=host.querySelector('[aria-label="Model connection"]') as HTMLSelectElement;
+  await act(async()=>{select.value='b';select.dispatchEvent(new dom.window.Event('change',{bubbles:true}));});
+  await act(async()=>resolveA({models:[{id:'stale'}]}));
+  const models=host.querySelector('[aria-label="Model"]') as HTMLSelectElement;assert.equal(models.value,'b1');assert.ok(!host.textContent!.includes('stale'));
+  await act(async()=>{models.value='b2';models.dispatchEvent(new dom.window.Event('change',{bubbles:true}));});
+  const textarea=host.querySelector('[aria-label="Message"]') as HTMLTextAreaElement;
+  await act(async()=>{const setter=Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype,'value')!.set!;setter.call(textarea,'hello');textarea.dispatchEvent(new dom.window.Event('input',{bubbles:true}));});
+  await act(async()=>{host.querySelector('form.chat-composer')!.dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true}));});
+  assert.equal(calls.find(c=>c.method==='POST')?.data.model,'b2');assert.equal(calls.find(c=>c.method==='POST')?.data.connectionId,'b');
  }finally{await act(async()=>root.unmount());dom.window.close();}
 });

@@ -15,10 +15,26 @@ export function ChatWorkspace({api,projects,repos,connections,projectId,sessionI
  useEffect(()=>{if(initialAgentId)setAgent(initialAgentId);},[initialAgentId]);
  const generation=useRef(0),projectGeneration=useRef(0);
  const session=snapshot?.session;
- const providerChoices=connections.filter(c=>c.status==='connected'&&(!c.shared||c.projects?.includes(project)||!c.projects?.length));
- const selectedConnection=providerChoices.find(c=>c.id===connection);
- useEffect(()=>{if(!providerChoices.some(c=>c.id===connection))setConnection(providerChoices[0]?.id||'');},[connections,project]);
- useEffect(()=>{setModel(selectedConnection?.models?.[0]?.id||'');},[connection]);
+ const [providerChoices,setProviderChoices]=useState<Item[]>([]);
+ const [connectionState,setConnectionState]=useState('loading'),[modelState,setModelState]=useState('idle'),[modelError,setModelError]=useState('');
+ const [catalog,setCatalog]=useState<{project:string;connection:string;models:Item[]}|null>(null);
+ const [retry,setRetry]=useState(0);
+ const connectionRevision=JSON.stringify(connections.map(c=>[c.id,c.name,c.status,c.ownerId,c.shared,c.projects,c.config]));
+ useEffect(()=>{
+  let stopped=false;setProviderChoices([]);setConnectionState('loading');
+  if(!project){setConnectionState('empty');return;}
+  api(`/workspace/projects/${encodeURIComponent(project)}/connections`).then(list=>{if(stopped)return;setProviderChoices(list);setConnectionState(list.length?'ready':'empty');setConnection(old=>list.some((c:Item)=>c.id===old)?old:list[0]?.id||'');}).catch(()=>{if(!stopped)setConnectionState('error');});
+  return()=>{stopped=true;};
+ },[project,connectionRevision,retry]);
+ useEffect(()=>{
+  let stopped=false;setCatalog(null);setModelError('');
+  if(!project||!connection){setModelState('idle');return;}
+  setModelState('loading');
+  api(`/workspace/projects/${encodeURIComponent(project)}/connections/${encodeURIComponent(connection)}/models`).then(result=>{if(stopped)return;const models=result.models as Item[];setCatalog({project,connection,models});setModel(old=>models.some(m=>m.id===old)?old:models[0]?.id||'');setModelState(models.length?'ready':'empty');}).catch(e=>{if(!stopped){setModelState('error');setModelError((e as Error).message||'Model discovery failed. Check the connection and retry.');}});
+  return()=>{stopped=true;};
+ },[project,connection,connectionRevision,retry]);
+ const validModels=catalog&&catalog.project===project&&catalog.connection===connection?catalog.models:[];
+ const validModel=connectionState==='ready'&&providerChoices.some(c=>c.id===connection)&&validModels.some(m=>m.id===model);
  useEffect(()=>{
   const epoch=++projectGeneration.current;setBusy(false);setWorkspace({sessions:[],scopes:[],agents:[]});setScope('');setAgent(initialAgentId||'orchestra');setScopeRepo('');setDirectory('');setScopeName('');setError('');
   if(!project)return;
@@ -45,7 +61,7 @@ export function ChatWorkspace({api,projects,repos,connections,projectId,sessionI
   if(epoch!==projectGeneration.current||sessionEpoch!==generation.current)return;setWorkspace(w=>({...w,sessions:[...w.sessions,s]}));onSession(s.id);
  };
  const send=async()=>{
-  if(!session)return;const epoch=generation.current;
+  if(!session||!validModel)return;const epoch=generation.current;
   await api(`/workspace/sessions/${session.id}/messages`,'POST',{message,connectionId:connection,model,allowEdits:edits,allowCommands:commands});if(epoch===generation.current){setMessage('');setEdits(false);setCommands(false);}
  };
  const loadMemory=async()=>{const epoch=generation.current;const result=await api(`/workspace/sessions/${sessionId}/memory`);if(epoch!==generation.current)return;setMemory(result);setMemoryDraft(result.find((f:Item)=>f.path===memoryPath)?.content||'');};
@@ -92,9 +108,12 @@ export function ChatWorkspace({api,projects,repos,connections,projectId,sessionI
     {snapshot.approvals?.map((a:Item)=><div key={a.id} className="chat-warning"><strong>Exact host command approval</strong><p>Not confined to the project. Approve only if you understand service-account authority. Never approve secrets exposure, unrelated host changes or deployment activation.</p><pre>{a.command}</pre><p>{a.cwd} · {a.timeout/1000}s</p>{isAdmin&&canEdit&&<><button className="btn" onClick={()=>void action(async()=>{await api(`/workspace/approvals/${a.id}`,'POST',{approve:true});})}>Approve exact host command</button><button className="btn" onClick={()=>void action(async()=>{await api(`/workspace/approvals/${a.id}`,'POST',{approve:false});})}>Deny</button></>}</div>)}
     {!!related.length&&canEdit&&<details><summary>Communicate with parent / child</summary><form onSubmit={e=>{e.preventDefault();void action(async()=>{await api(`/workspace/sessions/${session.id}/communicate`,'POST',{toSessionId:target,text:communication});setCommunication('');});}}><select aria-label="Recipient session" value={target} onChange={e=>setTarget(e.target.value)}><option value="">Choose recipient</option>{related.map((s:Item)=><option key={s.id} value={s.id}>{s.agentName} · {s.title}</option>)}</select><input aria-label="Session message" value={communication} onChange={e=>setCommunication(e.target.value)}/><button className="btn" disabled={busy||!target||!communication.trim()}>Send to session</button><small>Durably delivered as Pi context on the recipient's next turn; does not automatically run commands.</small></form></details>}
     {canEdit&&<form className="chat-composer" onSubmit={e=>{e.preventDefault();void action(send);}}>
-     <div className="chat-controls"><select aria-label="Model connection" value={connection} onChange={e=>setConnection(e.target.value)}><option value="">Choose connected provider</option>{providerChoices.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select><select aria-label="Model" value={model} onChange={e=>setModel(e.target.value)}><option value="">Choose model</option>{selectedConnection?.models?.map((m:Item)=><option key={m.id} value={m.id}>{m.name||m.id}</option>)}</select></div>
+     <div className="chat-controls"><select aria-label="Model connection" value={connection} onChange={e=>setConnection(e.target.value)}><option value="">Choose connected provider</option>{providerChoices.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select><select aria-label="Model" value={model} onChange={e=>setModel(e.target.value)}><option value="">Choose model</option>{validModels.map((m:Item)=><option key={m.id} value={m.id}>{m.name||m.id}</option>)}</select></div>
+     {connectionState==='loading'&&<small>Loading connections…</small>}{connectionState==='empty'&&<small>No connected providers are available to this project. Check your connection configuration.</small>}{connectionState==='error'&&<small role="alert">Could not load project connections. Retry or check project access.</small>}
+     {modelState==='loading'&&<small>Loading workspace models…</small>}{modelState==='empty'&&<small>No network models are available for this connection in the isolated workspace runtime. Check the provider configuration.</small>}{modelState==='error'&&<small role="alert">{modelError}</small>}
+     {(connectionState==='error'||modelState==='error'||modelState==='empty')&&<button type="button" className="btn" onClick={()=>setRetry(n=>n+1)}>Retry model discovery</button>}
      <textarea aria-label="Message" placeholder={`Message ${session.agentName}…`} value={message} onChange={e=>setMessage(e.target.value)} disabled={active}/>
-     <div className="chat-controls"><label><input type="checkbox" checked={edits} onChange={e=>{setEdits(e.target.checked);if(!e.target.checked)setCommands(false);}}/>Allow file & memory edits this turn</label><label><input type="checkbox" checked={commands} onChange={e=>setCommands(e.target.checked)} disabled={!edits||!session.scopeId||(session.mode==='host'&&!isAdmin)}/>Allow commands this turn</label><button className="btn btn-primary" disabled={busy||active||!message.trim()||!connection||!model}>Send</button></div>
+     <div className="chat-controls"><label><input type="checkbox" checked={edits} onChange={e=>{setEdits(e.target.checked);if(!e.target.checked)setCommands(false);}}/>Allow file & memory edits this turn</label><label><input type="checkbox" checked={commands} onChange={e=>setCommands(e.target.checked)} disabled={!edits||!session.scopeId||(session.mode==='host'&&!isAdmin)}/>Allow commands this turn</label><button className="btn btn-primary" disabled={busy||active||!message.trim()||!connection||!validModel}>Send</button></div>
     </form>}
    </>}
   </main>

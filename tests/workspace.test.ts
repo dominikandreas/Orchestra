@@ -212,3 +212,19 @@ test('demoting the initiating administrator terminates an already approved runni
   await assert.rejects(()=>readFile(join(d.checkoutPath(repo.id),'demoted.txt')),/ENOENT/);
  }finally{s.put('users',{...owner});await w.cancelSession(owner.id,device.id,chat.id);}
 });
+
+test('project workspace discovery matches connection access and isolated network runtime',async()=>{
+ const path=`/projects/${p.id}/connections`;
+ const list=await request('GET',path);assert.ok(list.json().some((c:any)=>c.id===connection.id));assert.ok(!list.body.includes('fixture-secret-value'));
+ const models=await request('GET',`${path}/${connection.id}/models`);assert.equal(models.statusCode,200,models.body);assert.deepEqual(models.json().models.map((m:any)=>m.id),['fixture']);assert.ok(!models.body.includes('fixture-secret-value'));
+ assert.equal((await request('GET',`${path}/${connection.id}/models`,undefined,operator,operatorDevice)).statusCode,404);
+ const shared=s.put('connections',{name:'Shared',provider:'workspace-fixture',ownerId:owner.id,shared:true,projects:[p.id],status:'connected',secret:connection.secret,config:connection.config});
+ assert.equal((await request('GET',`${path}/${shared.id}/models`,undefined,operator,operatorDevice)).statusCode,200);
+ s.put('connections',{id:shared.id,projects:[]});assert.equal((await request('GET',`${path}/${shared.id}/models`,undefined,operator,operatorDevice)).statusCode,404);
+ const missing=s.put('connections',{name:'Missing',provider:'openai',ownerId:owner.id,status:'connected'});
+ const error=await request('GET',`${path}/${missing.id}/models`);assert.match(error.body,/explicit stored connection credentials/);
+ const unsupported=s.put('connections',{name:'Unsupported',provider:'unknown-extension-fixture',ownerId:owner.id,status:'connected',secret:connection.secret});
+ assert.match((await request('GET',`${path}/${unsupported.id}/models`)).body,/requires an extension/);
+ const malformed=s.put('connections',{name:'Bad',provider:'bad-fixture',ownerId:owner.id,status:'connected',secret:connection.secret,config:{baseUrl:'cli:secret-value'}});
+ const bad=await request('GET',`${path}/${malformed.id}/models`);assert.match(bad.body,/network model provider/);assert.ok(!bad.body.includes('secret-value'));
+});

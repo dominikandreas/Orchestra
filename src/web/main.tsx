@@ -13,6 +13,7 @@ import {api,token,label,cx,activeStatuses,attentionStatuses,subscribeSse,emitInv
 import {WorkspaceContext,Dot,Spinner} from './ui';
 import {SessionView} from './session-view';
 import {ChangeView} from './change-view';
+import {ChatWorkspace} from './chat-workspace';
 import {ProjectWorkspace} from './project-workspace';
 import {
  SessionsPage,ChangesPage,AgentsPage,AutomationsPage,
@@ -159,7 +160,7 @@ function App(){
  },[navigate,state.jobs,state.changes]);
 
  const setProject=useCallback((nextProject:string)=>{
-  navigate(pageRef.current,idRef.current,nextProject);
+  navigate(pageRef.current,['home','chat'].includes(pageRef.current)?null:idRef.current,nextProject);
  },[navigate]);
 
  useEffect(()=>{
@@ -361,7 +362,7 @@ function App(){
        <span className="brand-name">Orchestra</span>
       </button>
       <div className="toolbar-actions">
-       {canEdit&&(
+       {canEdit&&!['home','chat'].includes(page)&&(
         <button type="button" className="icon-btn" title="New session" onClick={()=>openNewSession()}>
          <Plus size={15}/>
         </button>
@@ -403,13 +404,9 @@ function App(){
 
      <nav className="sidebar-nav">
       {[
-       {id:'home',name:project==='all'?'Projects':'Project',icon:LayoutDashboard},
-       {id:'sessions',name:'Sessions',icon:Sparkles,count:ongoingSessions.length||(otherOngoingJobs.length?otherOngoingJobs.length:undefined)},
-       {id:'changes',name:'Changes',icon:GitPullRequest,count:openChangesCount||undefined},
-       {id:'agents',name:'Agents',icon:Bot,count:visibleAgents.length||undefined},
-       {id:'automations',name:'Automations',icon:Zap,count:visibleWorkflows.filter((w:Item)=>w.enabled).length||undefined},
-       {id:'deployments',name:'Deployments',icon:Rocket,count:runningDeploymentsCount||undefined},
+       {id:'home',name:'Workspace',icon:MessageSquare},
        {id:'repositories',name:'Repositories',icon:FolderGit2},
+       {id:'agents',name:'Identities',icon:Bot},
        {id:'settings',name:'Settings',icon:Settings2}
       ].map(n=>(
        <button
@@ -420,7 +417,6 @@ function App(){
        >
         <n.icon size={15}/>
         <span>{n.name}</span>
-        {n.count!==undefined&&n.count>0&&<span className="nav-badge">{n.count}</span>}
        </button>
       ))}
       {isAdmin&&(
@@ -435,8 +431,9 @@ function App(){
        </button>
       )}
      </nav>
+     <details className="sidebar-section"><summary>Legacy workspace</summary>{['sessions','changes','automations','deployments'].map(p=><button key={p} className="nav-item" onClick={()=>go(p)}>{label(p)}</button>)}</details>
 
-     {ongoingSessions.length>0?(
+     {!['home','chat'].includes(page)&&<>     {ongoingSessions.length>0?(
       <div className="sidebar-section">
        <div className="sidebar-section-header">
         <span>Ongoing ({ongoingSessions.length})</span>
@@ -481,7 +478,7 @@ function App(){
      <div className="sidebar-section sidebar-section-grow">
       <div className="sidebar-section-header">
        <span>Sessions</span>
-       {canEdit&&(
+       {canEdit&&!['home','chat'].includes(page)&&(
         <button type="button" className="icon-btn" title="New session" onClick={()=>openNewSession()}>
          <Plus size={12}/>
         </button>
@@ -504,6 +501,7 @@ function App(){
        {!recentSidebarSessions.length&&<div className="sidebar-empty">No sessions</div>}
       </div>
      </div>
+</>}
 
      <footer className="sidebar-footer">
       <div className="user-pill">
@@ -536,7 +534,7 @@ function App(){
      </footer>
     </aside>
 
-    <main className={cx('workspace-main',(page==='assistant'||(page==='sessions'&&entityId))&&'workspace-main-fill')}>
+    <main className={cx('workspace-main',(['home','chat','assistant'].includes(page)||(page==='sessions'&&entityId))&&'workspace-main-fill')}>
      <header className="topbar-compact">
       <div className="topbar-compact-left">
        <button
@@ -580,7 +578,7 @@ function App(){
        <button type="button" className="icon-btn" title="Search & commands (⌘K)" onClick={openSearchPalette}>
         <Search size={15}/>
        </button>
-       {canEdit&&(
+       {canEdit&&!['home','chat'].includes(page)&&(
         <button type="button" className="icon-btn" title="New session" onClick={()=>openNewSession()}>
          <Plus size={15}/>
         </button>
@@ -596,14 +594,14 @@ function App(){
        onTriggerReload={triggerReload}
        reloading={reloading}
       />
-     ):page==='home'?(
-      <ProjectWorkspace onNewRepo={()=>openNewRepo()} onNewProject={openNewProject}/>
+     ):page==='home'||page==='chat'?(
+      <ChatWorkspace api={api} projects={state.projects} repos={state.repos} connections={state.connections} projectId={project} sessionId={entityId} initialAgentId={routeQuery.agentId} canEdit={canEdit} isAdmin={isAdmin} onProject={p=>navigate('chat',null,p)} onSession={id=>navigate('chat',id,project==='all'?(state.projects[0]?.id||'all'):project)}/>
      ):page==='sessions'?(
       <SessionsPage initialFilter={routeQuery.filter} onNewSession={()=>openNewSession()}/>
      ):page==='changes'?(
       <ChangesPage onNewSession={()=>openNewSession()}/>
      ):page==='agents'?(
-      <AgentsPage onStartWithAgent={agentId=>openNewSession(undefined,undefined,'implement',agentId)}/>
+      <AgentsPage onStartWithAgent={agentId=>navigate('home',null,project,{agentId})}/>
      ):page==='automations'?(
       <AutomationsPage/>
      ):page==='deployments'?(

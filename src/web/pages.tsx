@@ -86,7 +86,7 @@ export function AgentModal({agent,onClose}:{agent?:Item,onClose:()=>void}){
 
  return (
   <Modal
-   title={agent?`Edit agent: ${agent.name}`:'New agent definition'}
+   title={agent?`Edit agent: ${agent.name}`:'New chat identity'}
    size="lg"
    onClose={onClose}
    footer={
@@ -145,11 +145,12 @@ export function AgentModal({agent,onClose}:{agent?:Item,onClose:()=>void}){
     </Field>
    </div>
    <Field label="Short description">
-    <input value={description} onChange={e=>setDescription(e.target.value)} placeholder="Specialization and role in the workflow…"/>
+    <input value={description} onChange={e=>setDescription(e.target.value)} placeholder="Character, specialties and working style…"/>
    </Field>
-   <Field label="System instructions" hint="Appended to the agent's system prompt whenever this agent is selected for a session or workflow.">
+   <Field label="System instructions" hint="Snapshotted into new chat sessions. Persona text is context, never an execution permission. Private file memory is isolated by project and identity.">
     <textarea rows={5} required value={instructions} onChange={e=>setInstructions(e.target.value)} placeholder="Specify coding standards, verification steps, architectural constraints, or subagent delegation rules…"/>
    </Field>
+   <details><summary>Legacy job defaults & integrations</summary><p className="muted">Preserved for existing work only. Chat does not inherit these tools, autonomy, MCP servers or workflow settings; execution permission is explicit each turn.</p>
    <div className="form-grid-2">
     <Field label="Default mode">
      <select value={kind} onChange={e=>{
@@ -249,6 +250,7 @@ export function AgentModal({agent,onClose}:{agent?:Item,onClose:()=>void}){
      </div>
     </div>
    )}
+   </details>
   </Modal>
  );
 }
@@ -1415,19 +1417,13 @@ export function AgentsPage({onStartWithAgent}:{onStartWithAgent:(agentId:string)
  return (
   <div className="page-body stack-lg">
    <PageHeader
-    title="Agents & Skills"
-    subtitle="Reusable agent personas with specialized instructions, tools, MCP servers, default models, and autonomy policies."
+    title="Agent identities"
+    subtitle="Consistent named collaborators. Instructions are snapshotted into new chats; curated memory is isolated by project and identity. Execution permissions are chosen in chat, not inherited from a persona."
     actions={
      canEdit&&(
       <div className="toolbar-actions">
-       {isAdmin&&<button type="button" className="btn btn-sm" onClick={()=>modal(<McpServerModal onClose={close}/>)}>
-        <Server size={13}/><span>New MCP server</span>
-       </button>}
-       <button type="button" className="btn btn-sm" onClick={()=>setResourceModal(true)}>
-        <FileCode2 size={13}/><span>New skill / resource</span>
-       </button>
        <button type="button" className="btn btn-primary btn-sm" onClick={()=>modal(<AgentModal onClose={close}/>)}>
-        <Plus size={14}/><span>New agent</span>
+        <Plus size={14}/><span>New identity</span>
        </button>
       </div>
      )
@@ -1435,7 +1431,7 @@ export function AgentsPage({onStartWithAgent}:{onStartWithAgent:(agentId:string)
    />
 
    <section className="stack-sm">
-    <h2 className="section-title"><Bot size={14}/><span>Agent Definitions ({agents.length})</span></h2>
+    <h2 className="section-title"><Bot size={14}/><span>Identities ({agents.length})</span></h2>
     {agents.length?(
      <div className="card-grid">
       {agents.map((a:Item)=>(
@@ -1469,17 +1465,10 @@ export function AgentsPage({onStartWithAgent}:{onStartWithAgent:(agentId:string)
         <pre className="code-snippet">{a.instructions}</pre>
 
         <div className="agent-card-foot">
-         <div className="agent-badges">
-          <span className="tag">{kindLabel(a.kind)}</span>
-          <span className="tag">{autonomyLabel(a.autonomy)}</span>
-          {a.model&&<span className="tag">{a.model}</span>}
-          {a.thinkingLevel&&a.thinkingLevel!=='off'&&<span className="tag">Thinking: {thinkingLabel[a.thinkingLevel]||a.thinkingLevel}</span>}
-          {(a.kind==='system'||a.tools?.includes('host_terminal'))&&<span className="tag tag-accent"><Terminal size={11}/>Host terminal</span>}
-          {a.mcpServers?.length>0&&<span className="tag"><Server size={11}/>{a.mcpServers.length} MCP</span>}
-         </div>
+         <small className="muted">Project-scoped file memory · explicit chat permissions</small>
          {canEdit&&(
           <button type="button" className="btn btn-sm btn-primary" onClick={()=>onStartWithAgent(a.id)}>
-           <Play size={12}/><span>Start session</span>
+           <Play size={12}/><span>Start chat</span>
           </button>
          )}
         </div>
@@ -1488,11 +1477,19 @@ export function AgentsPage({onStartWithAgent}:{onStartWithAgent:(agentId:string)
      </div>
     ):(
      <Empty icon={Bot} title="No custom agents defined">
-      Define specialized agents (e.g., Planner, Reviewer, Security Auditor, Test Engineer) with preset models, instructions, and autonomy rules.
+      Create a named collaborator with stable instructions. The built-in Orchestra identity is always available in chat.
      </Empty>
     )}
    </section>
 
+   <details><summary>Legacy integrations & resources</summary><p className="muted">Preserved for legacy work. The persistent chat runtime does not load these integrations.</p><div className="toolbar-actions">
+       {isAdmin&&<button type="button" className="btn btn-sm" onClick={()=>modal(<McpServerModal onClose={close}/>)}>
+        <Server size={13}/><span>New MCP server</span>
+       </button>}
+       <button type="button" className="btn btn-sm" onClick={()=>setResourceModal(true)}>
+        <FileCode2 size={13}/><span>New skill / resource</span>
+       </button>
+   </div>
    <section className="stack-sm">
     <div style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}>
      <h2 className="section-title"><Server size={14}/><span>Model Context Protocol (MCP) Servers ({mcpServers.length})</span></h2>
@@ -1626,6 +1623,8 @@ export function AgentsPage({onStartWithAgent}:{onStartWithAgent:(agentId:string)
      </Empty>
     )}
    </section>
+
+   </details>
 
    {resourceModal&&(
     <Modal

@@ -62,3 +62,20 @@ test('new conversation explicitly selects subproject, identity and sandbox witho
   const post=calls.find(c=>c.method==='POST');assert.equal(post.path,'/workspace/projects/p/sessions');assert.deepEqual(post.data,{title:'New conversation',scopeId:'scope',agentId:'ada',mode:'sandbox',parentSessionId:undefined});assert.deepEqual(navigated,['created']);assert.ok(!calls.some(c=>/jobs|changes|stages/.test(c.path)));
  }finally{await act(async()=>root.unmount());dom.window.close();}
 });
+
+test('navigation exposes selection and mobile disclosure; permissions remain opt-in',async()=>{
+ const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+ const {createRoot}=await import('react-dom/client');const root=createRoot(document.getElementById('root')!),host=document.getElementById('root')!;
+ const selected:string[]=[];const session={id:'c',projectId:'p',parentSessionId:'p1',agentName:'Ada',title:'Child',mode:'host',status:'idle',scopeId:'scope'};
+ const api=async(path:string)=>path.includes('/projects/')?{sessions:[{id:'p1',agentName:'Orchestra',title:'Parent',mode:'host',status:'idle'},session],scopes:[],agents:[],sandbox:{available:false}}:{session,turns:[],events:[],next:0,hasMore:false,approvals:[]};
+ try{
+  await act(async()=>{root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'Project'}],repos:[],connections:[],projectId:'p',sessionId:'c',canEdit:true,isAdmin:true,onProject:()=>{},onSession:(id:string)=>selected.push(id)}));});
+  const toggle=host.querySelector('[aria-controls="chat-session-navigation"]') as HTMLButtonElement;
+  assert.equal(toggle.getAttribute('aria-expanded'),'false');
+  await act(async()=>{toggle.click();});assert.equal(toggle.getAttribute('aria-expanded'),'true');
+  const current=host.querySelector('[aria-current="page"]') as HTMLButtonElement;assert.match(current.getAttribute('aria-label')!,/child conversation, level 2/);
+  const checks=[...host.querySelectorAll<HTMLInputElement>('.chat-permissions input')];assert.deepEqual(checks.map(c=>c.checked),[false,false]);assert.equal(checks[1].disabled,true);
+  assert.match(host.textContent!,/Connect a provider and select a model/);
+  await act(async()=>{current.click();});assert.deepEqual(selected,['c']);assert.equal(toggle.getAttribute('aria-expanded'),'false');
+ }finally{await act(async()=>root.unmount());dom.window.close();}
+});

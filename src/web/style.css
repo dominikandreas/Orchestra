@@ -3182,3 +3182,13 @@ label.field input, label.field textarea, label.field select {
 .chat-event-tool, .chat-event-tool_result, .chat-event-status { border: 1px solid var(--chat-line); background: transparent; }
 .chat-workspace, .chat-conversation, .chat-sessions, .chat-event { min-width: 0; }
 @media (max-width: 800px) { .chat-sessions.chat-sessions-open { max-height: min(65vh, 600px); overflow-y: auto; } }
+
+/* Keep the transcript independently scrollable so controls remain reachable at every width. */
+.chat-tree-item small { opacity: 1; }
+.chat-transcript { overflow-y: auto; min-height: 140px; overscroll-behavior: contain; }
+.chat-jump-latest { align-self: center; flex: none; }
+@media (max-width: 800px) {
+  .chat-workspace { overflow: hidden; }
+  .chat-conversation { flex: 1; min-height: 0; overflow: auto; }
+  .chat-transcript { flex: 1 0 140px; max-height: 55vh; }
+}

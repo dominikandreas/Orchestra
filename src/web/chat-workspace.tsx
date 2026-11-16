@@ -1,4 +1,4 @@
-import React,{useEffect,useRef,useState} from 'react';
+import React,{useEffect,useLayoutEffect,useRef,useState} from 'react';
 import type {Item} from './lib';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -15,6 +15,8 @@ export function ChatWorkspace({api,projects,repos,connections,projectId,sessionI
  const [navOpen,setNavOpen]=useState(false);
  const [projectState,setProjectState]=useState<'loading'|'ready'|'error'>('loading'),[projectError,setProjectError]=useState('');
  const [activity,setActivity]=useState('');
+ const [following,setFollowing]=useState(true);
+ const transcriptRef=useRef<HTMLDivElement>(null),followRef=useRef(true),activityCount=useRef(0);
  const headingRef=useRef<HTMLHeadingElement>(null),navButtonRef=useRef<HTMLButtonElement>(null),pendingFocus=useRef<string|null>(null);
  const [target,setTarget]=useState(''),[communication,setCommunication]=useState('');
  const [scopeRepo,setScopeRepo]=useState(''),[scopeName,setScopeName]=useState(''),[directory,setDirectory]=useState('');
@@ -33,18 +35,22 @@ export function ChatWorkspace({api,projects,repos,connections,projectId,sessionI
   void load();const timer=setInterval(load,1800);return()=>{stopped=true;clearInterval(timer);};
  },[project]);
  useEffect(()=>{
-  const epoch=++generation.current;setActivity('');setBusy(false);setSnapshot(null);setStream([]);setMemory(null);setTarget('');setMessage('');setEdits(false);setCommands(false);setError('');
+  const epoch=++generation.current;followRef.current=true;setFollowing(true);activityCount.current=0;setActivity('');setBusy(false);setSnapshot(null);setStream([]);setMemory(null);setTarget('');setMessage('');setEdits(false);setCommands(false);setError('');
   if(!sessionId||!project)return;
   let stopped=false,cursor=0,initialized=false;const announcedTurns=new Set<string>();
   const load=async()=>{
    try{
-    let more=true;while(more&&!stopped){const next=await api(`/workspace/sessions/${sessionId}?after=${cursor}`);if(stopped||epoch!==generation.current)return;if(next.session.projectId!==project){setError('This session belongs to another project. Select a conversation in this project.');return;}
-     if(initialized){let notice='';for(const event of next.events){if(event.type==='text'&&!announcedTurns.has(event.data.turnId)){announcedTurns.add(event.data.turnId);notice=`${next.session.agentName} is responding.`;}else if(event.type==='tool')notice=`Tool activity: ${event.data.name||'tool'} started.`;else if(event.type==='result')notice=`${next.session.agentName} completed a response.`;else if(['communication','child_result','user'].includes(event.type))notice='New conversation activity.';else if(event.type==='status'&&['failed','cancelled','interrupted'].includes(event.data.status))notice=`Turn ${event.data.status}.`; }if(notice)setActivity(notice);}
-     setSnapshot(next);setStream(old=>{const seen=new Set(old.map(e=>e.seq));return [...old,...next.events.filter((e:Item)=>!seen.has(e.seq))];});cursor=next.next;more=next.hasMore;}initialized=true;
+    const notices:string[]=[];let more=true;while(more&&!stopped){const next=await api(`/workspace/sessions/${sessionId}?after=${cursor}`);if(stopped||epoch!==generation.current)return;if(next.session.projectId!==project){setError('This session belongs to another project. Select a conversation in this project.');return;}
+     if(initialized){for(const event of next.events){if(event.type==='text'&&!announcedTurns.has(event.data.turnId)){announcedTurns.add(event.data.turnId);notices.push(`${next.session.agentName} is responding.`);}else if(event.type==='tool')notices.push(`Tool activity: ${event.data.name||'tool'} started.`);else if(event.type==='result')notices.push(`${next.session.agentName} completed a response.`);else if(['communication','child_result','user'].includes(event.type))notices.push('New conversation activity.');else if(event.type==='status'&&['failed','cancelled','interrupted'].includes(event.data.status))notices.push(`Turn ${event.data.status}.`);}}else{for(const event of next.events)if(event.type==='text')announcedTurns.add(event.data.turnId);}
+     setSnapshot(next);setStream(old=>{const seen=new Set(old.map(e=>e.seq));return [...old,...next.events.filter((e:Item)=>!seen.has(e.seq))];});cursor=next.next;more=next.hasMore;}if(notices.length){const counts=new Map<string,number>();for(const notice of notices)counts.set(notice,(counts.get(notice)||0)+1);setActivity(`Update ${++activityCount.current}. ${[...counts].map(([notice,count])=>count>1?`${notice} (${count} events)` : notice).join(' ')}`);}initialized=true;
    }catch(e){if(!stopped)setError(String(e));}
   };
   let loading=false;const poll=async()=>{if(loading)return;loading=true;try{await load();}finally{loading=false;}};void poll();const timer=setInterval(poll,700);return()=>{stopped=true;clearInterval(timer);};
  },[sessionId,project]);
+ // Only follow while the reader is near the end; scrolling up preserves their place.
+ useLayoutEffect(()=>{const el=transcriptRef.current;if(el&&followRef.current)el.scrollTop=el.scrollHeight;},[stream,sessionId,session?.id]);
+ const onTranscriptScroll=()=>{const el=transcriptRef.current;if(!el)return;const nearEnd=el.scrollHeight-el.clientHeight-el.scrollTop<=48;followRef.current=nearEnd;setFollowing(nearEnd);};
+ const jumpToLatest=()=>{const el=transcriptRef.current;if(!el)return;followRef.current=true;setFollowing(true);el.scrollTop=el.scrollHeight;el.focus();};
  useEffect(()=>{if(session&&pendingFocus.current===session.id){headingRef.current?.focus();pendingFocus.current=null;}},[session]);
  const navigateSession=(id:string)=>{setNavOpen(false);pendingFocus.current=id;if(session?.id===id){headingRef.current?.focus();pendingFocus.current=null;}onSession(id);};
  const action=async(fn:()=>Promise<void>)=>{const epoch=generation.current;setBusy(true);setError('');try{await fn();}catch(e){if(epoch===generation.current)setError((e as Error).message);}finally{if(epoch===generation.current)setBusy(false);}};
@@ -93,7 +99,7 @@ export function ChatWorkspace({api,projects,repos,connections,projectId,sessionI
     </header>
     {session.mode==='host'&&<p className="chat-warning">Host mode is not an OS sandbox. Scoped file tools check paths; host commands have service-account authority and need separate exact administrator approval.</p>}
     {memory&&<details open className="chat-memory"><summary>Curated file memory — not the transcript</summary><select aria-label="Memory file" value={memoryPath} onChange={e=>{setMemoryPath(e.target.value);setMemoryDraft(memory.find(f=>f.path===e.target.value)?.content||'');}}>{memory.map(f=><option key={f.path}>{f.path}</option>)}</select><small>Loaded fresh each turn. Untrusted context, never permissions. SHA256: {memory.find(f=>f.path===memoryPath)?.revision}</small><textarea aria-label="Memory content" value={memoryDraft} onChange={e=>setMemoryDraft(e.target.value)} readOnly={!canEdit||memoryPath.endsWith('/IDENTITY.md')}/>{canEdit&&!memoryPath.endsWith('/IDENTITY.md')&&<button className="btn" onClick={()=>void action(async()=>{await api(`/workspace/sessions/${session.id}/memory`,'PUT',{path:memoryPath,content:memoryDraft,revision:memory.find(f=>f.path===memoryPath)?.revision});await loadMemory();})}>Save curated memory</button>}</details>}
-    <div className="chat-transcript" aria-label="Conversation output" role="region">
+    <div ref={transcriptRef} onScroll={onTranscriptScroll} tabIndex={0} className="chat-transcript" aria-label="Conversation output" role="region">
      {!cards.length&&<div className="chat-transcript-empty"><strong>Ready when you are.</strong><p>Send a message to start this conversation with {session.agentName}.</p></div>}
      {cards.filter(e=>!['approval','context','sent'].includes(e.type)&&!(e.type==='result'&&cards.some(c=>c.type==='text'&&c.data.turnId===e.data.turnId))).map(e=><article key={e.seq} className={`chat-event chat-event-${e.type}`}>
       <strong>{e.type==='user'?'You':e.type==='communication'?`${e.data.agentName} → ${session.agentName}`:e.data.agentName||session.agentName} <small>{e.type}</small></strong>
@@ -101,6 +107,7 @@ export function ChatWorkspace({api,projects,repos,connections,projectId,sessionI
      </article>)}
      {snapshot.turns.filter((t:Item)=>t.error).map((t:Item)=><p key={t.id} role="alert">{t.status}: {t.error}</p>)}
     </div>
+    {!following&&<button className="btn chat-jump-latest" onClick={jumpToLatest}>Jump to latest</button>}
     {snapshot.approvals?.map((a:Item)=><div key={a.id} className="chat-warning"><strong>Exact host command approval</strong><p>Not confined to the project. Approve only if you understand service-account authority. Never approve secrets exposure, unrelated host changes or deployment activation.</p><pre>{a.command}</pre><p>{a.cwd} · {a.timeout/1000}s</p>{isAdmin&&canEdit&&<><button className="btn" onClick={()=>void action(async()=>{await api(`/workspace/approvals/${a.id}`,'POST',{approve:true});})}>Approve exact host command</button><button className="btn" onClick={()=>void action(async()=>{await api(`/workspace/approvals/${a.id}`,'POST',{approve:false});})}>Deny</button></>}</div>)}
     {!!related.length&&canEdit&&<details><summary>Communicate with parent / child</summary><form onSubmit={e=>{e.preventDefault();void action(async()=>{await api(`/workspace/sessions/${session.id}/communicate`,'POST',{toSessionId:target,text:communication});setCommunication('');});}}><select aria-label="Recipient session" value={target} onChange={e=>setTarget(e.target.value)}><option value="">Choose recipient</option>{related.map((s:Item)=><option key={s.id} value={s.id}>{s.agentName} · {s.title}</option>)}</select><input aria-label="Session message" value={communication} onChange={e=>setCommunication(e.target.value)}/><button className="btn" disabled={busy||!target||!communication.trim()}>Send to session</button><small>Durably delivered as Pi context on the recipient's next turn; does not automatically run commands.</small></form></details>}
     {canEdit&&<form className="chat-composer" onSubmit={e=>{e.preventDefault();void action(send);}}>

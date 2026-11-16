@@ -106,7 +106,7 @@ test('stream announces activity once per response and completion; formats output
  const session={id:'s',projectId:'p',title:'Title',agentName:'Ada',status:'running',mode:'sandbox'};let poll=0;
  const api=async(path:string)=>{if(path.includes('/projects/'))return {sessions:[session],scopes:[],agents:[],sandbox:{available:true}};poll++;const events=poll===2?[{seq:1,type:'text',data:{turnId:'t',text:'**Hello** '}}]:poll===3?[{seq:2,type:'text',data:{turnId:'t',text:'world'}}]:poll===4?[{seq:3,type:'result',data:{turnId:'t',text:'Hello world'}}]:[];return {session,turns:[],events,next:poll,hasMore:false,approvals:[]};};
  try{await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s',canEdit:true,isAdmin:false,onProject:()=>{},onSession:()=>{}})));const live=host.querySelector('[aria-live="polite"]')!;assert.equal(live.textContent,'');
-  const wait=()=>act(async()=>{await new Promise(r=>setTimeout(r,730));});await wait();assert.equal(live.textContent,'Ada is responding.');assert.equal(host.querySelector('.chat-message-markdown strong')?.textContent,'Hello');await wait();assert.equal(live.textContent,'Ada is responding.');assert.match(host.textContent!,/Hello world/);await wait();assert.equal(live.textContent,'Ada completed a response.');
+  const wait=()=>act(async()=>{await new Promise(r=>setTimeout(r,730));});await wait();assert.match(live.textContent!,/Ada is responding\./);assert.equal(host.querySelector('.chat-message-markdown strong')?.textContent,'Hello');await wait();assert.match(live.textContent!,/Ada is responding\./);assert.match(host.textContent!,/Hello world/);await wait();assert.match(live.textContent!,/Ada completed a response\./);
   assert.match((host.querySelector('[aria-current="page"]') as HTMLElement).getAttribute('aria-label')!,/running, sandbox/);assert.equal(host.querySelector('.chat-composer a')?.getAttribute('href'),'/settings?project=p');
  }finally{await act(async()=>root.unmount());dom.window.close();}
 });
@@ -117,4 +117,26 @@ test('tool activity and long untrusted output remain readable without loading re
  const api=async(path:string)=>path.includes('/projects/')?{sessions:[session],scopes:[],agents:[],sandbox:{available:false}}:{session,turns:[],events:[{seq:1,type:'text',data:{turnId:'t',text:`${long}\n\n![private](https://example.com/tracker)`}},{seq:2,type:'tool',data:{name:'read_file',args:{path:'a'}}},{seq:3,type:'tool_result',data:{name:'read_file',isError:true,result:'error'}}],next:3,hasMore:false,approvals:[]};
  try{await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s',canEdit:true,isAdmin:false,onProject:()=>{},onSession:()=>{}})));assert.ok(host.textContent!.includes(long));assert.match(host.textContent!,/Tool started: read_file/);assert.match(host.textContent!,/Tool failed: read_file/);assert.equal(host.querySelector('img'),null);assert.match(host.textContent!,/\[Image: private\]/);}
  finally{await act(async()=>root.unmount());dom.window.close();}
+});
+
+test('long transcript follows only near the end and jump restores following at desktop and narrow widths',async()=>{
+ for(const width of [1200,375]){
+  const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost',pretendToBeVisual:true});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});Object.defineProperty(dom.window,'innerWidth',{value:width});
+  const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);let poll=0;const session={id:'s',projectId:'p',title:'Long',agentName:'Ada',status:'idle',mode:'sandbox'};
+  const api=async(path:string)=>path.includes('/projects/')?{sessions:[session],scopes:[],agents:[],sandbox:{available:true}}:{session,turns:[],events:[{seq:++poll,type:'text',data:{turnId:'t',text:'long output'}}],next:poll,hasMore:false,approvals:[]};
+  try{await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s',canEdit:true,isAdmin:false,onProject:()=>{},onSession:()=>{}})));
+   const transcript=host.querySelector('.chat-transcript') as HTMLElement;let height=2000;Object.defineProperty(transcript,'scrollHeight',{get:()=>height});Object.defineProperty(transcript,'clientHeight',{value:300});
+   await act(async()=>{transcript.scrollTop=1700;transcript.dispatchEvent(new dom.window.Event('scroll'));height=2400;await new Promise(r=>setTimeout(r,730));});assert.equal(transcript.scrollTop,2400);
+   await act(async()=>{transcript.scrollTop=100;transcript.dispatchEvent(new dom.window.Event('scroll'));});assert.ok(host.textContent!.includes('Jump to latest'));
+   await act(async()=>{height=2800;await new Promise(r=>setTimeout(r,730));});assert.equal(transcript.scrollTop,100);
+   await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent==='Jump to latest')!.click();});assert.equal(transcript.scrollTop,2800);assert.equal(document.activeElement,transcript);
+  }finally{await act(async()=>root.unmount());dom.window.close();}
+ }
+});
+
+test('multiple and repeated activity notices remain distinct across polls',async()=>{
+ const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);let poll=0;const session={id:'s',projectId:'p',title:'T',agentName:'Ada',status:'idle',mode:'sandbox'};
+ const api=async(path:string)=>path.includes('/projects/')?{sessions:[session],scopes:[],agents:[]}:{session,turns:[],events:++poll===1?[]:[{seq:poll*2,type:'user',data:{}},{seq:poll*2+1,type:'result',data:{turnId:String(poll),text:'done'}}],next:poll,hasMore:false,approvals:[]};
+ try{await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s',canEdit:true,isAdmin:false,onProject:()=>{},onSession:()=>{}})));const live=host.querySelector('[aria-live="polite"]')!;await act(async()=>{await new Promise(r=>setTimeout(r,730));});const first=live.textContent!;assert.match(first,/New conversation activity/);assert.match(first,/Ada completed a response/);await act(async()=>{await new Promise(r=>setTimeout(r,730));});assert.notEqual(live.textContent,first);assert.match(live.textContent!,/Ada completed a response/);
+ }finally{await act(async()=>root.unmount());dom.window.close();}
 });

@@ -228,3 +228,22 @@ test('project workspace discovery matches connection access and isolated network
  const malformed=s.put('connections',{name:'Bad',provider:'bad-fixture',ownerId:owner.id,status:'connected',secret:connection.secret,config:{baseUrl:'cli:secret-value'}});
  const bad=await request('GET',`${path}/${malformed.id}/models`);assert.match(bad.body,/network model provider/);assert.ok(!bad.body.includes('secret-value'));
 });
+
+test('discovery revalidates membership and device after delayed runtime creation',async()=>{
+ const member=s.put('users',{role:'operator',projects:[p.id]}),dev=s.put('devices',{userId:member.id});
+ const owned=s.put('connections',{name:'Owned',provider:'workspace-fixture',ownerId:member.id,status:'connected'});
+ let started!:()=>void,release!:(value:any)=>void;
+ const delayed=()=>{started();return new Promise<any>(r=>{release=r;});};
+ const local=Fastify();local.setErrorHandler((e:any,_req,reply)=>reply.code(e.statusCode||400).send({error:e.message}));
+ local.addHook('preHandler',async(req:any)=>{req.user=member;req.device=dev;});
+ registerWorkspaceRoutes(local,delayed);await local.ready();
+ try{
+  for(const revoke of [()=>s.put('users',{id:member.id,projects:[]}),()=>s.del('devices',dev.id)]){
+   let signal!:()=>void;const pendingStart=new Promise<void>(r=>{signal=r;});started=signal;
+   const pending=local.inject({method:'GET',url:`/api/workspace/projects/${p.id}/connections/${owned.id}/models`});
+   await pendingStart;revoke();release({getModels:()=>[{id:'private-catalog',baseUrl:'https://example.invalid'}]});
+   const response=await pending;assert.notEqual(response.statusCode,200);assert.match(response.body,/Workspace access revoked/);assert.doesNotMatch(response.body,/private-catalog/);
+   s.put('users',{...member});s.put('devices',{...dev});
+  }
+ }finally{await local.close();}
+});

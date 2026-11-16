@@ -82,3 +82,37 @@ test('workspace discovers models, switches connections and ignores stale respons
   assert.equal(calls.find(c=>c.method==='POST')?.data.model,'b2');assert.equal(calls.find(c=>c.method==='POST')?.data.connectionId,'b');
  }finally{await act(async()=>root.unmount());dom.window.close();}
 });
+
+test('discovery error and empty states disable send and recover on retry',async()=>{
+ const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+ const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);let attempt=0;const posts:any[]=[];
+ const api=async(path:string,method='GET',data?:any)=>{if(method==='POST'){posts.push(data);return {}; }if(path.endsWith('/connections'))return [{id:'a',name:'A'}];if(path.endsWith('/models')){attempt++;if(attempt===1)throw Error('Check stored credentials');return {models:attempt===2?[]:[{id:'ready',name:'Ready'}]};}if(path.includes('/sessions/'))return {session:{id:'s',projectId:'p',agentName:'Agent',mode:'host'},turns:[],events:[],next:0,hasMore:false};return {sessions:[],scopes:[],agents:[]};};
+ try{
+  await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s',canEdit:true,isAdmin:false,onProject:()=>{},onSession:()=>{}})));
+  const textarea=host.querySelector('[aria-label="Message"]') as HTMLTextAreaElement;
+  await act(async()=>{Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype,'value')!.set!.call(textarea,'hello');textarea.dispatchEvent(new dom.window.Event('input',{bubbles:true}));});
+  const send=()=>Array.from(host.querySelectorAll('button')).find(b=>b.textContent==='Send')!;
+  const retry=async()=>{const button=Array.from(host.querySelectorAll('button')).find(b=>b.textContent==='Retry model discovery')!;await act(async()=>button.click());};
+  assert.match(host.textContent!,/Check stored credentials/);assert.equal(send().disabled,true);
+  await retry();assert.match(host.textContent!,/No network models are available/);assert.equal(send().disabled,true);
+  await retry();assert.equal((host.querySelector('[aria-label="Model"]') as HTMLSelectElement).value,'ready');assert.equal(send().disabled,false);
+  await act(async()=>host.querySelector('form.chat-composer')!.dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true})));assert.equal(posts[0].model,'ready');
+ }finally{await act(async()=>root.unmount());dom.window.close();}
+});
+
+test('project switching ignores stale connection and model discovery responses',async()=>{
+ const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+ const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);let oldConnections!:(x:any)=>void,oldModels!:(x:any)=>void;let pLists=0;
+ const api=async(path:string)=>{if(path==='/workspace/projects/p/connections'){pLists++;return pLists===1?[{id:'old',name:'Old'}]:new Promise(r=>{oldConnections=r;});}if(path==='/workspace/projects/p/connections/old/models')return new Promise(r=>{oldModels=r;});if(path==='/workspace/projects/q/connections')return [{id:'new',name:'New'}];if(path==='/workspace/projects/q/connections/new/models')return {models:[{id:'new-model'}]};if(path.includes('/models'))return {models:[]};if(path.includes('/sessions/'))return {session:{id:'s',projectId:path.includes('after=')?'q':'p',agentName:'Agent',mode:'host'},turns:[],events:[],next:0,hasMore:false};return {sessions:[],scopes:[],agents:[]};};
+ const props={api,projects:[{id:'p',name:'P'},{id:'q',name:'Q'}],repos:[],connections:[],projectId:'p',sessionId:null,canEdit:true,isAdmin:false,onProject:()=>{},onSession:()=>{}};
+ try{
+  await act(async()=>root.render(React.createElement(ChatWorkspace,props)));
+  // Trigger a second pending connection request while the first model request remains pending.
+  await act(async()=>root.render(React.createElement(ChatWorkspace,{...props,connections:[{id:'revision'}]})));
+  // That rerender also starts another old model request; retain its resolver as the stale response.
+  await act(async()=>root.render(React.createElement(ChatWorkspace,{...props,connections:[{id:'revision'}],projectId:'q',sessionId:'s'})));
+  await act(async()=>{oldConnections([{id:'stale-connection',name:'Stale connection'}]);oldModels({models:[{id:'stale-model'}]});});
+  assert.equal((host.querySelector('[aria-label="Model connection"]') as HTMLSelectElement).value,'new');
+  assert.equal((host.querySelector('[aria-label="Model"]') as HTMLSelectElement).value,'new-model');assert.doesNotMatch(host.textContent!,/stale-connection|Stale connection|stale-model/);
+ }finally{await act(async()=>root.unmount());dom.window.close();}
+});

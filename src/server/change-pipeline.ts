@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import { enqueue, signalJob } from './jobs.js';
+import { formatPipelineContext } from './agent-context.js';
 import { all, get, put, hash, admin, transaction, canOperate, canProject, type Row } from './store.js';
 
 import { PIPELINE_STAGES,PIPELINE_DECISIONS,adaptiveStagePrompt,type PipelineStage,type PipelineDecision } from './pipeline-stages.js';
@@ -131,9 +132,14 @@ export function stopChangePipeline(changeId: string, user: Row, dependencies: Pi
 function dispatch(p: Row, change: Row, user: Row, dependencies: PipelineDependencies) {
   const stage = p.stage as PipelineStage;
   const readOnly = stage === 'design' || stage === 'research';
-  const context = p.evidence.filter((e: any) => e.runId === p.runId);
+  const runEvidence = p.evidence.filter((e: any) => e.runId === p.runId);
+  const priorContext = formatPipelineContext(stage, runEvidence, change);
   const adaptive = p.mode === 'adaptive';
   const selected = stageModel(p, stage);
+  const rawRequest = p.settings.prompt || change.description || '';
+  const request = stage === 'test'
+    ? rawRequest.split('\n\nProject metadata context (reference material):\n')[0] || change.description || change.title
+    : rawRequest;
   const job = (dependencies.enqueue || enqueue)({
     repoId: p.repoId, changeId: readOnly ? undefined : change.id,
     kind: readOnly ? 'review' : stage,
@@ -144,11 +150,11 @@ function dispatch(p: Row, change: Row, user: Row, dependencies: PipelineDependen
     thinkingLevel: selected.thinkingLevel,
     autonomy: p.settings.autonomy === 'approve' ? 'approve' : 'prepare',
     tools: ['workspace'], mcpServers: [],
-    prompt: `${instructions[stage]}${adaptive ? `\n${adaptiveStagePrompt(stage)}` : ''}${p.nextPrompt ? `\nCoordinator note for this stage: ${p.nextPrompt}` : ''}\nChange: ${change.title}\nSource: ${change.source} (${change.sourceSha}); target: ${change.target} (${change.targetSha}).\nRequest: ${p.settings.prompt || change.description || ''}\nPrior stage artifacts and evidence:\n${JSON.stringify(context)}`,
+    prompt: `${instructions[stage]}${adaptive ? `\n${adaptiveStagePrompt(stage)}` : ''}${p.nextPrompt ? `\nCoordinator note for this stage: ${p.nextPrompt}` : ''}\nChange: ${change.title}\nSource: ${change.source} (${change.sourceSha}); target: ${change.target} (${change.targetSha}).${request ? `\nRequest: ${request}` : ''}${priorContext ? `\nPrior stage artifacts and evidence:\n${priorContext}` : ''}`,
   }, user);
   const threadId=hash(JSON.stringify(['project-conversation',p.projectId,change.id]));
   if(!get('projectThreads',threadId))put('projectThreads',{id:threadId,projectId:p.projectId,changeId:change.id,title:'Change conversation'});
-  put('jobs', { id: job.id, projectThreadId:threadId,parentProjectThreadId:p.parentProjectThreadId||threadId,parentRunId:p.parentRunId, pipelineId: p.id, pipelineRunId: p.runId, pipelineStage: stage, pipelineRepairCycle: p.repairCycles, pipelineMode: p.mode || 'fixed' });
+  put('jobs', { id: job.id, projectThreadId:threadId,parentProjectThreadId:p.parentProjectThreadId||threadId,parentRunId:p.parentRunId,...(p.adminThreadId?{adminThreadId:p.adminThreadId}:{}),...(p.adminRunId?{adminRunId:p.adminRunId}:{}), pipelineId: p.id, pipelineRunId: p.runId, pipelineStage: stage, pipelineRepairCycle: p.repairCycles, pipelineMode: p.mode || 'fixed' });
   return put('changePipelines', { id: p.id, currentJobId: job.id, reason: null, nextPrompt: null, stageCount: (p.stageCount || 0) + 1 });
 }
 function currentEvidence(kind: string, job: Row, change: Row) {

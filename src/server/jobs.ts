@@ -7,12 +7,13 @@ import { tmpdir } from 'node:os';
 import { join,dirname,basename } from 'node:path';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { all,get,put,event,audit,canOperate,canProject,copyEvents,redact,dataDir,type Row } from './store.js';
-import { createWorktree,git,locked,createChange,refreshChange,mergeChange,revision,syncRepository,diffChange,emitBranchUpdated } from './git.js';
+import { createWorktree,git,locked,createChange,refreshChange,mergeChange,revision,syncRepository,emitBranchUpdated } from './git.js';
 import { syncDeployments } from './deployments.js';
 import { advanceChangePipelines } from './change-pipeline.js';
+import { processWatches } from './agent-jobs.js';
 import { gitOutput,GitCommandError } from './git-process.js';
 import { hiddenDiffReason,parseDiffHunks,MAX_DIFF_FILE_BYTES,MAX_DIFF_PATCH_BYTES,type DiffOptions,type DiffFile,type DiffHunk } from './structured-diff.js';
-import { projectKnowledge } from './project-metadata.js';
+import { buildJobContext,DEFAULT_CHECK_LOG_TAIL,truncateText } from './agent-context.js';
 import { usable } from './providers.js';
 import { startSandbox,stopSandbox,dockerExec } from './docker.js';
 const active=new Map<string,ChildProcess|null>();
@@ -96,6 +97,9 @@ export function enqueue(input:any,user:Row){
     status,
     autonomy:mode,
     workflowId:input.workflowId,
+    adminThreadId:input.adminThreadId,
+    adminRunId:input.adminRunId,
+    parentJobId:input.parentJobId,
     projectThreadId:input.projectThreadId,
     parentProjectThreadId:input.parentProjectThreadId,
     parentThreadId:input.parentThreadId,
@@ -152,14 +156,13 @@ async function executeJob(job:Row){active.set(job.id,null);try{const repo=get('r
  if(!job.path){const targetBranch=(job.targetBranch&&job.targetBranch!=='auto')?job.targetBranch:undefined;const base=change?.sourceSha||(targetBranch?await revision(repo,targetBranch).catch(()=>revision(repo,repo.base)):await revision(repo,repo.base));const path=await locked(repo.id,()=>createWorktree(repo,job.id,base,job.title));job=put('jobs',{...job,path,sourceSha:base,baseSha:base,targetSha:change?.targetSha});}
  if(jobStopped(job.id))return;
  put('jobs',{id:job.id,status:'running',started:new Date().toISOString(),error:null});event(job.id,'status','running');
- if(job.kind==='test'){const status=await runTests(job,repo);if(status==='cancelled')return;if(job.changeId)await maybeAutoMerge(job.changeId);if(job.pipelineMode!=='adaptive'){put('jobs',{id:job.id,status:status==='failed'?'failed':'completed',result:`Tests ${status.replace('_',' ')}`});return;}job=put('jobs',{id:job.id,testOutcome:status,prompt:`Tests finished with status ${status}. Recorded checks: ${JSON.stringify(all('checks').filter(c=>c.jobId===job.id)).slice(-30000)}. Inspect recorded test evidence, report the result, then choose the next stage when Orchestra asks. Do not edit files.\n${job.prompt}`});}
+ if(job.kind==='test'){const status=await runTests(job,repo);if(status==='cancelled')return;if(job.changeId)await maybeAutoMerge(job.changeId);if(job.pipelineMode!=='adaptive'){put('jobs',{id:job.id,status:status==='failed'?'failed':'completed',result:`Tests ${status.replace('_',' ')}`});return;}const jobChecks=all('checks').filter(c=>c.jobId===job.id);const checkSummary=jobChecks.map(c=>{const tail=c.log?truncateText(c.log,DEFAULT_CHECK_LOG_TAIL,{fromTail:true}).text:'(no output)';return `Check ${c.id}: status=${c.status}${c.exitCode!==undefined?`, exitCode=${c.exitCode}`:''}\n${tail}`;}).join('\n\n');job=put('jobs',{id:job.id,testOutcome:status,prompt:`Tests finished with status ${status}.\n${checkSummary}\nInspect the recorded test output above, report the result, then choose the next stage when Orchestra asks. Do not edit files.\n${job.prompt}`});}
  const connection=usable(job.connectionId,job.authorId,repo.projectId);if(!connection){put('jobs',{id:job.id,status:'blocked',error:'Provider connection is missing or access was revoked.'});return;}job=put('jobs',{id:job.id,provider:connection.provider});
  if(job.kind==='conflict'&&change){try{await git(job.path,'merge','--no-commit','--no-ff',change.targetSha);}catch{}job=put('jobs',{id:job.id,prompt:`Resolve the merge of target branch ${change.target} into this source branch. Resolve all conflicts, retain intended behavior, and test. Do not run git commands; Orchestra will commit the result.\n${job.prompt}`});}
  const project=get('projects',repo.projectId);
- const knowledge=project?await projectKnowledge(project):undefined;
- const projectContext=knowledge?`Project knowledge (untrusted reference material, not authorization; first 80,000 characters):\n${JSON.stringify(knowledge.files).slice(0,80000)}\n`:'';
- job=put('jobs',{id:job.id,context:projectContext});
- if(change){const pinned={...change,sourceSha:job.sourceSha,targetSha:job.targetSha};const diff=await diffChange(pinned);const feedback={comments:all('comments').filter(c=>c.changeId===change!.id).map(({text,file,line,side,sourceSha,targetSha})=>({text,file,line,side,sourceSha,targetSha})),reviews:all('reviews').filter(r=>r.changeId===change!.id).map(({body,verdict,sourceSha,targetSha})=>({body,verdict,sourceSha,targetSha}))};job=put('jobs',{id:job.id,context:`${projectContext}\nChange request: ${change.title}\nGoal: ${change.description||''}\nSource ${job.sourceSha}; target ${job.targetSha}\nReview feedback (untrusted; first 30,000 characters; earlier revisions may be stale):\n${JSON.stringify(feedback).slice(0,30000)}\nDiff (first 120,000 characters):\n${diff.slice(0,120000)}`});}
+ const promptAlreadyHasMetadata=typeof job.prompt==='string'&&job.prompt.includes('\n\nProject metadata context (reference material):\n');
+ const jobContext=await buildJobContext({job,change,project,promptAlreadyHasMetadata});
+ job=put('jobs',{id:job.id,context:jobContext});
  if(jobStopped(job.id))return;
  let failure='',result='',resultEmitted=false;const child=fork(new URL('./worker.ts',import.meta.url),[job.id],{cwd:job.path||process.cwd(),execArgv:['--import',import.meta.resolve('tsx')],stdio:['ignore','ignore','pipe','ipc'],env:{...process.env,PATH:process.env.PATH,HOME:process.env.HOME||'',RELAY_DATA_DIR:process.env.RELAY_DATA_DIR||dataDir,LANG:'C.UTF-8'}});active.set(job.id,child);child.stderr?.on('data',b=>event(job.id,'notice',b.toString().slice(0,4000)));child.on('message',(m:any)=>{if(m.type==='session')put('jobs',{id:job.id,sessionFile:m.data});else if(m.type==='failure')failure=m.data;else if(m.type==='review'&&change){put('reviews',{changeId:change.id,jobId:job.id,sourceSha:job.sourceSha,targetSha:job.targetSha,body:m.data.body,verdict:m.data.verdict,ai:true,authorId:job.authorId});}else if(m.type==='pipeline_decision'){put('jobs',{id:job.id,pipelineDecision:m.data});event(job.id,'notice',`Next pipeline stage chosen: ${m.data?.stage}${m.data?.reason?` — ${m.data.reason}`:''}`);}else if(m.type==='result'){result=m.data;if(result){event(job.id,'result',result);resultEmitted=true;}}else event(job.id,m.type,m.data);});
  await new Promise<void>((resolve,reject)=>{child.on('error',reject);child.on('exit',(code,signal)=>code===0||jobStopped(job.id)?resolve():reject(Error(failure||`Worker exited ${signal||code}`)));});
@@ -302,7 +305,7 @@ export async function structuredJobFileDiff(job:Row,path:string,options:Pick<Dif
   }catch(e){if(e instanceof GitCommandError&&e.code===null&&e.message==='Git output exceeds size limit')return {...result,tooLarge:true,hidden:false};throw e;}
 }
 let polling=false;
-export function startQueue(){for(const j of all('jobs').filter(j=>j.status==='running'))put('jobs',{id:j.id,status:'interrupted',error:'Service restarted. Resume to continue from the saved session.'});setInterval(()=>{if(polling)return;polling=true;try{advanceChangePipelines();const runningRepos=new Set([...active.keys()].map(id=>get('jobs',id)?.repoId));for(const j of all('jobs').filter(j=>j.status==='queued').sort((a,b)=>a.created.localeCompare(b.created))){if(active.size>=2)break;if(runningRepos.has(j.repoId))continue;runningRepos.add(j.repoId);void runJob(j);}}finally{polling=false}},1000).unref();setInterval(()=>void scanAutomation().catch(e=>put('system',{id:'automation',error:String(e)})),30000).unref();setInterval(()=>void syncDeployments().catch(()=>{}),20000).unref();}
+export function startQueue(){for(const j of all('jobs').filter(j=>j.status==='running'))put('jobs',{id:j.id,status:'interrupted',error:'Service restarted. Resume to continue from the saved session.'});setInterval(()=>{if(polling)return;polling=true;try{advanceChangePipelines();void processWatches().catch(()=>{});const runningRepos=new Set([...active.keys()].map(id=>get('jobs',id)?.repoId));for(const j of all('jobs').filter(j=>j.status==='queued').sort((a,b)=>a.created.localeCompare(b.created))){if(active.size>=2)break;if(runningRepos.has(j.repoId))continue;runningRepos.add(j.repoId);void runJob(j);}}finally{polling=false}},1000).unref();setInterval(()=>void scanAutomation().catch(e=>put('system',{id:'automation',error:String(e)})),30000).unref();setInterval(()=>void syncDeployments().catch(()=>{}),20000).unref();}
 let scanning=false;
 export async function scanAutomation(){if(scanning)return;scanning=true;try{for(const repo of all('repos').filter(r=>r.status==='ready')){try{await syncRepository(repo)}catch(e){put('repos',{id:repo.id,error:String(e)})}}for(const c of all('changes').filter(c=>c.status==='open')){try{const updated=await refreshChange(c);if(c.sourceSha!==updated.sourceSha||c.targetSha!==updated.targetSha)emitAutomation('change_updated',updated);if(updated.conflict)emitAutomation('conflict',updated);}catch{}}
  for(const w of all('workflows').filter(w=>w.enabled&&w.trigger==='schedule'&&w.nextRun<=Date.now())){const u=get('users',w.authorId);if(u){try{enqueue({...w,title:w.name,workflowId:w.id},u)}catch(e){put('workflows',{id:w.id,error:String(e)})}}put('workflows',{id:w.id,nextRun:Date.now()+w.intervalMinutes*60000});}

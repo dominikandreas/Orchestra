@@ -58,7 +58,7 @@ export function ChatWorkspace({api,projects,repos,connections,projectId,sessionI
    try{
     const notices:string[]=[];let more=true;while(more&&!stopped){const next=await api(`/workspace/sessions/${sessionId}?after=${cursor}`);if(stopped||epoch!==generation.current)return;if(next.session.projectId!==project){setError('This session belongs to another project. Select a conversation in this project.');return;}
      if(initialized){for(const event of next.events){if(event.type==='text'&&!announcedTurns.has(event.data.turnId)){announcedTurns.add(event.data.turnId);notices.push(`${next.session.agentName} is responding.`);}else if(event.type==='tool')notices.push(`Tool activity: ${event.data.name||'tool'} started.`);else if(event.type==='result')notices.push(`${next.session.agentName} completed a response.`);else if(['communication','child_result','user'].includes(event.type))notices.push('New conversation activity.');else if(event.type==='status'&&['failed','cancelled','interrupted'].includes(event.data.status))notices.push(`Turn ${event.data.status}.`);}}else{for(const event of next.events)if(event.type==='text')announcedTurns.add(event.data.turnId);}
-     setSnapshot(next);setStream(old=>{const seen=new Set(old.map(e=>e.seq));return [...old,...next.events.filter((e:Item)=>!seen.has(e.seq))];});cursor=next.next;more=next.hasMore;}if(notices.length){const counts=new Map<string,number>();for(const notice of notices)counts.set(notice,(counts.get(notice)||0)+1);setActivity(`Update ${++activityCount.current}. ${[...counts].map(([notice,count])=>count>1?`${notice} (${count} events)` : notice).join(' ')}`);}initialized=true;
+     setSnapshot(next);setStream(old=>{const seen=new Set(old.map(e=>e.seq));const added=next.events.filter((e:Item)=>{if(seen.has(e.seq))return false;seen.add(e.seq);return true;});return added.length?[...old,...added]:old;});cursor=next.next;more=next.hasMore;}if(notices.length){const counts=new Map<string,number>();for(const notice of notices)counts.set(notice,(counts.get(notice)||0)+1);setActivity(`Update ${++activityCount.current}. ${[...counts].map(([notice,count])=>count>1?`${notice} (${count} events)` : notice).join(' ')}`);}initialized=true;
    }catch(e){if(!stopped)setError(String(e));}
   };
   let loading=false;const poll=async()=>{if(loading)return;loading=true;try{await load();}finally{loading=false;}};void poll();const timer=setInterval(poll,700);return()=>{stopped=true;clearInterval(timer);};
@@ -66,7 +66,8 @@ export function ChatWorkspace({api,projects,repos,connections,projectId,sessionI
  // Follow the end of the output, not the end of the scrollport: controls and
  // approvals can be taller than the viewport. Users can still scroll to them.
  const scrollToLatest=()=>{const el=conversationRef.current,end=transcriptEndRef.current;if(!el||!end)return;const viewport=el.getBoundingClientRect(),marker=end.getBoundingClientRect();el.scrollTop+=marker.bottom-(viewport.top+el.clientTop+el.clientHeight)+12;};
- useLayoutEffect(()=>{if(followRef.current)scrollToLatest();},[stream,sessionId,session?.id]);
+ const composerEngaged=()=>!!conversationRef.current?.querySelector('.chat-composer')?.contains(document.activeElement);
+ useLayoutEffect(()=>{if(followRef.current){if(composerEngaged()){followRef.current=false;setFollowing(false);}else scrollToLatest();}},[stream,sessionId,session?.id]);
  const onTranscriptScroll=()=>{const el=conversationRef.current,end=transcriptEndRef.current;if(!el||!end)return;const viewport=el.getBoundingClientRect(),marker=end.getBoundingClientRect(),top=viewport.top+el.clientTop,bottom=top+el.clientHeight;const visible=marker.bottom>=top&&marker.bottom<=bottom+48;followRef.current=visible;setFollowing(visible);};
  const jumpToLatest=()=>{followRef.current=true;setFollowing(true);scrollToLatest();transcriptRef.current?.focus({preventScroll:true});};
  useEffect(()=>{if(session&&pendingFocus.current===session.id){headingRef.current?.focus({preventScroll:true});pendingFocus.current=null;}},[session]);
@@ -78,7 +79,7 @@ export function ChatWorkspace({api,projects,repos,connections,projectId,sessionI
   if(epoch!==projectGeneration.current||sessionEpoch!==generation.current)return;setWorkspace(w=>({...w,sessions:[...w.sessions,s]}));navigateSession(s.id);
  };
  const send=async()=>{
-  if(!session||!validModel)return;const epoch=generation.current;followRef.current=true;setFollowing(true);scrollToLatest();
+  if(!session||!validModel)return;const epoch=generation.current;followRef.current=true;setFollowing(true);if(!composerEngaged())scrollToLatest();
   await api(`/workspace/sessions/${session.id}/messages`,'POST',{message,connectionId:connection,model,allowEdits:edits,allowCommands:commands});if(epoch===generation.current){setMessage('');setEdits(false);setCommands(false);}
  };
  const loadMemory=async()=>{const epoch=generation.current;const result=await api(`/workspace/sessions/${sessionId}/memory`);if(epoch!==generation.current)return;setMemory(result);setMemoryDraft(result.find((f:Item)=>f.path===memoryPath)?.content||'');};

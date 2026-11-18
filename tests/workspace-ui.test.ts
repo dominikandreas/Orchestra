@@ -221,3 +221,18 @@ test('sending resumes following in the conversation scrollport with memory open'
   await act(async()=>{height=2800;await new Promise(r=>setTimeout(r,730));});assert.equal(scroller.scrollTop,2512);
  }finally{await act(async()=>root.unmount());dom.window.close();}
 });
+
+test('idle and duplicate polls preserve the composer position; new output does not interrupt typing',async()=>{
+ const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost',pretendToBeVisual:true});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+ const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);let poll=0;const session={id:'s',projectId:'p',title:'Chat',agentName:'Ada',status:'idle',mode:'sandbox'};
+ const event={seq:1,type:'text',data:{turnId:'t',text:'Output'}};
+ const api=async(path:string)=>path.endsWith('/connections')?[]:path.includes('/projects/')?{sessions:[session],scopes:[],agents:[]}:{session,turns:[],events:++poll===1?[event]:poll===2?[]:poll===3?[event]:[{seq:2,type:'text',data:{turnId:'t',text:' more'}}],next:poll,hasMore:false,approvals:[]};
+ try{await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s',canEdit:true,isAdmin:false,onProject:()=>{},onSession:()=>{}})));
+  const scroller=host.querySelector('.chat-conversation') as HTMLElement,end=host.querySelector('.chat-transcript-end') as HTMLElement,input=host.querySelector('[aria-label="Message"]') as HTMLTextAreaElement;
+  Object.defineProperty(scroller,'clientHeight',{value:300});scroller.getBoundingClientRect=()=>({top:0,bottom:300} as DOMRect);end.getBoundingClientRect=()=>({bottom:1500-scroller.scrollTop} as DOMRect);
+  await act(async()=>{scroller.scrollTop=1250;scroller.dispatchEvent(new dom.window.Event('scroll'));input.focus();});
+  const wait=()=>act(async()=>{await new Promise(r=>setTimeout(r,730));});await wait();assert.equal(scroller.scrollTop,1250);await wait();assert.equal(scroller.scrollTop,1250);
+  await wait();assert.equal(scroller.scrollTop,1250);assert.equal(document.activeElement,input);assert.match(host.textContent!,/Jump to latest/);
+  await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent==='Jump to latest')!.click();});assert.equal(scroller.scrollTop,1212);
+ }finally{await act(async()=>root.unmount());dom.window.close();}
+});

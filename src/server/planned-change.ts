@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { canOperate, del, get, hash, put, transaction, type Row } from './store.js';
 import { createChange, emitBranchUpdated, git, locked, revision, worktreeBranchName } from './git.js';
 import { projectMetadataPath, readProjectMetadata } from './project-metadata.js';
+import { formatKnowledgeFiles } from './agent-context.js';
 import { startChangePipeline } from './change-pipeline.js';
 
 const text = z.string().trim().min(1).max(200);
@@ -50,11 +51,22 @@ export async function planProjectChange(projectId: string, input: unknown, user:
     const sha = await revision(repo, target);
     // Read existing metadata only: invalid requests must not initialize knowledge.
     const metadata = existsSync(projectMetadataPath(projectId)) ? await readProjectMetadata(projectId) : null;
-    const request = `${settings.title}\n${settings.description || ''}`;
-    const context = JSON.stringify(metadata ?? { projectId, metadata: { name: project.name, description: project.description || '', knowledge: '' } });
+    const request = settings.description ? `${settings.title}\n${settings.description}` : settings.title;
+    const files = metadata
+      ? Object.entries(metadata.metadata.files ?? { 'knowledge.md': metadata.metadata.knowledge }).map(([path, content]) => ({ path, content }))
+      : [];
+    const metadataContext = formatKnowledgeFiles(files, {
+      maxChars: 8000,
+      project: {
+        name: metadata?.metadata.name || project.name,
+        description: metadata?.metadata.description || project.description || '',
+      },
+    });
     // Pipeline prompts are bounded to 20,000 characters; keep the full request.
-    const prefix = `${request}\n\nProject metadata context (reference material):\n`;
-    const prompt = prefix + context.slice(0, 20000 - prefix.length);
+    const prefix = metadataContext ? `${request}\n\nProject metadata context (reference material):\n` : '';
+    const prompt = metadataContext
+      ? prefix + metadataContext.slice(0, Math.max(0, 20000 - prefix.length))
+      : request;
     const source = worktreeBranchName(randomUUID(), settings.title);
     let branchCreated = false;
     let change: Row | undefined;

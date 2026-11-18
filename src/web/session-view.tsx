@@ -323,12 +323,13 @@ export function SessionView({id}:{id:string}){
  // Live SSE stream for active session events and metadata changes
  useEffect(()=>{
   if(sseReadyForId!==id)return;
+  let seenReady=false;
   const unsubscribe=subscribeSse(
    ()=>`/api/jobs/${id}/events?view=summary&coalesce=1&after=${afterRef.current}`,
    {
     onStatusChange:(connected)=>{sseConnectedRef.current=connected;},
     onEvent:(eventName,e)=>{
-     if(eventName==='ready')return;
+     if(eventName==='ready'){if(seenReady)void refreshMeta();seenReady=true;return;}
      if(eventName==='job_update'){
       void refreshMeta();
       return;

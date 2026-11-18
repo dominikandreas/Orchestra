@@ -3183,7 +3183,7 @@ label.field input, label.field textarea, label.field select {
 .chat-workspace, .chat-conversation, .chat-sessions, .chat-event { min-width: 0; }
 @media (max-width: 800px) { .chat-sessions.chat-sessions-open { max-height: min(65vh, 600px); overflow-y: auto; } }
 
-/* Keep the transcript independently scrollable so controls remain reachable at every width. */
+/* Keep session mode and status legible. */
 .chat-tree-item small { opacity: 1; }
 .chat-transcript { overflow-y: auto; min-height: 140px; overscroll-behavior: contain; }
 .chat-jump-latest { align-self: center; flex: none; }
@@ -3192,3 +3192,20 @@ label.field input, label.field textarea, label.field select {
   .chat-conversation { flex: 1; min-height: 0; overflow: auto; }
   .chat-transcript { flex: 1 0 140px; max-height: 55vh; }
 }
+
+/* One conversation scrollport keeps the latest output and composer together even
+   when auxiliary panels or a short viewport consume the available height. */
+.chat-conversation { overflow-y: auto; overscroll-behavior: contain; }
+.chat-transcript { flex: 1 0 auto; overflow: visible; max-height: none; }
+.chat-jump-latest { position: sticky; top: 0; z-index: 1; align-self: center; }
+.chat-sessions label { min-width: 0; }
+.chat-sessions select { min-width: 0; max-width: 100%; }
+.chat-sessions details > label { margin: 14px 0; }
+.chat-sessions details > .btn-primary { width: 100%; }
+@media (max-width: 800px) {
+  .chat-conversation { overflow-y: auto; }
+  .chat-transcript { flex: 1 0 auto; max-height: none; }
+}
+
+@media (min-width: 801px) { .chat-workspace { grid-template-columns: 310px minmax(0, 1fr); } }
+.chat-sessions > * { flex-shrink: 0; }

@@ -1,11 +1,12 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { all,get,put,events,redact,type Row } from './store.js';
+import { usable,workspaceModelRuntime } from './providers.js';
 import { access,scoped,mapRepositories,createScope,initializeMemory,readMemory,writeMemory } from './workspace-data.js';
 import { createSession,sessionPublic,startTurn,cancelSession,communicate,recoverWorkspace,shutdownWorkspace,sandboxAvailability,decideWorkspaceApproval } from './workspace-runtime.js';
 
 const id=z.string().min(1).max(160),text=z.string().trim().min(1).max(20000);
-export function registerWorkspaceRoutes(app:FastifyInstance){
+export function registerWorkspaceRoutes(app:FastifyInstance,modelRuntime:typeof workspaceModelRuntime=workspaceModelRuntime){
  app.addHook('onReady',async()=>{await recoverWorkspace();});app.addHook('onClose',shutdownWorkspace);
  const actor=(req:any,projectId:string,write=false)=>{
   if(!req.user?.id||!req.device?.id)throw Object.assign(Error('Authentication required'),{statusCode:401});
@@ -16,6 +17,28 @@ export function registerWorkspaceRoutes(app:FastifyInstance){
   actor(req,req.params.projectId);const project=get('projects',req.params.projectId)!;
   const scopes=mapRepositories(project.id);
   return {project,scopes,sessions:all('workspaceSessions').filter(s=>s.projectId===project.id).map(sessionPublic),agents:all('agents').filter(a=>!a.projectId||a.projectId===project.id).map(a=>({id:a.id,name:a.name})),sandbox:await sandboxAvailability()};
+ });
+ app.get('/api/workspace/projects/:projectId/connections',async(req:any)=>{
+  const {userId}=actor(req,req.params.projectId);
+  return all('connections').filter(c=>usable(c.id,userId,req.params.projectId)).map(c=>({id:c.id,name:c.name}));
+ });
+ app.get('/api/workspace/projects/:projectId/connections/:connectionId/models',async(req:any,reply)=>{
+  const {userId}=actor(req,req.params.projectId);
+  const c=usable(req.params.connectionId,userId,req.params.projectId);
+  if(!c)return reply.code(404).send({error:'Connection unavailable for this project.'});
+  try{
+   let runtime:Awaited<ReturnType<typeof workspaceModelRuntime>>;
+   try{runtime=await modelRuntime(c.id);}finally{actor(req,req.params.projectId);}
+   // Connection access may also have changed while the runtime was being created.
+   if(!usable(c.id,userId,req.params.projectId))return reply.code(404).send({error:'Connection unavailable for this project.'});
+   const models=runtime.getModels(c.provider).filter(m=>typeof m.baseUrl==='string'&&/^https?:\/\//.test(m.baseUrl)).map(m=>({id:m.id,name:m.name,reasoning:Boolean(m.reasoning)}));
+   return {models};
+  }catch(e){
+   actor(req,req.params.projectId);
+   const message=(e as Error).message;
+   const error=message==='Workspace requires explicit stored connection credentials; ambient host credentials are not used'?message:message==='Provider requires an extension; unavailable in the isolated workspace runtime'?message:message==='Workspace requires a network model provider; executable transports are unavailable'?message:'Unable to discover workspace models. Check the connection configuration and stored credentials, then retry.';
+   return reply.code(400).send({error});
+  }
  });
  app.post('/api/workspace/projects/:projectId/scopes',(req:any)=>{actor(req,req.params.projectId,true);const b=z.object({repoId:id,name:text,directory:text}).parse(req.body);return createScope(req.params.projectId,b.repoId,b.name,b.directory);});
  app.post('/api/workspace/projects/:projectId/sessions',(req:any)=>{

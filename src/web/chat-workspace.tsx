@@ -16,17 +16,33 @@ export function ChatWorkspace({api,projects,repos,connections,projectId,sessionI
  const [projectState,setProjectState]=useState<'loading'|'ready'|'error'>('loading'),[projectError,setProjectError]=useState('');
  const [activity,setActivity]=useState('');
  const [following,setFollowing]=useState(true);
- const transcriptRef=useRef<HTMLDivElement>(null),followRef=useRef(true),activityCount=useRef(0);
+ const transcriptRef=useRef<HTMLDivElement>(null),conversationRef=useRef<HTMLDivElement>(null),followRef=useRef(true),activityCount=useRef(0);
  const headingRef=useRef<HTMLHeadingElement>(null),navButtonRef=useRef<HTMLButtonElement>(null),pendingFocus=useRef<string|null>(null);
  const [target,setTarget]=useState(''),[communication,setCommunication]=useState('');
  const [scopeRepo,setScopeRepo]=useState(''),[scopeName,setScopeName]=useState(''),[directory,setDirectory]=useState('');
  useEffect(()=>{if(initialAgentId)setAgent(initialAgentId);},[initialAgentId]);
  const generation=useRef(0),projectGeneration=useRef(0);
  const session=snapshot?.session;
- const providerChoices=connections.filter(c=>c.status==='connected'&&(!c.shared||c.projects?.includes(project)||!c.projects?.length));
- const selectedConnection=providerChoices.find(c=>c.id===connection);
- useEffect(()=>{if(!providerChoices.some(c=>c.id===connection))setConnection(providerChoices[0]?.id||'');},[connections,project]);
- useEffect(()=>{setModel(selectedConnection?.models?.[0]?.id||'');},[connection]);
+ const [providerChoices,setProviderChoices]=useState<Item[]>([]);
+ const [connectionState,setConnectionState]=useState('loading'),[modelState,setModelState]=useState('idle'),[modelError,setModelError]=useState('');
+ const [catalog,setCatalog]=useState<{project:string;connection:string;models:Item[]}|null>(null);
+ const [retry,setRetry]=useState(0);
+ const connectionRevision=JSON.stringify(connections.map(c=>[c.id,c.name,c.status,c.ownerId,c.shared,c.projects,c.config]));
+ useEffect(()=>{
+  let stopped=false;setProviderChoices([]);setConnectionState('loading');
+  if(!project){setConnectionState('empty');return;}
+  api(`/workspace/projects/${encodeURIComponent(project)}/connections`).then(list=>{if(stopped)return;setProviderChoices(list);setConnectionState(list.length?'ready':'empty');setConnection(old=>list.some((c:Item)=>c.id===old)?old:list[0]?.id||'');}).catch(()=>{if(!stopped)setConnectionState('error');});
+  return()=>{stopped=true;};
+ },[project,connectionRevision,retry]);
+ useEffect(()=>{
+  let stopped=false;setCatalog(null);setModelError('');
+  if(!project||!connection){setModelState('idle');return;}
+  setModelState('loading');
+  api(`/workspace/projects/${encodeURIComponent(project)}/connections/${encodeURIComponent(connection)}/models`).then(result=>{if(stopped)return;const models=result.models as Item[];setCatalog({project,connection,models});setModel(old=>models.some(m=>m.id===old)?old:models[0]?.id||'');setModelState(models.length?'ready':'empty');}).catch(e=>{if(!stopped){setModelState('error');setModelError((e as Error).message||'Model discovery failed. Check the connection and retry.');}});
+  return()=>{stopped=true;};
+ },[project,connection,connectionRevision,retry]);
+ const validModels=catalog&&catalog.project===project&&catalog.connection===connection?catalog.models:[];
+ const validModel=connectionState==='ready'&&providerChoices.some(c=>c.id===connection)&&validModels.some(m=>m.id===model);
  useEffect(()=>{
   const epoch=++projectGeneration.current;setProjectState('loading');setProjectError('');setBusy(false);setWorkspace({sessions:[],scopes:[],agents:[]});setScope('');setAgent(initialAgentId||'orchestra');setScopeRepo('');setDirectory('');setScopeName('');setError('');
   if(!project){setProjectState('ready');return;}
@@ -48,9 +64,9 @@ export function ChatWorkspace({api,projects,repos,connections,projectId,sessionI
   let loading=false;const poll=async()=>{if(loading)return;loading=true;try{await load();}finally{loading=false;}};void poll();const timer=setInterval(poll,700);return()=>{stopped=true;clearInterval(timer);};
  },[sessionId,project]);
  // Only follow while the reader is near the end; scrolling up preserves their place.
- useLayoutEffect(()=>{const el=transcriptRef.current;if(el&&followRef.current)el.scrollTop=el.scrollHeight;},[stream,sessionId,session?.id]);
- const onTranscriptScroll=()=>{const el=transcriptRef.current;if(!el)return;const nearEnd=el.scrollHeight-el.clientHeight-el.scrollTop<=48;followRef.current=nearEnd;setFollowing(nearEnd);};
- const jumpToLatest=()=>{const el=transcriptRef.current;if(!el)return;followRef.current=true;setFollowing(true);el.scrollTop=el.scrollHeight;el.focus();};
+ useLayoutEffect(()=>{const el=conversationRef.current;if(el&&followRef.current)el.scrollTop=el.scrollHeight;},[stream,sessionId,session?.id]);
+ const onTranscriptScroll=()=>{const el=conversationRef.current;if(!el)return;const nearEnd=el.scrollHeight-el.clientHeight-el.scrollTop<=48;followRef.current=nearEnd;setFollowing(nearEnd);};
+ const jumpToLatest=()=>{const el=conversationRef.current;if(!el)return;followRef.current=true;setFollowing(true);el.scrollTop=el.scrollHeight;transcriptRef.current?.focus({preventScroll:true});};
  useEffect(()=>{if(session&&pendingFocus.current===session.id){headingRef.current?.focus();pendingFocus.current=null;}},[session]);
  const navigateSession=(id:string)=>{setNavOpen(false);pendingFocus.current=id;if(session?.id===id){headingRef.current?.focus();pendingFocus.current=null;}onSession(id);};
  const action=async(fn:()=>Promise<void>)=>{const epoch=generation.current;setBusy(true);setError('');try{await fn();}catch(e){if(epoch===generation.current)setError((e as Error).message);}finally{if(epoch===generation.current)setBusy(false);}};
@@ -60,7 +76,7 @@ export function ChatWorkspace({api,projects,repos,connections,projectId,sessionI
   if(epoch!==projectGeneration.current||sessionEpoch!==generation.current)return;setWorkspace(w=>({...w,sessions:[...w.sessions,s]}));navigateSession(s.id);
  };
  const send=async()=>{
-  if(!session)return;const epoch=generation.current;
+  if(!session||!validModel)return;const epoch=generation.current;followRef.current=true;setFollowing(true);if(conversationRef.current)conversationRef.current.scrollTop=conversationRef.current.scrollHeight;
   await api(`/workspace/sessions/${session.id}/messages`,'POST',{message,connectionId:connection,model,allowEdits:edits,allowCommands:commands});if(epoch===generation.current){setMessage('');setEdits(false);setCommands(false);}
  };
  const loadMemory=async()=>{const epoch=generation.current;const result=await api(`/workspace/sessions/${sessionId}/memory`);if(epoch!==generation.current)return;setMemory(result);setMemoryDraft(result.find((f:Item)=>f.path===memoryPath)?.content||'');};
@@ -87,7 +103,7 @@ export function ChatWorkspace({api,projects,repos,connections,projectId,sessionI
    {canEdit&&<details><summary>Map a subproject directory</summary><p>Directories inside a managed repository checkout. Separate repositories are mapped automatically.</p><form onSubmit={e=>{e.preventDefault();void action(async()=>{const epoch=projectGeneration.current;await api(`/workspace/projects/${project}/scopes`,'POST',{repoId:scopeRepo,name:scopeName,directory});const w=await api(`/workspace/projects/${project}`);if(epoch===projectGeneration.current)setWorkspace(w);});}}><select aria-label="Mapping repository" value={scopeRepo} onChange={e=>setScopeRepo(e.target.value)}><option value="">Choose repository</option>{repos.filter(r=>r.projectId===project).map(r=><option key={r.id} value={r.id}>{r.name}</option>)}</select><input aria-label="Subproject name" placeholder="Subproject name" value={scopeName} onChange={e=>setScopeName(e.target.value)}/><input aria-label="Relative directory" placeholder="packages/app" value={directory} onChange={e=>setDirectory(e.target.value)}/><button className="btn" disabled={busy||!scopeRepo||!scopeName||!directory}>Add mapping</button></form></details>}
    <details><summary>Legacy history</summary><p>Existing work, sessions and records are preserved separately.</p><a href={`/sessions?project=${project}`}>Inspect / continue existing work</a><br/><button className="btn" onClick={()=>void action(async()=>{const data=await api(`/workspace/projects/${project}/legacy-export`);const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download=`orchestra-legacy-${project}.json`;a.click();URL.revokeObjectURL(url);})}>Export legacy history</button></details>
   </aside>
-  <div className="chat-conversation">
+  <div ref={conversationRef} onScroll={onTranscriptScroll} className="chat-conversation">
    <div className="chat-live-status" role="status" aria-live="polite" aria-atomic="true">{activity}</div>
    {error&&<div role="alert" className="chat-warning">{error}</div>}
    {!session?<div className="chat-welcome"><span className="chat-eyebrow">YOUR WORKSPACE</span><h2>{sessionId&&!error?'Loading conversation…':!project?'Choose a project to get started':canEdit?'Select or start a conversation':'Select a conversation'}</h2><p>{sessionId&&!error?'Retrieving your conversation and its history.':canEdit?'Choose a conversation from the list, or start a new one with an agent. Your conversations persist across visits.':'Choose a conversation from the list to read its history.'}</p></div>:<>
@@ -99,7 +115,8 @@ export function ChatWorkspace({api,projects,repos,connections,projectId,sessionI
     </header>
     {session.mode==='host'&&<p className="chat-warning">Host mode is not an OS sandbox. Scoped file tools check paths; host commands have service-account authority and need separate exact administrator approval.</p>}
     {memory&&<details open className="chat-memory"><summary>Curated file memory — not the transcript</summary><select aria-label="Memory file" value={memoryPath} onChange={e=>{setMemoryPath(e.target.value);setMemoryDraft(memory.find(f=>f.path===e.target.value)?.content||'');}}>{memory.map(f=><option key={f.path}>{f.path}</option>)}</select><small>Loaded fresh each turn. Untrusted context, never permissions. SHA256: {memory.find(f=>f.path===memoryPath)?.revision}</small><textarea aria-label="Memory content" value={memoryDraft} onChange={e=>setMemoryDraft(e.target.value)} readOnly={!canEdit||memoryPath.endsWith('/IDENTITY.md')}/>{canEdit&&!memoryPath.endsWith('/IDENTITY.md')&&<button className="btn" onClick={()=>void action(async()=>{await api(`/workspace/sessions/${session.id}/memory`,'PUT',{path:memoryPath,content:memoryDraft,revision:memory.find(f=>f.path===memoryPath)?.revision});await loadMemory();})}>Save curated memory</button>}</details>}
-    <div ref={transcriptRef} onScroll={onTranscriptScroll} tabIndex={0} className="chat-transcript" aria-label="Conversation output" role="region">
+    {!following&&<button className="btn chat-jump-latest" onClick={jumpToLatest}>Jump to latest</button>}
+    <div ref={transcriptRef} tabIndex={0} className="chat-transcript" aria-label="Conversation output" role="region">
      {!cards.length&&<div className="chat-transcript-empty"><strong>Ready when you are.</strong><p>Send a message to start this conversation with {session.agentName}.</p></div>}
      {cards.filter(e=>!['approval','context','sent'].includes(e.type)&&!(e.type==='result'&&cards.some(c=>c.type==='text'&&c.data.turnId===e.data.turnId))).map(e=><article key={e.seq} className={`chat-event chat-event-${e.type}`}>
       <strong>{e.type==='user'?'You':e.type==='communication'?`${e.data.agentName} → ${session.agentName}`:e.data.agentName||session.agentName} <small>{e.type}</small></strong>
@@ -107,14 +124,17 @@ export function ChatWorkspace({api,projects,repos,connections,projectId,sessionI
      </article>)}
      {snapshot.turns.filter((t:Item)=>t.error).map((t:Item)=><p key={t.id} role="alert">{t.status}: {t.error}</p>)}
     </div>
-    {!following&&<button className="btn chat-jump-latest" onClick={jumpToLatest}>Jump to latest</button>}
     {snapshot.approvals?.map((a:Item)=><div key={a.id} className="chat-warning"><strong>Exact host command approval</strong><p>Not confined to the project. Approve only if you understand service-account authority. Never approve secrets exposure, unrelated host changes or deployment activation.</p><pre>{a.command}</pre><p>{a.cwd} · {a.timeout/1000}s</p>{isAdmin&&canEdit&&<><button className="btn" onClick={()=>void action(async()=>{await api(`/workspace/approvals/${a.id}`,'POST',{approve:true});})}>Approve exact host command</button><button className="btn" onClick={()=>void action(async()=>{await api(`/workspace/approvals/${a.id}`,'POST',{approve:false});})}>Deny</button></>}</div>)}
     {!!related.length&&canEdit&&<details><summary>Communicate with parent / child</summary><form onSubmit={e=>{e.preventDefault();void action(async()=>{await api(`/workspace/sessions/${session.id}/communicate`,'POST',{toSessionId:target,text:communication});setCommunication('');});}}><select aria-label="Recipient session" value={target} onChange={e=>setTarget(e.target.value)}><option value="">Choose recipient</option>{related.map((s:Item)=><option key={s.id} value={s.id}>{s.agentName} · {s.title}</option>)}</select><input aria-label="Session message" value={communication} onChange={e=>setCommunication(e.target.value)}/><button className="btn" disabled={busy||!target||!communication.trim()}>Send to session</button><small>Durably delivered as Pi context on the recipient's next turn; does not automatically run commands.</small></form></details>}
     {canEdit&&<form className="chat-composer" onSubmit={e=>{e.preventDefault();void action(send);}}>
-     <div className="chat-controls"><select aria-label="Model connection" value={connection} onChange={e=>setConnection(e.target.value)}><option value="">Choose connected provider</option>{providerChoices.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select><select aria-label="Model" value={model} onChange={e=>setModel(e.target.value)}><option value="">Choose model</option>{selectedConnection?.models?.map((m:Item)=><option key={m.id} value={m.id}>{m.name||m.id}</option>)}</select></div>
-     {(!connection||!model||active)&&<p className="chat-composer-hint">{active?'A turn is in progress. You can send another message when it finishes.':<>Connect a provider and select a model to send a message. <a href={`/settings?project=${encodeURIComponent(project)}`}>Open connection settings</a></>}</p>}
+     <div className="chat-controls"><select aria-label="Model connection" value={connection} onChange={e=>setConnection(e.target.value)}><option value="">Choose connected provider</option>{providerChoices.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select><select aria-label="Model" value={model} onChange={e=>setModel(e.target.value)}><option value="">Choose model</option>{validModels.map((m:Item)=><option key={m.id} value={m.id}>{m.name||m.id}</option>)}</select></div>
+     {connectionState==='loading'&&<small>Loading connections…</small>}{connectionState==='empty'&&<small>No connected providers are available to this project. Check your connection configuration.</small>}{connectionState==='error'&&<small role="alert">Could not load project connections. Retry or check project access.</small>}
+     {modelState==='loading'&&<small>Loading workspace models…</small>}{modelState==='empty'&&<small>No network models are available for this connection in the isolated workspace runtime. Check the provider configuration.</small>}{modelState==='error'&&<small role="alert">{modelError}</small>}
+     {(connectionState==='error'||modelState==='error'||modelState==='empty')&&<button type="button" className="btn" onClick={()=>setRetry(n=>n+1)}>Retry model discovery</button>}
+     {active&&<p className="chat-composer-hint">A turn is in progress. You can send another message when it finishes.</p>}
+     {connectionState!=='loading'&&!validModel&&<p className="chat-composer-hint">Connect a provider and select a model to send a message. <a href={`/settings?project=${encodeURIComponent(project)}`}>Open connection settings</a></p>}
      <textarea aria-label="Message" placeholder={`Message ${session.agentName}…`} value={message} onChange={e=>setMessage(e.target.value)} disabled={active}/>
-     <div className="chat-controls chat-permissions"><label><input type="checkbox" checked={edits} onChange={e=>{setEdits(e.target.checked);if(!e.target.checked)setCommands(false);}}/>Allow file & memory edits this turn</label><label><input type="checkbox" checked={commands} onChange={e=>setCommands(e.target.checked)} disabled={!edits||!session.scopeId||(session.mode==='host'&&!isAdmin)}/>Allow commands this turn</label><button className="btn btn-primary" disabled={busy||active||!message.trim()||!connection||!model}>Send</button></div>
+     <div className="chat-controls chat-permissions"><label><input type="checkbox" checked={edits} onChange={e=>{setEdits(e.target.checked);if(!e.target.checked)setCommands(false);}}/>Allow file & memory edits this turn</label><label><input type="checkbox" checked={commands} onChange={e=>setCommands(e.target.checked)} disabled={!edits||!session.scopeId||(session.mode==='host'&&!isAdmin)}/>Allow commands this turn</label><button className="btn btn-primary" disabled={busy||active||!message.trim()||!connection||!validModel}>Send</button></div>
     </form>}
    </>}
   </div>

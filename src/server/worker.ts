@@ -10,10 +10,12 @@ import { startSandbox,stopSandbox,dockerExec } from './docker.js';
 import { proposeAction } from './admin-control.js';
 import { connectMcpServers,selectMcpServers,type ActiveMcpSession } from './mcp.js';
 import { PIPELINE_DECISIONS,adaptiveStagePrompt } from './pipeline-stages.js';
+import { formatPromptsAndSkills } from './agent-context.js';
 const id=process.argv[2],job=get('jobs',id)!,repo=get('repos',job.repoId)!;
 if(job?.path){try{process.chdir(job.path);}catch{}}
 let session:any;let mcpSession:ActiveMcpSession|undefined;const container=`relay-job-${id}`;
 process.on('disconnect',()=>{void stopSandbox(container).finally(()=>process.exit(0))});
+process.on('SIGTERM',()=>{void Promise.resolve(session?.abort()).catch(()=>{}).finally(()=>stopSandbox(container)).finally(()=>process.exit(0));});
 const send=(type:string,data:any)=>process.send?.({type,data});
 process.on('message',async(m:any)=>{try{if(m.type==='cancel'){await session?.abort();await stopSandbox(container);process.exit(0);}else if(m.type==='update_settings'){if(m.thinkingLevel&&session?.setThinkingLevel)session.setThinkingLevel(m.thinkingLevel);}else if(m.type==='steer')await session?.steer(m.text,m.images);else if(m.type==='followup')await session?.followUp(m.text,m.images);}catch(e){send('notice',String(e))}});
 try {
@@ -21,7 +23,9 @@ try {
  const mr=await runtime(job.connectionId);
  let model=mr.getModel(job.provider,job.model);
  if(!model)throw Error('Selected model is not available. Choose a model in repository settings.');
- const resources=job.deploymentId?[]:all('resources').filter(x=>(!x.projectId||x.projectId===repo.projectId)&&x.active);
+ const resources=(job.deploymentId||job.kind==='test')?[]:all('resources').filter(x=>(!x.projectId||x.projectId===repo.projectId)&&x.active);
+ const {promptSection,skillSection,indexedSkills}=formatPromptsAndSkills(resources,{hasSkillTool:!job.deploymentId&&job.kind!=='test',includeSkillsInlineMaxChars:1200,totalSkillBudgetChars:3600});
+ const resourceBlock=[promptSection,skillSection].filter(Boolean).join('\n\n');
  const agent=job.agentId?get('agents',job.agentId):undefined;
  const agentTools:string[]=job.tools||agent?.tools||['workspace','propose_resource','propose_workflow'];
  const enableWorkspace=agentTools.includes('workspace');
@@ -36,7 +40,8 @@ try {
 
  const systemModeText=enableHostTerminal?'\nYou are operating in system mode. You have access to the host_terminal tool to propose bash terminal commands on the host machine. Every host command is paused and requires administrator approval in Orchestra before execution.':'';
  const mcpText=mcpSession.tools?.length?`\nYou have access to external tools from enabled MCP servers: ${mcpSession.tools.map((t:any)=>t.name).join(', ')}.`:'' ;
- const prompt=`You are Orchestra, an autonomous software engineering collaborator. ${enableWorkspace?'Work only in /workspace using the workspace tool. Describe evidence, remaining issues and tests honestly.':''} You cannot merge, change app permissions, or activate extensions. Do not modify .git. ${job.kind==='review'?'Review without edits. Report findings with file paths, lines, severity and rationale.':'Implement the requested work carefully and run relevant tests.'}\n${job.deploymentId?connectionContract:''}\n${resources.filter(x=>x.kind!=='extension').map(x=>x.content).join('\n\n')}${agent?`\n\nAgent "${agent.name}" instructions:\n${agent.instructions}`:''}${systemModeText}${mcpText}`;
+ const agentInstructions=agent?.systemPrompt||agent?.instructions;
+ const prompt=`You are Orchestra, an autonomous software engineering collaborator. ${enableWorkspace?'Work only in /workspace using the workspace tool. Describe evidence, remaining issues and tests honestly.':''} You cannot merge, change app permissions, or activate extensions. Do not modify .git. ${job.kind==='review'?'Review without edits. Report findings with file paths, lines, severity and rationale.':'Implement the requested work carefully and run relevant tests.'}${job.deploymentId?`\n${connectionContract}`:''}${resourceBlock?`\n${resourceBlock}`:''}${agent&&agentInstructions?`\n\nAgent "${agent.name}" instructions:\n${agentInstructions}`:''}${systemModeText}${mcpText}`;
  let loader:ResourceLoader={getExtensions:()=>({extensions:[],errors:[],runtime:createExtensionRuntime()}),getSkills:()=>({skills:[],diagnostics:[]}),getPrompts:()=>({prompts:[],diagnostics:[]}),getThemes:()=>({themes:[],diagnostics:[]}),getAgentsFiles:()=>({agentsFiles:[]}),getSystemPrompt:()=>prompt,getSystemPromptSource:()=>undefined,getAppendSystemPrompt:()=>[],getAppendSystemPromptSources:()=>[],extendResources:()=>{},reload:async()=>{}};
  const ext=resources.filter(x=>x.kind==='extension').map(x=>x.path).filter(Boolean);
  if(ext.length){const l=new DefaultResourceLoader({cwd:job.path,agentDir:join(dataDir,'pi'),noExtensions:true,noSkills:true,noPromptTemplates:true,noThemes:true,additionalExtensionPaths:ext,systemPromptOverride:()=>prompt});await l.reload();loader=l;}
@@ -52,7 +57,7 @@ try {
  if(agentTools.includes('propose_workflow')){
   additionalTools.push({
    name:'propose_workflow',label:'Propose workflow',description:'Save a disabled workflow draft. A user must enable it in the dashboard.',parameters:Type.Object({name:Type.String(),prompt:Type.String(),kind:Type.Union(['implement','review','address','conflict','test','coverage','improve','adapt','system'].map(x=>Type.Literal(x))),trigger:Type.Union(['schedule','change_created','change_updated','comment','conflict','test_failed'].map(x=>Type.Literal(x))),intervalMinutes:Type.Optional(Type.Number({minimum:5}))}),
-   execute:async(_id:string,args:any)=>{const r=put('workflows',{...args,projectId:repo.projectId,repoId:repo.id,authorId:job.authorId,enabled:false,autonomy:'prepare',intervalMinutes:args.intervalMinutes||60,nextRun:Date.now()+(args.intervalMinutes||60)*60000,jobId:id});return {content:[{type:'text',text:`Workflow draft ${r.id} saved for review.`}],details:{id:r.id}};}
+   execute:async(_id:string,args:any)=>{const r=put('workflows',{...args,projectId:repo.projectId,repoId:repo.id,authorId:job.authorId,enabled:false,autonomy:'prepare',intervalMinutes:args.intervalMinutes||60,nextRun:Date.now()+(args.intervalMinutes||60)*60000,jobId:id,...(job.adminThreadId?{adminThreadId:job.adminThreadId}:{}),...(job.adminRunId?{adminRunId:job.adminRunId}:{}),...(job.projectThreadId?{projectThreadId:job.projectThreadId}:{}),...(job.parentProjectThreadId?{parentProjectThreadId:job.parentProjectThreadId}:{}),...(job.parentThreadId?{parentThreadId:job.parentThreadId}:{}),...(job.parentRunId?{parentRunId:job.parentRunId}:{}),...(job.projectRunId?{projectRunId:job.projectRunId}:{})});return {content:[{type:'text',text:`Workflow draft ${r.id} saved for review.`}],details:{id:r.id}};}
   });
  }
  if(enableHostTerminal){
@@ -90,6 +95,12 @@ try {
  if(mcpSession.tools?.length){
   additionalTools.push(...mcpSession.tools);
  }
+ if(indexedSkills.length&&!job.deploymentId){
+  additionalTools.push({
+   name:'use_skill',label:'Use skill',description:'Load full instructions for an active project/workspace skill by name or ID.',parameters:Type.Object({nameOrId:Type.String()}),
+   execute:async(_id:string,args:any)=>{const skill=indexedSkills.find(s=>s.id===args.nameOrId||s.name===args.nameOrId);if(!skill)throw Error(`Skill "${args.nameOrId}" not found`);return {content:[{type:'text',text:JSON.stringify({id:skill.id,name:skill.name,description:skill.description,content:skill.content})}],details:{id:skill.id}};}
+  });
+ }
  if(job.deploymentId){additionalTools.length=0;additionalTools.push({name:'propose_deployment_connection',label:'Propose deployment connection',description:'Save an unapproved, immutable host connection draft. This never executes the connection or authorizes operations.',parameters:Type.Object({content:Type.String(),notes:Type.String(),checkoutPaths:Type.Array(Type.String())}),execute:async(_id:string,args:any)=>{const user=get('users',job.authorId);if(!user)throw Error('Job owner unavailable');requireExternalAdmin(user);const c=saveConnectionDraft(job.deploymentId,args,user,id);return {content:[{type:'text',text:`Draft ${c.id} saved, digest ${c.digest}. Administrator review is required before any host execution.`}],details:{id:c.id,digest:c.digest}};}});}
  const planningStage=['design','research'].includes(job.pipelineStage);
  const adaptiveStage=job.pipelineMode==='adaptive'&&job.pipelineId&&job.pipelineStage;
@@ -103,7 +114,10 @@ try {
  send('session',manager.getSessionFile());
  let streamedThinking = '';
  session.subscribe((e:any)=>{
-  if(e.type==='message_update'){
+  if(e.type==='message_end'&&e.message?.role==='user'){
+   send('prompt_persisted',true);
+  }
+  else if(e.type==='message_update'){
    if(e.assistantMessageEvent.type==='text_delta')send('text',e.assistantMessageEvent.delta);
    else if(e.assistantMessageEvent.type==='thinking_delta'){
     streamedThinking += e.assistantMessageEvent.delta;
@@ -138,8 +152,15 @@ try {
       : (job.thinkingLevel === 'off' ? 'off' : 'medium'));
   session.setThinkingLevel(effectiveThinking);
  }
- const promptImages=job.images?.map((img:any)=>({type:'image' as const,data:img.data,mimeType:img.mimeType||'image/png'}));
- await session.prompt(`${job.context||''}\n\n${job.resumePrompt||job.prompt}\n${job.kind==='review'&&!planningStage?'Use submit_review to record your final verdict.':job.kind==='adapt'?'Use propose_resource and propose_workflow to save changes as drafts. For modifications to Orchestra itself, edit source code as an ordinary change request.':''}`,promptImages?.length?{images:promptImages}:undefined);const last=session.messages.filter((m:any)=>m.role==='assistant').at(-1);if(last?.stopReason==='error'||last?.stopReason==='aborted')throw Error(last.errorMessage||'Provider request did not complete');const finalRes=session.getLastAssistantText();if(finalRes)send('result',finalRes);
+ const hasPriorUserMessage=manager.getEntries().some((e:any)=>e.type==='message'&&e.message?.role==='user');
+ const promptImages=!(job.resumePrompt&&hasPriorUserMessage)?job.images?.map((img:any)=>({type:'image' as const,data:img.data,mimeType:img.mimeType||'image/png'})):undefined;
+ const ctx=job.context||'';
+ const entryText=(e:any)=>{if(e.type!=='message'||e.message?.role!=='user')return '';const c=e.message.content;if(typeof c==='string')return c;if(Array.isArray(c))return c.filter((p:any)=>p.type==='text').map((p:any)=>p.text||'').join('\n');return '';};
+ const alreadyHasContext=Boolean(job.resumePrompt&&ctx&&manager.getEntries().some((e:any)=>entryText(e).includes(ctx)));
+ const suffix=job.kind==='review'&&!planningStage?'\nUse submit_review to record your final verdict.':job.kind==='adapt'?'\nUse propose_resource and propose_workflow to save changes as drafts. For modifications to Orchestra itself, edit source code as an ordinary change request.':'';
+ const bodyPrompt=job.resumePrompt||job.prompt;
+ const fullPrompt=!ctx||alreadyHasContext?`${bodyPrompt}${suffix}`:`${job.resumePrompt?'Updated context:\n':''}${ctx}\n\n${bodyPrompt}${suffix}`;
+ await session.prompt(fullPrompt,promptImages?.length?{images:promptImages}:undefined);const last=session.messages.filter((m:any)=>m.role==='assistant').at(-1);if(last?.stopReason==='error'||last?.stopReason==='aborted')throw Error(last.errorMessage||'Provider request did not complete');const finalRes=session.getLastAssistantText();if(finalRes)send('result',finalRes);
   // Orchestra asks the stage agent for its follow-up once the stage work is done.
   choosingNext=true;if(adaptiveStage)session.setActiveToolsByName(['choose_next_stage']);
   for(let attempt=0;adaptiveStage&&!decision&&attempt<2;attempt++){

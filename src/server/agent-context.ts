@@ -1142,10 +1142,12 @@ export function createRepoReadTools(
   if (args.self) {
    const selfRepo = all('repos').find((r) => r.self);
    if (selfRepo) return selfRepo;
-   const root = resolve('.');
-   if (existsSync(join(root, '.git'))) {
-    const headSha = await git(root, 'rev-parse', 'HEAD').catch(() => '');
-    if (headSha) return { id: 'self-checkout', name: 'orchestra-workspace', path: root, base: 'HEAD', self: true, created: '', updated: '' };
+   const candidates = [resolve('.'), process.env.ORCHESTRA_INSTALLATION].filter((p): p is string => Boolean(p));
+   for (const root of candidates) {
+    if (existsSync(join(root, '.git'))) {
+     const headSha = await git(root, 'rev-parse', 'HEAD').catch(() => '');
+     if (headSha) return { id: 'self-checkout', name: 'orchestra-workspace', path: root, base: 'HEAD', self: true, created: '', updated: '' };
+    }
    }
    throw Error('Orchestra self-repository is not registered yet');
   }

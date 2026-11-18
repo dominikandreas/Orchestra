@@ -15,6 +15,7 @@ const id=process.argv[2],job=get('jobs',id)!,repo=get('repos',job.repoId)!;
 if(job?.path){try{process.chdir(job.path);}catch{}}
 let session:any;let mcpSession:ActiveMcpSession|undefined;const container=`relay-job-${id}`;
 process.on('disconnect',()=>{void stopSandbox(container).finally(()=>process.exit(0))});
+process.on('SIGTERM',()=>{void Promise.resolve(session?.abort()).catch(()=>{}).finally(()=>stopSandbox(container)).finally(()=>process.exit(0));});
 const send=(type:string,data:any)=>process.send?.({type,data});
 process.on('message',async(m:any)=>{try{if(m.type==='cancel'){await session?.abort();await stopSandbox(container);process.exit(0);}else if(m.type==='update_settings'){if(m.thinkingLevel&&session?.setThinkingLevel)session.setThinkingLevel(m.thinkingLevel);}else if(m.type==='steer')await session?.steer(m.text,m.images);else if(m.type==='followup')await session?.followUp(m.text,m.images);}catch(e){send('notice',String(e))}});
 try {
@@ -113,7 +114,10 @@ try {
  send('session',manager.getSessionFile());
  let streamedThinking = '';
  session.subscribe((e:any)=>{
-  if(e.type==='message_update'){
+  if(e.type==='message_end'&&e.message?.role==='user'){
+   send('prompt_persisted',true);
+  }
+  else if(e.type==='message_update'){
    if(e.assistantMessageEvent.type==='text_delta')send('text',e.assistantMessageEvent.delta);
    else if(e.assistantMessageEvent.type==='thinking_delta'){
     streamedThinking += e.assistantMessageEvent.delta;
@@ -148,7 +152,8 @@ try {
       : (job.thinkingLevel === 'off' ? 'off' : 'medium'));
   session.setThinkingLevel(effectiveThinking);
  }
- const promptImages=job.images?.map((img:any)=>({type:'image' as const,data:img.data,mimeType:img.mimeType||'image/png'}));
+ const hasPriorUserMessage=manager.getEntries().some((e:any)=>e.type==='message'&&e.message?.role==='user');
+ const promptImages=!(job.resumePrompt&&hasPriorUserMessage)?job.images?.map((img:any)=>({type:'image' as const,data:img.data,mimeType:img.mimeType||'image/png'})):undefined;
  const ctx=job.context||'';
  const entryText=(e:any)=>{if(e.type!=='message'||e.message?.role!=='user')return '';const c=e.message.content;if(typeof c==='string')return c;if(Array.isArray(c))return c.filter((p:any)=>p.type==='text').map((p:any)=>p.text||'').join('\n');return '';};
  const alreadyHasContext=Boolean(job.resumePrompt&&ctx&&manager.getEntries().some((e:any)=>entryText(e).includes(ctx)));

@@ -230,11 +230,19 @@ export function SystemAssistantPage({
  useEffect(() => {
   if (!thread) return;
   let sseConnected = false;
+  let seenReady = false;
   void loadThread(thread);
   const unsubscribe = subscribeSse(`/api/admin/threads/${thread}/events`, {
    onStatusChange: (connected) => { sseConnected = connected; },
    onEvent: (eventName, payload) => {
-    if (eventName === 'ready') return;
+    if (eventName === 'ready') {
+     if (seenReady) {
+      void loadThread(thread);
+      void loadSnapshot();
+     }
+     seenReady = true;
+     return;
+    }
     if (eventName === 'thread_update') {
      void loadThread(thread);
      return;
@@ -992,6 +1000,7 @@ export function SystemAssistantPage({
     )}
 
     {textOutput && <Markdown>{textOutput}</Markdown>}
+    {r.continuedByRunId && !r.error && <div className="muted-meta" style={{ fontSize: 12 }}>Continued automatically after service restart.</div>}
     {r.error && <div className="note note-bad">{r.error}</div>}
     {activeRunJobs.length > 0 && (
      <div className="admin-session-cards stack-xs" style={{ marginTop: '0.75rem' }}>

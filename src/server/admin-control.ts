@@ -6,7 +6,7 @@ import ts from 'typescript';
 import { DefaultPackageManager,SettingsManager } from '@earendil-works/pi-coding-agent';
 import { z } from 'zod';
 import { all,get,put,admin,audit,event,dataDir,hash,transaction,redact,type Row } from './store.js';
-import { activateDeployment,rollbackDeployment } from './self.js';
+import { activateDeployment,rollbackDeployment,runDockerVerification } from './self.js';
 import { invalidateExtensionProvidersCache,ensureDefaultConnections } from './providers.js';
 export const adminDir=join(dataDir,'admin-pi');
 export function requireAdministrator(userId:string){const user=get('users',userId);if(!user||user.disabled||!admin(user))throw Error('Active administrator access required');return user;}
@@ -18,7 +18,8 @@ export const actionSchema=z.discriminatedUnion('kind',[
  z.object({kind:z.literal('deploy'),deploymentId:z.string().uuid(),sha:text}),
  z.object({kind:z.literal('rollback'),selection:text}),
  z.object({kind:z.literal('merge'),changeId:z.string().uuid(),sourceSha:text,targetSha:text,force:z.boolean().default(true)}),
- z.object({kind:z.literal('repo_policy'),repoId:z.string().uuid(),autonomy:z.enum(['approve','prepare','auto'])})
+ z.object({kind:z.literal('repo_policy'),repoId:z.string().uuid(),autonomy:z.enum(['approve','prepare','auto'])}),
+ z.object({kind:z.literal('docker_test'),sha:text.regex(/^[0-9a-f]{40}$/,'Use an exact 40-character commit SHA'),releaseId:z.string().uuid().optional(),changeId:z.string().uuid().optional(),suite:z.enum(['docker','all']).default('docker'),testFiles:z.array(text.regex(/^tests\/[a-zA-Z0-9._-]+\.test\.ts$/,'Use a test file path under tests/')).max(30).optional(),timeout:z.number().int().min(10).max(1800).default(600)})
 ]);
 export function packageManager(){return new DefaultPackageManager({cwd:adminDir,agentDir:adminDir,settingsManager:SettingsManager.create(adminDir,adminDir)});}
 export function proposeAction(userId:string,reason:string,input:unknown,threadId?:string){requireAdministrator(userId);const action=actionSchema.parse(input);const thread=threadId?get('adminThreads',threadId):undefined;if(threadId&&(!thread||thread.authorId!==userId))throw Error('Conversation access denied');const yolo=thread?.permissionMode==='yolo'&&!['deploy','rollback'].includes(action.kind);const row=put('adminActions',{authorId:userId,threadId,reason,action,status:yolo?'running':'awaiting_approval',approvalMode:yolo?'yolo':'manual',...(yolo?{approvedBy:userId}: {})});audit(userId,yolo?'admin.yolo_execute':'admin.propose',row.id);if(yolo)void executeAction(row).catch(()=>{});return row;}
@@ -41,6 +42,7 @@ async function performAction(row:Row){try{requireAdministrator(row.authorId);req
  else if(a.kind==='rollback'){const {readFile}=await import('node:fs/promises');if(hash(await readFile(join(dataDir,'active-release.json'),'utf8'))!==a.selection)throw Error('Active release changed; request rollback again');result=await rollbackDeployment(row.approvedBy);}
  else if(a.kind==='merge'){const c=get('changes',a.changeId);if(!c||c.sourceSha!==a.sourceSha||c.targetSha!==a.targetSha)throw Error('Change revisions changed; request approval again');result=await mergeChange(c.id,{sourceSha:a.sourceSha,targetSha:a.targetSha,force:{actorId:row.approvedBy,reason:row.reason}});}
  else if(a.kind==='repo_policy'){const repo=get('repos',a.repoId);if(!repo)throw Error('Repository not found');put('repos',{id:repo.id,autonomy:a.autonomy});result='Repository autonomy updated to '+a.autonomy;}
+ else if(a.kind==='docker_test')result=await runDockerVerification(row.id,a);
  put('adminActions',{id:row.id,status:'completed',result:redact(result),finished:new Date().toISOString()});
  }catch(e){put('adminActions',{id:row.id,status:'failed',error:redact(String(e)),finished:new Date().toISOString()});}}
 function hostCommand(id:string,a:{command:string,cwd:string,timeout:number}):Promise<string>{return new Promise((resolvePromise,reject)=>{

@@ -147,7 +147,7 @@ export async function runTests(job:Row,repo:Row){
  try{
   // Test the candidate merge, not just a source revision paired with an untested target.
   if(job.changeId){path=await locked(repo.id,()=>createWorktree(repo,`test-${job.id}-${Date.now()}`,job.targetSha));await git(path,'merge','--no-ff','--no-edit',job.sourceSha);}
-  await startSandbox(name,path,repo.image);
+  await startSandbox(name,path,repo.image,false,{cacheKey:repo.self?'self':repo.id});
   const result=await dockerExec(name,repo.testCommand,b=>{log=(log+b.toString()).slice(-200000);event(job.id,'test_output',b.toString());},undefined,1800);
   if(jobStopped(job.id))return 'cancelled';
   const status=result.exitCode===0?'passed':'failed';put('checks',{changeId:job.changeId,repoId:repo.id,jobId:job.id,sourceSha:job.sourceSha,targetSha:job.targetSha,status,exitCode:result.exitCode,log});return status;
@@ -393,13 +393,52 @@ export function resumeInterruptedJobs(){
  }
  return resumed;
 }
+const READ_ONLY_JOB_KINDS=new Set(['review','test']);
+export function isReadOnlyJob(job:Row):boolean{
+ return !job.deploymentId&&typeof job.kind==='string'&&READ_ONLY_JOB_KINDS.has(job.kind);
+}
+export function selectQueuedJobsToStart(
+ activeJobs:Row[],
+ queuedJobs:Row[],
+ maxConcurrent=Math.max(1,Number(process.env.ORCHESTRA_MAX_CONCURRENT_JOBS)||4)
+):Row[]{
+ const runningMutatingRepos=new Set<string>();
+ const runningMutatingChanges=new Set<string>();
+ const runningReadOnlyChanges=new Set<string>();
+ for(const activeJob of activeJobs){
+  if(!isReadOnlyJob(activeJob)){
+   if(activeJob.repoId)runningMutatingRepos.add(activeJob.repoId);
+   if(activeJob.changeId)runningMutatingChanges.add(activeJob.changeId);
+  }else if(activeJob.changeId){
+   runningReadOnlyChanges.add(activeJob.changeId);
+  }
+ }
+ const chosen:Row[]=[];
+ let totalActive=activeJobs.length;
+ const sorted=[...queuedJobs].sort((a,b)=>String(a.created||'').localeCompare(String(b.created||'')));
+ for(const j of sorted){
+  if(totalActive>=maxConcurrent)break;
+  if(isReadOnlyJob(j)){
+   if(j.changeId&&runningMutatingChanges.has(j.changeId))continue;
+   if(j.changeId)runningReadOnlyChanges.add(j.changeId);
+  }else{
+   if(j.repoId&&runningMutatingRepos.has(j.repoId))continue;
+   if(j.changeId&&(runningMutatingChanges.has(j.changeId)||runningReadOnlyChanges.has(j.changeId)))continue;
+   if(j.repoId)runningMutatingRepos.add(j.repoId);
+   if(j.changeId)runningMutatingChanges.add(j.changeId);
+  }
+  chosen.push(j);
+  totalActive++;
+ }
+ return chosen;
+}
 export function startQueue(){
  recoverJobs();
  resumeInterruptedJobs();
  if(queueTimer)clearInterval(queueTimer);
  if(automationTimer)clearInterval(automationTimer);
  if(deploymentTimer)clearInterval(deploymentTimer);
- queueTimer=setInterval(()=>{if(shuttingDown||polling)return;polling=true;try{advanceChangePipelines();void processWatches().catch(()=>{});const runningRepos=new Set([...active.keys()].map(id=>get('jobs',id)?.repoId));for(const j of all('jobs').filter(j=>j.status==='queued').sort((a,b)=>a.created.localeCompare(b.created))){if(active.size>=2)break;if(runningRepos.has(j.repoId))continue;runningRepos.add(j.repoId);void runJob(j);}}finally{polling=false}},1000);
+ queueTimer=setInterval(()=>{if(shuttingDown||polling)return;polling=true;try{advanceChangePipelines();void processWatches().catch(()=>{});const activeJobs=[...active.keys()].map(id=>get('jobs',id)).filter((j):j is Row=>Boolean(j));const queuedJobs=all('jobs').filter(j=>j.status==='queued');for(const j of selectQueuedJobsToStart(activeJobs,queuedJobs))void runJob(j);}finally{polling=false}},1000);
  queueTimer.unref();
  automationTimer=setInterval(()=>{if(!shuttingDown)void scanAutomation().catch(e=>put('system',{id:'automation',error:String(e)}))},30000);
  automationTimer.unref();

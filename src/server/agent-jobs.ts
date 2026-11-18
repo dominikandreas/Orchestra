@@ -1,7 +1,7 @@
 import { Type } from 'typebox';
 import { z } from 'zod';
 import { all, get, put, del, audit, event, allEvents, eventBus, redact, admin, transaction, type Row } from './store.js';
-import { summarizeAction, summarizeJob, summarizePipeline } from './protocol.js';
+import { summarizeAction, summarizeJob, summarizePipeline, summarizeRelease } from './protocol.js';
 import { summarizeJobForAgent as summarizeJobContextForAgent } from './agent-context.js';
 import { usable } from './providers.js';
 import { projectAccess } from './project-access.js';
@@ -12,6 +12,7 @@ export const TERMINAL_JOB_STATUSES = new Set(['completed', 'failed', 'cancelled'
 export const PIPELINE_SETTLED_STATUSES = new Set(['ready', 'finished', 'paused', 'blocked', 'stopped']);
 export const SUBAGENT_ACTIVE_STATUSES = new Set(['queued', 'running']);
 export const ACTION_SETTLED_STATUSES = new Set(['completed', 'rejected', 'failed', 'interrupted']);
+export const RELEASE_SETTLED_STATUSES = new Set(['ready', 'failed', 'active']);
 
 const MAX_WATCHES_PER_THREAD = 20;
 const MAX_WATCH_DEPTH = 20;
@@ -353,53 +354,62 @@ function summarizeWorkflowForAgent(wf: Row, jobs: Row[], threadWorkflowIds?: Set
   };
 }
 
-function buildJobCounts(jobs: Row[], pipelines: Row[], subagents: Array<{ isActive: boolean }>, workflows: Row[], pendingActions: Array<{ status?: string }>) {
-  const counts = {
-    total: jobs.length,
-    active: 0,
-    queued: 0,
-    running: 0,
-    awaitingApproval: 0,
-    completed: 0,
-    failed: 0,
-    blocked: 0,
-    interrupted: 0,
-    cancelled: 0,
-    idle: 0
-  };
-  for (const j of jobs) {
-    if (ACTIVE_JOB_STATUSES.has(j.status)) counts.active++;
-    if (j.status === 'queued') counts.queued++;
-    else if (j.status === 'running') counts.running++;
-    else if (j.status === 'awaiting_approval') counts.awaitingApproval++;
-    else if (j.status === 'completed') counts.completed++;
-    else if (j.status === 'failed') counts.failed++;
-    else if (j.status === 'blocked') counts.blocked++;
-    else if (j.status === 'interrupted') counts.interrupted++;
-    else if (j.status === 'cancelled') counts.cancelled++;
-    else if (j.status === 'idle') counts.idle++;
-  }
-  const activePipelines = pipelines.filter(p => !PIPELINE_SETTLED_STATUSES.has(p.status)).length;
-  const pausedOrBlockedPipelines = pipelines.filter(p => ['paused', 'blocked'].includes(p.status)).length;
-  const activeSubagents = subagents.filter(s => s.isActive).length;
-  const scheduledWorkflows = workflows.filter(w => w.trigger === 'schedule').length;
-  const pendingApprovals = counts.awaitingApproval + pendingActions.filter(a => a.status === 'awaiting_approval').length;
-  const hasActiveActions = pendingActions.some(a => Boolean(a.status && ['awaiting_approval', 'running'].includes(a.status)));
-  const hasActiveWork = counts.active > 0 || activePipelines > 0 || hasActiveActions;
-  const trackedItems = jobs.length + pipelines.length + pendingActions.length;
-  const allDone = trackedItems > 0 && !hasActiveWork;
-  return {
-    ...counts,
-    activePipelines,
-    pausedOrBlockedPipelines,
-    activeSubagents,
-    scheduledWorkflows,
-    pendingApprovals,
-    hasActiveWork,
-    allDone,
-    subagentsAllDone: subagents.length > 0 && activeSubagents === 0,
-    hasFailuresOrBlocks: counts.failed > 0 || counts.blocked > 0 || counts.interrupted > 0 || pausedOrBlockedPipelines > 0
-  };
+function buildJobCounts(
+ jobs: Row[],
+ pipelines: Row[],
+ subagents: Array<{ isActive: boolean }>,
+ workflows: Row[],
+ pendingActions: Array<{ status?: string }>,
+ releases: Array<{ status?: string }> = []
+) {
+ const counts = {
+  total: jobs.length,
+  active: 0,
+  queued: 0,
+  running: 0,
+  awaitingApproval: 0,
+  completed: 0,
+  failed: 0,
+  blocked: 0,
+  interrupted: 0,
+  cancelled: 0,
+  idle: 0
+ };
+ for (const j of jobs) {
+  if (ACTIVE_JOB_STATUSES.has(j.status)) counts.active++;
+  if (j.status === 'queued') counts.queued++;
+  else if (j.status === 'running') counts.running++;
+  else if (j.status === 'awaiting_approval') counts.awaitingApproval++;
+  else if (j.status === 'completed') counts.completed++;
+  else if (j.status === 'failed') counts.failed++;
+  else if (j.status === 'blocked') counts.blocked++;
+  else if (j.status === 'interrupted') counts.interrupted++;
+  else if (j.status === 'cancelled') counts.cancelled++;
+  else if (j.status === 'idle') counts.idle++;
+ }
+ const activePipelines = pipelines.filter(p => !PIPELINE_SETTLED_STATUSES.has(p.status)).length;
+ const pausedOrBlockedPipelines = pipelines.filter(p => ['paused', 'blocked'].includes(p.status)).length;
+ const activeSubagents = subagents.filter(s => s.isActive).length;
+ const scheduledWorkflows = workflows.filter(w => w.trigger === 'schedule').length;
+ const pendingApprovals = counts.awaitingApproval + pendingActions.filter(a => a.status === 'awaiting_approval').length;
+ const hasActiveActions = pendingActions.some(a => Boolean(a.status && ['awaiting_approval', 'running'].includes(a.status)));
+ const buildingReleases = releases.filter(r => r.status === 'building').length;
+ const hasActiveWork = counts.active > 0 || activePipelines > 0 || hasActiveActions || buildingReleases > 0;
+ const trackedItems = jobs.length + pipelines.length + pendingActions.length + releases.length;
+ const allDone = trackedItems > 0 && !hasActiveWork;
+ return {
+  ...counts,
+  activePipelines,
+  pausedOrBlockedPipelines,
+  activeSubagents,
+  scheduledWorkflows,
+  pendingApprovals,
+  buildingReleases,
+  hasActiveWork,
+  allDone,
+  subagentsAllDone: subagents.length > 0 && activeSubagents === 0,
+  hasFailuresOrBlocks: counts.failed > 0 || counts.blocked > 0 || counts.interrupted > 0 || pausedOrBlockedPipelines > 0
+ };
 }
 
 const checkJobsSchema = z.object({
@@ -487,6 +497,14 @@ export function checkAgentJobs(scope: AgentScope, rawArgs: unknown) {
     ? all('adminActions').filter(a => a.threadId === scope.threadId).map(summarizeAction)
     : [];
 
+  const scopedReleases = scope.kind === 'admin'
+    ? all('releases')
+        .filter(r => effectiveScope === 'all' ? true : effectiveScope === 'run' ? r.adminRunId === scope.runId : r.adminThreadId === scope.threadId)
+        .sort((a, b) => String(b.created || '').localeCompare(String(a.created || '')))
+        .slice(0, 20)
+        .map(summarizeRelease)
+    : [];
+
   const watches = all('agentWatches').filter(w => w.kind === scope.kind && w.threadId === scope.threadId);
 
   return {
@@ -494,7 +512,7 @@ export function checkAgentJobs(scope: AgentScope, rawArgs: unknown) {
     threadId: scope.threadId,
     runId: scope.runId,
     ...(scope.kind === 'project' ? { projectId: scope.projectId } : {}),
-    summary: buildJobCounts(selectedJobs, selectedPipelines, selectedSubagents as Array<{ isActive: boolean }>, selectedWorkflows, threadActions),
+    summary: buildJobCounts(selectedJobs, selectedPipelines, selectedSubagents as Array<{ isActive: boolean }>, selectedWorkflows, threadActions, scopedReleases),
     jobs: selectedJobs.map(j =>
       summarizeJobBriefForAgent(j, {
         scopeKind: scope.kind,
@@ -507,7 +525,7 @@ export function checkAgentJobs(scope: AgentScope, rawArgs: unknown) {
     pipelines: selectedPipelines.map(p => summarizePipeline(p)),
     workflows: selectedWorkflows.map(w => summarizeWorkflowForAgent(w, lineage.jobs, lineage.threadWorkflowIds)),
     subagents: selectedSubagents,
-    ...(scope.kind === 'admin' ? { actions: threadActions } : {}),
+    ...(scope.kind === 'admin' ? { actions: threadActions, releases: scopedReleases } : {}),
     watches
   };
 }
@@ -647,6 +665,7 @@ type WatchTargets = {
   workflowIds: string[];
   subagentSessionIds: string[];
   actionIds: string[];
+  releaseIds: string[];
 };
 
 type EvaluationResult = {
@@ -658,7 +677,7 @@ type EvaluationResult = {
   pendingCount: number;
   awaitingApprovalJobIds: string[];
   items: Array<{
-    targetType: 'job' | 'pipeline' | 'workflow' | 'subagent' | 'action';
+    targetType: 'job' | 'pipeline' | 'workflow' | 'subagent' | 'action' | 'release';
     id: string;
     title: string;
     status: string;
@@ -672,6 +691,7 @@ type EvaluationResult = {
   workflows: Record<string, any>[];
   subagents: Record<string, any>[];
   actions: Record<string, any>[];
+  releases: Record<string, any>[];
 };
 
 function evaluateTargets(
@@ -697,6 +717,7 @@ function evaluateTargets(
   const workflowRows: Row[] = [];
   const subagentRows: Record<string, any>[] = [];
   const actionRows: Record<string, any>[] = [];
+  const releaseRows: Record<string, any>[] = [];
 
   const allJobs = options.scopeProjectId ? all('jobs').filter(j => j.projectId === options.scopeProjectId) : all('jobs');
   const allTurns = all('workspaceTurns');
@@ -843,6 +864,31 @@ function evaluateTargets(
     });
   }
 
+  // 6. Orchestra releases
+  for (const rid of targets.releaseIds) {
+    if (options.scopeKind !== 'admin') continue;
+    const r = get('releases', rid);
+    if (!r) {
+      items.push({ targetType: 'release', id: rid, title: rid, status: 'missing', settled: true, error: 'Release was deleted or missing' });
+      continue;
+    }
+    releaseRows.push(summarizeRelease(r));
+    const settled = RELEASE_SETTLED_STATUSES.has(r.status);
+    items.push({
+      targetType: 'release',
+      id: r.id,
+      title: r.sha ? `Release ${r.sha.slice(0, 8)}` : `Release ${r.id}`,
+      status: r.status,
+      settled,
+      summary: r.status === 'ready'
+        ? `sha=${r.sha}, health=${r.health || 'unknown'}`
+        : r.status === 'active'
+          ? `active sha=${r.sha}`
+          : undefined,
+      error: r.error || undefined
+    });
+  }
+
   const totalTargets = items.length;
   const settledCount = items.filter(i => i.settled).length;
   const pendingItems = items.filter(i => !i.settled);
@@ -868,7 +914,8 @@ function evaluateTargets(
     pipelines: pipelineRows.map(p => summarizePipeline(p)),
     workflows: workflowRows.map(w => summarizeWorkflowForAgent(w, allJobs)),
     subagents: subagentRows,
-    actions: actionRows
+    actions: actionRows,
+    releases: releaseRows
   };
 }
 
@@ -880,6 +927,7 @@ function resolveWatchTargets(
     workflowIds?: string[];
     subagentSessionIds?: string[];
     actionIds?: string[];
+    releaseIds?: string[];
   }
 ): { targets: WatchTargets; hasExplicit: boolean } {
   const jobIds: string[] = [];
@@ -887,6 +935,7 @@ function resolveWatchTargets(
   const workflowIds: string[] = [];
   const subagentSessionIds: string[] = [];
   const actionIds: string[] = [];
+  const releaseIds: string[] = [];
 
   for (const id of input.jobIds || []) {
     jobIds.push(getScopedRecord('jobs', id, scope, `Job "${id}" not found`).id);
@@ -909,8 +958,14 @@ function resolveWatchTargets(
     if (!a) throw Error(`Admin action "${id}" not found`);
     actionIds.push(a.id);
   }
+  for (const id of input.releaseIds || []) {
+    if (scope.kind !== 'admin') throw Error('Releases are not available to project agents');
+    const r = get('releases', id);
+    if (!r) throw Error(`Release "${id}" not found`);
+    releaseIds.push(r.id);
+  }
 
-  const hasExplicit = jobIds.length + pipelineIds.length + workflowIds.length + subagentSessionIds.length + actionIds.length > 0;
+  const hasExplicit = jobIds.length + pipelineIds.length + workflowIds.length + subagentSessionIds.length + actionIds.length + releaseIds.length > 0;
   if (!hasExplicit) {
     const lineage = collectLineage(scope, true, true);
     const activePipelineSet = new Set<string>();
@@ -929,6 +984,9 @@ function resolveWatchTargets(
       for (const a of all('adminActions')) {
         if (a.threadId === scope.threadId && !ACTION_SETTLED_STATUSES.has(a.status)) actionIds.push(a.id);
       }
+      for (const r of all('releases')) {
+        if (r.adminThreadId === scope.threadId && !RELEASE_SETTLED_STATUSES.has(r.status)) releaseIds.push(r.id);
+      }
     }
   }
 
@@ -938,7 +996,8 @@ function resolveWatchTargets(
       pipelineIds: [...new Set(pipelineIds)],
       workflowIds: [...new Set(workflowIds)],
       subagentSessionIds: [...new Set(subagentSessionIds)],
-      actionIds: [...new Set(actionIds)]
+      actionIds: [...new Set(actionIds)],
+      releaseIds: [...new Set(releaseIds)]
     },
     hasExplicit
   };
@@ -958,6 +1017,7 @@ const waitForJobsSchema = z.object({
   workflowIds: z.array(z.string().min(1)).max(50).optional(),
   subagentSessionIds: z.array(z.string().min(1)).max(50).optional(),
   actionIds: z.array(z.string().min(1)).max(50).optional(),
+  releaseIds: z.array(z.string().min(1)).max(50).optional(),
   includeChildren: z.boolean().default(true),
   waitFor: z.enum(['all', 'any']).default('all'),
   waitOnApproval: z.boolean().default(false),
@@ -987,7 +1047,7 @@ export async function waitForAgentWork(scope: AgentScope, rawArgs: unknown, guar
   guardFn();
   const args = waitForJobsSchema.parse(rawArgs || {});
   const { targets } = resolveWatchTargets(scope, args);
-  const totalCount = targets.jobIds.length + targets.pipelineIds.length + targets.workflowIds.length + targets.subagentSessionIds.length + targets.actionIds.length;
+  const totalCount = targets.jobIds.length + targets.pipelineIds.length + targets.workflowIds.length + targets.subagentSessionIds.length + targets.actionIds.length + targets.releaseIds.length;
   if (totalCount === 0) {
     const current = checkAgentJobs(scope, { scope: 'thread' });
     return {
@@ -1044,6 +1104,7 @@ const watchJobsSchema = z.object({
   workflowIds: z.array(z.string().min(1)).max(50).optional(),
   subagentSessionIds: z.array(z.string().min(1)).max(50).optional(),
   actionIds: z.array(z.string().min(1)).max(50).optional(),
+  releaseIds: z.array(z.string().min(1)).max(50).optional(),
   includeChildren: z.boolean().default(true),
   mode: z.enum(['all', 'any']).default('all'),
   resumeMessage: z.string().trim().min(1).max(10000).optional()
@@ -1097,7 +1158,8 @@ const WATCH_EVENT_KINDS = new Set([
   'adminActions',
   'adminRuns',
   'projectRuns',
-  'agentWatches'
+  'agentWatches',
+  'releases'
 ]);
 
 function ensureWatchListener() {
@@ -1170,7 +1232,8 @@ export async function processWatches() {
           pipelineIds: w.pipelineIds || [],
           workflowIds: w.workflowIds || [],
           subagentSessionIds: w.subagentSessionIds || [],
-          actionIds: w.actionIds || []
+          actionIds: w.actionIds || [],
+          releaseIds: w.releaseIds || []
         },
         {
           scopeProjectId: w.kind === 'project' ? w.projectId : undefined,
@@ -1297,7 +1360,7 @@ export function watchAgentJobs(
   }
 
   const { targets, hasExplicit } = resolveWatchTargets(scope, args);
-  const totalTargets = targets.jobIds.length + targets.pipelineIds.length + targets.workflowIds.length + targets.subagentSessionIds.length + targets.actionIds.length;
+  const totalTargets = targets.jobIds.length + targets.pipelineIds.length + targets.workflowIds.length + targets.subagentSessionIds.length + targets.actionIds.length + targets.releaseIds.length;
   const scopeProjectId = scope.kind === 'project' ? scope.projectId : undefined;
 
   if (totalTargets === 0) {
@@ -1348,6 +1411,7 @@ export function watchAgentJobs(
     workflowIds: targets.workflowIds,
     subagentSessionIds: targets.subagentSessionIds,
     actionIds: targets.actionIds,
+    releaseIds: targets.releaseIds,
     baselineJobIds,
     includeChildren: args.includeChildren,
     mode: args.mode,
@@ -1413,13 +1477,15 @@ export function createAgentJobTools(
     ),
     wrapTool(
       'wait_for_jobs',
-      'Wait synchronously (up to timeoutSeconds, default 30, max 300) for specified jobs, pipelines, scheduled workflows, or subagents (or active work created by this conversation) to finish or need attention, so work can resume immediately in this turn.',
+      scope.kind === 'admin'
+        ? 'Wait synchronously (up to timeoutSeconds, default 30, max 300) for specified jobs, pipelines, scheduled workflows, subagents, admin actions, or releases (or active work created by this conversation) to finish or need attention, so work can resume immediately in this turn.'
+        : 'Wait synchronously (up to timeoutSeconds, default 30, max 300) for specified jobs, pipelines, scheduled workflows, or subagents (or active work created by this conversation) to finish or need attention, so work can resume immediately in this turn.',
       Type.Object({
         jobIds: Type.Optional(Type.Array(Type.String())),
         pipelineIds: Type.Optional(Type.Array(Type.String())),
         workflowIds: Type.Optional(Type.Array(Type.String())),
         subagentSessionIds: Type.Optional(Type.Array(Type.String())),
-        ...(scope.kind === 'admin' ? { actionIds: Type.Optional(Type.Array(Type.String())) } : {}),
+        ...(scope.kind === 'admin' ? { actionIds: Type.Optional(Type.Array(Type.String())), releaseIds: Type.Optional(Type.Array(Type.String())) } : {}),
         includeChildren: Type.Optional(Type.Boolean()),
         waitFor: Type.Optional(Type.Union([Type.Literal('all'), Type.Literal('any')])),
         waitOnApproval: Type.Optional(Type.Boolean()),
@@ -1429,7 +1495,9 @@ export function createAgentJobTools(
     ),
     wrapTool(
       'watch_jobs',
-      'Register, list, or cancel an automatic continuation watch that resumes this conversation when watched jobs, child jobs, pipelines, scheduled workflows, or subagents finish. Use when background work takes longer than the current turn.',
+      scope.kind === 'admin'
+        ? 'Register, list, or cancel an automatic continuation watch that resumes this conversation when watched jobs, child jobs, pipelines, scheduled workflows, subagents, admin actions, or release builds finish. Use when background work takes longer than the current turn.'
+        : 'Register, list, or cancel an automatic continuation watch that resumes this conversation when watched jobs, child jobs, pipelines, scheduled workflows, or subagents finish. Use when background work takes longer than the current turn.',
       Type.Object({
         action: Type.Optional(Type.Union([Type.Literal('watch'), Type.Literal('list'), Type.Literal('cancel')])),
         watchId: Type.Optional(Type.String()),
@@ -1437,7 +1505,7 @@ export function createAgentJobTools(
         pipelineIds: Type.Optional(Type.Array(Type.String())),
         workflowIds: Type.Optional(Type.Array(Type.String())),
         subagentSessionIds: Type.Optional(Type.Array(Type.String())),
-        ...(scope.kind === 'admin' ? { actionIds: Type.Optional(Type.Array(Type.String())) } : {}),
+        ...(scope.kind === 'admin' ? { actionIds: Type.Optional(Type.Array(Type.String())), releaseIds: Type.Optional(Type.Array(Type.String())) } : {}),
         includeChildren: Type.Optional(Type.Boolean()),
         mode: Type.Optional(Type.Union([Type.Literal('all'), Type.Literal('any')])),
         resumeMessage: Type.Optional(Type.String())

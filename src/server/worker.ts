@@ -19,7 +19,7 @@ process.on('SIGTERM',()=>{void Promise.resolve(session?.abort()).catch(()=>{}).f
 const send=(type:string,data:any)=>process.send?.({type,data});
 process.on('message',async(m:any)=>{try{if(m.type==='cancel'){await session?.abort();await stopSandbox(container);process.exit(0);}else if(m.type==='update_settings'){if(m.thinkingLevel&&session?.setThinkingLevel)session.setThinkingLevel(m.thinkingLevel);}else if(m.type==='steer')await session?.steer(m.text,m.images);else if(m.type==='followup')await session?.followUp(m.text,m.images);}catch(e){send('notice',String(e))}});
 try {
- await startSandbox(container,job.path,repo.image,['review','test'].includes(job.kind)||!!job.deploymentId);send('notice','Isolated workspace ready');
+ await startSandbox(container,job.path,repo.image,['review','test'].includes(job.kind)||!!job.deploymentId,{cacheKey:repo.self?'self':repo.id});send('notice','Isolated workspace ready');
  const mr=await runtime(job.connectionId);
  let model=mr.getModel(job.provider,job.model);
  if(!model)throw Error('Selected model is not available. Choose a model in repository settings.');

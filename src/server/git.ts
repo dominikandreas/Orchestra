@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { gitOutput, GitCommandError, cleanGitEnvironment } from './git-process.js';
+import { gitOutput, GitCommandError, cleanGitEnvironment, commitId } from './git-process.js';
 import { rawChangeDiff } from './structured-diff.js';
 export { structuredDiff, structuredFileDiff, structuredChangeDiff, structuredChangeFileDiff } from './structured-diff.js';
 export { ensureProjectKnowledge, projectKnowledge, saveProjectKnowledge } from './project-metadata.js';
@@ -106,25 +106,41 @@ export async function deleteBranch(repo:Row,name:string){
  emitBranchUpdated(repo.id,name);
  return {ok:true,name};
 }
-export async function repoTree(repo:Row,ref?:string,path='',recursive=false){
- if(!repo.path||!existsSync(repo.path))return {ref:ref||repo.base||'main',path,entries:[],files:[]};
- const targetRef=ref&&ref.trim()?ref.trim():(repo.base||'main');
- if(targetRef.startsWith('-')||targetRef.includes('..'))throw Error('Invalid ref');
+function validateRepoRef(ref?:string,fallback='main'){
+ const targetRef=ref&&ref.trim()?ref.trim():fallback;
+ if(!targetRef||targetRef.startsWith('-')||targetRef.includes('..')||targetRef.includes(':')||/[\x00-\x1f\s]/.test(targetRef))throw Error('Invalid ref');
+ return targetRef;
+}
+function validateRepoPath(path:string,allowEmpty=false){
  const cleanPath=path?path.trim().replace(/^\/+/,'').replace(/\/+$/,''):'';
- if(cleanPath.startsWith('-')||cleanPath.includes('..'))throw Error('Invalid path');
+ if((!allowEmpty&&!cleanPath)||cleanPath.startsWith('-')||cleanPath.includes('..')||cleanPath.includes('\0'))throw Error('Invalid path');
+ return cleanPath;
+}
+export async function repoTree(repo:Row,ref?:string,path='',recursive=false,options?:{offset?:number;limit?:number}){
+ if(!repo.path||!existsSync(repo.path))return {ref:ref||repo.base||'main',path,entries:[],files:[]};
+ const targetRef=validateRepoRef(ref,repo.base||'main');
+ const cleanPath=validateRepoPath(path,true);
 
  if(recursive){
-  const out=await git(repo.path,'ls-tree','-r','--name-only',targetRef).catch(()=>'');
-  const files=out.split('\n').filter(Boolean);
-  return {ref:targetRef,path:cleanPath,files};
+  const args=['ls-tree','-r','--name-only',targetRef];
+  if(cleanPath)args.push('--',cleanPath);
+  const out=await git(repo.path,...args).catch(()=>'');
+  const allFiles=out.split('\n').filter(Boolean);
+  if(options){
+   const offset=Math.max(0,options.offset||0);
+   const limit=Math.min(Math.max(1,options.limit||200),1000);
+   const files=allFiles.slice(offset,offset+limit);
+   return {ref:targetRef,path:cleanPath,files,totalCount:allFiles.length,offset,limit,truncated:offset+files.length<allFiles.length};
+  }
+  return {ref:targetRef,path:cleanPath,files:allFiles};
  }
 
  const targetArg=cleanPath?`${cleanPath}/`:'';
  const args=['ls-tree','-l',targetRef];
- if(targetArg)args.push(targetArg);
+ if(targetArg)args.push('--',targetArg);
  const out=await git(repo.path,...args).catch(()=>'');
  const lines=out.split('\n').filter(Boolean);
- const entries=lines.map(l=>{
+ const allEntries=lines.map(l=>{
   const m=l.match(/^(\d+)\s+(\w+)\s+([0-9a-f]+)\s+(\S+)\t(.+)$/);
   if(!m)return null;
   const fullPath=m[5];
@@ -138,11 +154,17 @@ export async function repoTree(repo:Row,ref?:string,path='',recursive=false){
    name
   };
  }).filter(Boolean);
- entries.sort((a,b)=>{
+ allEntries.sort((a,b)=>{
   if(a!.type!==b!.type)return a!.type==='tree'?-1:1;
   return a!.name.localeCompare(b!.name);
  });
- return {ref:targetRef,path:cleanPath,entries};
+ if(options){
+  const offset=Math.max(0,options.offset||0);
+  const limit=Math.min(Math.max(1,options.limit||200),1000);
+  const entries=allEntries.slice(offset,offset+limit);
+  return {ref:targetRef,path:cleanPath,entries,totalCount:allEntries.length,offset,limit,truncated:offset+entries.length<allEntries.length};
+ }
+ return {ref:targetRef,path:cleanPath,entries:allEntries};
 }
 export const MIME_MAP:Record<string,string>={
  png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp',
@@ -155,12 +177,11 @@ export const MIME_MAP:Record<string,string>={
  xml:'application/xml',yaml:'text/yaml',yml:'text/yaml',csv:'text/csv'
 };
 
-export async function repoBlob(repo:Row,ref?:string,path=''){
+export async function repoBlob(repo:Row,ref?:string,path='',options?:{startLine?:number;endLine?:number;maxChars?:number;lineNumbers?:boolean}){
  if(!repo.path||!existsSync(repo.path))throw Error('Repository not found');
- const targetRef=ref&&ref.trim()?ref.trim():(repo.base||'main');
- if(targetRef.startsWith('-')||targetRef.includes('..'))throw Error('Invalid ref');
+ const targetRef=validateRepoRef(ref,repo.base||'main');
  const cleanPath=path?path.trim().replace(/^\/+/,''):'';
- if(!cleanPath||cleanPath.startsWith('-')||cleanPath.includes('..'))throw Error('Invalid path');
+ if(!cleanPath||cleanPath.startsWith('-')||cleanPath.includes('..')||cleanPath.includes('\0'))throw Error('Invalid path');
 
  const sizeStr=await git(repo.path,'cat-file','-s',`${targetRef}:${cleanPath}`).catch(()=>'0');
  const size=parseInt(sizeStr.trim(),10)||0;
@@ -179,19 +200,133 @@ export async function repoBlob(repo:Row,ref?:string,path=''){
   }
   return {ref:targetRef,path:cleanPath,size,isBinary:false,isTooLarge:true,mediaType,content:''};
  }
- const content=await git(repo.path,'show',`${targetRef}:${cleanPath}`).catch(e=>{
-  throw Error(`Could not read file: ${e instanceof Error?e.message:String(e)}`);
- });
+ const content=options
+  ? await gitOutput(repo.path,['cat-file','blob',`${targetRef}:${cleanPath}`],2*1024*1024+1024).catch(e=>{
+     throw Error(`Could not read file: ${e instanceof Error?e.message:String(e)}`);
+    })
+  : await git(repo.path,'show',`${targetRef}:${cleanPath}`).catch(e=>{
+     throw Error(`Could not read file: ${e instanceof Error?e.message:String(e)}`);
+    });
  const isBinary=(isImage&&ext!=='svg')||isVideo||isAudio||isPdf||content.slice(0,4000).includes('\0');
- return {ref:targetRef,path:cleanPath,size,isBinary,isTooLarge:false,mediaType,content:isBinary&&ext!=='svg'?'':content};
+ if(!options||isBinary)return {ref:targetRef,path:cleanPath,size,isBinary,isTooLarge:false,mediaType,content:isBinary&&ext!=='svg'?'':content};
+
+ const normalized=content.endsWith('\n')?content.slice(0,-1):content;
+ const lines=normalized===''?[]:normalized.split('\n');
+ const totalLines=lines.length;
+ const startLine=Math.max(1,options.startLine??1);
+ const requestedEnd=Math.min(totalLines,options.endLine??totalLines);
+ const selected=startLine<=requestedEnd?lines.slice(startLine-1,requestedEnd):[];
+ const maxChars=options.maxChars??32000;
+ const outLines:string[]=[];
+ let used=0,truncated=false,actualEndLine=startLine-1;
+ for(let i=0;i<selected.length;i++){
+  const lineText=options.lineNumbers?`${startLine+i}: ${selected[i]}`:selected[i];
+  const addLen=(outLines.length?1:0)+lineText.length;
+  if(maxChars>0&&used+addLen>maxChars){
+   if(!outLines.length){outLines.push(lineText.slice(0,maxChars));actualEndLine=startLine+i;}
+   truncated=true;
+   break;
+  }
+  outLines.push(lineText);
+  used+=addLen;
+  actualEndLine=startLine+i;
+ }
+ return {
+  ref:targetRef,
+  path:cleanPath,
+  size,
+  isBinary:false,
+  isTooLarge:false,
+  mediaType,
+  totalLines,
+  startLine,
+  endLine:Math.max(startLine-1,actualEndLine),
+  hasMoreAfter:actualEndLine<totalLines,
+  truncated,
+  content:outLines.join('\n')
+ };
+}
+
+export async function repoSearch(
+ repo:Row,
+ options:{query:string;ref?:string;path?:string;regex?:boolean;caseSensitive?:boolean;limit?:number}
+){
+ if(!repo.path||!existsSync(repo.path))throw Error('Repository not found');
+ const query=String(options.query||'');
+ if(!query.trim()||query.length>500||query.includes('\0'))throw Error('Invalid search query');
+ const targetRef=validateRepoRef(options.ref,repo.base||'main');
+ const cleanPath=options.path?validateRepoPath(options.path,true):'';
+ const sha=await commitId(repo.path,targetRef);
+ const limit=Math.min(Math.max(1,options.limit||50),200);
+ const args=[
+  '-c','core.hooksPath=/dev/null','-c','core.quotePath=false',
+  'grep','-n','-z','-I','--no-color',
+  options.regex?'-E':'-F',
+  ...(options.caseSensitive===false?['-i']:[]),
+  '-e',query,
+  sha,
+  ...(cleanPath?['--',cleanPath]:[])
+ ];
+ return new Promise<{ref:string;sha:string;query:string;path?:string;matches:Array<{path:string;line:number;preview:string}>;count:number;truncated:boolean}>((resolvePromise,reject)=>{
+  const child=spawn('git',args,{cwd:repo.path,env:{...cleanGitEnvironment(),GIT_LITERAL_PATHSPECS:'1'},stdio:['ignore','pipe','pipe']});
+  const matches:Array<{path:string;line:number;preview:string}>=[];
+  let buf='',err='',truncated=false,stoppedEarly=false,timedOut=false;
+  const prefix=`${sha}:`;
+  const timer=setTimeout(()=>{timedOut=true;child.kill('SIGKILL');reject(Error('git grep timed out'));},30000);
+  const handleLine=(line:string)=>{
+   if(!line)return;
+   const nul1=line.indexOf('\0');
+   if(nul1===-1)return;
+   const nul2=line.indexOf('\0',nul1+1);
+   if(nul2===-1)return;
+   const rawPath=line.slice(0,nul1);
+   const path=rawPath.startsWith(prefix)?rawPath.slice(prefix.length):rawPath;
+   const lineNum=parseInt(line.slice(nul1+1,nul2),10);
+   const rawText=line.slice(nul2+1).replace(/\r$/,'');
+   const preview=rawText.length>300?`${rawText.slice(0,300)}…`:rawText;
+   if(matches.length>=limit){
+    truncated=true;
+    stoppedEarly=true;
+    child.kill('SIGKILL');
+    return;
+   }
+   matches.push({path,line:Number.isFinite(lineNum)?lineNum:0,preview});
+  };
+  child.stdout.on('data',(chunk:Buffer)=>{
+   if(stoppedEarly||timedOut)return;
+   buf+=chunk.toString('utf8');
+   let idx:number;
+   while((idx=buf.indexOf('\n'))!==-1){
+    const line=buf.slice(0,idx);
+    buf=buf.slice(idx+1);
+    handleLine(line);
+    if(stoppedEarly)break;
+   }
+   if(!stoppedEarly&&buf.length>100000){
+    handleLine(buf.slice(0,4096));
+    buf='';
+   }
+  });
+  child.stderr.on('data',(chunk:Buffer)=>{if(err.length<20000)err+=chunk.toString('utf8');});
+  child.on('error',e=>{clearTimeout(timer);if(!timedOut)reject(e);});
+  child.on('close',code=>{
+   clearTimeout(timer);
+   if(timedOut)return;
+   if(!stoppedEarly&&buf)handleLine(buf);
+   if(stoppedEarly||code===0||code===1){
+    resolvePromise({ref:targetRef,sha,query,...(cleanPath?{path:cleanPath}:{}),matches,count:matches.length,truncated});
+   }else{
+    reject(Error(err.trim()||`git grep exited ${code}`));
+   }
+  });
+ });
 }
 
 export async function streamRepoRaw(repo:Row,ref:string|undefined,path:string,req:any,reply:any){
  if(!repo.path||!existsSync(repo.path))return reply.code(404).send({error:'Repository not found'});
- const targetRef=ref&&ref.trim()?ref.trim():(repo.base||'main');
- if(targetRef.startsWith('-')||targetRef.includes('..'))return reply.code(400).send({error:'Invalid ref'});
+ const targetRef=validateRepoRef(ref,repo.base||'main');
  const cleanPath=path?path.trim().replace(/^\/+/,''):'';
- if(!cleanPath||cleanPath.startsWith('-')||cleanPath.includes('..'))return reply.code(400).send({error:'Invalid path'});
+ if(!cleanPath||cleanPath.startsWith('-')||cleanPath.includes('..')||cleanPath.includes('\0'))return reply.code(400).send({error:'Invalid path'});
 
  const ext=cleanPath.split('.').pop()?.toLowerCase()||'';
  const mime=MIME_MAP[ext]||'application/octet-stream';
@@ -212,8 +347,7 @@ export async function streamRepoRaw(repo:Row,ref:string|undefined,path:string,re
 }
 export async function repoCommits(repo:Row,ref?:string,limit=30){
  if(!repo.path||!existsSync(repo.path))return [];
- const targetRef=ref&&ref.trim()?ref.trim():(repo.base||'main');
- if(targetRef.startsWith('-')||targetRef.includes('..'))throw Error('Invalid ref');
+ const targetRef=validateRepoRef(ref,repo.base||'main');
  const cleanLimit=Math.min(100,Math.max(1,limit));
  const out=await git(repo.path,'log',`-n${cleanLimit}`,'--format=%H%x00%an%x00%ae%x00%aI%x00%s',targetRef).catch(()=>'');
  const lines=out.split('\n').filter(Boolean);

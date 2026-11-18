@@ -1,0 +1,428 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { mkdtemp, mkdir, writeFile, readFile, rm, realpath } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+
+const root = await mkdtemp(join(tmpdir(), 'orchestra-orch-tools-'));
+process.env.RELAY_DATA_DIR = join(root, 'data');
+process.env.ORCHESTRA_DATA_DIR = process.env.RELAY_DATA_DIR;
+
+const s = await import('../src/server/store.js');
+const g = await import('../src/server/git.js');
+const control = await import('../src/server/admin-control.js');
+const adminAgent = await import('../src/server/admin-agent.js');
+const projectAgent = await import('../src/server/project-agent.js');
+const jobs = await import('../src/server/jobs.js');
+const docker = await import('../src/server/docker.js');
+const selfMod = await import('../src/server/self.js');
+
+let owner: any;
+let operator: any;
+let outsider: any;
+let project: any;
+let otherProject: any;
+let repo: any;
+let otherRepo: any;
+let connection: any;
+const wireRequests: any[] = [];
+
+const server = http.createServer(async (req, res) => {
+ let body = '';
+ for await (const chunk of req) body += chunk;
+ const parsed = JSON.parse(body);
+ wireRequests.push(parsed);
+ res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+ const chunk = (delta: any, finish: any = null) =>
+  res.write(`data: ${JSON.stringify({ id: 'orch-fixture', object: 'chat.completion.chunk', created: 1, model: 'fixture', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
+
+ const lastMsg = (parsed.messages || []).at(-1);
+ if (lastMsg?.role === 'user' && JSON.stringify(lastMsg.content).includes('WATCH_RELEASE_FIXTURE')) {
+  const rel = s.all('releases').find((r) => r.status === 'building')!;
+  chunk({
+   role: 'assistant',
+   tool_calls: [{
+    index: 0,
+    id: 'call_watch_rel',
+    type: 'function',
+    function: {
+     name: 'watch_jobs',
+     arguments: JSON.stringify({ releaseIds: [rel.id], resumeMessage: 'Propose deployment approval for ready release' })
+    }
+   }]
+  });
+  chunk({}, 'tool_calls');
+ } else if (lastMsg?.role === 'tool' && JSON.stringify(parsed.messages).includes('WATCH_RELEASE_FIXTURE')) {
+  chunk({ role: 'assistant', content: 'Watching release build.' });
+  chunk({}, 'stop');
+ } else if (lastMsg?.role === 'user' && JSON.stringify(lastMsg.content).includes('Propose deployment approval for ready release')) {
+  chunk({ role: 'assistant', content: 'Release build settled and resumed cleanly.' });
+  chunk({}, 'stop');
+ } else {
+  chunk({ role: 'assistant', content: 'Prompt captured.' });
+  chunk({}, 'stop');
+ }
+ res.end('data: [DONE]\n\n');
+});
+
+async function until<T>(predicate: () => T | undefined | null | false, timeoutMs = 8000): Promise<T> {
+ const deadline = Date.now() + timeoutMs;
+ while (Date.now() < deadline) {
+  const val = predicate();
+  if (val) return val;
+  await new Promise((r) => setTimeout(r, 20));
+ }
+ throw Error('Timed out waiting for condition');
+}
+
+before(async () => {
+ await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+ const port = (server.address() as any).port;
+
+ owner = s.put('users', { name: 'Owner', role: 'owner' });
+ project = s.put('projects', { name: 'Main Project' });
+ otherProject = s.put('projects', { name: 'Secret Project' });
+ operator = s.put('users', { name: 'Operator', role: 'operator', projects: [project.id] });
+ outsider = s.put('users', { name: 'Outsider', role: 'operator', projects: [otherProject.id] });
+
+ const src = join(root, 'repo-src');
+ await mkdir(join(src, 'src', 'nested'), { recursive: true });
+ await g.command('git', ['init', '-b', 'main', src]);
+ await g.git(src, 'config', 'user.name', 'Test');
+ await g.git(src, 'config', 'user.email', 'test@example.invalid');
+ await writeFile(join(src, 'README.md'), '# Main Repo\n');
+ await writeFile(join(src, 'src', 'app.ts'), '\n  export const greet = () => "hello";\nexport const answer = 42;\nexport const flag = "-special-prefix";\n');
+ await writeFile(join(src, 'src', 'nested', 'helper.ts'), 'export function helperFn() { return "HELP_TOKEN"; }\n');
+ await g.git(src, 'add', '.');
+ await g.git(src, 'commit', '-m', 'Initial commit');
+ repo = await g.importRepository(src, 'Main Repo', project.id, 'main');
+ repo = s.put('repos', { id: repo.id, testCommand: 'npm test', requireReview: true, autonomy: 'prepare' });
+
+ const src2 = join(root, 'other-src');
+ await mkdir(src2, { recursive: true });
+ await g.command('git', ['init', '-b', 'main', src2]);
+ await g.git(src2, 'config', 'user.name', 'Test');
+ await g.git(src2, 'config', 'user.email', 'test@example.invalid');
+ await writeFile(join(src2, 'secret.ts'), 'export const secret = "TOP_SECRET_VALUE";\n');
+ await g.git(src2, 'add', '.');
+ await g.git(src2, 'commit', '-m', 'Secret init');
+ otherRepo = await g.importRepository(src2, 'Other Repo', otherProject.id, 'main');
+
+ connection = s.put('connections', {
+  name: 'Fixture',
+  provider: 'orch-tools-fixture',
+  ownerId: owner.id,
+  shared: true,
+  projects: [project.id],
+  status: 'connected',
+  secret: s.encrypt({ type: 'api_key', key: 'fixture-key' }),
+  config: {
+   name: 'Fixture',
+   api: 'openai-completions',
+   baseUrl: `http://127.0.0.1:${port}/v1`,
+   models: [{ id: 'fixture', name: 'Fixture', reasoning: false, input: ['text'], contextWindow: 64000, maxTokens: 2048, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }]
+  }
+ });
+});
+
+after(async () => {
+ await adminAgent.shutdownAdmin();
+ await projectAgent.shutdownProjectAgent();
+ await control.waitForAdminActions();
+ await new Promise<void>((r) => server.close(() => r()));
+ s.db.close();
+ await rm(root, { recursive: true, force: true });
+});
+
+test('terminal defaults cwd to adminDir, remains unrestricted as last resort, and prompt codifies orchestration workflow', async () => {
+ const thread = adminAgent.createAdminThread(owner.id);
+ s.put('adminThreads', { id: thread.id, permissionMode: 'yolo' });
+
+ const run = adminAgent.startAdminTurn(thread.id, owner.id, {
+  message: 'Check orchestration prompt',
+  connectionId: connection.id,
+  model: 'fixture'
+ });
+ await until(() => s.get('adminRuns', run.id)?.status === 'completed');
+
+ const sysMsg = JSON.stringify(wireRequests.at(-1).messages.filter((m: any) => m.role === 'system' || m.role === 'developer'));
+ assert.ok(!sysMsg.includes('Current installation source:'));
+ for (const expected of ['repo_tree', 'repo_file', 'repo_search', 'merge_change', 'sync_self_sources', 'prepare_release', 'verify_docker_tests', 'last resort']) {
+  assert.ok(sysMsg.includes(expected), `Prompt missing ${expected}`);
+ }
+
+ const activeRun = s.put('adminRuns', { threadId: thread.id, authorId: owner.id, status: 'running' });
+ const tools = adminAgent.adminTools(activeRun, { connectionId: connection.id, model: 'fixture' });
+ const invoke = async (name: string, args: any = {}) => JSON.parse((await tools.find((t) => t.name === name)!.execute('t', args)).content[0].text);
+
+ const defaultCwdRes = await invoke('terminal', { command: 'pwd', reason: 'Verify default cwd' });
+ assert.equal(defaultCwdRes.status, 'completed');
+ assert.equal(await realpath(defaultCwdRes.result.trim()), await realpath(control.adminDir));
+
+ // Explicit cwd anywhere (including worktrees / root) remains unrestricted as a last resort
+ const explicitDir = join(root, 'last-resort-dir');
+ await mkdir(explicitDir, { recursive: true });
+ const lastResortRes = await invoke('terminal', { command: 'pwd && printf ok > recovered.txt', cwd: explicitDir, reason: 'Last resort fix' });
+ assert.equal(lastResortRes.status, 'completed');
+ assert.equal(await realpath(lastResortRes.result.trim()), await realpath(explicitDir));
+ assert.equal(await readFile(join(explicitDir, 'recovered.txt'), 'utf8'), 'ok');
+
+ s.put('adminRuns', { id: activeRun.id, status: 'completed' });
+});
+
+test('repo_tree, repo_file, repo_search, and repo_commits work read-only and enforce project scope', async () => {
+ const wt = await g.createWorktree(repo, 'feature-branch-inspect', 'main');
+ await writeFile(join(wt, 'src', 'feature.ts'), 'export const branchOnly = "ON_FEATURE_BRANCH";\n');
+ await g.git(wt, 'add', '.');
+ await g.git(wt, 'commit', '-m', 'Feature commit');
+ const featureBranch = await g.git(wt, 'branch', '--show-current');
+
+ const adminThread = adminAgent.createAdminThread(owner.id);
+ const adminRun = s.put('adminRuns', { threadId: adminThread.id, authorId: owner.id, status: 'running' });
+ const aTools = adminAgent.adminTools(adminRun, { connectionId: connection.id, model: 'fixture' });
+ const callAdmin = async (name: string, args: any) => JSON.parse((await aTools.find((t) => t.name === name)!.execute('a', args)).content[0].text);
+
+ const tree = await callAdmin('repo_tree', { repoId: repo.id, path: 'src', recursive: true, limit: 1 });
+ assert.equal(tree.totalCount, 2);
+ assert.equal(tree.files.length, 1);
+ assert.equal(tree.truncated, true);
+
+ const fileSlice = await callAdmin('repo_file', { repoId: repo.id, path: 'src/app.ts', startLine: 2, endLine: 4, lineNumbers: true });
+ assert.equal(fileSlice.totalLines, 4);
+ assert.equal(fileSlice.startLine, 2);
+ assert.equal(fileSlice.endLine, 4);
+ assert.match(fileSlice.content, /^2:   export const greet = \(\) => "hello";\n3: export const answer = 42;/m);
+
+ // Search handles queries starting with '-' and line numbers align with repo_file
+ const dashSearch = await callAdmin('repo_search', { repoId: repo.id, query: '-special-prefix' });
+ assert.equal(dashSearch.count, 1);
+ assert.equal(dashSearch.matches[0].path, 'src/app.ts');
+ assert.equal(dashSearch.matches[0].line, 4);
+
+ const branchSearch = await callAdmin('repo_search', { repoId: repo.id, ref: featureBranch, query: 'ON_FEATURE_BRANCH' });
+ assert.equal(branchSearch.count, 1);
+ assert.equal(branchSearch.matches[0].path, 'src/feature.ts');
+
+ const missingSearch = await callAdmin('repo_search', { repoId: repo.id, query: 'DEFINITELY_NOT_FOUND_XYZ' });
+ assert.equal(missingSearch.count, 0);
+ assert.deepEqual(missingSearch.matches, []);
+
+ const commits = await callAdmin('repo_commits', { repoId: repo.id, ref: featureBranch, limit: 5 });
+ assert.equal(commits.commits.length, 2);
+ assert.equal(commits.commits[0].message, 'Feature commit');
+
+ // Self read-only checkout fallback works even before registerSelf() mutates store
+ const reposBefore = s.all('repos').length;
+ const selfTree = await callAdmin('repo_tree', { self: true, path: 'src/server' });
+ assert.ok(selfTree.entries.some((e: any) => e.name === 'admin-agent.ts'));
+ assert.equal(s.all('repos').length, reposBefore);
+
+ // Ref / path injection guards
+ await assert.rejects(() => callAdmin('repo_file', { repoId: repo.id, path: 'src/app.ts', ref: '--exec=evil' }), /Invalid ref/);
+ await assert.rejects(() => callAdmin('repo_file', { repoId: repo.id, path: '../secret' }), /Invalid path/);
+ await assert.rejects(() => callAdmin('repo_search', { repoId: repo.id, query: 'x', ref: 'HEAD:src' }), /Invalid ref/);
+
+ // Project coordinator scoping
+ const pThread = projectAgent.projectThread(operator.id, project.id);
+ const pRun = s.put('projectRuns', { threadId: pThread.id, projectId: project.id, authorId: operator.id, status: 'running' });
+ const pTools = projectAgent.projectTools(pRun, { connectionId: connection.id, model: 'fixture' });
+ const callProj = async (name: string, args: any) => JSON.parse((await pTools.find((t) => t.name === name)!.execute('p', args)).content[0].text);
+
+ const pSearch = await callProj('repo_search', { repoId: repo.id, query: 'HELP_TOKEN', path: 'src/nested' });
+ assert.equal(pSearch.count, 1);
+ assert.equal(pSearch.matches[0].path, 'src/nested/helper.ts');
+
+ await assert.rejects(() => callProj('repo_tree', { repoId: otherRepo.id }), /access denied/);
+ await assert.rejects(() => callProj('repo_file', { repoId: otherRepo.id, path: 'secret.ts' }), /access denied/);
+ await assert.rejects(() => callProj('repo_search', { repoId: otherRepo.id, query: 'TOP_SECRET_VALUE' }), /access denied/);
+ await assert.rejects(() => callProj('repo_commits', { repoId: otherRepo.id }), /access denied/);
+
+ s.put('adminRuns', { id: adminRun.id, status: 'completed' });
+ s.put('projectRuns', { id: pRun.id, status: 'completed' });
+});
+
+test('selectQueuedJobsToStart permits parallel read-only jobs on same repo while serializing mutating jobs', () => {
+ const mut1 = { id: 'm1', repoId: 'r1', changeId: 'c1', kind: 'implement', created: '2026-01-01T00:00:01Z' } as any;
+ const mut2 = { id: 'm2', repoId: 'r1', changeId: 'c2', kind: 'implement', created: '2026-01-01T00:00:02Z' } as any;
+ const rev1 = { id: 'rev1', repoId: 'r1', changeId: 'c1', kind: 'review', created: '2026-01-01T00:00:03Z' } as any;
+ const rev2 = { id: 'rev2', repoId: 'r1', changeId: 'c2', kind: 'review', created: '2026-01-01T00:00:04Z' } as any;
+ const test2 = { id: 't2', repoId: 'r1', changeId: 'c2', kind: 'test', created: '2026-01-01T00:00:05Z' } as any;
+ const resA = { id: 'resA', repoId: 'r1', kind: 'review', created: '2026-01-01T00:00:06Z' } as any;
+ const resB = { id: 'resB', repoId: 'r1', kind: 'review', created: '2026-01-01T00:00:07Z' } as any;
+
+ // Active mutating job on (r1, c1): blocks m2 (same repo) and rev1 (same change), allows rev2, test2, resA
+ const pickedWithActiveMut = jobs.selectQueuedJobsToStart([mut1], [mut2, rev1, rev2, test2, resA, resB], 4);
+ assert.deepEqual(pickedWithActiveMut.map((j) => j.id), ['rev2', 't2', 'resA']);
+
+ // No active jobs: multiple read-only jobs on same repo dispatch together alongside one mutating job
+ const pickedFresh = jobs.selectQueuedJobsToStart([], [resA, resB, rev2, mut2, mut1], 4);
+ assert.deepEqual(pickedFresh.map((j) => j.id), ['m1', 'rev2', 'resA', 'resB']);
+});
+
+test('docker startSandbox mounts per-scope npm-cache only for writable sandboxes', async () => {
+ const binDir = join(root, 'mock-bin');
+ const dockerLog = join(root, 'docker-args.log');
+ await mkdir(binDir, { recursive: true });
+ await writeFile(join(binDir, 'docker'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${dockerLog}'\nexit 0\n`, { mode: 0o700 });
+ const oldPath = process.env.PATH;
+ process.env.PATH = `${binDir}:${oldPath}`;
+ const wt = await g.createWorktree(repo, 'docker-cache-wt', 'main');
+ try {
+  await docker.startSandbox('test-rw', wt, 'node:24-bookworm', false, { cacheKey: 'repo-123' });
+  await docker.startSandbox('test-ro', wt, 'node:24-bookworm', true, { cacheKey: 'repo-123' });
+  const lines = (await readFile(dockerLog, 'utf8')).trim().split('\n');
+  assert.equal(lines.length, 2);
+  assert.match(lines[0], /target=\/npm-cache/);
+  assert.match(lines[0], /npm_config_cache=\/npm-cache/);
+  assert.match(lines[0], /npm_config_prefer_offline=true/);
+  assert.ok(existsSync(join(s.dataDir, 'npm-cache', 'repo-123')));
+  assert.ok(!lines[1].includes('/npm-cache'), 'Read-only sandbox must not mount writable npm cache');
+ } finally {
+  process.env.PATH = oldPath;
+ }
+});
+
+test('merge_change enforces gates without force-merge audit; release watch resumes admin turn; flexible self start_job works', async () => {
+ const wt = await g.createWorktree(repo, 'gate-merge-wt', 'main');
+ await writeFile(join(wt, 'merged.txt'), 'clean change\n');
+ await g.git(wt, 'add', '.');
+ await g.git(wt, 'commit', '-m', 'Add merged.txt');
+ const branch = await g.git(wt, 'branch', '--show-current');
+ const change = await g.createChange(repo, branch, 'main', 'Clean gated merge', owner.id);
+
+ const thread = adminAgent.createAdminThread(owner.id);
+ const run = s.put('adminRuns', { threadId: thread.id, authorId: owner.id, status: 'running' });
+ const tools = adminAgent.adminTools(run, { connectionId: connection.id, model: 'fixture' });
+ const callTool = async (name: string, args: any = {}) => JSON.parse((await tools.find((t) => t.name === name)!.execute('m', args)).content[0].text);
+
+ // Fails while tests and review are missing
+ await assert.rejects(() => callTool('merge_change', { changeId: change.id }), /test run|review/i);
+
+ // Satisfy gates -> merge_change succeeds and logs change.merge (not change.force_merge)
+ s.put('checks', { changeId: change.id, repoId: repo.id, sourceSha: change.sourceSha, targetSha: change.targetSha, status: 'passed' });
+ s.put('reviews', { changeId: change.id, sourceSha: change.sourceSha, targetSha: change.targetSha, verdict: 'approved', body: 'LGTM', authorId: owner.id });
+ const merged = await callTool('merge_change', { changeId: change.id, sourceSha: change.sourceSha, targetSha: change.targetSha });
+ assert.equal(merged.status, 'merged');
+ assert.ok(merged.mergedSha);
+ assert.equal(s.all('audit').filter((a) => a.action === 'change.force_merge' && a.target === change.id).length, 0);
+ assert.equal(s.all('audit').filter((a) => a.action === 'change.merge' && a.target === change.id).length, 1);
+
+ // Seed a minimal local self repository so self_status, sync_self_sources, start_job(self=true), and verify_docker_tests run cleanly
+ const selfInstall = join(root, 'self-install');
+ await mkdir(join(selfInstall, 'tests'), { recursive: true });
+ await g.command('git', ['init', '-b', 'main', selfInstall]);
+ await g.git(selfInstall, 'config', 'user.name', 'Test');
+ await g.git(selfInstall, 'config', 'user.email', 'test@example.invalid');
+ await writeFile(join(selfInstall, 'tests', 'mini.test.ts'), `import { test } from 'node:test';\nimport assert from 'node:assert/strict';\ntest('mini ok', () => assert.equal(1 + 1, 2));\n`);
+ await g.git(selfInstall, 'add', '.');
+ await g.git(selfInstall, 'commit', '-m', 'Self baseline');
+ const baseSha = await g.git(selfInstall, 'rev-parse', 'HEAD');
+ const selfRepo = await g.importRepository(selfInstall, 'Orchestra Self', project.id, 'main');
+ s.put('repos', { id: selfRepo.id, self: true, requireReview: true, testCommand: 'npm test' });
+ const mirror = join(s.dataDir, 'self-source');
+ await rm(mirror, { recursive: true, force: true });
+ await g.command('git', ['clone', selfRepo.path, mirror]);
+ process.env.ORCHESTRA_INSTALLATION = selfInstall;
+
+ // Flexible self start_job: initialStage='implement', standalone read-only review, and reject standalone implement
+ const implPipe = await callTool('start_job', { self: true, title: 'Direct impl', prompt: 'Implement X', kind: 'implement', initialStage: 'implement' });
+ assert.equal(implPipe.pipeline.stage, 'implement');
+ assert.equal(implPipe.pipeline.mode, 'adaptive');
+
+ const auditJob = await callTool('start_job', { self: true, title: 'Audit context', prompt: 'Audit only', kind: 'review' });
+ assert.equal(auditJob.kind, 'review');
+ assert.equal(auditJob.status, 'queued');
+
+ await assert.rejects(() => callTool('start_job', { self: true, title: 'Bad standalone', prompt: 'No', kind: 'implement', standalone: true }), /Only read-only/);
+
+ // Advance managed main and test self_status + sync_self_sources
+ const selfWt = await g.createWorktree(selfRepo, 'self-sync-wt', 'main');
+ await writeFile(join(selfWt, 'feature.txt'), 'synced\n');
+ await g.git(selfWt, 'add', '.');
+ await g.git(selfWt, 'commit', '-m', 'Advance main');
+ const nextSha = await g.git(selfWt, 'rev-parse', 'HEAD');
+ await g.git(selfRepo.path, 'update-ref', 'refs/heads/main', nextSha, baseSha);
+
+ const statusBefore = await callTool('self_status', {});
+ assert.equal(statusBefore.sources.managed.sha, nextSha);
+ assert.equal(statusBefore.sources.installation.sha, baseSha);
+
+ const synced = await callTool('sync_self_sources', {});
+ assert.equal(synced.ok, true);
+ assert.equal(await g.git(selfInstall, 'rev-parse', 'HEAD'), nextSha);
+ assert.equal(await g.git(mirror, 'rev-parse', 'HEAD'), nextSha);
+
+ // verify_docker_tests: manual approval gates execution, then approval executes pinned mini.test.ts cleanly
+ const proposedVerify = await callTool('verify_docker_tests', { sha: nextSha, testFiles: ['tests/mini.test.ts'], reason: 'Verify pinned self tests' });
+ assert.equal(proposedVerify.status, 'awaiting_approval');
+ await control.decideAction(proposedVerify.id, 'approve', owner.id);
+ await control.waitForAdminActions();
+ const finishedVerify = s.get('adminActions', proposedVerify.id)!;
+ assert.equal(finishedVerify.status, 'completed', finishedVerify.error);
+ assert.equal(finishedVerify.result.ok, true);
+ assert.equal(finishedVerify.result.sha, nextSha);
+ assert.match(finishedVerify.result.summary, /pass 1/);
+
+ // Reject mismatched SHA, unknown SHA, or tampered artifactDigest on release verification
+ const fakeRelDir = await g.createWorktree(selfRepo, 'fake-release', 'main');
+ const relSha = await g.git(fakeRelDir, 'rev-parse', 'HEAD');
+ const relDigest = await selfMod.releaseFingerprint(fakeRelDir);
+ const badRel = s.put('releases', { repoId: selfRepo.id, sha: relSha, evidenceSha: relSha, artifactDigest: relDigest, path: fakeRelDir, status: 'ready' });
+ await assert.rejects(() => selfMod.runDockerVerification('act-bad', { sha: baseSha, releaseId: badRel.id, suite: 'docker', timeout: 30 }), /SHA changed/);
+ await writeFile(join(fakeRelDir, 'feature.txt'), 'tampered\n');
+ await assert.rejects(() => selfMod.runDockerVerification('act-tamper', { sha: relSha, releaseId: badRel.id, suite: 'docker', timeout: 30 }), /source changed|artifacts changed/);
+ await assert.rejects(() => selfMod.runDockerVerification('act-unknown', { sha: '0'.repeat(40), suite: 'docker', timeout: 30 }));
+
+ // YOLO mode verify_docker_tests with dynamic suite='docker' detection
+ await writeFile(join(selfWt, 'tests', 'docker-gated.test.ts'), `import { test } from 'node:test';\nimport assert from 'node:assert/strict';\ntest('docker flag enabled', () => assert.equal(process.env.ORCHESTRA_DOCKER_TEST, '1'));\n`);
+ await g.git(selfWt, 'add', '.');
+ await g.git(selfWt, 'commit', '-m', 'Add docker-gated test');
+ const dockerTestSha = await g.git(selfWt, 'rev-parse', 'HEAD');
+ await g.git(selfRepo.path, 'update-ref', 'refs/heads/main', dockerTestSha, nextSha);
+
+ s.put('adminThreads', { id: thread.id, permissionMode: 'yolo' });
+ const yoloVerify = await callTool('verify_docker_tests', { sha: dockerTestSha, suite: 'docker', reason: 'YOLO verify docker suite' });
+ assert.equal(yoloVerify.status, 'completed', yoloVerify.error);
+ const parsedYoloResult = JSON.parse(yoloVerify.result);
+ assert.equal(parsedYoloResult.ok, true);
+ assert.deepEqual(parsedYoloResult.testFiles, ['tests/docker-gated.test.ts']);
+
+ // wait_for_jobs supports releaseIds
+ const waitRel = s.put('releases', { repoId: selfRepo.id, sha: dockerTestSha, status: 'building' });
+ setTimeout(() => { s.put('releases', { id: waitRel.id, status: 'ready', health: 'passed' }); }, 60);
+ const waitedRel = await callTool('wait_for_jobs', { releaseIds: [waitRel.id], timeoutSeconds: 5 });
+ assert.equal(waitedRel.timedOut, false);
+ assert.equal(waitedRel.allDone, true);
+ assert.equal(waitedRel.releases[0].status, 'ready');
+
+ s.put('adminRuns', { id: run.id, status: 'completed' });
+
+ // Project agent cannot watch releaseIds
+ const pThread = projectAgent.projectThread(operator.id, project.id);
+ const pRun = s.put('projectRuns', { threadId: pThread.id, projectId: project.id, authorId: operator.id, status: 'running' });
+ const pTools = projectAgent.projectTools(pRun, { connectionId: connection.id, model: 'fixture' });
+ await assert.rejects(() => pTools.find((t) => t.name === 'watch_jobs')!.execute('pw', { releaseIds: [badRel.id], resumeMessage: 'No' }), /not available to project agents/);
+ s.put('projectRuns', { id: pRun.id, status: 'completed' });
+
+ // watch_jobs on releaseIds resumes System Assistant automatically when release becomes ready
+ const rel = s.put('releases', { repoId: selfRepo.id, sha: nextSha, status: 'building' });
+ const watchThread = adminAgent.createAdminThread(owner.id);
+ const watchTurn = adminAgent.startAdminTurn(watchThread.id, owner.id, {
+  message: 'WATCH_RELEASE_FIXTURE',
+  connectionId: connection.id,
+  model: 'fixture'
+ });
+ await until(() => s.get('adminRuns', watchTurn.id)?.status === 'completed');
+ const relWatch = s.all('agentWatches').find((w) => w.threadId === watchThread.id && w.status === 'watching')!;
+ assert.ok(relWatch);
+ assert.deepEqual(relWatch.releaseIds, [rel.id]);
+
+ s.put('releases', { id: rel.id, status: 'ready', health: 'passed', artifactDigest: 'digest-ok' });
+ const resumedRun = await until(() => s.all('adminRuns').find((r) => r.threadId === watchThread.id && r.id !== watchTurn.id && r.status === 'completed'));
+ assert.equal(resumedRun.watchId, relWatch.id);
+ assert.equal(s.get('agentWatches', relWatch.id)?.status, 'triggered');
+ const watchSnap = adminAgent.adminThread(watchThread.id, owner.id);
+ assert.ok(watchSnap.messages.some((m: any) => m.role === 'assistant' && m.text.includes('Release build settled and resumed cleanly')));
+});

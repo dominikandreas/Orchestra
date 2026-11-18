@@ -16,7 +16,7 @@ export function ChatWorkspace({api,projects,repos,connections,projectId,sessionI
  const [projectState,setProjectState]=useState<'loading'|'ready'|'error'>('loading'),[projectError,setProjectError]=useState('');
  const [activity,setActivity]=useState('');
  const [following,setFollowing]=useState(true);
- const transcriptRef=useRef<HTMLDivElement>(null),conversationRef=useRef<HTMLDivElement>(null),followRef=useRef(true),activityCount=useRef(0);
+ const transcriptRef=useRef<HTMLDivElement>(null),transcriptEndRef=useRef<HTMLDivElement>(null),conversationRef=useRef<HTMLDivElement>(null),followRef=useRef(true),activityCount=useRef(0);
  const headingRef=useRef<HTMLHeadingElement>(null),navButtonRef=useRef<HTMLButtonElement>(null),pendingFocus=useRef<string|null>(null);
  const [target,setTarget]=useState(''),[communication,setCommunication]=useState('');
  const [scopeRepo,setScopeRepo]=useState(''),[scopeName,setScopeName]=useState(''),[directory,setDirectory]=useState('');
@@ -63,12 +63,14 @@ export function ChatWorkspace({api,projects,repos,connections,projectId,sessionI
   };
   let loading=false;const poll=async()=>{if(loading)return;loading=true;try{await load();}finally{loading=false;}};void poll();const timer=setInterval(poll,700);return()=>{stopped=true;clearInterval(timer);};
  },[sessionId,project]);
- // Only follow while the reader is near the end; scrolling up preserves their place.
- useLayoutEffect(()=>{const el=conversationRef.current;if(el&&followRef.current)el.scrollTop=el.scrollHeight;},[stream,sessionId,session?.id]);
- const onTranscriptScroll=()=>{const el=conversationRef.current;if(!el)return;const nearEnd=el.scrollHeight-el.clientHeight-el.scrollTop<=48;followRef.current=nearEnd;setFollowing(nearEnd);};
- const jumpToLatest=()=>{const el=conversationRef.current;if(!el)return;followRef.current=true;setFollowing(true);el.scrollTop=el.scrollHeight;transcriptRef.current?.focus({preventScroll:true});};
- useEffect(()=>{if(session&&pendingFocus.current===session.id){headingRef.current?.focus();pendingFocus.current=null;}},[session]);
- const navigateSession=(id:string)=>{setNavOpen(false);pendingFocus.current=id;if(session?.id===id){headingRef.current?.focus();pendingFocus.current=null;}onSession(id);};
+ // Follow the end of the output, not the end of the scrollport: controls and
+ // approvals can be taller than the viewport. Users can still scroll to them.
+ const scrollToLatest=()=>{const el=conversationRef.current,end=transcriptEndRef.current;if(!el||!end)return;const viewport=el.getBoundingClientRect(),marker=end.getBoundingClientRect();el.scrollTop+=marker.bottom-(viewport.top+el.clientTop+el.clientHeight)+12;};
+ useLayoutEffect(()=>{if(followRef.current)scrollToLatest();},[stream,sessionId,session?.id]);
+ const onTranscriptScroll=()=>{const el=conversationRef.current,end=transcriptEndRef.current;if(!el||!end)return;const viewport=el.getBoundingClientRect(),marker=end.getBoundingClientRect(),top=viewport.top+el.clientTop,bottom=top+el.clientHeight;const visible=marker.bottom>=top&&marker.bottom<=bottom+48;followRef.current=visible;setFollowing(visible);};
+ const jumpToLatest=()=>{followRef.current=true;setFollowing(true);scrollToLatest();transcriptRef.current?.focus({preventScroll:true});};
+ useEffect(()=>{if(session&&pendingFocus.current===session.id){headingRef.current?.focus({preventScroll:true});pendingFocus.current=null;}},[session]);
+ const navigateSession=(id:string)=>{setNavOpen(false);pendingFocus.current=id;if(session?.id===id){headingRef.current?.focus({preventScroll:true});pendingFocus.current=null;}onSession(id);};
  const action=async(fn:()=>Promise<void>)=>{const epoch=generation.current;setBusy(true);setError('');try{await fn();}catch(e){if(epoch===generation.current)setError((e as Error).message);}finally{if(epoch===generation.current)setBusy(false);}};
  const create=async(parent?:string)=>{
   const epoch=projectGeneration.current,sessionEpoch=generation.current;
@@ -76,7 +78,7 @@ export function ChatWorkspace({api,projects,repos,connections,projectId,sessionI
   if(epoch!==projectGeneration.current||sessionEpoch!==generation.current)return;setWorkspace(w=>({...w,sessions:[...w.sessions,s]}));navigateSession(s.id);
  };
  const send=async()=>{
-  if(!session||!validModel)return;const epoch=generation.current;followRef.current=true;setFollowing(true);if(conversationRef.current)conversationRef.current.scrollTop=conversationRef.current.scrollHeight;
+  if(!session||!validModel)return;const epoch=generation.current;followRef.current=true;setFollowing(true);scrollToLatest();
   await api(`/workspace/sessions/${session.id}/messages`,'POST',{message,connectionId:connection,model,allowEdits:edits,allowCommands:commands});if(epoch===generation.current){setMessage('');setEdits(false);setCommands(false);}
  };
  const loadMemory=async()=>{const epoch=generation.current;const result=await api(`/workspace/sessions/${sessionId}/memory`);if(epoch!==generation.current)return;setMemory(result);setMemoryDraft(result.find((f:Item)=>f.path===memoryPath)?.content||'');};
@@ -123,6 +125,7 @@ export function ChatWorkspace({api,projects,repos,connections,projectId,sessionI
       {['text','result'].includes(e.type)?<div className="chat-message-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]} components={{img:({alt})=><span>[Image: {alt||'image'}]</span>,a:({href,children})=><a href={href} target="_blank" rel="noreferrer">{children}</a>}}>{e.data.text||''}</ReactMarkdown></div>:['user','communication','child_result','command_output'].includes(e.type)?<p className="chat-plain-message">{e.data.text}</p>:<details><summary>{e.type==='tool'?'Tool started':e.type==='tool_result'?(e.data.isError?'Tool failed':'Tool completed'):e.type==='status'?'Session status':e.type}{e.data.name?`: ${e.data.name}`:e.data.status?`: ${e.data.status}`:''}</summary><pre>{JSON.stringify(e.data,null,2)}</pre></details>}
      </article>)}
      {snapshot.turns.filter((t:Item)=>t.error).map((t:Item)=><p key={t.id} role="alert">{t.status}: {t.error}</p>)}
+     <div ref={transcriptEndRef} className="chat-transcript-end" aria-hidden="true"/>
     </div>
     {snapshot.approvals?.map((a:Item)=><div key={a.id} className="chat-warning"><strong>Exact host command approval</strong><p>Not confined to the project. Approve only if you understand service-account authority. Never approve secrets exposure, unrelated host changes or deployment activation.</p><pre>{a.command}</pre><p>{a.cwd} · {a.timeout/1000}s</p>{isAdmin&&canEdit&&<><button className="btn" onClick={()=>void action(async()=>{await api(`/workspace/approvals/${a.id}`,'POST',{approve:true});})}>Approve exact host command</button><button className="btn" onClick={()=>void action(async()=>{await api(`/workspace/approvals/${a.id}`,'POST',{approve:false});})}>Deny</button></>}</div>)}
     {!!related.length&&canEdit&&<details><summary>Communicate with parent / child</summary><form onSubmit={e=>{e.preventDefault();void action(async()=>{await api(`/workspace/sessions/${session.id}/communicate`,'POST',{toSessionId:target,text:communication});setCommunication('');});}}><select aria-label="Recipient session" value={target} onChange={e=>setTarget(e.target.value)}><option value="">Choose recipient</option>{related.map((s:Item)=><option key={s.id} value={s.id}>{s.agentName} · {s.title}</option>)}</select><input aria-label="Session message" value={communication} onChange={e=>setCommunication(e.target.value)}/><button className="btn" disabled={busy||!target||!communication.trim()}>Send to session</button><small>Durably delivered as Pi context on the recipient's next turn; does not automatically run commands.</small></form></details>}

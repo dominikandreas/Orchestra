@@ -120,19 +120,32 @@ test('tool activity and long untrusted output remain readable without loading re
  finally{await act(async()=>root.unmount());dom.window.close();}
 });
 
-test('long transcript follows only near the end and jump restores following at desktop and narrow widths',async()=>{
+test('transcript end follows streaming and jump recovers from above or tall controls below',async()=>{
  for(const width of [1200,375]){
   const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost',pretendToBeVisual:true});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});Object.defineProperty(dom.window,'innerWidth',{value:width});
   const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);let poll=0;const session={id:'s',projectId:'p',title:'Long',agentName:'Ada',status:'idle',mode:'sandbox'};
-  const api=async(path:string)=>path.endsWith('/connections')?[]:path.includes('/projects/')?{sessions:[session],scopes:[],agents:[],sandbox:{available:true}}:{session,turns:[],events:[{seq:++poll,type:'text',data:{turnId:'t',text:'long output'}}],next:poll,hasMore:false,approvals:[]};
+  const api=async(path:string)=>path.endsWith('/connections')?[]:path.includes('/projects/')?{sessions:[session],scopes:[],agents:[],sandbox:{available:true}}:{session,turns:[],events:[{seq:++poll,type:'text',data:{turnId:'t',text:'long output'}}],next:poll,hasMore:false,approvals:[{id:'a',command:'example',cwd:'/',timeout:1000}]};
   try{await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s',canEdit:true,isAdmin:false,onProject:()=>{},onSession:()=>{}})));
-   const transcript=host.querySelector('.chat-transcript') as HTMLElement;const scroller=host.querySelector('.chat-conversation') as HTMLElement;let height=2000;Object.defineProperty(scroller,'scrollHeight',{get:()=>height});Object.defineProperty(scroller,'clientHeight',{value:300});
-   await act(async()=>{scroller.scrollTop=1700;scroller.dispatchEvent(new dom.window.Event('scroll'));height=2400;await new Promise(r=>setTimeout(r,730));});assert.equal(scroller.scrollTop,2400);
+   const transcript=host.querySelector('.chat-transcript') as HTMLElement,scroller=host.querySelector('.chat-conversation') as HTMLElement,end=host.querySelector('.chat-transcript-end') as HTMLElement;let endPosition=1500;
+   Object.defineProperty(scroller,'clientHeight',{value:300});scroller.getBoundingClientRect=()=>({top:0,bottom:300} as DOMRect);end.getBoundingClientRect=()=>({bottom:endPosition-scroller.scrollTop} as DOMRect);
+   await act(async()=>{scroller.scrollTop=1212;scroller.dispatchEvent(new dom.window.Event('scroll'));endPosition=1900;await new Promise(r=>setTimeout(r,730));});assert.equal(scroller.scrollTop,1612);
    await act(async()=>{scroller.scrollTop=100;scroller.dispatchEvent(new dom.window.Event('scroll'));});assert.ok(host.textContent!.includes('Jump to latest'));
-   await act(async()=>{height=2800;await new Promise(r=>setTimeout(r,730));});assert.equal(scroller.scrollTop,100);
-   await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent==='Jump to latest')!.click();});assert.equal(scroller.scrollTop,2800);assert.equal(document.activeElement,transcript);
+   await act(async()=>{endPosition=2300;await new Promise(r=>setTimeout(r,730));});assert.equal(scroller.scrollTop,100);
+   await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent==='Jump to latest')!.click();});assert.equal(scroller.scrollTop,2012);assert.equal(document.activeElement,transcript);
+   // Simulate scrolling past the end into a tall approval/composer, then jump back.
+   await act(async()=>{scroller.scrollTop=3000;scroller.dispatchEvent(new dom.window.Event('scroll'));});assert.ok(host.textContent!.includes('Jump to latest'));
+   await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent==='Jump to latest')!.click();});assert.equal(scroller.scrollTop,2012);
   }finally{await act(async()=>root.unmount());dom.window.close();}
  }
+});
+
+test('selecting an existing conversation focuses its heading without browser scrolling',async()=>{
+ const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost',pretendToBeVisual:true});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);let focusOptions:FocusOptions|undefined;
+ const original=dom.window.HTMLElement.prototype.focus;dom.window.HTMLElement.prototype.focus=function(options?:FocusOptions){if(this.tagName==='H2')focusOptions=options;original.call(this,options);};
+ const sessions=['s1','s2'].map(id=>({id,projectId:'p',title:id,agentName:'Ada',status:'idle',mode:'sandbox'}));
+ const api=async(path:string)=>path.endsWith('/connections')?[]:path.includes('/projects/')?{sessions,scopes:[],agents:[]}:{session:sessions.find(s=>path.includes(s.id)),turns:[],events:Array.from({length:30},(_,i)=>({seq:i+1,type:'user',data:{text:'History'}})),next:30,hasMore:false,approvals:[]};
+ function Harness(){const [id,setId]=React.useState('s1');return React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:id,canEdit:true,isAdmin:false,onProject:()=>{},onSession:setId});}
+ try{await act(async()=>root.render(React.createElement(Harness)));await act(async()=>{(host.querySelector('[aria-label="Ada, s2, idle, sandbox"]') as HTMLButtonElement).click();});assert.equal(document.activeElement?.tagName,'H2');assert.match(document.activeElement!.textContent!,/s2/);assert.deepEqual(focusOptions,{preventScroll:true});}finally{await act(async()=>root.unmount());dom.window.close();}
 });
 
 test('multiple and repeated activity notices remain distinct across polls',async()=>{
@@ -200,11 +213,11 @@ test('sending resumes following in the conversation scrollport with memory open'
  const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);let poll=0;const session={id:'s',projectId:'p',agentName:'Ada',title:'Chat',mode:'sandbox',status:'idle'};
  const api=async(path:string,method='GET')=>{if(method==='POST')return {};if(path.endsWith('/connections'))return [{id:'c',name:'Provider'}];if(path.endsWith('/models'))return {models:[{id:'m'}]};if(path.endsWith('/memory'))return [{path:'MEMORY.md',content:'Notes',revision:'r'}];if(path.includes('/sessions/s?'))return {session,turns:[],events:[{seq:++poll,type:'text',data:{turnId:'t',text:'Output'}}],next:poll,hasMore:false,approvals:[]};return {sessions:[session],scopes:[],agents:[],sandbox:{available:true}};};
  try{await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s',canEdit:true,isAdmin:false,onProject:()=>{},onSession:()=>{}})));
-  const scroller=host.querySelector('.chat-conversation') as HTMLElement;let height=2400;Object.defineProperty(scroller,'scrollHeight',{get:()=>height});Object.defineProperty(scroller,'clientHeight',{value:300});
+  const scroller=host.querySelector('.chat-conversation') as HTMLElement,end=host.querySelector('.chat-transcript-end') as HTMLElement;let height=2400;Object.defineProperty(scroller,'clientHeight',{value:300});scroller.getBoundingClientRect=()=>({top:0,bottom:300} as DOMRect);end.getBoundingClientRect=()=>({bottom:height-scroller.scrollTop} as DOMRect);
   await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent==='File memory')!.click();});assert.ok(host.querySelector('.chat-memory'));
   await act(async()=>{scroller.scrollTop=100;scroller.dispatchEvent(new dom.window.Event('scroll'));});assert.ok(host.textContent!.includes('Jump to latest'));
   const input=host.querySelector('[aria-label="Message"]') as HTMLTextAreaElement;await act(async()=>{Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype,'value')!.set!.call(input,'hello');input.dispatchEvent(new dom.window.Event('input',{bubbles:true}));});
-  await act(async()=>host.querySelector('form.chat-composer')!.dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true})));assert.equal(scroller.scrollTop,2400);assert.ok(!host.textContent!.includes('Jump to latest'));
-  await act(async()=>{height=2800;await new Promise(r=>setTimeout(r,730));});assert.equal(scroller.scrollTop,2800);
+  await act(async()=>host.querySelector('form.chat-composer')!.dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true})));assert.equal(scroller.scrollTop,2112);assert.ok(!host.textContent!.includes('Jump to latest'));
+  await act(async()=>{height=2800;await new Promise(r=>setTimeout(r,730));});assert.equal(scroller.scrollTop,2512);
  }finally{await act(async()=>root.unmount());dom.window.close();}
 });

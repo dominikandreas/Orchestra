@@ -28,6 +28,7 @@ let repo: any;
 let otherRepo: any;
 let connection: any;
 const wireRequests: any[] = [];
+const prevOrchestraInstallation = process.env.ORCHESTRA_INSTALLATION;
 
 const server = http.createServer(async (req, res) => {
  let body = '';
@@ -128,6 +129,8 @@ before(async () => {
 });
 
 after(async () => {
+ if (prevOrchestraInstallation === undefined) delete process.env.ORCHESTRA_INSTALLATION;
+ else process.env.ORCHESTRA_INSTALLATION = prevOrchestraInstallation;
  await adminAgent.shutdownAdmin();
  await projectAgent.shutdownProjectAgent();
  await control.waitForAdminActions();
@@ -215,9 +218,23 @@ test('repo_tree, repo_file, repo_search, and repo_commits work read-only and enf
 
  // Self read-only checkout fallback works even before registerSelf() mutates store
  const reposBefore = s.all('repos').length;
- const selfTree = await callAdmin('repo_tree', { self: true, path: 'src/server' });
- assert.ok(selfTree.entries.some((e: any) => e.name === 'admin-agent.ts'));
- assert.equal(s.all('repos').length, reposBefore);
+ const fallbackSelf = join(root, 'fallback-self');
+ await mkdir(join(fallbackSelf, 'src', 'server'), { recursive: true });
+ await g.command('git', ['init', '-b', 'main', fallbackSelf]);
+ await g.git(fallbackSelf, 'config', 'user.name', 'Test');
+ await g.git(fallbackSelf, 'config', 'user.email', 'test@example.invalid');
+ await writeFile(join(fallbackSelf, 'src', 'server', 'admin-agent.ts'), '// fixture\n');
+ await g.git(fallbackSelf, 'add', '.');
+ await g.git(fallbackSelf, 'commit', '-m', 'Self checkout fixture');
+ process.env.ORCHESTRA_INSTALLATION = fallbackSelf;
+ try {
+  const selfTree = await callAdmin('repo_tree', { self: true, path: 'src/server' });
+  assert.ok(selfTree.entries.some((e: any) => e.name === 'admin-agent.ts'));
+  assert.equal(s.all('repos').length, reposBefore);
+ } finally {
+  if (prevOrchestraInstallation === undefined) delete process.env.ORCHESTRA_INSTALLATION;
+  else process.env.ORCHESTRA_INSTALLATION = prevOrchestraInstallation;
+ }
 
  // Ref / path injection guards
  await assert.rejects(() => callAdmin('repo_file', { repoId: repo.id, path: 'src/app.ts', ref: '--exec=evil' }), /Invalid ref/);

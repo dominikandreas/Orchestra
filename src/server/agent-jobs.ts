@@ -612,6 +612,8 @@ export function resumeAgentJob(scope: AgentScope, rawArgs: unknown, guardFn: () 
     id: j.id,
     status: 'queued',
     error: null,
+    restartPending: false,
+    restartDepth: 0,
     connectionId: targetConnId,
     provider: conn?.provider || j.provider,
     model: targetModel,

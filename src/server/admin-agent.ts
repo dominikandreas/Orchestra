@@ -10,6 +10,8 @@ import {
  DEFAULT_TERMINAL_OUTPUT_LIMIT,
  approvalSignature,
  buildAdminTurnPrompt,
+ buildRestartContinuationPrompt,
+ claimRestartCandidates,
  compactWorkspaceState,
  formatProjectKnowledgeToolResult,
  formatPromptsAndSkills,
@@ -30,6 +32,8 @@ import { createAgentJobTools,registerWatchHandler,setWatchKindActive,cleanupThre
 
 const active=new Map<string,any>();
 const starting=new Set<string>();
+const activePromises=new Set<Promise<void>>();
+let shuttingDown=false;
 const tokenCache=new Map<string,{mtimeMs:number;size:number;value:{tokens:{input:number;output:number;cacheRead:number;cacheWrite:number;total:number};compactions:any[]}}>();
 export function adminSnapshot(userId:string,options:{summary?:boolean}={}){
  requireAdministrator(userId);
@@ -192,10 +196,17 @@ export const messageSchema=z.object({
     data:z.string()
   })).optional()
 });
-export function startAdminTurn(threadId:string,userId:string,input:unknown){const user=requireAdministrator(userId);adminThread(threadId,userId);const b=messageSchema.parse(input);if(starting.has(threadId)||active.has(threadId)||all('adminRuns').some(r=>r.threadId===threadId&&r.status==='running'))throw Error('Wait for this turn to finish or stop it first');const c=get('connections',b.connectionId);if(!c||c.status!=='connected'||c.ownerId!==userId&&!c.shared)throw Error('Choose one of your connected model providers');
+function launchAdminTurn(run:Row,b:z.infer<typeof messageSchema>){
+ starting.add(run.threadId);
+ const p=runAdminTurn(run,b).catch(()=>{}).finally(()=>{activePromises.delete(p);});
+ activePromises.add(p);
+ return run;
+}
+export function startAdminTurn(threadId:string,userId:string,input:unknown){if(shuttingDown)throw Error('Service is restarting; retry in a moment');const user=requireAdministrator(userId);adminThread(threadId,userId);const b=messageSchema.parse(input);if(starting.has(threadId)||active.has(threadId)||all('adminRuns').some(r=>r.threadId===threadId&&r.status==='running'))throw Error('Wait for this turn to finish or stop it first');const c=get('connections',b.connectionId);if(!c||c.status!=='connected'||c.ownerId!==userId&&!c.shared)throw Error('Choose one of your connected model providers');
  setWatchKindActive('admin',true);
- const userMsg=put('adminMessages',{threadId,role:'user',text:b.message,context:b.context,images:b.images,attachments:b.attachments});put('adminThreads',{id:threadId,title:all('adminMessages').filter(m=>m.threadId===threadId&&m.role==='user').length===1?b.message.slice(0,80):get('adminThreads',threadId)!.title,connectionId:c.id,model:b.model,thinkingLevel:b.thinkingLevel});const run=put('adminRuns',{threadId,authorId:user.id,title:b.message.slice(0,90),status:'running',context:b.context,thinkingLevel:b.thinkingLevel,userMessageId:userMsg.id});put('adminMessages',{id:userMsg.id,runId:run.id});starting.add(threadId);void runAdminTurn(run,b).catch(()=>{});return run;}
+ const userMsg=put('adminMessages',{threadId,role:'user',text:b.message,context:b.context,images:b.images,attachments:b.attachments});put('adminThreads',{id:threadId,title:all('adminMessages').filter(m=>m.threadId===threadId&&m.role==='user').length===1?b.message.slice(0,80):get('adminThreads',threadId)!.title,connectionId:c.id,model:b.model,thinkingLevel:b.thinkingLevel});const run=put('adminRuns',{threadId,authorId:user.id,title:b.message.slice(0,90),status:'running',context:b.context,connectionId:c.id,model:b.model,thinkingLevel:b.thinkingLevel,userMessageId:userMsg.id});put('adminMessages',{id:userMsg.id,runId:run.id});return launchAdminTurn(run,b);}
 function resumeAdminTurnFromWatch(watch:Row,promptText:string){
+ if(shuttingDown)throw Error('Service is restarting; retry in a moment');
  const user=requireAdministrator(watch.authorId);
  const thread=get('adminThreads',watch.threadId);
  if(!thread||thread.authorId!==watch.authorId)throw Error('Conversation access denied');
@@ -208,11 +219,9 @@ function resumeAdminTurnFromWatch(watch:Row,promptText:string){
  const b=messageSchema.parse({message:promptText,connectionId:c.id,model:watch.model,thinkingLevel,context});
  setWatchKindActive('admin',true);
  const userMsg=put('adminMessages',{threadId:watch.threadId,role:'user',text:b.message,context:b.context,watchId:watch.id});
- const run=put('adminRuns',{threadId:watch.threadId,authorId:user.id,title:b.message.slice(0,90),status:'running',context:b.context,thinkingLevel:b.thinkingLevel,userMessageId:userMsg.id,watchId:watch.id,watchDepth:(watch.watchDepth||0)+1});
+ const run=put('adminRuns',{threadId:watch.threadId,authorId:user.id,title:b.message.slice(0,90),status:'running',context:b.context,connectionId:c.id,model:watch.model,thinkingLevel:b.thinkingLevel,userMessageId:userMsg.id,watchId:watch.id,watchDepth:(watch.watchDepth||0)+1});
  put('adminMessages',{id:userMsg.id,runId:run.id});
- starting.add(watch.threadId);
- void runAdminTurn(run,b).catch(()=>{});
- return run;
+ return launchAdminTurn(run,b);
 }
 registerWatchHandler('admin',{
  isThreadBusy:(threadId)=>starting.has(threadId)||active.has(threadId)||all('adminRuns').some(r=>r.threadId===threadId&&r.status==='running'),
@@ -256,8 +265,98 @@ export async function compactAdminThread(threadId:string,userId:string,options:{
   session?.dispose();
  }
 }
-export function recoverAdminRuns(){setWatchKindActive('admin',true);for(const kind of ['adminRuns','adminActions'])for(const r of all(kind).filter(r=>r.status==='running'))put(kind,{id:r.id,status:'interrupted',error:'Service restarted. Inspect the result before submitting a new action.'});}
-export async function shutdownAdmin(){setWatchKindActive('admin',false);for(const [id,s] of active){for(const r of all('adminRuns').filter(r=>r.threadId===id&&r.status==='running'))put('adminRuns',{id:r.id,status:'interrupted'});await s.abort();}}
+export function recoverAdminRuns(){
+ shuttingDown=false;
+ setWatchKindActive('admin',true);
+ for(const a of all('adminActions').filter(r=>r.status==='running'))
+  put('adminActions',{id:a.id,status:'interrupted',error:'Service restarted. Inspect the result before submitting a new action.',finished:new Date().toISOString()});
+ for(const a of all('adminActions').filter(r=>r.status==='awaiting_approval'&&r.jobId))
+  put('adminActions',{id:a.id,status:'rejected',error:'Owning task was interrupted by service restart',decided:new Date().toISOString()});
+ for(const r of all('adminRuns').filter(r=>r.status==='running'))
+  put('adminRuns',{id:r.id,status:'interrupted',error:'Service restarted. Inspect the result before submitting a new action.',interruptedByRestart:true,restartPending:true,finished:new Date().toISOString()});
+}
+export function resumeInterruptedAdminRuns(){
+ if(shuttingDown)return [];
+ setWatchKindActive('admin',true);
+ const candidates=claimRestartCandidates({
+  kind:'adminRuns',
+  groupKey:'threadId',
+  shouldSkip:(threadId,claimed)=>
+   !threadId
+   ||!claimed.authorId
+   ||starting.has(threadId)
+   ||active.has(threadId)
+   ||all('adminRuns').some(x=>x.threadId===threadId&&x.status==='running')
+   ||all('adminRuns').some(x=>x.threadId===threadId&&x.id!==claimed.id&&String(x.created||'')>String(claimed.created||''))
+   ||all('adminMessages').some(m=>m.threadId===threadId&&m.id!==claimed.userMessageId&&String(m.created||'')>String(claimed.created||''))
+ });
+ const resumed:Row[]=[];
+ for(const claimed of candidates){
+  const thread=get('adminThreads',claimed.threadId);
+  if(!thread||thread.authorId!==claimed.authorId){
+   put('adminRuns',{id:claimed.id,error:'Service restarted; automatic continuation skipped because conversation no longer exists.'});
+   continue;
+  }
+  try{
+   requireAdministrator(claimed.authorId);
+  }catch{
+   put('adminRuns',{id:claimed.id,error:'Service restarted; automatic continuation skipped because administrator access is unavailable.'});
+   continue;
+  }
+  const connectionId=claimed.connectionId||thread.connectionId;
+  const model=claimed.model||thread.model;
+  const thinkingLevel=(claimed.thinkingLevel||thread.thinkingLevel||'off') as z.infer<typeof messageSchema>['thinkingLevel'];
+  const c=connectionId?get('connections',connectionId):undefined;
+  if(!c||c.status!=='connected'||(c.ownerId!==claimed.authorId&&!c.shared)||!model){
+   put('adminRuns',{id:claimed.id,error:'Service restarted; automatic continuation skipped because the model provider is unavailable.'});
+   continue;
+  }
+  const origMsg=!claimed.promptPersisted&&claimed.userMessageId?get('adminMessages',claimed.userMessageId):undefined;
+  const useOriginal=!claimed.promptPersisted&&Boolean(origMsg?.text);
+  const threadActions=all('adminActions').filter(a=>a.threadId===claimed.threadId);
+  const pendingApprovalIds=threadActions.filter(a=>a.status==='awaiting_approval').map(a=>a.id);
+  const interruptedActionIds=threadActions.filter(a=>a.status==='interrupted'&&(!claimed.created||String(a.updated||a.created)>=String(claimed.created))).map(a=>a.id);
+  const promptText=useOriginal?origMsg!.text:buildRestartContinuationPrompt({kind:'admin',pendingApprovalIds,interruptedActionIds});
+  const b:z.infer<typeof messageSchema>={
+   message:promptText,
+   connectionId:c.id,
+   model,
+   thinkingLevel,
+   context:claimed.context||{},
+   ...(useOriginal&&origMsg?.images?{images:origMsg.images}:{}),
+   ...(useOriginal&&origMsg?.attachments?{attachments:origMsg.attachments}:{})
+  };
+  const nextRun=put('adminRuns',{
+   threadId:claimed.threadId,
+   authorId:claimed.authorId,
+   title:claimed.title||'Continue after restart',
+   status:'running',
+   context:b.context,
+   connectionId:c.id,
+   model,
+   thinkingLevel,
+   ...(useOriginal&&origMsg?{userMessageId:origMsg.id}:{}),
+   ...(claimed.watchId?{watchId:claimed.watchId}:{}),
+   ...(claimed.watchDepth!==undefined?{watchDepth:claimed.watchDepth}:{}),
+   resumedFromRunId:claimed.id,
+   restartDepth:(claimed.restartDepth||0)+1,
+   isRestartContinuation:!useOriginal
+  });
+  put('adminRuns',{id:claimed.id,error:null,continuedByRunId:nextRun.id});
+  resumed.push(launchAdminTurn(nextRun,b));
+ }
+ return resumed;
+}
+export async function shutdownAdmin(){
+ shuttingDown=true;
+ setWatchKindActive('admin',false);
+ for(const r of all('adminRuns').filter(r=>r.status==='running'))
+  put('adminRuns',{id:r.id,status:'interrupted',error:'Service restarted; continuing automatically.',interruptedByRestart:true,restartPending:true,finished:new Date().toISOString()});
+ await Promise.all([...active.values()].map(s=>Promise.resolve(s.abort()).catch(()=>{})));
+ if(activePromises.size){
+  await Promise.race([Promise.allSettled([...activePromises]),new Promise<void>(r=>setTimeout(r,5000))]);
+ }
+}
 export function adminTools(run:Row,selection:{connectionId:string,model:string,thinkingLevel?:string},onActionObserved?:(action:Row)=>void){
  const guard=()=>{const u=requireAdministrator(run.authorId);if(get('adminRuns',run.id)?.status!=='running')throw Error('Admin turn is no longer running');return u;};
  const tool=(name:string,description:string,parameters:any,fn:(a:any,signal?:AbortSignal)=>Promise<any>|any)=>({name,label:name.replaceAll('_',' '),description,parameters,execute:async(_id:string,a:any,signal?:AbortSignal)=>{guard();const result=await fn(a,signal);guard();return {content:[{type:'text' as const,text:JSON.stringify(redact(result))}],details:{}};}});
@@ -342,7 +441,8 @@ export function adminTools(run:Row,selection:{connectionId:string,model:string,t
  ];
 }
 async function runAdminTurn(run:Row,b:z.infer<typeof messageSchema>){let session:any;try{
- await mkdir(join(adminDir,'sessions',run.threadId),{recursive:true,mode:0o700});const mr=await runtime(b.connectionId);const c=get('connections',b.connectionId)!;const model=mr.getModel(c.provider,b.model);if(!model)throw Error('Selected model is unavailable');
+ if(shuttingDown||get('adminRuns',run.id)?.status!=='running')return;
+ await mkdir(join(adminDir,'sessions',run.threadId),{recursive:true,mode:0o700});const mr=await runtime(b.connectionId);if(shuttingDown||get('adminRuns',run.id)?.status!=='running')return;const c=get('connections',b.connectionId)!;const model=mr.getModel(c.provider,b.model);if(!model)throw Error('Selected model is unavailable');
  const contextProjectId=b.context?.projectId;
  const scopedResources=all('resources').filter(r=>(!r.projectId||(contextProjectId&&r.projectId===contextProjectId))&&r.active&&r.kind!=='extension');
  const {promptSection,skillSection}=formatPromptsAndSkills(scopedResources,{hasSkillTool:true,includeSkillsInlineMaxChars:0});
@@ -373,9 +473,9 @@ Project knowledge routing:
 Environment & skills:
 - Current installation source: ${resolve('.')}.
 - Manage or load skills on demand with list_skills / use_skill / create_skill / deactivate_skill.${extraResources?`\n\n${extraResources}`:''}`;
- const pm=packageManager();const paths=await pm.resolve(async()=> 'skip');
+ const pm=packageManager();const paths=await pm.resolve(async()=> 'skip');if(shuttingDown||get('adminRuns',run.id)?.status!=='running')return;
  const enabled=new Set(all('adminPlugins').filter(p=>p.kind==='package'&&p.status==='enabled').map(p=>p.source));const allowed=(r:any)=>r.enabled&&enabled.has(r.metadata.source);
- const loader=new DefaultResourceLoader({cwd:adminDir,agentDir:join(adminDir,'isolated-loader'),settingsManager:SettingsManager.inMemory(),noExtensions:true,noSkills:true,noPromptTemplates:true,noThemes:true,noContextFiles:true,additionalExtensionPaths:[...pluginPaths(),...paths.extensions.filter(allowed).map(r=>r.path)],additionalSkillPaths:paths.skills.filter(allowed).map(r=>r.path),additionalPromptTemplatePaths:paths.prompts.filter(allowed).map(r=>r.path),systemPromptOverride:()=>prompt});await loader.reload();
+ const loader=new DefaultResourceLoader({cwd:adminDir,agentDir:join(adminDir,'isolated-loader'),settingsManager:SettingsManager.inMemory(),noExtensions:true,noSkills:true,noPromptTemplates:true,noThemes:true,noContextFiles:true,additionalExtensionPaths:[...pluginPaths(),...paths.extensions.filter(allowed).map(r=>r.path)],additionalSkillPaths:paths.skills.filter(allowed).map(r=>r.path),additionalPromptTemplatePaths:paths.prompts.filter(allowed).map(r=>r.path),systemPromptOverride:()=>prompt});await loader.reload();if(shuttingDown||get('adminRuns',run.id)?.status!=='running')return;
  if(loader.getExtensions().errors.length)throw Error('Pi plugin load failed: '+JSON.stringify(loader.getExtensions().errors));
  const thread=get('adminThreads',run.threadId)!;
  const manager=thread.sessionFile?SessionManager.open(thread.sessionFile):SessionManager.create(adminDir,join(adminDir,'sessions',run.threadId));
@@ -388,8 +488,8 @@ Environment & skills:
    : (b.thinkingLevel === 'off' ? 'off' : 'medium');
   session.setThinkingLevel(effectiveThinking);
  }
- put('adminThreads',{id:run.threadId,sessionFile:manager.getSessionFile()});active.set(run.threadId,session);starting.delete(run.threadId);if(get('adminRuns',run.id)?.status!=='running')return;
- let toolCount=0,streamedThinking='';session.subscribe((e:any)=>{if(e.type==='message_update'){if(e.assistantMessageEvent.type==='text_delta')event(run.id,'text',e.assistantMessageEvent.delta);else if(e.assistantMessageEvent.type==='thinking_delta'){streamedThinking+=e.assistantMessageEvent.delta;event(run.id,'thinking',e.assistantMessageEvent.delta);}else if(e.assistantMessageEvent.type==='thinking_end'){if(!streamedThinking&&e.assistantMessageEvent.content){streamedThinking=e.assistantMessageEvent.content;event(run.id,'thinking',e.assistantMessageEvent.content);}}}if(e.type==='tool_execution_start'){event(run.id,'tool',{toolCallId:e.toolCallId,name:e.toolName,args:e.args});if(++toolCount>30)void session.abort();}if(e.type==='tool_execution_update'){event(run.id,'tool_update',{toolCallId:e.toolCallId,name:e.toolName,args:e.args,partialResult:e.partialResult});}if(e.type==='tool_execution_end')event(run.id,'tool_result',{toolCallId:e.toolCallId,name:e.toolName,result:e.result,isError:e.isError,durationMs:e.durationMs});});
+ put('adminThreads',{id:run.threadId,sessionFile:manager.getSessionFile()});active.set(run.threadId,session);starting.delete(run.threadId);if(shuttingDown||get('adminRuns',run.id)?.status!=='running')return;
+ let toolCount=0,streamedThinking='';session.subscribe((e:any)=>{if(e.type==='message_end'&&e.message?.role==='user'){put('adminRuns',{id:run.id,promptPersisted:true});}else if(e.type==='message_update'){if(e.assistantMessageEvent.type==='text_delta')event(run.id,'text',e.assistantMessageEvent.delta);else if(e.assistantMessageEvent.type==='thinking_delta'){streamedThinking+=e.assistantMessageEvent.delta;event(run.id,'thinking',e.assistantMessageEvent.delta);}else if(e.assistantMessageEvent.type==='thinking_end'){if(!streamedThinking&&e.assistantMessageEvent.content){streamedThinking=e.assistantMessageEvent.content;event(run.id,'thinking',e.assistantMessageEvent.content);}}}if(e.type==='tool_execution_start'){event(run.id,'tool',{toolCallId:e.toolCallId,name:e.toolName,args:e.args});if(++toolCount>30)void session.abort();}if(e.type==='tool_execution_update'){event(run.id,'tool_update',{toolCallId:e.toolCallId,name:e.toolName,args:e.args,partialResult:e.partialResult});}if(e.type==='tool_execution_end')event(run.id,'tool_result',{toolCallId:e.toolCallId,name:e.toolName,result:e.result,isError:e.isError,durationMs:e.durationMs});});
  const lastCompletedRun=all('adminRuns').filter(r=>r.threadId===run.threadId&&r.id!==run.id&&r.status==='completed').sort((a,c)=>String(c.finished||c.created).localeCompare(String(a.finished||a.created)))[0];
  const sf=resolveAdminThreadSessionFile(thread);
  const lastCompactionAt=getThreadTokensAndCompactions(sf).compactions.at(-1)?.timestamp;
@@ -402,11 +502,12 @@ Environment & skills:
   compactedSinceLastRun,
   actions:threadActions,
   reportedApprovals:thread.reportedApprovals,
-  attachments:b.attachments
+  attachments:b.attachments,
+  ...(run.isRestartContinuation?{requestLabel:'System continuation'}:{})
  });
  const promptImages=b.images?.map(img=>({type:'image' as const,data:img.data,mimeType:img.mimeType||'image/png'}));
  await session.prompt(adminPrompt,promptImages?.length?{images:promptImages}:undefined);
- if(get('adminRuns',run.id)?.status!=='running')return;const last=session.messages.filter((m:any)=>m.role==='assistant').at(-1);if(last?.stopReason==='error'||last?.stopReason==='aborted')throw Error(last.errorMessage||'Admin turn stopped or reached its limit');
+ if(shuttingDown||get('adminRuns',run.id)?.status!=='running')return;const last=session.messages.filter((m:any)=>m.role==='assistant').at(-1);if(last?.stopReason==='error'||last?.stopReason==='aborted')throw Error(last.errorMessage||'Admin turn stopped or reached its limit');
  const answer=redact(session.getLastAssistantText()||'The requested tools have completed.');event(run.id,'result',answer);put('adminMessages',{threadId:run.threadId,role:'assistant',text:answer,runId:run.id});
  const freshThread=get('adminThreads',run.threadId);
  if(freshThread){

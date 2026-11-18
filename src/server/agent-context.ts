@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { all, get, hash, redact, type Row } from './store.js';
+import { all, get, hash, put, redact, transaction, type Row } from './store.js';
 import {
  coalesceEvents,
  summarizeAction,
@@ -905,6 +905,7 @@ export function buildAdminTurnPrompt(params: {
  actions: Row[];
  reportedApprovals?: Record<string, string>;
  attachments?: Array<{ name: string; data: string }>;
+ requestLabel?: string;
 }): { prompt: string; deliveredApprovalSignatures: Record<string, string> } {
  const normContext = normalizeUiContext(params.context);
  const normLast = normalizeUiContext(params.lastDeliveredContext);
@@ -953,13 +954,86 @@ export function buildAdminTurnPrompt(params: {
   headerLines.push(`Approval updates${suffix}: ${JSON.stringify(redact(updates))}`);
  }
 
- let prompt = headerLines.length ? `${headerLines.join('\n')}\n\nAdministrator request:\n${params.message}` : params.message;
+ const label = params.requestLabel || 'Administrator request';
+ let prompt = headerLines.length ? `${headerLines.join('\n')}\n\n${label}:\n${params.message}` : params.message;
  if (params.attachments?.length) {
   for (const att of params.attachments) {
    prompt += `\n\n--- Attachment: ${att.name} ---\n${att.data}`;
   }
  }
  return { prompt, deliveredApprovalSignatures };
+}
+
+ export const MAX_RESTART_CONTINUATIONS = 5;
+
+/**
+ * Atomically claim the latest restart-interrupted record per groupKey (e.g. threadId,
+ * sessionId, or id), clearing stale pending flags and bounding consecutive restart chains.
+ */
+export function claimRestartCandidates(options: {
+ kind: string;
+ groupKey: string;
+ sortOrder?: 'asc' | 'desc';
+ depthExceededError?: string;
+ shouldSkip?: (groupId: string, claimed: Row) => boolean;
+}): Row[] {
+ const dir = options.sortOrder === 'asc' ? 1 : -1;
+ const pending = all(options.kind)
+  .filter((r) => r.status === 'interrupted' && r.restartPending === true)
+  .sort((a, b) => dir * String(a.created || '').localeCompare(String(b.created || '')));
+ const seen = new Set<string>();
+ const claimedRows: Row[] = [];
+ for (const candidate of pending) {
+  const groupId = candidate[options.groupKey];
+  if (typeof groupId === 'string' && groupId) {
+   if (seen.has(groupId)) {
+    put(options.kind, { id: candidate.id, restartPending: false });
+    continue;
+   }
+   seen.add(groupId);
+  }
+  const claimed = transaction(() => {
+   const fresh = get(options.kind, candidate.id);
+   if (!fresh || fresh.status !== 'interrupted' || !fresh.restartPending) return undefined;
+   return put(options.kind, { id: fresh.id, restartPending: false });
+  });
+  if (!claimed) continue;
+  if (options.shouldSkip?.(typeof groupId === 'string' ? groupId : '', claimed)) continue;
+  if ((claimed.restartDepth || 0) >= MAX_RESTART_CONTINUATIONS) {
+   put(options.kind, {
+    id: claimed.id,
+    error: options.depthExceededError || 'Service restarted repeatedly; send a new message to continue.'
+   });
+   continue;
+  }
+  claimedRows.push(claimed);
+ }
+ return claimedRows;
+}
+
+export function buildRestartContinuationPrompt(options: {
+ kind: 'admin' | 'project' | 'job' | 'workspace';
+ pendingApprovalIds?: string[];
+ interruptedActionIds?: string[];
+}): string {
+ const base: Record<typeof options.kind, string> = {
+  admin:
+   '[Automatic continuation after service restart]\nThe Orchestra service restarted while your previous turn was in progress. Running host/admin actions were marked interrupted and not replayed. Inspect current state (approval updates above, workspace_state, releases, or check_jobs) before repeating side-effecting operations, then continue and finish the request.',
+  project:
+   '[Automatic continuation after service restart]\nThe Orchestra service restarted while your previous turn was in progress. Inspect current project state (project_state, check_jobs, inspect_change, or project_knowledge) before repeating side-effecting tool calls (such as start_job, plan_change, or save_project_knowledge), then continue and finish the request.',
+  job:
+   '[Automatic continuation after service restart]\nThe Orchestra service restarted while this task was in progress. Inspect the current workspace files and state before repeating actions, then continue and finish the task.',
+  workspace:
+   '[Automatic continuation after service restart]\nThe Orchestra service restarted while the previous turn was in progress. Tools and pending host command approvals were not replayed. Inspect current files and state before repeating actions, then continue completing the previous request.'
+ };
+ const extras: string[] = [];
+ if (options.kind === 'admin' && options.pendingApprovalIds?.length) {
+  extras.push(`Pending approval action(s) still awaiting human decision: ${options.pendingApprovalIds.join(', ')}. Do not re-propose duplicates.`);
+ }
+ if (options.kind === 'admin' && options.interruptedActionIds?.length) {
+  extras.push(`Interrupted action(s) from the previous turn: ${options.interruptedActionIds.join(', ')}. Inspect with inspect_record before retrying.`);
+ }
+ return extras.length ? `${base[options.kind]}\n${extras.join('\n')}` : base[options.kind];
 }
 
 export function formatWorkspaceMemorySections(

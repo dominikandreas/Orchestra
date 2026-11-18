@@ -1,14 +1,14 @@
 import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, renameSync, unlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, renameSync, unlinkSync, realpathSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join, dirname } from 'node:path';
 import { all,get,put,del,event,events,redact,dataDir,admin,hash,type Row } from './store.js';
-import { compactSessionTree,formatWorkspaceMemorySections } from './agent-context.js';
+import { buildRestartContinuationPrompt,claimRestartCandidates,compactSessionTree,formatWorkspaceMemorySections } from './agent-context.js';
 import { createWorkspaceJobTools,notifyWatchMonitor } from './agent-jobs.js';
 import { usable,workspaceModelRuntime } from './providers.js';
-import { access,scoped,resolveScope,acquireLease,releaseLease,initializeMemory,readMemory,writeMemory,withScopedPath,readTextFile,listFiles } from './workspace-data.js';
+import { access,scoped,resolveScope,acquireLease,releaseLease,initializeMemory,readMemory,writeMemory,withScopedPath,readTextFile,listFiles,checkoutPath,inside } from './workspace-data.js';
 
 const active=new Map<string,{abort:AbortController;session?:any}>();
 let closing=false;
@@ -35,6 +35,7 @@ export function guard(turn:Row){
  return {session:s,user};
 }
 export function startTurn(userId:string,deviceId:string,sessionId:string,input:{message:string;connectionId:string;model:string;allowEdits:boolean;allowCommands:boolean}){
+ if(closing)throw Error('Service is restarting; retry in a moment');
  const s=get('workspaceSessions',sessionId);if(!s)throw Error('Session not found');access(userId,deviceId,s.projectId,true);
  if(!input.message?.trim()||input.message.length>20000)throw Error('Message must be 1–20000 characters');
  if(!usable(input.connectionId,userId,s.projectId))throw Error('Choose a connected provider available to this project');
@@ -66,11 +67,86 @@ export async function recoverWorkspace(){
  const unsafe=new Set<string>();
  for(const process of all('workspaceProcesses'))try{await stopTrackedProcess(process);del('workspaceProcesses',process.id);}catch{unsafe.add(process.turnId);}
  for(const t of all('workspaceTurns').filter(t=>t.container))try{await removeContainer(t.container);put('workspaceTurns',{id:t.id,container:null});}catch{unsafe.add(t.id);}
- for(const t of all('workspaceTurns').filter(t=>['queued','running'].includes(t.status))){put('workspaceTurns',{id:t.id,status:'interrupted',error:'Service restarted. Tools were not replayed; send a new message to resume.'});put('workspaceSessions',{id:t.sessionId,status:'interrupted'});event(t.sessionId,'status',{turnId:t.id,status:'interrupted'});}
+ for(const t of all('workspaceTurns').filter(t=>['queued','running'].includes(t.status))){put('workspaceTurns',{id:t.id,status:'interrupted',error:'Service restarted. Tools were not replayed; send a new message to resume.',interruptedByRestart:true,restartPending:!unsafe.has(t.id)});put('workspaceSessions',{id:t.sessionId,status:'interrupted'});event(t.sessionId,'status',{turnId:t.id,status:'interrupted'});}
  for(const l of all('workspaceLeases'))if(unsafe.has(l.turnId))put('workspaceLeases',{id:l.id,quarantined:true});else del('workspaceLeases',l.id);
  for(const a of all('workspaceApprovals').filter(a=>['pending','approved'].includes(a.status)))put('workspaceApprovals',{id:a.id,status:'expired'});
 }
-export async function shutdownWorkspace(){closing=true;for(const a of active.values()){a.abort.abort();void a.session?.abort();}for(let n=0;n<100&&active.size;n++)await delay(30);}
+export function resumeInterruptedWorkspaceTurns(){
+ if(closing)return [];
+ const candidates=claimRestartCandidates({
+  kind:'workspaceTurns',
+  groupKey:'sessionId',
+  depthExceededError:'Service restarted repeatedly; send a new message to resume.',
+  shouldSkip:(sessionId,claimed)=>
+   !sessionId
+   ||!claimed.projectId
+   ||!claimed.authorId
+   ||!claimed.deviceId
+   ||all('workspaceTurns').some(x=>x.sessionId===sessionId&&x.id!==claimed.id&&(String(x.created||'')>String(claimed.created||'')||['queued','running'].includes(x.status)))
+ });
+ const queuedTurns:Row[]=[];
+ for(const claimed of candidates){
+  const s=get('workspaceSessions',claimed.sessionId);
+  if(!s||s.projectId!==claimed.projectId||s.status==='cancelled')continue;
+  try{
+   access(claimed.authorId,claimed.deviceId,s.projectId,true);
+  }catch{
+   put('workspaceTurns',{id:claimed.id,error:'Service restarted; automatic continuation skipped because workspace access is unavailable.'});
+   continue;
+  }
+  if(s.scopeId){
+   const scope=get('workspaceScopes',s.scopeId);
+   if(!scope||scope.projectId!==s.projectId||scope.revision!==claimed.scopeRevision){
+    put('workspaceTurns',{id:claimed.id,error:'Service restarted; automatic continuation skipped because subproject mapping changed.'});
+    continue;
+   }
+   const rawRoot=checkoutPath(scope.repoId);
+   const root=existsSync(rawRoot)?realpathSync(rawRoot):rawRoot;
+   if(all('workspaceLeases').some(l=>l.quarantined&&(inside(l.root,root)||inside(root,l.root)))){
+    put('workspaceTurns',{id:claimed.id,error:'Service restarted; checkout is quarantined and cannot resume automatically.'});
+    continue;
+   }
+  }
+  if(!claimed.connectionId||!claimed.model||!usable(claimed.connectionId,claimed.authorId,s.projectId)){
+   put('workspaceTurns',{id:claimed.id,error:'Service restarted; automatic continuation skipped because the model provider is unavailable.'});
+   continue;
+  }
+  const message=claimed.promptPersisted?buildRestartContinuationPrompt({kind:'workspace'}):claimed.message;
+  if(!message)continue;
+  const nextTurn=put('workspaceTurns',{
+   sessionId:s.id,
+   projectId:s.projectId,
+   authorId:claimed.authorId,
+   deviceId:claimed.deviceId,
+   scopeRevision:claimed.scopeRevision,
+   message,
+   connectionId:claimed.connectionId,
+   model:claimed.model,
+   allowEdits:claimed.allowEdits===true,
+   allowCommands:claimed.allowCommands===true,
+   status:'queued',
+   resumedFromTurnId:claimed.id,
+   restartDepth:(claimed.restartDepth||0)+1,
+   isRestartContinuation:Boolean(claimed.promptPersisted)
+  });
+  put('workspaceTurns',{id:claimed.id,error:null,continuedByTurnId:nextTurn.id});
+  put('workspaceSessions',{id:s.id,status:'queued',connectionId:claimed.connectionId,model:claimed.model});
+  event(s.id,'status',{turnId:nextTurn.id,status:'queued',agentName:s.agentName,resumedFromTurnId:claimed.id});
+  queuedTurns.push(nextTurn);
+ }
+ if(queuedTurns.length)void pump();
+ return queuedTurns;
+}
+export async function shutdownWorkspace(){
+ closing=true;
+ for(const t of all('workspaceTurns').filter(t=>t.status==='queued')){
+  put('workspaceTurns',{id:t.id,status:'interrupted',error:'Service stopped; continuing automatically on restart.',interruptedByRestart:true,restartPending:true});
+  put('workspaceSessions',{id:t.sessionId,status:'interrupted'});
+  event(t.sessionId,'status',{turnId:t.id,status:'interrupted'});
+ }
+ for(const a of active.values()){a.abort.abort();void a.session?.abort();}
+ for(let n=0;n<100&&active.size;n++)await delay(30);
+}
 const delay=(n:number)=>new Promise<void>(r=>setTimeout(r,n));
 
 function procStat(pid:number){
@@ -185,7 +261,7 @@ async function runTurn(turn:Row,state:{abort:AbortController;session?:any}){
   access(turn.authorId,turn.deviceId,turn.projectId,true);
   const s=get('workspaceSessions',turn.sessionId)!;
   mapping=await resolveScope(s.projectId,s.scopeId);
-  if(get('workspaceTurns',turn.id)?.status!=='queued'||signal.aborted)return;
+  if(closing||get('workspaceTurns',turn.id)?.status!=='queued'||signal.aborted)return;
   if(mapping&&!acquireLease(mapping.root,turn.id))return;
   leased=!!mapping;started=true;
   put('workspaceTurns',{id:turn.id,status:'running'});put('workspaceSessions',{id:s.id,status:'running'});event(s.id,'status',{turnId:turn.id,status:'running',agentName:s.agentName});
@@ -224,7 +300,8 @@ async function runTurn(turn:Row,state:{abort:AbortController;session?:any}){
   acknowledgeDeliveries(s.id,manager.getSessionFile()!);
   let calls=0;
   session.subscribe((e:any)=>{
-   if(e.type==='message_update'&&e.assistantMessageEvent.type==='text_delta')event(s.id,'text',{turnId:turn.id,agentName:s.agentName,text:e.assistantMessageEvent.delta});
+   if(e.type==='message_end'&&e.message?.role==='user')put('workspaceTurns',{id:turn.id,promptPersisted:true});
+   else if(e.type==='message_update'&&e.assistantMessageEvent.type==='text_delta')event(s.id,'text',{turnId:turn.id,agentName:s.agentName,text:e.assistantMessageEvent.delta});
    else if(e.type==='tool_execution_start'){event(s.id,'tool',{turnId:turn.id,name:e.toolName,args:e.args,toolCallId:e.toolCallId});if(++calls>50){state.abort.abort();void session.abort();}}
    else if(e.type==='tool_execution_end')event(s.id,'tool_result',{turnId:turn.id,name:e.toolName,result:e.result,isError:e.isError});
   });
@@ -237,7 +314,7 @@ async function runTurn(turn:Row,state:{abort:AbortController;session?:any}){
   if(s.parentSessionId){const report=communicate(turn.authorId,turn.deviceId,s.id,s.parentSessionId,text.slice(0,20000));event(s.parentSessionId,'child_result',{sessionId:s.id,agentName:s.agentName,deliveryId:report.id,text});}
  }catch(e){
   if(['queued','running'].includes(get('workspaceTurns',turn.id)?.status)){
-   const error=redact(String(e));put('workspaceTurns',{id:turn.id,status:closing?'interrupted':'failed',error});put('workspaceSessions',{id:turn.sessionId,status:closing?'interrupted':'failed'});event(turn.sessionId,'status',{turnId:turn.id,status:closing?'interrupted':'failed',error});
+   const error=redact(String(e));put('workspaceTurns',{id:turn.id,status:closing?'interrupted':'failed',error,...(closing?{interruptedByRestart:true,restartPending:true}:{})});put('workspaceSessions',{id:turn.sessionId,status:closing?'interrupted':'failed'});event(turn.sessionId,'status',{turnId:turn.id,status:closing?'interrupted':'failed',error});
   }
  }finally{
   clearInterval(watch);clearTimeout(limit);session?.dispose();
@@ -245,7 +322,7 @@ async function runTurn(turn:Row,state:{abort:AbortController;session?:any}){
   if(manager?.getSessionFile())try{acknowledgeDeliveries(turn.sessionId,manager.getSessionFile()!);}catch{/* Retain pending delivery for retry/inspection. */}
   let cleanupFailed=all('workspaceProcesses').some(p=>p.turnId===turn.id);
   if(container)try{await removeContainer(container);put('workspaceTurns',{id:turn.id,container:null});}catch{cleanupFailed=true;}
-  if(leased){if(cleanupFailed){put('workspaceLeases',{id:turn.id,quarantined:true});put('workspaceTurns',{id:turn.id,status:'failed',error:'Checkout quarantined: execution cleanup uncertain'});put('workspaceSessions',{id:turn.sessionId,status:'failed'});event(turn.sessionId,'status',{turnId:turn.id,status:'failed',error:'Execution cleanup uncertain: checkout quarantined. Administrator must stop orphan processes/containers and restart the service before retrying.'});}else releaseLease(turn.id);}active.delete(turn.id);
+  if(leased){if(cleanupFailed){put('workspaceLeases',{id:turn.id,quarantined:true});put('workspaceTurns',{id:turn.id,status:'failed',restartPending:false,error:'Checkout quarantined: execution cleanup uncertain'});put('workspaceSessions',{id:turn.sessionId,status:'failed'});event(turn.sessionId,'status',{turnId:turn.id,status:'failed',error:'Execution cleanup uncertain: checkout quarantined. Administrator must stop orphan processes/containers and restart the service before retrying.'});}else releaseLease(turn.id);}active.delete(turn.id);
   if(started)for(const a of all('workspaceApprovals').filter(a=>a.turnId===turn.id&&['pending','approved'].includes(a.status)))put('workspaceApprovals',{id:a.id,status:'expired'});
   notifyWatchMonitor();
   if(!closing)setTimeout(()=>void pump(),50);

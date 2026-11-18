@@ -151,7 +151,7 @@ function Conversation({projectId,changeId}:{projectId:string,changeId?:string}){
  } = useChatScroll([data?.messages?.length, data?.runs?.length, data?.runs?.at(-1)?.events?.length, running]);
 
  useEffect(()=>{
-  let disposed=false,sseConnected=false;
+  let disposed=false,sseConnected=false,seenReady=false;
   const load=async()=>{
    try{const result=await api(`${endpoint}?view=summary`);if(!disposed){setData(result);setError('');}}catch(e){if(!disposed)setError((e as Error).message);}
   };
@@ -159,7 +159,8 @@ function Conversation({projectId,changeId}:{projectId:string,changeId?:string}){
   const unsubscribe=subscribeSse(`/api${endpoint}/events`,{
    onStatusChange:(connected)=>{sseConnected=connected;},
    onEvent:(eventName,payload)=>{
-    if(disposed||eventName==='ready')return;
+    if(disposed)return;
+    if(eventName==='ready'){if(seenReady)void load();seenReady=true;return;}
     if(eventName==='conversation_update'){void load();return;}
     if(eventName==='run_event'&&payload?.runId){
      setData(prev=>{
@@ -312,6 +313,7 @@ function Conversation({projectId,changeId}:{projectId:string,changeId?:string}){
        </div>
       ):null}
 
+      {run.continuedByRunId&&!run.error?<div className="muted-meta" style={{fontSize:12}}>Continued automatically after service restart.</div>:null}
       {run.error?<ErrorNote>{run.error}</ErrorNote>:null}
 
       {runJobs.length>0?(

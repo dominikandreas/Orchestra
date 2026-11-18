@@ -68,6 +68,7 @@ export function summarizeJob(job: Row): Record<string, any> {
  const {
   context: _context,
   resumePrompt: _resumePrompt,
+  basePrompt: _basePrompt,
   images: _images,
   attachments: _attachments,
   result: _result,
@@ -84,6 +85,7 @@ export function summarizeJobDetail(job: Row): Record<string, any> {
  const {
   context: _context,
   resumePrompt: _resumePrompt,
+  basePrompt: _basePrompt,
   sessionFile: _sessionFile,
   prompt,
   images,

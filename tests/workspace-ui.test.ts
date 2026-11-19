@@ -126,15 +126,15 @@ test('transcript end follows streaming and jump recovers from above or tall cont
   const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);let poll=0;const session={id:'s',projectId:'p',title:'Long',agentName:'Ada',status:'idle',mode:'sandbox'};
   const api=async(path:string)=>path.endsWith('/connections')?[]:path.includes('/projects/')?{sessions:[session],scopes:[],agents:[],sandbox:{available:true}}:{session,turns:[],events:[{seq:++poll,type:'text',data:{turnId:'t',text:'long output'}}],next:poll,hasMore:false,approvals:[{id:'a',command:'example',cwd:'/',timeout:1000}]};
   try{await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s',canEdit:true,isAdmin:false,onProject:()=>{},onSession:()=>{}})));
-   const transcript=host.querySelector('.chat-transcript') as HTMLElement,scroller=host.querySelector('.chat-conversation') as HTMLElement,end=host.querySelector('.chat-transcript-end') as HTMLElement;let endPosition=1500;
+   const transcript=host.querySelector('.chat-transcript') as HTMLElement,scroller=transcript,end=host.querySelector('.chat-transcript-end') as HTMLElement;let endPosition=1500;
    Object.defineProperty(scroller,'clientHeight',{value:300});scroller.getBoundingClientRect=()=>({top:0,bottom:300} as DOMRect);end.getBoundingClientRect=()=>({bottom:endPosition-scroller.scrollTop} as DOMRect);
    await act(async()=>{scroller.scrollTop=1212;scroller.dispatchEvent(new dom.window.Event('scroll'));endPosition=1900;await new Promise(r=>setTimeout(r,730));});assert.equal(scroller.scrollTop,1612);
    await act(async()=>{scroller.scrollTop=100;scroller.dispatchEvent(new dom.window.Event('scroll'));});assert.ok(host.textContent!.includes('Jump to latest'));
    await act(async()=>{endPosition=2300;await new Promise(r=>setTimeout(r,730));});assert.equal(scroller.scrollTop,100);
-   await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent==='Jump to latest')!.click();});assert.equal(scroller.scrollTop,2012);assert.equal(document.activeElement,transcript);
-   // Simulate scrolling past the end into a tall approval/composer, then jump back.
+   await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent?.includes('Jump to latest'))!.click();});assert.equal(scroller.scrollTop,2012);assert.equal(document.activeElement,transcript);
+   // Simulate scrolling past the end, then jump back.
    await act(async()=>{scroller.scrollTop=3000;scroller.dispatchEvent(new dom.window.Event('scroll'));});assert.ok(host.textContent!.includes('Jump to latest'));
-   await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent==='Jump to latest')!.click();});assert.equal(scroller.scrollTop,2012);
+   await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent?.includes('Jump to latest'))!.click();});assert.equal(scroller.scrollTop,2012);
   }finally{await act(async()=>root.unmount());dom.window.close();}
  }
 });
@@ -208,15 +208,15 @@ test('project switching ignores stale connection and model discovery responses',
  }finally{await act(async()=>root.unmount());dom.window.close();}
 });
 
-test('sending resumes following in the conversation scrollport with memory open',async()=>{
+test('sending resumes following in the transcript scrollport with memory inspector open',async()=>{
  const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost',pretendToBeVisual:true});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
  const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);let poll=0;const session={id:'s',projectId:'p',agentName:'Ada',title:'Chat',mode:'sandbox',status:'idle'};
  const api=async(path:string,method='GET')=>{if(method==='POST')return {};if(path.endsWith('/connections'))return [{id:'c',name:'Provider'}];if(path.endsWith('/models'))return {models:[{id:'m'}]};if(path.endsWith('/memory'))return [{path:'MEMORY.md',content:'Notes',revision:'r'}];if(path.includes('/sessions/s?'))return {session,turns:[],events:[{seq:++poll,type:'text',data:{turnId:'t',text:'Output'}}],next:poll,hasMore:false,approvals:[]};return {sessions:[session],scopes:[],agents:[],sandbox:{available:true}};};
  try{await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s',canEdit:true,isAdmin:false,onProject:()=>{},onSession:()=>{}})));
-  const scroller=host.querySelector('.chat-conversation') as HTMLElement,end=host.querySelector('.chat-transcript-end') as HTMLElement;let height=2400;Object.defineProperty(scroller,'clientHeight',{value:300});scroller.getBoundingClientRect=()=>({top:0,bottom:300} as DOMRect);end.getBoundingClientRect=()=>({bottom:height-scroller.scrollTop} as DOMRect);
-  await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent==='File memory')!.click();});assert.ok(host.querySelector('.chat-memory'));
+  const scroller=host.querySelector('.chat-transcript') as HTMLElement,end=host.querySelector('.chat-transcript-end') as HTMLElement;let height=2400;Object.defineProperty(scroller,'clientHeight',{value:300});scroller.getBoundingClientRect=()=>({top:0,bottom:300} as DOMRect);end.getBoundingClientRect=()=>({bottom:height-scroller.scrollTop} as DOMRect);
+  await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent?.includes('File memory'))!.click();});assert.ok(host.querySelector('.chat-memory'));
   await act(async()=>{scroller.scrollTop=100;scroller.dispatchEvent(new dom.window.Event('scroll'));});assert.ok(host.textContent!.includes('Jump to latest'));
-  const input=host.querySelector('[aria-label="Message"]') as HTMLTextAreaElement;await act(async()=>{Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype,'value')!.set!.call(input,'hello');input.dispatchEvent(new dom.window.Event('input',{bubbles:true}));});
+  const input=host.querySelector('[aria-label="Message"]') as HTMLTextAreaElement;await act(async()=>{input.focus();Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype,'value')!.set!.call(input,'hello');input.dispatchEvent(new dom.window.Event('input',{bubbles:true}));});
   await act(async()=>host.querySelector('form.chat-composer')!.dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true})));assert.equal(scroller.scrollTop,2112);assert.ok(!host.textContent!.includes('Jump to latest'));
   await act(async()=>{height=2800;await new Promise(r=>setTimeout(r,730));});assert.equal(scroller.scrollTop,2512);
  }finally{await act(async()=>root.unmount());dom.window.close();}
@@ -228,11 +228,166 @@ test('idle and duplicate polls preserve the composer position; new output does n
  const event={seq:1,type:'text',data:{turnId:'t',text:'Output'}};
  const api=async(path:string)=>path.endsWith('/connections')?[]:path.includes('/projects/')?{sessions:[session],scopes:[],agents:[]}:{session,turns:[],events:++poll===1?[event]:poll===2?[]:poll===3?[event]:[{seq:2,type:'text',data:{turnId:'t',text:' more'}}],next:poll,hasMore:false,approvals:[]};
  try{await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s',canEdit:true,isAdmin:false,onProject:()=>{},onSession:()=>{}})));
-  const scroller=host.querySelector('.chat-conversation') as HTMLElement,end=host.querySelector('.chat-transcript-end') as HTMLElement,input=host.querySelector('[aria-label="Message"]') as HTMLTextAreaElement;
+  const scroller=host.querySelector('.chat-transcript') as HTMLElement,end=host.querySelector('.chat-transcript-end') as HTMLElement,input=host.querySelector('[aria-label="Message"]') as HTMLTextAreaElement;
   Object.defineProperty(scroller,'clientHeight',{value:300});scroller.getBoundingClientRect=()=>({top:0,bottom:300} as DOMRect);end.getBoundingClientRect=()=>({bottom:1500-scroller.scrollTop} as DOMRect);
   await act(async()=>{scroller.scrollTop=1250;scroller.dispatchEvent(new dom.window.Event('scroll'));input.focus();});
   const wait=()=>act(async()=>{await new Promise(r=>setTimeout(r,730));});await wait();assert.equal(scroller.scrollTop,1250);await wait();assert.equal(scroller.scrollTop,1250);
   await wait();assert.equal(scroller.scrollTop,1250);assert.equal(document.activeElement,input);assert.match(host.textContent!,/Jump to latest/);
-  await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent==='Jump to latest')!.click();});assert.equal(scroller.scrollTop,1212);
+  await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent?.includes('Jump to latest'))!.click();});assert.equal(scroller.scrollTop,1212);
+ }finally{await act(async()=>root.unmount());dom.window.close();}
+});
+
+test('paired tool groups, coalesced terminal output, and markdown safety render cleanly',async()=>{
+ const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+ const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);
+ const session={id:'s',projectId:'p',title:'Audit',agentName:'Ada',status:'idle',mode:'sandbox',scopeId:'sc1'};
+ const events=[
+  {seq:1,type:'user',data:{turnId:'t1',text:'Inspect the app'}},
+  {seq:2,type:'tool',data:{turnId:'t1',toolCallId:'c1',name:'read_file',args:{path:'src/index.ts'}}},
+  {seq:3,type:'tool_result',data:{turnId:'t1',toolCallId:'c1',name:'read_file',isError:false,result:'export const ok = true;'}},
+  {seq:4,type:'tool',data:{turnId:'t1',toolCallId:'c2',name:'bash',args:{command:'npm test'}}},
+  {seq:5,type:'tool_result',data:{turnId:'t1',toolCallId:'c2',name:'bash',isError:true,result:'1 failed'}},
+  {seq:6,type:'command_output',data:{turnId:'t1',text:'line 1\n'}},
+  {seq:7,type:'command_output',data:{turnId:'t1',text:'line 2\n'}},
+  {seq:8,type:'text',data:{turnId:'t1',text:'Check [bad](javascript:alert(1)) and ![img](https://evil.example/x.png)\n\n```ts\nconst x = 1;\n```'}}
+ ];
+ const api=async(path:string)=>path.endsWith('/connections')?[]:path.includes('/projects/')?{sessions:[session],scopes:[{id:'sc1',name:'Core',directory:'src'}],agents:[],sandbox:{available:true}}:{session,turns:[{id:'t1',status:'completed',model:'gpt-5',allowEdits:true,allowCommands:false}],events,next:8,hasMore:false,approvals:[]};
+ try{
+  await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s',canEdit:true,isAdmin:true,onProject:()=>{},onSession:()=>{}})));
+  assert.equal(host.querySelectorAll('.ws-tool-group').length,1);
+  assert.equal(host.querySelectorAll('.ws-tool-call').length,2);
+  assert.match(host.textContent!,/2 tool calls/);
+  assert.match(host.textContent!,/src\/index\.ts/);
+  assert.match(host.textContent!,/Tool completed: read_file/);
+  assert.match(host.textContent!,/Tool failed: bash/);
+  const terminals=host.querySelectorAll('.ws-terminal-card');
+  assert.equal(terminals.length,1);
+  assert.match(terminals[0].textContent!,/2 lines/);
+  assert.match(terminals[0].textContent!,/line 1[\s\S]*line 2/);
+  assert.equal(host.querySelector('img'),null);
+  assert.equal(host.querySelector('a[href^="javascript:"]'),null);
+  assert.match(host.textContent!,/\[Image: img\]/);
+  assert.ok(host.querySelector('.ws-code-block'));
+ }finally{await act(async()=>root.unmount());dom.window.close();}
+});
+
+test('inline session rename, pin, and archive call PATCH and are hidden for viewers',async()=>{
+ const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+ const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);
+ const patches:any[]=[];
+ let sess={id:'s1',projectId:'p',title:'Initial title',agentName:'Orchestra',status:'idle',mode:'host',pinned:false,archived:false};
+ const api=async(path:string,method='GET',data?:any)=>{
+  if(path.endsWith('/connections'))return [];
+  if(method==='PATCH'){patches.push({path,data});sess={...sess,...data};return sess;}
+  if(path.includes('/projects/'))return {sessions:[sess],scopes:[],agents:[],sandbox:{available:false}};
+  return {session:sess,turns:[],events:[],next:0,hasMore:false,approvals:[]};
+ };
+ const props={api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s1',canEdit:true,isAdmin:true,onProject:()=>{},onSession:()=>{}};
+ try{
+  await act(async()=>root.render(React.createElement(ChatWorkspace,props)));
+  await act(async()=>{(host.querySelector('[aria-label="Pin Initial title"]') as HTMLButtonElement).click();});
+  assert.deepEqual(patches[0],{path:'/workspace/sessions/s1',data:{pinned:true}});
+  await act(async()=>{(host.querySelector('[aria-label="Rename Initial title"]') as HTMLButtonElement).click();});
+  const renameInput=host.querySelector('[aria-label="Rename conversation"]') as HTMLInputElement;
+  await act(async()=>{Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype,'value')!.set!.call(renameInput,'Refined title');renameInput.dispatchEvent(new dom.window.Event('input',{bubbles:true}));});
+  await act(async()=>{renameInput.form!.dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true}));});
+  assert.deepEqual(patches[1],{path:'/workspace/sessions/s1',data:{title:'Refined title'}});
+  await act(async()=>{(host.querySelector('[aria-label="Archive Refined title"]') as HTMLButtonElement).click();});
+  assert.deepEqual(patches[2],{path:'/workspace/sessions/s1',data:{archived:true}});
+  await act(async()=>{root.render(React.createElement(ChatWorkspace,{...props,canEdit:false,isAdmin:false}));});
+  assert.equal(host.querySelector('[aria-label^="Pin "]'),null);
+  assert.equal(host.querySelector('[aria-label^="Rename "]'),null);
+  assert.equal(host.querySelector('[aria-label^="Archive "]'),null);
+ }finally{await act(async()=>root.unmount());dom.window.close();}
+});
+
+test('context inspector shows scoped diff, file browser, agents mailbox, and activity',async()=>{
+ const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+ const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);
+ const sent:any[]=[];
+ const parent={id:'p1',projectId:'p',title:'Parent',agentName:'Orchestra',status:'idle',mode:'sandbox',scopeId:'sc1'};
+ const child={id:'c1',projectId:'p',parentSessionId:'p1',title:'Worker',agentName:'Ada',status:'idle',mode:'sandbox',scopeId:'sc1'};
+ const api=async(path:string,method='GET',data?:any)=>{
+  if(path.endsWith('/connections'))return [];
+  if(path.includes('/projects/'))return {sessions:[parent,child],scopes:[{id:'sc1',name:'App',directory:'app'}],agents:[{id:'ada',name:'Ada'}],sandbox:{available:true}};
+  if(path.includes('/diff'))return {initialized:true,branch:'main',files:[{path:'src/a.ts',status:'M'}],selectedPath:'src/a.ts',diff:'@@ -1 +1 @@\n-old\n+new',truncated:false};
+  if(path.includes('/files?'))return {initialized:true,path:'.',entries:[{name:'src',directory:true},{name:'README.md',directory:false}]};
+  if(path.includes('/file?'))return {path:'README.md',content:'# Hello Studio',bytes:14};
+  if(path.endsWith('/communicate')&&method==='POST'){sent.push(data);return {};}
+  return {session:parent,turns:[{id:'t1',status:'completed',model:'claude-sonnet',allowEdits:true,allowCommands:false}],events:[{seq:1,type:'context',data:{agentName:'Orchestra',mode:'sandbox',files:[{path:'MEMORY.md',revision:'abcdef123456'}]}}],next:1,hasMore:false,approvals:[]};
+ };
+ try{
+  await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'p1',canEdit:true,isAdmin:true,onProject:()=>{},onSession:()=>{}})));
+  await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent?.trim()==='Files')!.click();});
+  assert.match(host.textContent!,/src\/a\.ts/);
+  assert.match(host.textContent!,/\+new/);
+  await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent?.includes('Browse files'))!.click();});
+  assert.match(host.textContent!,/README\.md/);
+  await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent?.includes('README.md'))!.click();});
+  assert.match(host.textContent!,/# Hello Studio/);
+  await act(async()=>{[...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(b=>b.textContent?.includes('Agents'))!.click();});
+  assert.match(host.textContent!,/Worker/);
+  const recip=host.querySelector('[aria-label="Recipient session"]') as HTMLSelectElement;
+  await act(async()=>{recip.value='c1';recip.dispatchEvent(new dom.window.Event('change',{bubbles:true}));});
+  const msg=host.querySelector('[aria-label="Session message"]') as HTMLInputElement;
+  await act(async()=>{Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype,'value')!.set!.call(msg,'Sync now');msg.dispatchEvent(new dom.window.Event('input',{bubbles:true}));});
+  await act(async()=>{msg.form!.dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true}));});
+  assert.deepEqual(sent,[{toSessionId:'c1',text:'Sync now'}]);
+  await act(async()=>{[...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(b=>b.textContent?.includes('Activity'))!.click();});
+  assert.match(host.textContent!,/claude-sonnet/);
+  assert.match(host.textContent!,/abcdef1234/);
+ }finally{await act(async()=>root.unmount());dom.window.close();}
+});
+
+test('approval gate displays exact host command, countdown, and admin-only actions',async()=>{
+ const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+ const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);
+ const decisions:any[]=[];
+ const session={id:'s',projectId:'p',title:'Ops',agentName:'Orchestra',status:'running',mode:'host',scopeId:'sc1'};
+ const approval={id:'ap1',command:'git status --short',cwd:'/srv/app',timeout:30000,expires:Date.now()+90000};
+ const api=async(path:string,method='GET',data?:any)=>{
+  if(path.endsWith('/connections'))return [];
+  if(path.includes('/approvals/')&&method==='POST'){decisions.push({path,data});return {};}
+  if(path.includes('/projects/'))return {sessions:[session],scopes:[],agents:[],sandbox:{available:false}};
+  return {session,turns:[],events:[],next:0,hasMore:false,approvals:[approval]};
+ };
+ const props={api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s',canEdit:true,isAdmin:true,onProject:()=>{},onSession:()=>{}};
+ try{
+  await act(async()=>root.render(React.createElement(ChatWorkspace,props)));
+  assert.match(host.textContent!,/HOST AUTHORITY/);
+  assert.match(host.textContent!,/git status --short/);
+  assert.match(host.textContent!,/\/srv\/app/);
+  assert.match(host.textContent!,/Expires in/);
+  await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent?.includes('Approve exact host command'))!.click();});
+  assert.deepEqual(decisions,[{path:'/workspace/approvals/ap1',data:{approve:true}}]);
+  await act(async()=>{root.render(React.createElement(ChatWorkspace,{...props,isAdmin:false}));});
+  assert.equal([...host.querySelectorAll('button')].find(b=>b.textContent?.includes('Approve exact host command')),undefined);
+  assert.match(host.textContent!,/Administrator approval required/);
+ }finally{await act(async()=>root.unmount());dom.window.close();}
+});
+
+test('launchpad quick-start creates conversation and dispatches optional opening message',async()=>{
+ const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+ const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);
+ const posts:any[]=[],navigated:string[]=[];
+ const api=async(path:string,method='GET',data?:any)=>{
+  if(method==='POST'){posts.push({path,data});return path.endsWith('/sessions')?{id:'qs1',projectId:'p',title:'New conversation',agentName:'Ada',mode:'host',status:'idle'}:{};}
+  if(path.endsWith('/connections'))return [{id:'c1',name:'OpenAI'}];
+  if(path.endsWith('/models'))return {models:[{id:'gpt-5'}]};
+  return {sessions:[],scopes:[{id:'sc1',name:'Web',directory:'web'}],agents:[{id:'ada',name:'Ada',description:'UI specialist'}],sandbox:{available:false}};
+ };
+ try{
+  await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'Studio'}],repos:[],connections:[],projectId:'p',sessionId:null,canEdit:true,isAdmin:true,onProject:()=>{},onSession:(id:string)=>navigated.push(id)})));
+  await act(async()=>{[...host.querySelectorAll('.ws-identity-chip')].find(b=>b.textContent?.includes('Ada'))!.dispatchEvent(new dom.window.MouseEvent('click',{bubbles:true}));});
+  const opening=host.querySelector('[aria-label="Opening message"]') as HTMLInputElement;
+  await act(async()=>{Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype,'value')!.set!.call(opening,'Hello Ada');opening.dispatchEvent(new dom.window.Event('input',{bubbles:true}));});
+  await act(async()=>{opening.form!.dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true}));});
+  assert.deepEqual(navigated,['qs1']);
+  assert.equal(posts[0].path,'/workspace/projects/p/sessions');
+  assert.equal(posts[0].data.agentId,'ada');
+  assert.equal(posts[1].path,'/workspace/sessions/qs1/messages');
+  assert.equal(posts[1].data.message,'Hello Ada');
+  assert.equal(posts[1].data.allowEdits,false);
+  assert.equal(posts[1].data.allowCommands,false);
  }finally{await act(async()=>root.unmount());dom.window.close();}
 });

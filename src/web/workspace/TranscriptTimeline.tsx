@@ -1,0 +1,458 @@
+import React, { useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  ArrowRight,
+  BookOpen,
+  Bot,
+  Check,
+  CheckCircle2,
+  ChevronRight,
+  Copy,
+  FileEdit,
+  FileText,
+  FolderOpen,
+  GitBranch,
+  Loader2,
+  Mail,
+  Sparkles,
+  Terminal,
+  Wrench,
+  XCircle
+} from 'lucide-react';
+import { cx } from '../lib';
+import type {
+  PairedToolCall,
+  TranscriptItem,
+  WorkspaceScope,
+  WorkspaceSession,
+  WorkspaceTurn
+} from './types';
+import { agentTone, formatRelativeTime, formatToolPayload } from './utils';
+import { WorkspaceMarkdown } from './WorkspaceMarkdown';
+
+interface TranscriptTimelineProps {
+  session: WorkspaceSession;
+  scope?: WorkspaceScope;
+  sessions: WorkspaceSession[];
+  items: TranscriptItem[];
+  turns: WorkspaceTurn[];
+  active: boolean;
+  canEdit: boolean;
+  transcriptRef: React.RefObject<HTMLDivElement | null>;
+  transcriptEndRef: React.RefObject<HTMLDivElement | null>;
+  onTranscriptScroll: () => void;
+  onSelectSession: (id: string) => void;
+  onUseStarterPrompt: (prompt: string) => void;
+}
+
+function ToolIcon({ name }: { name: string }) {
+  const lower = name.toLowerCase();
+  if (lower.includes('read_file')) return <FileText size={13} aria-hidden="true" />;
+  if (lower.includes('write_file') || lower.includes('edit_file')) {
+    return <FileEdit size={13} aria-hidden="true" />;
+  }
+  if (lower.includes('list_files')) return <FolderOpen size={13} aria-hidden="true" />;
+  if (lower.includes('bash') || lower.includes('command')) {
+    return <Terminal size={13} aria-hidden="true" />;
+  }
+  if (lower.includes('memory')) return <BookOpen size={13} aria-hidden="true" />;
+  if (lower.includes('spawn')) return <GitBranch size={13} aria-hidden="true" />;
+  if (lower.includes('message') || lower.includes('communicate')) {
+    return <Mail size={13} aria-hidden="true" />;
+  }
+  return <Wrench size={13} aria-hidden="true" />;
+}
+
+function CopyMiniButton({ text, label = 'Copy' }: { text: string; label?: string }) {
+  const [copied, setCopied] = useState(false);
+
+  const onCopy = async () => {
+    try {
+      await navigator.clipboard?.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // Ignore clipboard failures
+    }
+  };
+
+  return (
+    <button type="button" className="ws-copy-mini" onClick={() => void onCopy()} title={label}>
+      {copied ? <Check size={12} /> : <Copy size={12} />}
+      <span>{copied ? 'Copied' : label}</span>
+    </button>
+  );
+}
+
+function ToolCallRow({ call }: { call: PairedToolCall }) {
+  const statusLabel =
+    call.status === 'running'
+      ? `Tool started: ${call.name}`
+      : call.status === 'failed'
+        ? `Tool failed: ${call.name}`
+        : `Tool completed: ${call.name}`;
+
+  const formattedArgs = call.args ? formatToolPayload(call.args) : '';
+  const formattedResult = call.result !== undefined ? formatToolPayload(call.result) : '';
+
+  return (
+    <details className={cx('ws-tool-call', `ws-tool-${call.status}`)}>
+      <summary className="ws-tool-call-summary">
+        <ChevronRight size={13} className="ws-tool-chevron" aria-hidden="true" />
+        <span className="ws-tool-icon">
+          <ToolIcon name={call.name} />
+        </span>
+        <span className="ws-tool-label">{statusLabel}</span>
+        {call.target && <code className="ws-tool-target">{call.target}</code>}
+        <span className={cx('ws-tool-pill', `ws-tool-pill-${call.status}`)}>
+          {call.status === 'running' ? (
+            <>
+              <Loader2 size={11} className="spin" aria-hidden="true" />
+              Running
+            </>
+          ) : call.status === 'failed' ? (
+            <>
+              <XCircle size={11} aria-hidden="true" />
+              Failed
+            </>
+          ) : (
+            <>
+              <CheckCircle2 size={11} aria-hidden="true" />
+              Done
+            </>
+          )}
+        </span>
+      </summary>
+
+      <div className="ws-tool-call-body">
+        <div className="ws-tool-pane">
+          <div className="ws-tool-pane-head">
+            <span>Tool started: {call.name}</span>
+            {formattedArgs && <CopyMiniButton text={formattedArgs} label="Copy args" />}
+          </div>
+          <pre>{formattedArgs || '{}'}</pre>
+        </div>
+
+        {call.status !== 'running' && (
+          <div className={cx('ws-tool-pane', call.status === 'failed' && 'ws-tool-pane-error')}>
+            <div className="ws-tool-pane-head">
+              <span>
+                {call.status === 'failed' ? 'Tool failed' : 'Tool completed'}: {call.name}
+              </span>
+              {formattedResult && <CopyMiniButton text={formattedResult} label="Copy output" />}
+            </div>
+            <pre>{formattedResult || '(no output)'}</pre>
+          </div>
+        )}
+      </div>
+    </details>
+  );
+}
+
+function ToolGroupCard({ calls }: { calls: PairedToolCall[] }) {
+  const hasRunning = calls.some((c) => c.status === 'running');
+  const hasFailed = calls.some((c) => c.status === 'failed');
+  const uniqueNames = [...new Set(calls.map((c) => c.name))];
+  const summaryNames =
+    uniqueNames.length <= 3
+      ? uniqueNames.join(', ')
+      : `${uniqueNames.slice(0, 3).join(', ')} +${uniqueNames.length - 3}`;
+
+  return (
+    <article
+      className={cx(
+        'chat-event chat-event-tool ws-tool-group',
+        hasRunning && 'is-running',
+        hasFailed && 'has-failed'
+      )}
+    >
+      <details open={hasRunning || hasFailed || calls.length <= 4}>
+        <summary className="ws-tool-group-summary">
+          <span className="ws-tool-group-icon">
+            {hasRunning ? (
+              <Loader2 size={14} className="spin" aria-hidden="true" />
+            ) : hasFailed ? (
+              <AlertTriangle size={14} aria-hidden="true" />
+            ) : (
+              <CheckCircle2 size={14} aria-hidden="true" />
+            )}
+          </span>
+          <span className="ws-tool-group-title">
+            {hasRunning
+              ? `Running ${calls.find((c) => c.status === 'running')?.name || 'tool'}…`
+              : `${calls.length} ${calls.length === 1 ? 'tool call' : 'tool calls'}`}
+          </span>
+          <span className="ws-tool-group-names">{summaryNames}</span>
+          <ChevronRight size={14} className="ws-group-chevron" aria-hidden="true" />
+        </summary>
+        <div className="ws-tool-group-list">
+          {calls.map((call) => (
+            <ToolCallRow key={call.id} call={call} />
+          ))}
+        </div>
+      </details>
+    </article>
+  );
+}
+
+export function TranscriptTimeline({
+  session,
+  scope,
+  sessions,
+  items,
+  turns,
+  active,
+  canEdit,
+  transcriptRef,
+  transcriptEndRef,
+  onTranscriptScroll,
+  onSelectSession,
+  onUseStarterPrompt
+}: TranscriptTimelineProps) {
+  const turnMap = useMemo(() => {
+    const map = new Map<string, WorkspaceTurn>();
+    for (const t of turns) {
+      map.set(t.id, t);
+    }
+    return map;
+  }, [turns]);
+
+  const sessionMap = useMemo(() => {
+    const map = new Map<string, WorkspaceSession>();
+    for (const s of sessions) {
+      map.set(s.id, s);
+    }
+    return map;
+  }, [sessions]);
+
+  const turnErrors = useMemo(() => turns.filter((t) => Boolean(t.error)), [turns]);
+
+  const starterPrompts = scope
+    ? [
+        `Map out the key files and architecture in ${scope.name}.`,
+        'Review our curated project memory and suggest missing decisions.',
+        'Find potential edge cases or TODOs in this subproject.'
+      ]
+    : [
+        'Summarize our curated project memory and instructions.',
+        'Help design an implementation plan for our next milestone.',
+        'Draft clean project instructions for future conversations.'
+      ];
+
+  const { tone: agentColor, initials: agentInitials } = agentTone(session.agentName);
+
+  return (
+    <div
+      ref={transcriptRef}
+      tabIndex={0}
+      className="chat-transcript ws-transcript"
+      aria-label="Conversation output"
+      role="region"
+      onScroll={onTranscriptScroll}
+    >
+      <div className="ws-transcript-inner">
+        {!items.length && !turnErrors.length && (
+          <div className="chat-transcript-empty ws-empty-stage">
+            <div className={cx('ws-empty-avatar', `ws-tone-${agentColor}`)}>{agentInitials}</div>
+            <strong>Ready when you are.</strong>
+            <p>
+              Send a message to start this conversation with {session.agentName}.
+            </p>
+            <div className="ws-empty-meta">
+              <span>{scope ? `${scope.name} (${scope.directory})` : 'Project conversation'}</span>
+              <span>·</span>
+              <span>{session.mode === 'sandbox' ? 'Sandbox isolated' : 'Host mode'}</span>
+            </div>
+            {canEdit && (
+              <div className="ws-starter-grid">
+                {starterPrompts.map((prompt) => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    className="ws-starter-pill"
+                    onClick={() => onUseStarterPrompt(prompt)}
+                  >
+                    <Sparkles size={13} aria-hidden="true" />
+                    <span>{prompt}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {items.map((item) => {
+          if (item.kind === 'user') {
+            const turn = item.turnId ? turnMap.get(item.turnId) : undefined;
+            return (
+              <article key={item.id} className="chat-event chat-event-user ws-msg-user">
+                <div className="ws-msg-header">
+                  <strong>You</strong>
+                  <div className="ws-msg-badges">
+                    {turn?.allowEdits && <span className="ws-turn-badge">Edits</span>}
+                    {turn?.allowCommands && <span className="ws-turn-badge warn">Commands</span>}
+                    {turn?.model && <span className="ws-turn-model">{turn.model}</span>}
+                    {item.created && (
+                      <span className="ws-msg-time">{formatRelativeTime(item.created)}</span>
+                    )}
+                  </div>
+                </div>
+                <p className="chat-plain-message">{item.text}</p>
+              </article>
+            );
+          }
+
+          if (item.kind === 'assistant') {
+            const { tone, initials } = agentTone(item.agentName);
+            return (
+              <article key={item.id} className="chat-event chat-event-text ws-msg-assistant">
+                <div className="ws-msg-header">
+                  <div className="ws-agent-tag">
+                    <span className={cx('ws-msg-avatar', `ws-tone-${tone}`)}>{initials}</span>
+                    <strong>{item.agentName}</strong>
+                  </div>
+                  <div className="ws-msg-badges">
+                    {item.created && (
+                      <span className="ws-msg-time">{formatRelativeTime(item.created)}</span>
+                    )}
+                    <CopyMiniButton text={item.text} label="Copy" />
+                  </div>
+                </div>
+                <div className="chat-message-markdown">
+                  <WorkspaceMarkdown>{item.text}</WorkspaceMarkdown>
+                </div>
+              </article>
+            );
+          }
+
+          if (item.kind === 'tool_group') {
+            return <ToolGroupCard key={item.id} calls={item.items} />;
+          }
+
+          if (item.kind === 'command_block') {
+            return (
+              <article key={item.id} className="chat-event chat-event-command_output ws-terminal-card">
+                <div className="ws-terminal-head">
+                  <span className="ws-terminal-title">
+                    <Terminal size={13} aria-hidden="true" />
+                    Command output
+                  </span>
+                  <div className="ws-terminal-meta">
+                    <span>
+                      {item.lineCount} {item.lineCount === 1 ? 'line' : 'lines'}
+                    </span>
+                    <CopyMiniButton text={item.output} label="Copy" />
+                  </div>
+                </div>
+                <pre className="chat-plain-message ws-terminal-pre">{item.output}</pre>
+              </article>
+            );
+          }
+
+          if (item.kind === 'child') {
+            const liveChild = item.childSessionId ? sessionMap.get(item.childSessionId) : undefined;
+            const childStatus = liveChild?.status || 'queued';
+            const { tone, initials } = agentTone(item.agentName);
+            return (
+              <article key={item.id} className="chat-event chat-event-child ws-child-card">
+                <div className="ws-child-left">
+                  <span className={cx('ws-msg-avatar', `ws-tone-${tone}`)}>{initials}</span>
+                  <div>
+                    <div className="ws-child-eyebrow">
+                      <Bot size={12} aria-hidden="true" />
+                      Spawned child conversation
+                    </div>
+                    <strong>
+                      {item.agentName} · {item.title}
+                    </strong>
+                    <small className="ws-child-status">Status: {childStatus}</small>
+                  </div>
+                </div>
+                {item.childSessionId && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => onSelectSession(item.childSessionId!)}
+                  >
+                    Open conversation
+                    <ArrowRight size={13} aria-hidden="true" />
+                  </button>
+                )}
+              </article>
+            );
+          }
+
+          if (item.kind === 'communication' || item.kind === 'child_result') {
+            const hasSource = Boolean(item.fromSessionId && sessionMap.has(item.fromSessionId));
+            return (
+              <article
+                key={item.id}
+                className={cx(
+                  'chat-event ws-dispatch-card',
+                  item.kind === 'child_result'
+                    ? 'chat-event-child_result ws-dispatch-report'
+                    : 'chat-event-communication'
+                )}
+              >
+                <div className="ws-msg-header">
+                  <div className="ws-dispatch-route">
+                    <Mail size={13} aria-hidden="true" />
+                    <strong>
+                      {item.kind === 'communication'
+                        ? `${item.fromAgent} → ${item.toAgent}`
+                        : `Report from ${item.fromAgent}`}
+                    </strong>
+                    <small>{item.kind === 'communication' ? 'mailbox' : 'child report'}</small>
+                  </div>
+                  {hasSource && item.fromSessionId && (
+                    <button
+                      type="button"
+                      className="ws-link-btn"
+                      onClick={() => onSelectSession(item.fromSessionId!)}
+                    >
+                      Open source
+                    </button>
+                  )}
+                </div>
+                <p className="chat-plain-message">{item.text}</p>
+              </article>
+            );
+          }
+
+          return (
+            <article key={item.id} className="chat-event chat-event-status ws-status-card">
+              <AlertCircle size={14} aria-hidden="true" />
+              <div>
+                <strong>Session status: {item.status}</strong>
+                {item.detail && <p>{item.detail}</p>}
+              </div>
+            </article>
+          );
+        })}
+
+        {turnErrors.map((t) => (
+          <div key={t.id} role="alert" className="ws-turn-error">
+            <AlertTriangle size={15} aria-hidden="true" />
+            <span>
+              <strong>{t.status}:</strong> {t.error}
+            </span>
+          </div>
+        ))}
+
+        {active && (
+          <div className="ws-streaming-bar" aria-hidden="true">
+            <span className="ws-typing-dots">
+              <i />
+              <i />
+              <i />
+            </span>
+            <span>{session.agentName} is working…</span>
+          </div>
+        )}
+
+        <div ref={transcriptEndRef} className="chat-transcript-end" aria-hidden="true" />
+      </div>
+    </div>
+  );
+}

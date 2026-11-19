@@ -1,10 +1,10 @@
 import {PipelineDefaults,SelfReleaseStatus} from './self-workflow';
-import React,{useState,useEffect} from 'react';
+import React,{useState,useEffect,useRef,useMemo} from 'react';
 import {
  Plus,Sparkles,GitPullRequest,GitBranch,GitFork,FolderGit2,Bot,Zap,Rocket,
  Settings2,Search,ArrowRight,ExternalLink,Terminal,RotateCw,Square,Play,
  Trash2,KeyRound,Shield,Check,CheckCircle2,Copy,FileCode2,Archive,Pencil,
- SlidersHorizontal,Clock,Layers,AlertCircle,Server
+ SlidersHorizontal,Clock,Layers,AlertCircle,Server,MessageSquare
 } from 'lucide-react';
 import {
  api,ago,short,label,cx,autonomyModes,autonomyLabel,jobKinds,kindLabel,isPromptOptionalKind,
@@ -995,6 +995,8 @@ export function ProjectModal({project:existing,onClose}:{project?:Item,onClose:(
 
 export function SearchCommandModal({
  onClose,
+ onNewConversation,
+ onOpenWorkspaceSession,
  onNewSession,
  onNewAgent,
  onNewWorkflow,
@@ -1002,6 +1004,8 @@ export function SearchCommandModal({
  onNewRepo
 }:{
  onClose:()=>void,
+ onNewConversation?:()=>void,
+ onOpenWorkspaceSession?:(id:string,projectId:string)=>void,
  onNewSession:()=>void,
  onNewAgent:()=>void,
  onNewWorkflow:()=>void,
@@ -1010,8 +1014,10 @@ export function SearchCommandModal({
 }){
  const {state,go,theme,setTheme,canEdit}=useWorkspace();
  const [q,setQ]=useState('');
- const [results,setResults]=useState<{sessions:Item[],changes:Item[]}|null>(null);
+ const [results,setResults]=useState<{sessions:Item[],changes:Item[],workspaceSessions?:Item[]}|null>(null);
  const [loading,setLoading]=useState(false);
+ const [activeIdx,setActiveIdx]=useState(0);
+ const listRef=useRef<HTMLDivElement>(null);
 
  useEffect(()=>{
   const trimmed=q.trim();
@@ -1021,38 +1027,86 @@ export function SearchCommandModal({
    return;
   }
   setLoading(true);
+  let cancelled=false;
   const timer=setTimeout(()=>{
    api(`/search?q=${encodeURIComponent(trimmed)}&limit=25`)
-    .then(r=>setResults(r))
-    .catch(()=>setResults(null))
-    .finally(()=>setLoading(false));
+    .then(r=>{if(!cancelled)setResults(r);})
+    .catch(()=>{if(!cancelled)setResults(null);})
+    .finally(()=>{if(!cancelled)setLoading(false);});
   },140);
-  return ()=>clearTimeout(timer);
+  return ()=>{cancelled=true;clearTimeout(timer);};
  },[q]);
 
  const findRepoName=(repoId:string)=>state.repos.find((r:Item)=>r.id===repoId)?.name||'';
+ const findProjectName=(projectId:string)=>state.projects.find((p:Item)=>p.id===projectId)?.name||'';
 
- const quickSessions=results
+ const workspaceConversations=useMemo(()=>results?.workspaceSessions||[],[results]);
+ const quickSessions=useMemo(()=>results
   ?results.sessions
-  :[...state.jobs].sort((a:Item,b:Item)=>(b.updated||b.created).localeCompare(a.updated||a.created)).slice(0,6);
- const quickChanges=results
+  :[...state.jobs].sort((a:Item,b:Item)=>(b.updated||b.created).localeCompare(a.updated||a.created)).slice(0,5),[results,state.jobs]);
+ const quickChanges=useMemo(()=>results
   ?results.changes
-  :[...state.changes].sort((a:Item,b:Item)=>(b.updated||b.created).localeCompare(a.updated||a.created)).slice(0,4);
+  :[...state.changes].sort((a:Item,b:Item)=>(b.updated||b.created).localeCompare(a.updated||a.created)).slice(0,4),[results,state.changes]);
 
- const commands=[
+ const commands=useMemo(()=>[
   ...(canEdit?[
-   {id:'new-session',label:'New session',icon:Plus,action:()=>{onClose();onNewSession();}},
-   {id:'new-agent',label:'New agent definition',icon:Bot,action:()=>{onClose();onNewAgent();}},
+   {id:'new-conversation',label:'New conversation',icon:MessageSquare,action:()=>{onClose();if(onNewConversation)onNewConversation();else go('chat');}},
+   {id:'new-session',label:'New legacy session',icon:Plus,action:()=>{onClose();onNewSession();}},
+   {id:'new-agent',label:'New identity',icon:Bot,action:()=>{onClose();onNewAgent();}},
    {id:'new-workflow',label:'New automation',icon:Zap,action:()=>{onClose();onNewWorkflow();}},
    {id:'new-deployment',label:'Start deployment',icon:Rocket,action:()=>{onClose();onNewDeployment();}},
    {id:'new-repo',label:'Connect repository',icon:FolderGit2,action:()=>{onClose();onNewRepo();}}
   ]:[]),
-  {id:'go-sessions',label:'Go to Sessions',icon:Sparkles,action:()=>{onClose();go('sessions');}},
-  {id:'go-changes',label:'Go to Changes',icon:GitPullRequest,action:()=>{onClose();go('changes');}},
-  {id:'go-agents',label:'Go to Agents',icon:Bot,action:()=>{onClose();go('agents');}},
+  {id:'go-workspace',label:'Go to Workspace',icon:MessageSquare,action:()=>{onClose();go('home');}},
+  {id:'go-repos',label:'Go to Repositories',icon:FolderGit2,action:()=>{onClose();go('repositories');}},
+  {id:'go-agents',label:'Go to Identities',icon:Bot,action:()=>{onClose();go('agents');}},
+  {id:'go-settings',label:'Go to Settings',icon:Settings2,action:()=>{onClose();go('settings');}},
+  {id:'go-sessions',label:'Go to Legacy Sessions',icon:Sparkles,action:()=>{onClose();go('sessions');}},
+  {id:'go-changes',label:'Go to Change Requests',icon:GitPullRequest,action:()=>{onClose();go('changes');}},
   {id:'go-deployments',label:'Go to Deployments',icon:Rocket,action:()=>{onClose();go('deployments');}},
   {id:'toggle-theme',label:`Switch to ${theme==='light'?'dark':'light'} theme`,icon:SlidersHorizontal,action:()=>{setTheme(theme==='light'?'dark':'light');onClose();}}
- ].filter(c=>!q.trim()||c.label.toLowerCase().includes(q.trim().toLowerCase()));
+ ].filter(c=>!q.trim()||c.label.toLowerCase().includes(q.trim().toLowerCase())).slice(0,6),[canEdit,q,theme,onClose,onNewConversation,onNewSession,onNewAgent,onNewWorkflow,onNewDeployment,onNewRepo,go,setTheme]);
+
+ const flatActions=useMemo(()=>{
+  const actions:Array<()=>void>=[];
+  for(const ws of workspaceConversations){
+   actions.push(()=>{
+    onClose();
+    if(onOpenWorkspaceSession)onOpenWorkspaceSession(ws.id,ws.projectId);
+    else go('chat',ws.id);
+   });
+  }
+  for(const cmd of commands)actions.push(cmd.action);
+  for(const s of quickSessions)actions.push(()=>{onClose();go('sessions',s.id);});
+  for(const c of quickChanges)actions.push(()=>{onClose();go('changes',c.id);});
+  return actions;
+ },[workspaceConversations,commands,quickSessions,quickChanges,onClose,onOpenWorkspaceSession,go]);
+
+ useEffect(()=>{
+  setActiveIdx(0);
+ },[q,results]);
+
+ useEffect(()=>{
+  const row=listRef.current?.querySelector(`[data-palette-idx="${activeIdx}"]`) as HTMLElement|null;
+  row?.scrollIntoView?.({block:'nearest'});
+ },[activeIdx]);
+
+ const onInputKeyDown=(e:React.KeyboardEvent<HTMLInputElement>)=>{
+  if(!flatActions.length)return;
+  if(e.key==='ArrowDown'){
+   e.preventDefault();
+   setActiveIdx(i=>(i+1)%flatActions.length);
+  }else if(e.key==='ArrowUp'){
+   e.preventDefault();
+   setActiveIdx(i=>(i-1+flatActions.length)%flatActions.length);
+  }else if(e.key==='Enter'){
+   e.preventDefault();
+   const fn=flatActions[activeIdx];
+   if(fn)fn();
+  }
+ };
+
+ let cursor=0;
 
  return (
   <Modal title="Search & commands" size="lg" onClose={onClose}>
@@ -1061,68 +1115,140 @@ export function SearchCommandModal({
     <input
      autoFocus
      className="palette-input"
-     placeholder="Search sessions, transcripts, change requests, or run a command…"
+     placeholder="Search conversations, sessions, transcripts, changes, or run a command…"
      value={q}
      onChange={e=>setQ(e.target.value)}
+     onKeyDown={onInputKeyDown}
     />
     {loading&&<RotateCw size={13} className="spin"/>}
    </div>
 
-   <div className="palette-results">
+   <div className="palette-results" ref={listRef}>
+    {workspaceConversations.length>0&&(
+     <div className="palette-group">
+      <div className="palette-group-title">Matching Conversations</div>
+      {workspaceConversations.map((ws:Item)=>{
+       const idx=cursor++;
+       return (
+        <button
+         key={`ws-${ws.id}`}
+         type="button"
+         data-palette-idx={idx}
+         className={cx('palette-row',activeIdx===idx&&'active')}
+         onMouseEnter={()=>setActiveIdx(idx)}
+         onClick={()=>{
+          onClose();
+          if(onOpenWorkspaceSession)onOpenWorkspaceSession(ws.id,ws.projectId);
+          else go('chat',ws.id);
+         }}
+        >
+         <MessageSquare size={14}/>
+         <div className="palette-row-main">
+          <div className="palette-row-title">
+           <strong>{ws.title}</strong>
+           <span className="muted-meta">
+            {ws.agentName}{findProjectName(ws.projectId)?` · ${findProjectName(ws.projectId)}`:''} · {ws.mode} · {ago(ws.updated||ws.created)}
+           </span>
+          </div>
+          {ws.snippet&&<div className="palette-snippet">{ws.snippet}</div>}
+         </div>
+         <Status value={ws.status}/>
+        </button>
+       );
+      })}
+     </div>
+    )}
+
     {commands.length>0&&(
      <div className="palette-group">
       <div className="palette-group-title">Commands</div>
-      {commands.slice(0,5).map(cmd=>(
-       <button key={cmd.id} type="button" className="palette-row" onClick={cmd.action}>
-        <cmd.icon size={14}/>
-        <span className="palette-row-main">{cmd.label}</span>
-        <ArrowRight size={13}/>
-       </button>
-      ))}
+      {commands.map(cmd=>{
+       const idx=cursor++;
+       return (
+        <button
+         key={cmd.id}
+         type="button"
+         data-palette-idx={idx}
+         className={cx('palette-row',activeIdx===idx&&'active')}
+         onMouseEnter={()=>setActiveIdx(idx)}
+         onClick={cmd.action}
+        >
+         <cmd.icon size={14}/>
+         <span className="palette-row-main">{cmd.label}</span>
+         <ArrowRight size={13}/>
+        </button>
+       );
+      })}
      </div>
     )}
 
     {quickSessions.length>0&&(
      <div className="palette-group">
-      <div className="palette-group-title">{results?'Matching Sessions':'Recent Sessions'}</div>
-      {quickSessions.map((s:Item)=>(
-       <button key={s.id} type="button" className="palette-row" onClick={()=>{onClose();go('sessions',s.id);}}>
-        <Dot status={s.status}/>
-        <div className="palette-row-main">
-         <div className="palette-row-title">
-          <strong>{s.title}</strong>
-          <span className="muted-meta">{findRepoName(s.repoId)} · {ago(s.updated||s.created)}</span>
+      <div className="palette-group-title">{results?'Matching Legacy Sessions':'Recent Legacy Sessions'}</div>
+      {quickSessions.map((s:Item)=>{
+       const idx=cursor++;
+       return (
+        <button
+         key={s.id}
+         type="button"
+         data-palette-idx={idx}
+         className={cx('palette-row',activeIdx===idx&&'active')}
+         onMouseEnter={()=>setActiveIdx(idx)}
+         onClick={()=>{onClose();go('sessions',s.id);}}
+        >
+         <Dot status={s.status}/>
+         <div className="palette-row-main">
+          <div className="palette-row-title">
+           <strong>{s.title}</strong>
+           <span className="muted-meta">{findRepoName(s.repoId)} · {ago(s.updated||s.created)}</span>
+          </div>
+          {s.snippet&&<div className="palette-snippet">{s.snippet}</div>}
          </div>
-         {s.snippet&&<div className="palette-snippet">{s.snippet}</div>}
-        </div>
-        <Status value={s.status}/>
-       </button>
-      ))}
+         <Status value={s.status}/>
+        </button>
+       );
+      })}
      </div>
     )}
 
     {quickChanges.length>0&&(
      <div className="palette-group">
       <div className="palette-group-title">{results?'Matching Change Requests':'Recent Change Requests'}</div>
-      {quickChanges.map((c:Item)=>(
-       <button key={c.id} type="button" className="palette-row" onClick={()=>{onClose();go('changes',c.id);}}>
-        <GitPullRequest size={14}/>
-        <div className="palette-row-main">
-         <div className="palette-row-title">
-          <strong>{c.title}</strong>
-          <span className="muted-meta">{findRepoName(c.repoId)}</span>
+      {quickChanges.map((c:Item)=>{
+       const idx=cursor++;
+       return (
+        <button
+         key={c.id}
+         type="button"
+         data-palette-idx={idx}
+         className={cx('palette-row',activeIdx===idx&&'active')}
+         onMouseEnter={()=>setActiveIdx(idx)}
+         onClick={()=>{onClose();go('changes',c.id);}}
+        >
+         <GitPullRequest size={14}/>
+         <div className="palette-row-main">
+          <div className="palette-row-title">
+           <strong>{c.title}</strong>
+           <span className="muted-meta">{findRepoName(c.repoId)}</span>
+          </div>
+          {c.snippet&&<div className="palette-snippet">{c.snippet}</div>}
          </div>
-         {c.snippet&&<div className="palette-snippet">{c.snippet}</div>}
-        </div>
-        <Status value={c.status}/>
-       </button>
-      ))}
+         <Status value={c.status}/>
+        </button>
+       );
+      })}
      </div>
     )}
 
-    {results&&!quickSessions.length&&!quickChanges.length&&!commands.length&&(
-     <div className="empty-inline">No matching sessions or change requests for “{q}”.</div>
+    {results&&!workspaceConversations.length&&!quickSessions.length&&!quickChanges.length&&!commands.length&&(
+     <div className="empty-inline">No matching conversations, sessions or change requests for “{q}”.</div>
     )}
+   </div>
+
+   <div className="palette-footer" aria-hidden="true">
+    <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+    <span><kbd>↵</kbd> select</span>
+    <span><kbd>esc</kbd> close</span>
    </div>
   </Modal>
  );

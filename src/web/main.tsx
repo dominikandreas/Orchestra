@@ -3,14 +3,18 @@ import {createRoot} from 'react-dom/client';
 import {
  LayoutDashboard,Sparkles,GitPullRequest,Bot,Zap,Rocket,FolderGit2,
  Settings2,MessageSquare,Search,Plus,GitBranch,GitFork,Sun,Moon,
- RotateCw,CheckCircle2,AlertCircle,X,PanelLeftClose,PanelLeftOpen
+ RotateCw,CheckCircle2,AlertCircle,X,PanelLeftClose,PanelLeftOpen,
+ MoreHorizontal,History
 } from 'lucide-react';
 import '@fontsource-variable/inter';
+import '@fontsource-variable/manrope';
 import '@fontsource-variable/jetbrains-mono';
+import 'katex/dist/katex.min.css';
 import './style.css';
+import './workspace/workspace.css';
 import {parseRoute,buildUrl} from './routes';
 import {api,token,label,cx,activeStatuses,attentionStatuses,subscribeSse,emitInvalidate,type Item} from './lib';
-import {WorkspaceContext,Dot,Spinner} from './ui';
+import {WorkspaceContext,Dot,Spinner,Menu,MenuItem} from './ui';
 import {SessionView} from './session-view';
 import {ChangeView} from './change-view';
 import {ChatWorkspace} from './chat-workspace';
@@ -39,10 +43,19 @@ function App(){
  const [modalNode,setModalNode]=useState<React.ReactNode>(null);
  const [toast,setToast]=useState<{text:string,tone:'ok'|'bad'}|null>(null);
  const [theme,setTheme]=useState(localStorage.getItem('relay.theme')||'dark');
+ const [isDesktop,setIsDesktop]=useState(()=>typeof window!=='undefined'?window.innerWidth>820:true);
  const [sidebarOpen,setSidebarOpen]=useState(()=>typeof window!=='undefined'?window.innerWidth>820:true);
+ const [railExpanded,setRailExpanded]=useState(false);
  const [adminOpen,setAdminOpen]=useState(false);
  const [adminPending,setAdminPending]=useState(0);
  const [reloading,setReloading]=useState(false);
+
+ useEffect(()=>{
+  if(typeof window==='undefined')return;
+  const onResize=()=>setIsDesktop(window.innerWidth>820);
+  window.addEventListener('resize',onResize);
+  return ()=>window.removeEventListener('resize',onResize);
+ },[]);
 
  const historyIdx=useRef(0);
  const pageRef=useRef(initialRoute.page);pageRef.current=page;
@@ -259,6 +272,8 @@ function App(){
   setModalNode(
    <SearchCommandModal
     onClose={close}
+    onNewConversation={()=>navigate('chat',null,projectRef.current==='all'?(state.projects[0]?.id||'all'):projectRef.current)}
+    onOpenWorkspaceSession={(sessionId,sessionProjectId)=>navigate('chat',sessionId,sessionProjectId||projectRef.current)}
     onNewSession={()=>openNewSession()}
     onNewAgent={()=>setModalNode(<AgentModal onClose={close}/>)}
     onNewWorkflow={()=>setModalNode(<WorkflowModal onClose={close}/>)}
@@ -266,7 +281,7 @@ function App(){
     onNewRepo={()=>openNewRepo()}
    />
   );
- },[close,openNewSession,openNewRepo]);
+ },[close,navigate,state.projects,openNewSession,openNewRepo]);
 
  useEffect(()=>{
   const handler=(e:KeyboardEvent)=>{
@@ -275,7 +290,12 @@ function App(){
     openSearchPalette();
    }else if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='b'){
     e.preventDefault();
-    setSidebarOpen(o=>!o);
+    if(['home','chat'].includes(pageRef.current)&&window.innerWidth>820){
+     setRailExpanded(prev=>!prev);
+     setSidebarOpen(true);
+    }else{
+     setSidebarOpen(o=>!o);
+    }
    }
   };
   window.addEventListener('keydown',handler);
@@ -345,194 +365,342 @@ function App(){
   theme,setTheme
  };
 
+ const isStudioView=['home','chat'].includes(page);
+ const useIconRail=isStudioView&&isDesktop&&!railExpanded;
+
+ const primaryNav=[
+  {id:'home',name:'Workspace',icon:MessageSquare,active:isStudioView&&!adminOpen},
+  {id:'repositories',name:'Repositories',icon:FolderGit2,active:page==='repositories'&&!entityId&&!adminOpen},
+  {id:'agents',name:'Identities',icon:Bot,active:page==='agents'&&!entityId&&!adminOpen},
+  {id:'settings',name:'Settings',icon:Settings2,active:page==='settings'&&!entityId&&!adminOpen}
+ ];
+ const legacyNav=[
+  {id:'sessions',name:'Legacy Sessions',icon:Sparkles},
+  {id:'changes',name:'Change Requests',icon:GitPullRequest},
+  {id:'automations',name:'Automations',icon:Zap},
+  {id:'deployments',name:'Deployments',icon:Rocket}
+ ];
+
  return (
   <WorkspaceContext.Provider value={workspaceValue}>
-   <div className={cx('shell',!sidebarOpen&&'sidebar-collapsed')}>
-    {sidebarOpen&&(
+   <div className={cx('shell',useIconRail&&'shell-rail',!useIconRail&&!sidebarOpen&&'sidebar-collapsed')}>
+    {!useIconRail&&sidebarOpen&&(
      <div
       className="sidebar-backdrop"
       aria-hidden="true"
       onClick={()=>setSidebarOpen(false)}
      />
     )}
-    <aside className="sidebar" aria-hidden={!sidebarOpen}>
-     <div className="sidebar-top">
-      <button type="button" className="brand-btn" onClick={()=>{go('home');setAdminOpen(false);}}>
-       <span className="brand-mark"><GitBranch size={15}/></span>
-       <span className="brand-name">Orchestra</span>
-      </button>
-      <div className="toolbar-actions">
-       {canEdit&&!['home','chat'].includes(page)&&(
-        <button type="button" className="icon-btn" title="New session" onClick={()=>openNewSession()}>
-         <Plus size={15}/>
-        </button>
-       )}
-       <button
-        type="button"
-        className="icon-btn"
-        aria-label="Hide sidebar"
-        title="Hide sidebar (⌘B)"
-        onClick={()=>setSidebarOpen(false)}
-       >
-        <PanelLeftClose size={15}/>
-       </button>
-      </div>
-     </div>
-
-     <button type="button" className="sidebar-search" onClick={openSearchPalette}>
-      <Search size={13}/>
-      <span>Search & commands</span>
-      <kbd>⌘K</kbd>
-     </button>
-
-     <div className="sidebar-project-row">
-      <select
-       aria-label="Project filter"
-       className="project-select"
-       value={project}
-       onChange={e=>setProject(e.target.value)}
+    {useIconRail?(
+     <aside className="sidebar sidebar-rail" aria-label="Primary navigation">
+      <button
+       type="button"
+       className="rail-brand"
+       title="Orchestra Studio"
+       aria-label="Orchestra Studio home"
+       onClick={()=>{go('home');setAdminOpen(false);}}
       >
-       <option value="all">All projects ({state.projects.length})</option>
-       {state.projects.map((p:Item)=><option key={p.id} value={p.id}>{p.name}</option>)}
-      </select>
-      {isAdmin&&(
-       <button type="button" className="icon-btn" title="New project" onClick={openNewProject}>
-        <Plus size={13}/>
-       </button>
-      )}
-     </div>
+       <span className="brand-mark"><GitBranch size={15}/></span>
+      </button>
 
-     <nav className="sidebar-nav">
-      {[
-       {id:'home',name:'Workspace',icon:MessageSquare},
-       {id:'repositories',name:'Repositories',icon:FolderGit2},
-       {id:'agents',name:'Identities',icon:Bot},
-       {id:'settings',name:'Settings',icon:Settings2}
-      ].map(n=>(
-       <button
-        key={n.id}
-        type="button"
-        className={cx('nav-item',page===n.id&&!entityId&&!adminOpen&&'active')}
-        onClick={()=>{go(n.id);setAdminOpen(false);}}
-       >
-        <n.icon size={15}/>
-        <span>{n.name}</span>
-       </button>
-      ))}
-      {isAdmin&&(
-       <button
-        type="button"
-        className={cx('nav-item',page==='assistant'&&'active')}
-        onClick={()=>{go('assistant');setAdminOpen(false);if(typeof window!=='undefined'&&window.innerWidth<=820)setSidebarOpen(false);}}
-       >
-        <Sparkles size={15}/>
-        <span>System Assistant</span>
-        {adminPending>0&&<span className="nav-badge tone-warn">{adminPending}</span>}
-       </button>
-      )}
-     </nav>
-     <details className="sidebar-section"><summary>Legacy workspace</summary>{['sessions','changes','automations','deployments'].map(p=><button key={p} className="nav-item" onClick={()=>go(p)}>{label(p)}</button>)}</details>
-
-     {!['home','chat'].includes(page)&&<>     {ongoingSessions.length>0?(
-      <div className="sidebar-section">
-       <div className="sidebar-section-header">
-        <span>Ongoing ({ongoingSessions.length})</span>
-       </div>
-       <div className="sidebar-session-list">
-        {ongoingSessions.slice(0,6).map((j:Item)=>(
-         <button
-          key={j.id}
-          type="button"
-          className={cx('sidebar-session-item',page==='sessions'&&entityId===j.id&&'active')}
-          onClick={()=>{handleOpenJob(j.id);setAdminOpen(false);}}
-         >
-          <Dot status={j.status}/>
-          <span className="sidebar-session-title">{j.title}</span>
-         </button>
-        ))}
-       </div>
-      </div>
-     ):otherOngoingJobs.length>0&&(
-      <div className="sidebar-section">
-       <div className="sidebar-section-header" style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}>
-        <span>Ongoing (other projects)</span>
-        <button type="button" className="btn btn-xs" style={{fontSize:'10px',padding:'1px 5px'}} onClick={()=>setProject('all')}>All ({otherOngoingJobs.length})</button>
-       </div>
-       <div className="sidebar-session-list">
-        {otherOngoingJobs.slice(0,3).map((j:Item)=>(
-         <button
-          key={j.id}
-          type="button"
-          className={cx('sidebar-session-item',page==='sessions'&&entityId===j.id&&'active')}
-          onClick={()=>{handleOpenJob(j.id);setAdminOpen(false);}}
-          title={`${j.title} (in ${state.projects?.find((p:Item)=>p.id===j.projectId)?.name||'Orchestra'})`}
-         >
-          <Dot status={j.status}/>
-          <span className="sidebar-session-title">{j.title}</span>
-         </button>
-        ))}
-       </div>
-      </div>
-     )}
-
-     <div className="sidebar-section sidebar-section-grow">
-      <div className="sidebar-section-header">
-       <span>Sessions</span>
-       {canEdit&&!['home','chat'].includes(page)&&(
-        <button type="button" className="icon-btn" title="New session" onClick={()=>openNewSession()}>
-         <Plus size={12}/>
-        </button>
-       )}
-      </div>
-      <div className="sidebar-session-list">
-       {recentSidebarSessions.map((j:Item)=>(
+      <nav className="rail-nav" aria-label="Workspace navigation">
+       {primaryNav.map(n=>(
         <button
-         key={j.id}
+         key={n.id}
          type="button"
-         className={cx('sidebar-session-item',page==='sessions'&&entityId===j.id&&'active')}
-         onClick={()=>{go('sessions',j.id);setAdminOpen(false);}}
-         title={j.title}
+         className={cx('rail-btn',n.active&&'active')}
+         title={n.name}
+         aria-label={n.name}
+         aria-current={n.active?'page':undefined}
+         onClick={()=>{go(n.id);setAdminOpen(false);}}
         >
-         <Dot status={j.status}/>
-         {j.forkedFrom&&<GitFork size={11} className="muted-meta"/>}
-         <span className="sidebar-session-title">{j.title}</span>
+         <n.icon size={17}/>
         </button>
        ))}
-       {!recentSidebarSessions.length&&<div className="sidebar-empty">No sessions</div>}
-      </div>
-     </div>
-</>}
+       {isAdmin&&(
+        <button
+         type="button"
+         className={cx('rail-btn',page==='assistant'&&'active')}
+         title={adminPending>0?`System Assistant (${adminPending} pending)`:'System Assistant'}
+         aria-label="System Assistant"
+         aria-current={page==='assistant'?'page':undefined}
+         onClick={()=>{go('assistant');setAdminOpen(false);}}
+        >
+         <Sparkles size={17}/>
+         {adminPending>0&&<span className="rail-dot" aria-hidden="true"/>}
+        </button>
+       )}
+       <Menu
+        icon={<MoreHorizontal size={17}/>}
+        title="Legacy workspace views"
+        align="start"
+        placement="bottom"
+        buttonClass="rail-btn"
+       >
+        {closeMenu=>(
+         <>
+          <div className="rail-menu-title">Legacy workspace</div>
+          {legacyNav.map(item=>(
+           <MenuItem
+            key={item.id}
+            icon={item.icon}
+            onClick={()=>{closeMenu();go(item.id);setAdminOpen(false);}}
+           >
+            {item.name}
+           </MenuItem>
+          ))}
+         </>
+        )}
+       </Menu>
+      </nav>
 
-     <footer className="sidebar-footer">
-      <div className="user-pill">
-       <span className="user-avatar">{me.name?.[0]?.toUpperCase()||'U'}</span>
-       <div className="user-meta">
-        <strong>{me.name}</strong>
-        <small>{label(me.role)}</small>
-       </div>
-      </div>
-      <div className="toolbar-actions">
+      <div className="rail-spacer"/>
+
+      <div className="rail-footer">
        <button
         type="button"
-        className="icon-btn"
+        className="rail-btn"
+        title="Search & commands (⌘K)"
+        aria-label="Search and commands"
+        onClick={openSearchPalette}
+       >
+        <Search size={16}/>
+       </button>
+       <button
+        type="button"
+        className="rail-btn"
+        title="Expand navigation (⌘B)"
+        aria-label="Expand navigation sidebar"
+        onClick={()=>{setRailExpanded(true);setSidebarOpen(true);}}
+       >
+        <PanelLeftOpen size={16}/>
+       </button>
+       <button
+        type="button"
+        className="rail-btn"
         title={isAdmin?'Restart service & reload':'Reload'}
+        aria-label={isAdmin?'Restart service and reload':'Reload'}
         onClick={triggerReload}
         disabled={reloading}
        >
-        <RotateCw size={14} className={reloading?'spin':''}/>
+        <RotateCw size={15} className={reloading?'spin':''}/>
        </button>
        <button
         type="button"
-        className="icon-btn"
+        className="rail-btn"
         aria-label="Toggle theme"
         title={`Switch to ${theme==='light'?'dark':'light'} theme`}
         onClick={()=>setTheme(theme==='light'?'dark':'light')}
        >
-        {theme==='light'?<Moon size={14}/>:<Sun size={14}/>}
+        {theme==='light'?<Moon size={16}/>:<Sun size={16}/>}
        </button>
+       <div className="rail-avatar" title={`${me.name} · ${label(me.role)}`}>
+        <span className="user-avatar">{me.name?.[0]?.toUpperCase()||'U'}</span>
+       </div>
       </div>
-     </footer>
-    </aside>
+     </aside>
+    ):(
+     <aside className="sidebar" aria-hidden={!sidebarOpen}>
+      <div className="sidebar-top">
+       <button type="button" className="brand-btn" onClick={()=>{go('home');setAdminOpen(false);}}>
+        <span className="brand-mark"><GitBranch size={15}/></span>
+        <span className="brand-name">Orchestra</span>
+       </button>
+       <div className="toolbar-actions">
+        {canEdit&&!isStudioView&&(
+         <button type="button" className="icon-btn" title="New session" onClick={()=>openNewSession()}>
+          <Plus size={15}/>
+         </button>
+        )}
+        <button
+         type="button"
+         className="icon-btn"
+         aria-label={isStudioView&&isDesktop?'Collapse to icon rail':'Hide sidebar'}
+         title={isStudioView&&isDesktop?'Collapse to icon rail (⌘B)':'Hide sidebar (⌘B)'}
+         onClick={()=>{
+          if(isStudioView&&isDesktop)setRailExpanded(false);
+          else setSidebarOpen(false);
+         }}
+        >
+         <PanelLeftClose size={15}/>
+        </button>
+       </div>
+      </div>
+
+      <button type="button" className="sidebar-search" onClick={openSearchPalette}>
+       <Search size={13}/>
+       <span>Search & commands</span>
+       <kbd>⌘K</kbd>
+      </button>
+
+      <div className="sidebar-project-row">
+       <select
+        aria-label="Project filter"
+        className="project-select"
+        value={project}
+        onChange={e=>setProject(e.target.value)}
+       >
+        <option value="all">All projects ({state.projects.length})</option>
+        {state.projects.map((p:Item)=><option key={p.id} value={p.id}>{p.name}</option>)}
+       </select>
+       {isAdmin&&(
+        <button type="button" className="icon-btn" title="New project" onClick={openNewProject}>
+         <Plus size={13}/>
+        </button>
+       )}
+      </div>
+
+      <nav className="sidebar-nav">
+       {primaryNav.map(n=>(
+        <button
+         key={n.id}
+         type="button"
+         className={cx('nav-item',n.active&&'active')}
+         onClick={()=>{go(n.id);setAdminOpen(false);}}
+        >
+         <n.icon size={15}/>
+         <span>{n.name}</span>
+        </button>
+       ))}
+       {isAdmin&&(
+        <button
+         type="button"
+         className={cx('nav-item',page==='assistant'&&'active')}
+         onClick={()=>{go('assistant');setAdminOpen(false);if(typeof window!=='undefined'&&window.innerWidth<=820)setSidebarOpen(false);}}
+        >
+         <Sparkles size={15}/>
+         <span>System Assistant</span>
+         {adminPending>0&&<span className="nav-badge tone-warn">{adminPending}</span>}
+        </button>
+       )}
+      </nav>
+
+      <div className="sidebar-section">
+       <Menu
+        icon={<History size={14}/>}
+        label={<span style={{marginLeft:6}}>Legacy workspace</span>}
+        title="Legacy workspace views"
+        align="start"
+        placement="bottom"
+        buttonClass="nav-item"
+       >
+        {closeMenu=>(
+         <>
+          {legacyNav.map(item=>(
+           <MenuItem
+            key={item.id}
+            icon={item.icon}
+            onClick={()=>{closeMenu();go(item.id);setAdminOpen(false);}}
+           >
+            {item.name}
+           </MenuItem>
+          ))}
+         </>
+        )}
+       </Menu>
+      </div>
+
+      {!isStudioView&&<>     {ongoingSessions.length>0?(
+       <div className="sidebar-section">
+        <div className="sidebar-section-header">
+         <span>Ongoing ({ongoingSessions.length})</span>
+        </div>
+        <div className="sidebar-session-list">
+         {ongoingSessions.slice(0,6).map((j:Item)=>(
+          <button
+           key={j.id}
+           type="button"
+           className={cx('sidebar-session-item',page==='sessions'&&entityId===j.id&&'active')}
+           onClick={()=>{handleOpenJob(j.id);setAdminOpen(false);}}
+          >
+           <Dot status={j.status}/>
+           <span className="sidebar-session-title">{j.title}</span>
+          </button>
+         ))}
+        </div>
+       </div>
+      ):otherOngoingJobs.length>0&&(
+       <div className="sidebar-section">
+        <div className="sidebar-section-header" style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}>
+         <span>Ongoing (other projects)</span>
+         <button type="button" className="btn btn-xs" style={{fontSize:'10px',padding:'1px 5px'}} onClick={()=>setProject('all')}>All ({otherOngoingJobs.length})</button>
+        </div>
+        <div className="sidebar-session-list">
+         {otherOngoingJobs.slice(0,3).map((j:Item)=>(
+          <button
+           key={j.id}
+           type="button"
+           className={cx('sidebar-session-item',page==='sessions'&&entityId===j.id&&'active')}
+           onClick={()=>{handleOpenJob(j.id);setAdminOpen(false);}}
+           title={`${j.title} (in ${state.projects?.find((p:Item)=>p.id===j.projectId)?.name||'Orchestra'})`}
+          >
+           <Dot status={j.status}/>
+           <span className="sidebar-session-title">{j.title}</span>
+          </button>
+         ))}
+        </div>
+       </div>
+      )}
+
+      <div className="sidebar-section sidebar-section-grow">
+       <div className="sidebar-section-header">
+        <span>Sessions</span>
+        {canEdit&&!isStudioView&&(
+         <button type="button" className="icon-btn" title="New session" onClick={()=>openNewSession()}>
+          <Plus size={12}/>
+         </button>
+        )}
+       </div>
+       <div className="sidebar-session-list">
+        {recentSidebarSessions.map((j:Item)=>(
+         <button
+          key={j.id}
+          type="button"
+          className={cx('sidebar-session-item',page==='sessions'&&entityId===j.id&&'active')}
+          onClick={()=>{go('sessions',j.id);setAdminOpen(false);}}
+          title={j.title}
+         >
+          <Dot status={j.status}/>
+          {j.forkedFrom&&<GitFork size={11} className="muted-meta"/>}
+          <span className="sidebar-session-title">{j.title}</span>
+         </button>
+        ))}
+        {!recentSidebarSessions.length&&<div className="sidebar-empty">No sessions</div>}
+       </div>
+      </div>
+ </>}
+
+      <footer className="sidebar-footer">
+       <div className="user-pill">
+        <span className="user-avatar">{me.name?.[0]?.toUpperCase()||'U'}</span>
+        <div className="user-meta">
+         <strong>{me.name}</strong>
+         <small>{label(me.role)}</small>
+        </div>
+       </div>
+       <div className="toolbar-actions">
+        <button
+         type="button"
+         className="icon-btn"
+         title={isAdmin?'Restart service & reload':'Reload'}
+         onClick={triggerReload}
+         disabled={reloading}
+        >
+         <RotateCw size={14} className={reloading?'spin':''}/>
+        </button>
+        <button
+         type="button"
+         className="icon-btn"
+         aria-label="Toggle theme"
+         title={`Switch to ${theme==='light'?'dark':'light'} theme`}
+         onClick={()=>setTheme(theme==='light'?'dark':'light')}
+        >
+         {theme==='light'?<Moon size={14}/>:<Sun size={14}/>}
+        </button>
+       </div>
+      </footer>
+     </aside>
+    )}
 
     <main className={cx('workspace-main',(['home','chat','assistant'].includes(page)||(page==='sessions'&&entityId))&&'workspace-main-fill')}>
      <header className="topbar-compact">
@@ -595,7 +763,7 @@ function App(){
        reloading={reloading}
       />
      ):page==='home'||page==='chat'?(
-      <ChatWorkspace api={api} projects={state.projects} repos={state.repos} connections={state.connections} projectId={project} sessionId={entityId} initialAgentId={routeQuery.agentId} canEdit={canEdit} isAdmin={isAdmin} onProject={p=>navigate('chat',null,p)} onSession={id=>navigate('chat',id,project==='all'?(state.projects[0]?.id||'all'):project)}/>
+      <ChatWorkspace api={api} projects={state.projects} repos={state.repos} connections={state.connections} projectId={project} sessionId={entityId} initialAgentId={routeQuery.agentId} canEdit={canEdit} isAdmin={isAdmin} onProject={p=>navigate('chat',null,p)} onSession={id=>navigate('chat',id,project==='all'?(state.projects[0]?.id||'all'):project)} liveStream/>
      ):page==='sessions'?(
       <SessionsPage initialFilter={routeQuery.filter} onNewSession={()=>openNewSession()}/>
      ):page==='changes'?(

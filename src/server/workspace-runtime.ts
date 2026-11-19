@@ -13,6 +13,16 @@ import { access,scoped,resolveScope,acquireLease,releaseLease,initializeMemory,r
 const active=new Map<string,{abort:AbortController;session?:any}>();
 let closing=false;
 export const sessionPublic=(s:Row)=>{const {sessionFile,...rest}=s;return rest;};
+function deriveSessionTitle(message: string): string | undefined {
+ const firstLine = message
+  .split(/\r?\n/)
+  .map((line) => line.replace(/^\s*#+\s*/, '').replace(/\s+/g, ' ').trim())
+  .find((line) => line.length > 0);
+ if (!firstLine) return undefined;
+ const safe = String(redact(firstLine));
+ if (safe.length <= 72) return safe;
+ return `${safe.slice(0, 71).trimEnd()}…`;
+}
 export function createSession(userId:string,deviceId:string,projectId:string,input:{title?:string;scopeId?:string;agentId?:string;mode?:string;parentSessionId?:string}){
  access(userId,deviceId,projectId,true);
  if(input.scopeId)scoped('workspaceScopes',input.scopeId,projectId);
@@ -44,7 +54,8 @@ export function startTurn(userId:string,deviceId:string,sessionId:string,input:{
  if(s.scopeId&&get('workspaceScopes',s.scopeId)?.revision!==s.scopeRevision)throw Error('Mapping changed; create a new session');
  const turn=put('workspaceTurns',{sessionId:s.id,projectId:s.projectId,authorId:userId,deviceId,scopeRevision:s.scopeRevision,message:input.message,connectionId:input.connectionId,model:input.model,allowEdits:input.allowEdits===true,allowCommands:input.allowCommands===true,status:'queued'});
  event(s.id,'user',{turnId:turn.id,authorId:userId,text:input.message});
- put('workspaceSessions',{id:s.id,status:'queued',connectionId:input.connectionId,model:input.model});
+ const autoTitle=s.title==='New conversation'&&!s.titleLocked?deriveSessionTitle(input.message):undefined;
+ put('workspaceSessions',{id:s.id,status:'queued',connectionId:input.connectionId,model:input.model,...(autoTitle?{title:autoTitle}:{})});
  void pump();return turn;
 }
 export function communicate(userId:string,deviceId:string,fromId:string,toId:string,text:string){

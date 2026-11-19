@@ -18,6 +18,7 @@ function emitChange(kind:string,id:string,row?:Row){
   kind,
   id,
   projectId:row?.projectId,
+  sessionId:row?.sessionId,
   changeId:row?.changeId,
   threadId:row?.threadId,
   jobId:row?.jobId,

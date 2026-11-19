@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import http from 'node:http';
 import {spawn} from 'node:child_process';
-import {renameSync,symlinkSync,writeFileSync} from 'node:fs';
+import {existsSync,renameSync,symlinkSync,writeFileSync} from 'node:fs';
 import Fastify from 'fastify';
 const root=await mkdtemp(join(tmpdir(),'orchestra-workspace-'));process.env.RELAY_DATA_DIR=join(root,'data');
 const s=await import('../src/server/store.js'),w=await import('../src/server/workspace-runtime.js'),d=await import('../src/server/workspace-data.js');
@@ -245,5 +245,487 @@ test('discovery revalidates membership and device after delayed runtime creation
    const response=await pending;assert.notEqual(response.statusCode,200);assert.match(response.body,/Workspace access revoked/);assert.doesNotMatch(response.body,/private-catalog/);
    s.put('users',{...member});s.put('devices',{...dev});
   }
- }finally{await local.close();}
+ }finally{await local.close();await w.recoverWorkspace();}
+});
+
+test('PATCH /api/workspace/sessions/:id manages metadata, locks explicit titles, auto-titles defaults and enriches project summary',async()=>{
+ const agent=s.put('agents',{projectId:p.id,name:'Nova',description:'Focused architecture reviewer',instructions:'Review architecture carefully.'});
+ const foreignOperator=s.put('users',{role:'operator',projects:[foreign.id]});
+ const foreignDevice=s.put('devices',{userId:foreignOperator.id});
+
+ // 1. Explicit rename, pin, archive via PATCH
+ const sessionRes=await request('POST',`/projects/${p.id}/sessions`,{scopeId:scope.id,agentId:agent.id,mode:'host'});
+ assert.equal(sessionRes.statusCode,200,sessionRes.body);
+ const chat=sessionRes.json();
+ assert.equal(chat.title,'New conversation');
+
+ const patched=await request('PATCH',`/sessions/${chat.id}`,{title:'  Architecture review  ',pinned:true,archived:false},operator,operatorDevice);
+ assert.equal(patched.statusCode,200,patched.body);
+ const patchedJson=patched.json();
+ assert.equal(patchedJson.title,'Architecture review');
+ assert.equal(patchedJson.pinned,true);
+ assert.equal(patchedJson.archived,false);
+ assert.equal(patchedJson.titleLocked,true);
+ assert.equal(patchedJson.sessionFile,undefined);
+
+ // Archive toggle preserves explicit title
+ const archived=await request('PATCH',`/sessions/${chat.id}`,{archived:true});
+ assert.equal(archived.statusCode,200,archived.body);
+ assert.equal(archived.json().archived,true);
+ assert.equal(archived.json().title,'Architecture review');
+
+ // Viewer denied; cross-project operator denied
+ assert.equal((await request('PATCH',`/sessions/${chat.id}`,{pinned:false},viewer,viewerDevice)).statusCode,400);
+ assert.equal((await request('PATCH',`/sessions/${chat.id}`,{pinned:false},foreignOperator,foreignDevice)).statusCode,400);
+
+ // Explicitly renamed session (even if renamed back to 'New conversation') is NOT auto-titled on first turn
+ const renamedBack=await request('PATCH',`/sessions/${chat.id}`,{title:'New conversation',archived:false});
+ assert.equal(renamedBack.statusCode,200);
+ assert.equal(renamedBack.json().titleLocked,true);
+ const lockedTurn=w.startTurn(owner.id,device.id,chat.id,input('# Should not overwrite locked title'));
+ assert.equal((await wait(lockedTurn.id)).status,'completed');
+ assert.equal(s.get('workspaceSessions',chat.id)?.title,'New conversation');
+
+ // 2. Default 'New conversation' auto-titles cleanly on first turn (strips # headings, trims to <= 72 chars, redacts secrets)
+ const autoChat=create();
+ const autoTurn=w.startTurn(
+  owner.id,
+  device.id,
+  autoChat.id,
+  input('\n\n###   Investigate fixture-secret-value auth latency spikes across all regional edge workers today\nSecond line details')
+ );
+ assert.equal((await wait(autoTurn.id)).status,'completed');
+ const titled=s.get('workspaceSessions',autoChat.id)!;
+ assert.ok(titled.title.startsWith('Investigate [REDACTED] auth latency spikes'));
+ assert.ok(titled.title.length<=72);
+ assert.ok(!titled.title.includes('fixture-secret-value'));
+ assert.ok(!titled.title.startsWith('#'));
+
+ // Subsequent turn does not overwrite already-auto-titled session
+ const secondTurn=w.startTurn(owner.id,device.id,autoChat.id,input('Follow-up prompt'));
+ assert.equal((await wait(secondTurn.id)).status,'completed');
+ assert.equal(s.get('workspaceSessions',autoChat.id)?.title,titled.title);
+
+ // 3. Enriched GET /api/workspace/projects/:projectId includes pendingApprovalCount, lastActivity, agent descriptions, and omits sessionFile
+ const activeApproval=s.put('workspaceApprovals',{
+  projectId:p.id,
+  turnId:autoTurn.id,
+  sessionId:autoChat.id,
+  authorId:owner.id,
+  deviceId:device.id,
+  command:'echo ok',
+  cwd:'/tmp',
+  timeout:1000,
+  status:'pending',
+  expires:Date.now()+60000
+ });
+ const expiredApproval=s.put('workspaceApprovals',{
+  projectId:p.id,
+  turnId:autoTurn.id,
+  sessionId:autoChat.id,
+  authorId:owner.id,
+  deviceId:device.id,
+  command:'echo old',
+  cwd:'/tmp',
+  timeout:1000,
+  status:'pending',
+  expires:Date.now()-1000
+ });
+ try{
+  const summaryRes=await request('GET',`/projects/${p.id}`);
+  assert.equal(summaryRes.statusCode,200,summaryRes.body);
+  assert.ok(!summaryRes.body.includes('fixture-secret-value'));
+  const summary=summaryRes.json();
+  const foundSession=summary.sessions.find((row:any)=>row.id===autoChat.id);
+  assert.ok(foundSession);
+  assert.equal(foundSession.sessionFile,undefined);
+  assert.equal(foundSession.pendingApprovalCount,1);
+  assert.ok(typeof foundSession.lastActivity==='string'&&foundSession.lastActivity.length>0);
+  const foundAgent=summary.agents.find((row:any)=>row.id===agent.id);
+  assert.deepEqual(foundAgent,{id:agent.id,name:'Nova',description:'Focused architecture reviewer'});
+ }finally{
+  s.del('workspaceApprovals',activeApproval.id);
+  s.del('workspaceApprovals',expiredApproval.id);
+ }
+});
+
+test('GET /api/workspace/sessions/:id/stream delivers live events and session updates, redacts secrets, omits sessionFile and closes on revocation',async()=>{
+ const streamUser=s.put('users',{role:'operator',projects:[p.id]});
+ const streamDevice=s.put('devices',{userId:streamUser.id});
+ const outsider=s.put('users',{role:'operator',projects:[foreign.id]});
+ const outsiderDevice=s.put('devices',{userId:outsider.id});
+ const chat=create({title:'Stream session'});
+ s.put('workspaceSessions',{id:chat.id,sessionFile:'/private/should-never-leak.jsonl'});
+ s.event(chat.id,'user',{text:'Earlier event 1'});
+ s.event(chat.id,'text',{text:'Missed event with fixture-secret-value'});
+ const firstSeq=s.events(chat.id,0)[0].seq;
+
+ const local=Fastify({forceCloseConnections:true});
+ local.setErrorHandler((e:any,_req,reply)=>reply.code(e.statusCode||400).send({error:e.message}));
+ local.addHook('preHandler',async(req:any)=>{
+  req.user=s.get('users',String(req.headers['x-user']||''));
+  req.device=s.get('devices',String(req.headers['x-device']||''));
+ });
+ registerWorkspaceRoutes(local);
+ await local.listen({host:'127.0.0.1',port:0});
+ const baseUrl=`http://127.0.0.1:${(local.server.address() as any).port}`;
+
+ const parseFrames=(chunk:string,state:{buf:string;frames:{event:string;data:any;id?:string}[]})=>{
+  state.buf+=chunk;
+  let match:RegExpExecArray|null;
+  while((match=/\r?\n\r?\n/.exec(state.buf))!==null){
+   const block=state.buf.slice(0,match.index);
+   state.buf=state.buf.slice(match.index+match[0].length);
+   if(!block.trim())continue;
+   let eventName='message';
+   let frameId:string|undefined;
+   const lines:string[]=[];
+   for(const line of block.split(/\r?\n/)){
+    if(!line||line.startsWith(':'))continue;
+    if(line.startsWith('event:'))eventName=line.slice(6).trim();
+    else if(line.startsWith('id:'))frameId=line.slice(3).trim();
+    else if(line.startsWith('data:'))lines.push(line.slice(5).replace(/^ /,''));
+   }
+   if(lines.length){
+    state.frames.push({event:eventName,data:JSON.parse(lines.join('\n')),id:frameId});
+   }
+  }
+ };
+
+ try{
+  // Cross-project user cannot open stream
+  const deniedRes=await fetch(`${baseUrl}/api/workspace/sessions/${chat.id}/stream`,{
+   headers:{'x-user':outsider.id,'x-device':outsiderDevice.id}
+  });
+  assert.equal(deniedRes.status,400);
+
+  // Authorized user opens stream after firstSeq
+  const ctl=new AbortController();
+  const res=await fetch(`${baseUrl}/api/workspace/sessions/${chat.id}/stream?after=${firstSeq}`,{
+   headers:{'x-user':streamUser.id,'x-device':streamDevice.id},
+   signal:ctl.signal
+  });
+  assert.equal(res.status,200);
+  const reader=res.body!.getReader();
+  const decoder=new TextDecoder();
+  const state={buf:'',frames:[] as {event:string;data:any;id?:string}[]};
+
+  const pumpUntil=async(predicate:()=>boolean,timeoutMs=4000)=>{
+   const deadline=Date.now()+timeoutMs;
+   while(!predicate()){
+    const remaining=deadline-Date.now();
+    if(remaining<=0)throw Error('Timed out waiting for workspace SSE frames');
+    const result=await Promise.race([
+     reader.read(),
+     new Promise<never>((_,rej)=>setTimeout(()=>rej(Error('SSE read timed out')),remaining))
+    ]);
+    if(result.done)return true;
+    parseFrames(decoder.decode(result.value,{stream:true}),state);
+   }
+   return false;
+  };
+
+  // Should receive ready + replayed missed event (without firstSeq)
+  await pumpUntil(()=>state.frames.some(f=>f.event==='ready')&&state.frames.some(f=>f.event==='event'));
+  assert.ok(!state.frames.some(f=>f.event==='event'&&f.data.seq===firstSeq));
+  const replayed=state.frames.find(f=>f.event==='event')!;
+  assert.ok(JSON.stringify(replayed.data).includes('[REDACTED]'));
+  assert.ok(!JSON.stringify(replayed.data).includes('fixture-secret-value'));
+
+  // Push live event + session/turn/approval updates
+  s.event(chat.id,'text',{text:'Live delta fixture-secret-value'});
+  const liveTurn=s.put('workspaceTurns',{sessionId:chat.id,projectId:p.id,status:'running',message:'live'});
+  const liveApproval=s.put('workspaceApprovals',{
+   sessionId:chat.id,
+   projectId:p.id,
+   turnId:liveTurn.id,
+   command:'echo fixture-secret-value',
+   cwd:'/tmp',
+   timeout:1000,
+   status:'pending',
+   expires:Date.now()+60000
+  });
+  s.put('workspaceSessions',{id:chat.id,title:'Renamed live title'});
+
+  await pumpUntil(()=>
+   state.frames.some(f=>f.event==='event'&&String(f.data?.data?.text||'').includes('Live delta'))&&
+   state.frames.some(f=>f.event==='session_update'&&f.data?.session?.title==='Renamed live title')
+  );
+
+  const liveEv=state.frames.find(f=>f.event==='event'&&String(f.data?.data?.text||'').includes('Live delta'))!;
+  assert.ok(!JSON.stringify(liveEv).includes('fixture-secret-value'));
+  const sessionUpdate=state.frames.filter(f=>f.event==='session_update').at(-1)!;
+  assert.equal(sessionUpdate.data.session.sessionFile,undefined);
+  assert.equal(sessionUpdate.data.session.title,'Renamed live title');
+  assert.ok(sessionUpdate.data.turns.some((t:any)=>t.id===liveTurn.id));
+  assert.ok(sessionUpdate.data.approvals.some((a:any)=>a.id===liveApproval.id));
+  assert.ok(!JSON.stringify(sessionUpdate.data).includes('fixture-secret-value'));
+
+  // Revoke user's project membership -> stream must close cleanly and deliver no post-revocation events
+  s.put('users',{id:streamUser.id,projects:[]});
+  s.event(chat.id,'text',{text:'POST-REVOCATION-SECRET-EVENT'});
+
+  let closed=false;
+  const closeDeadline=Date.now()+3000;
+  while(!closed&&Date.now()<closeDeadline){
+   const next=await Promise.race([
+    reader.read(),
+    new Promise<{done:boolean;value?:Uint8Array}>((r)=>setTimeout(()=>r({done:false}),500))
+   ]);
+   if(next.done){closed=true;break;}
+   if(next.value)parseFrames(decoder.decode(next.value,{stream:true}),state);
+  }
+  assert.equal(closed,true,'Expected SSE stream to close after access revocation');
+  assert.ok(!JSON.stringify(state.frames).includes('POST-REVOCATION-SECRET-EVENT'));
+  ctl.abort();
+
+  s.del('workspaceTurns',liveTurn.id);
+  s.del('workspaceApprovals',liveApproval.id);
+ }finally{
+  await local.close();
+  await w.recoverWorkspace();
+ }
+});
+
+test('scoped workspace inspection routes list files, read bounded content, compute diffs, enforce security boundaries and redact secrets',async()=>{
+ // Use a dedicated fresh repo so uninitialized checkout state is verified cleanly
+ const inspectSource=join(root,'inspect-source');
+ await mkdir(inspectSource);
+ await command('git',['init','-b','main',inspectSource]);
+ await mkdir(join(inspectSource,'packages','app'),{recursive:true});
+ await writeFile(join(inspectSource,'README.md'),'initial readme\nline two\n');
+ await writeFile(join(inspectSource,'rename-me.txt'),'rename body\n');
+ await writeFile(join(inspectSource,'packages','app','index.ts'),'export const ok = true;\n');
+ await command('git',['-C',inspectSource,'add','.']);
+ await command('git',['-C',inspectSource,'-c','user.name=Fixture','-c','user.email=fixture@local','commit','-m','initial']);
+
+ const inspectRepo=await importRepository(inspectSource,'Inspect repo',p.id);
+ const inspectScopes=d.mapRepositories(p.id);
+ const rootScope=inspectScopes.find(sc=>sc.repoId===inspectRepo.id&&sc.directory==='.')!;
+ const subScope=d.createScope(p.id,inspectRepo.id,'Inspect App','packages/app');
+ const chat=w.createSession(owner.id,device.id,p.id,{scopeId:rootScope.id});
+ const subChat=w.createSession(owner.id,device.id,p.id,{scopeId:subScope.id});
+ const unmappedChat=w.createSession(owner.id,device.id,p.id,{});
+ const outsider=s.put('users',{role:'operator',projects:[foreign.id]});
+ const outsiderDevice=s.put('devices',{userId:outsider.id});
+
+ // 1. Unmapped session fails with clear 400
+ assert.equal((await request('GET',`/sessions/${unmappedChat.id}/files`)).statusCode,400);
+ assert.equal((await request('GET',`/sessions/${unmappedChat.id}/file?path=README.md`)).statusCode,400);
+ assert.equal((await request('GET',`/sessions/${unmappedChat.id}/diff`)).statusCode,400);
+
+ // 2. Uninitialized checkout returns cleanly without mutating disk
+ assert.equal(existsSync(d.checkoutPath(inspectRepo.id)),false);
+ const uninitFiles=await request('GET',`/sessions/${chat.id}/files`,undefined,viewer,viewerDevice);
+ assert.equal(uninitFiles.statusCode,200,uninitFiles.body);
+ assert.deepEqual(uninitFiles.json().initialized,false);
+ assert.deepEqual(uninitFiles.json().entries,[]);
+ assert.equal(existsSync(d.checkoutPath(inspectRepo.id)),false);
+
+ const uninitDiff=await request('GET',`/sessions/${chat.id}/diff`,undefined,viewer,viewerDevice);
+ assert.equal(uninitDiff.statusCode,200,uninitDiff.body);
+ assert.deepEqual(uninitDiff.json(),{initialized:false,branch:null,files:[],diff:'',selectedPath:null,truncated:false});
+ assert.equal(existsSync(d.checkoutPath(inspectRepo.id)),false);
+
+ const uninitFile=await request('GET',`/sessions/${chat.id}/file?path=README.md`);
+ assert.equal(uninitFile.statusCode,400);
+ assert.match(uninitFile.body,/not initialized/i);
+ // Protected/traversal paths rejected even before initialization
+ assert.equal((await request('GET',`/sessions/${chat.id}/files?path=../escape`)).statusCode,400);
+ assert.equal((await request('GET',`/sessions/${chat.id}/diff?path=.env`)).statusCode,400);
+
+ // 3. Initialize checkout and create modified, renamed, untracked, protected, symlink, and oversized files
+ const map=(await d.resolveScope(p.id,rootScope.id))!;
+ await writeFile(join(map.cwd,'README.md'),'updated readme with fixture-secret-value\nline two\n');
+ await writeFile(join(map.cwd,'notes.txt'),'untracked line 1\nsecret=fixture-secret-value\n');
+ await writeFile(join(map.cwd,'.env'),'API_KEY=do-not-read\n');
+ await writeFile(join(map.cwd,'.env.local'),'LOCAL_SECRET=1\n');
+ await writeFile(join(map.cwd,'private.key'),'PRIVATE KEY\n');
+ await writeFile(join(map.cwd,'oversized.txt'),'A'.repeat(131073));
+ await writeFile(join(map.cwd,'large-diff.txt'),'B'.repeat(140000)+'\n');
+ await command('git',['-C',map.root,'add','large-diff.txt']);
+ await command('git',['-C',map.root,'mv','rename-me.txt','renamed.txt']);
+ await symlink(join(root,'outside-target'),join(map.cwd,'symlink-escape'));
+ await writeFile(join(map.cwd,'packages','app','index.ts'),'export const ok = false;\n');
+
+ // /files lists directories first then alphabetical, filtering protected files and symlinks
+ const filesRes=await request('GET',`/sessions/${chat.id}/files`,undefined,viewer,viewerDevice);
+ assert.equal(filesRes.statusCode,200,filesRes.body);
+ const filesData=filesRes.json();
+ assert.equal(filesData.initialized,true);
+ assert.equal(filesData.entries[0].name,'packages');
+ assert.equal(filesData.entries[0].directory,true);
+ const names=filesData.entries.map((e:any)=>e.name);
+ assert.ok(names.includes('README.md'));
+ assert.ok(names.includes('notes.txt'));
+ assert.ok(!names.includes('.git'));
+ assert.ok(!names.includes('.env'));
+ assert.ok(!names.includes('.env.local'));
+ assert.ok(!names.includes('private.key'));
+ assert.ok(!names.includes('symlink-escape'));
+
+ // /file reads content with hash & byte size, redacts secrets
+ const readmeRes=await request('GET',`/sessions/${chat.id}/file?path=README.md`,undefined,viewer,viewerDevice);
+ assert.equal(readmeRes.statusCode,200,readmeRes.body);
+ const readmeData=readmeRes.json();
+ assert.equal(readmeData.path,'README.md');
+ assert.ok(readmeData.content.includes('[REDACTED]'));
+ assert.ok(!readmeRes.body.includes('fixture-secret-value'));
+ assert.equal(readmeData.revision,s.hash('updated readme with fixture-secret-value\nline two\n'));
+ assert.equal(readmeData.bytes,Buffer.byteLength('updated readme with fixture-secret-value\nline two\n','utf8'));
+
+ // /file rejects traversal, protected paths, symlinks, and oversized files
+ for(const badPath of ['../outside','.env','.env.local','.git/config','private.key','symlink-escape','oversized.txt']){
+  const badRes=await request('GET',`/sessions/${chat.id}/file?path=${encodeURIComponent(badPath)}`);
+  assert.equal(badRes.statusCode,400,`Expected 400 for /file?path=${badPath}, got ${badRes.statusCode}: ${badRes.body}`);
+ }
+
+ // /diff lists modified, renamed, untracked files; omits protected & symlink entries; computes diffs & redacts secrets
+ const diffListRes=await request('GET',`/sessions/${chat.id}/diff?path=`,undefined,viewer,viewerDevice);
+ assert.equal(diffListRes.statusCode,200,diffListRes.body);
+ const diffList=diffListRes.json();
+ assert.equal(diffList.initialized,true);
+ assert.equal(diffList.branch,'main');
+ assert.equal(diffList.selectedPath,null);
+ assert.equal(diffList.diff,'');
+ const diffPaths=diffList.files.map((f:any)=>f.path);
+ assert.ok(diffPaths.includes('README.md'));
+ assert.ok(diffPaths.includes('notes.txt'));
+ assert.ok(diffPaths.includes('renamed.txt'));
+ assert.ok(!diffPaths.includes('.env'));
+ assert.ok(!diffPaths.includes('.env.local'));
+ assert.ok(!diffPaths.includes('private.key'));
+ assert.ok(!diffPaths.includes('symlink-escape'));
+ assert.equal(diffList.files.find((f:any)=>f.path==='notes.txt')?.untracked,true);
+ assert.equal(diffList.files.find((f:any)=>f.path==='README.md')?.untracked,false);
+
+ // Modified tracked file diff (redacted)
+ const modDiffRes=await request('GET',`/sessions/${chat.id}/diff?path=README.md`);
+ assert.equal(modDiffRes.statusCode,200,modDiffRes.body);
+ assert.equal(modDiffRes.json().selectedPath,'README.md');
+ assert.ok(modDiffRes.json().diff.includes('-initial readme'));
+ assert.ok(modDiffRes.json().diff.includes('+updated readme with [REDACTED]'));
+ assert.ok(!modDiffRes.body.includes('fixture-secret-value'));
+
+ // Untracked new-file unified diff (redacted)
+ const untrackedDiffRes=await request('GET',`/sessions/${chat.id}/diff?path=notes.txt`);
+ assert.equal(untrackedDiffRes.statusCode,200,untrackedDiffRes.body);
+ assert.equal(untrackedDiffRes.json().selectedPath,'notes.txt');
+ assert.ok(untrackedDiffRes.json().diff.includes('--- /dev/null\n+++ b/notes.txt\n@@ -0,0 +1,2 @@'));
+ assert.ok(untrackedDiffRes.json().diff.includes('+secret=[REDACTED]'));
+ assert.ok(!untrackedDiffRes.body.includes('fixture-secret-value'));
+
+ // Large tracked diff is bounded at 131072 bytes with truncated=true
+ const largeDiffRes=await request('GET',`/sessions/${chat.id}/diff?path=large-diff.txt`);
+ assert.equal(largeDiffRes.statusCode,200,largeDiffRes.body);
+ assert.equal(largeDiffRes.json().truncated,true);
+ assert.ok(Buffer.byteLength(largeDiffRes.json().diff,'utf8')<=131072);
+
+ // /diff rejects protected/traversal/symlink targets
+ for(const badPath of ['../outside','.env','.git/HEAD','private.key','symlink-escape']){
+  const badDiff=await request('GET',`/sessions/${chat.id}/diff?path=${encodeURIComponent(badPath)}`);
+  assert.equal(badDiff.statusCode,400,`Expected 400 for /diff?path=${badPath}`);
+ }
+
+ // Subproject scope isolates files/diff strictly to packages/app
+ const subDiffRes=await request('GET',`/sessions/${subChat.id}/diff`);
+ assert.equal(subDiffRes.statusCode,200,subDiffRes.body);
+ assert.deepEqual(subDiffRes.json().files.map((f:any)=>f.path),['index.ts']);
+ assert.equal(subDiffRes.json().selectedPath,'index.ts');
+ assert.equal((await request('GET',`/sessions/${subChat.id}/file?path=../README.md`)).statusCode,400);
+
+ // Cross-project access denied on all inspection routes
+ assert.equal((await request('GET',`/sessions/${chat.id}/files`,undefined,outsider,outsiderDevice)).statusCode,400);
+ assert.equal((await request('GET',`/sessions/${chat.id}/file?path=README.md`,undefined,outsider,outsiderDevice)).statusCode,400);
+ assert.equal((await request('GET',`/sessions/${chat.id}/diff`,undefined,outsider,outsiderDevice)).statusCode,400);
+
+ // Stale scopeRevision rejected after scope remap
+ s.put('workspaceScopes',{id:subScope.id,revision:'remapped-revision'});
+ assert.equal((await request('GET',`/sessions/${subChat.id}/files`)).statusCode,400);
+ assert.equal((await request('GET',`/sessions/${subChat.id}/file?path=index.ts`)).statusCode,400);
+ assert.equal((await request('GET',`/sessions/${subChat.id}/diff`)).statusCode,400);
+});
+
+test('GET /api/search returns matching workspaceSessions scoped to permitted projects and redacted',async()=>{
+ const {createApp}=await import('../src/server/app.js');
+ const fullApp=await createApp();
+ await fullApp.ready();
+ try{
+  const tokenP=s.redeemInvite(s.issueInvite(undefined,'operator',[p.id]).token,'Search Op P').token;
+  const tokenForeign=s.redeemInvite(s.issueInvite(undefined,'operator',[foreign.id]).token,'Search Op Foreign').token;
+
+  const wsAllowed=s.put('workspaceSessions',{
+   projectId:p.id,
+   scopeId:scope.id,
+   agentId:'orchestra',
+   agentName:'Atlas',
+   title:'Kestrel telemetry pipeline',
+   mode:'host',
+   status:'idle',
+   pinned:true,
+   archived:false,
+   sessionFile:'/secret/disk/path.jsonl'
+  });
+  s.event(wsAllowed.id,'result',{text:'Verified quantum-flux metric with fixture-secret-value safely.'});
+
+  const wsForeign=s.put('workspaceSessions',{
+   projectId:foreign.id,
+   agentId:'orchestra',
+   agentName:'Atlas',
+   title:'Kestrel foreign secret session',
+   mode:'host',
+   status:'idle',
+   sessionFile:'/foreign/path.jsonl'
+  });
+  s.event(wsForeign.id,'user',{text:'Contains quantum-flux inside foreign project'});
+
+  // Search by title: operator in project p sees wsAllowed only, never wsForeign or sessionFile
+  const byTitle=await fullApp.inject({
+   method:'GET',
+   url:'/api/search?q=Kestrel',
+   headers:{authorization:`Bearer ${tokenP}`}
+  });
+  assert.equal(byTitle.statusCode,200,byTitle.body);
+  const titleJson=byTitle.json();
+  assert.equal(titleJson.workspaceSessions.length,1);
+  assert.equal(titleJson.workspaceSessions[0].id,wsAllowed.id);
+  assert.equal(titleJson.workspaceSessions[0].pinned,true);
+  assert.equal(titleJson.workspaceSessions[0].archived,false);
+  assert.equal(titleJson.workspaceSessions[0].sessionFile,undefined);
+
+  // Search by transcript event: matches wsAllowed, redacts secret, omits foreign project
+  const byEvent=await fullApp.inject({
+   method:'GET',
+   url:'/api/search?q=quantum-flux',
+   headers:{authorization:`Bearer ${tokenP}`}
+  });
+  assert.equal(byEvent.statusCode,200,byEvent.body);
+  assert.ok(!byEvent.body.includes('fixture-secret-value'));
+  assert.equal(byEvent.json().workspaceSessions.length,1);
+  assert.equal(byEvent.json().workspaceSessions[0].id,wsAllowed.id);
+  assert.ok(byEvent.json().workspaceSessions[0].snippet.includes('quantum-flux'));
+
+  // Foreign operator only sees wsForeign, never wsAllowed
+  const foreignRes=await fullApp.inject({
+   method:'GET',
+   url:'/api/search?q=quantum-flux',
+   headers:{authorization:`Bearer ${tokenForeign}`}
+  });
+  assert.equal(foreignRes.statusCode,200);
+  assert.equal(foreignRes.json().workspaceSessions.length,1);
+  assert.equal(foreignRes.json().workspaceSessions[0].id,wsForeign.id);
+
+  // Searching for a connection secret must never return a match or leak it
+  const secretSearch=await fullApp.inject({
+   method:'GET',
+   url:'/api/search?q=fixture-secret-value',
+   headers:{authorization:`Bearer ${tokenP}`}
+  });
+  assert.equal(secretSearch.statusCode,200);
+  assert.equal(secretSearch.json().workspaceSessions.length,0);
+  assert.ok(!secretSearch.body.includes('fixture-secret-value'));
+ }finally{
+  await fullApp.close();
+  await w.recoverWorkspace();
+ }
 });

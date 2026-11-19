@@ -418,7 +418,7 @@ test('GET /api/search finds sessions (title, prompt, events) and changes (title,
 
  // Short query (< 2 chars) returns empty
  const shortRes=(await request('GET','/api/search?q=a',ownerToken)).json();
- assert.deepEqual(shortRes,{sessions:[],changes:[]});
+ assert.deepEqual(shortRes,{sessions:[],changes:[],workspaceSessions:[]});
 
  // Search matching event transcript in session
  const evSearch=(await request('GET','/api/search?q=variable%20x%20should%20be%2042',ownerToken)).json();
@@ -438,7 +438,7 @@ test('GET /api/search finds sessions (title, prompt, events) and changes (title,
 
  // Search respects project visibility (otherToken cannot see project Alpha's sessions/changes)
  const isolatedSearch=(await request('GET','/api/search?q=token%20skew',otherToken)).json();
- assert.deepEqual(isolatedSearch,{sessions:[],changes:[]});
+ assert.deepEqual(isolatedSearch,{sessions:[],changes:[],workspaceSessions:[]});
 });
 
 test('session events deduplicate result events and preserve clean event stream',async()=>{

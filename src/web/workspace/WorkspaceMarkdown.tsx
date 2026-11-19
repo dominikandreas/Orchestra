@@ -8,11 +8,13 @@ import { Check, Copy, ImageOff } from 'lucide-react';
 
 /**
  * Normalize LaTeX \(...\) and \[...\] delimiters outside fenced code blocks
+ * (backtick or tilde, closed or unclosed during streaming) and inline code spans
  * so KaTeX renders standard math syntax cleanly without mangling code.
  */
 function normalizeMath(raw: string): string {
   if (!raw) return '';
-  const parts = raw.split(/(```[\s\S]*?```)/g);
+  const codePattern = /(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]+`)/g;
+  const parts = raw.split(codePattern);
   return parts
     .map((part, idx) => {
       if (idx % 2 === 1) return part;
@@ -26,8 +28,9 @@ function normalizeMath(raw: string): string {
 function safeHref(href?: string): string | undefined {
   if (!href) return undefined;
   const trimmed = href.trim();
-  if (/^(javascript|vbscript|data):/i.test(trimmed)) return undefined;
-  return trimmed;
+  if (!trimmed || trimmed.startsWith('//')) return undefined;
+  if (/^(https?:|mailto:|#|\/)/i.test(trimmed)) return trimmed;
+  return undefined;
 }
 
 function extractCodeText(node: any): string {
@@ -93,7 +96,7 @@ export function WorkspaceMarkdown({
     <div className={`ws-md ${className}`.trim()}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkMath]}
-        rehypePlugins={[[rehypeKatex, { throwOnError: false, strict: false }], rehypeHighlight]}
+        rehypePlugins={[[rehypeKatex, { throwOnError: false, strict: false, maxSize: 20 }], rehypeHighlight]}
         components={{
           // SECURITY: Never render <img> tags or trigger remote requests from untrusted markdown.
           img({ alt }: any) {
@@ -114,7 +117,7 @@ export function WorkspaceMarkdown({
             const clean = safeHref(href);
             if (!clean) return <span className="ws-unsafe-link">{linkChildren}</span>;
             return (
-              <a href={clean} target="_blank" rel="noreferrer">
+              <a href={clean} target="_blank" rel="noopener noreferrer">
                 {linkChildren}
               </a>
             );

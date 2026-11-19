@@ -17,7 +17,7 @@ import { existsSync,readFileSync,statSync } from 'node:fs';
 import { readFile,writeFile,mkdir,rm } from 'node:fs/promises';
 import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
-import { all,get,put,del,hash,admin,canProject,canOperate,issueInvite,redeemInvite,audit,event,events,allEvents,maxEventSeq,storeRevision,eventBus,searchEvents,encrypt,redact,dataDir,installationDeviceId,type Row } from './store.js';
+import { all,get,put,del,hash,admin,canProject,canOperate,issueInvite,redeemInvite,audit,event,events,allEvents,maxEventSeq,storeRevision,eventBus,searchEvents,encrypt,redact,collectSecrets,redactText,dataDir,installationDeviceId,type Row } from './store.js';
 import { importRepository,createLocalRepository,branches,branchDetails,createBranch,deleteBranch,repoTree,repoBlob,streamRepoRaw,repoCommits,createChange,diffChange,refreshChange,mergeChange,command,git,syncRepository,revision } from './git.js';
 import { runtime,safeConnection,usable } from './providers.js';
 import { enqueue,signalJob,emitAutomation,maybeAutoMerge,submitChangeForJob,updateJobSettings,forkJob,jobDiff,structuredJobDiff,structuredJobFileDiff,visibleAgent } from './jobs.js';
@@ -116,7 +116,7 @@ export async function createApp(){const app=Fastify({logger:false,forceCloseConn
    dirtyKinds.clear();dirtyIds.clear();
   };
   const onChange=(ev:any)=>{
-   if(!ev||ev.kind==='locks'||ev.kind==='triggers'||ev.kind==='workspaceLeases'||ev.kind==='workspaceProcesses')return;
+   if(!ev||ev.kind==='locks'||ev.kind==='triggers'||ev.kind==='workspaceLeases'||ev.kind==='workspaceProcesses'||ev.kind==='workspaceMigrations')return;
    if(!isChangeVisibleToUser(ev,u.id))return;
    latestRev=Math.max(latestRev,ev.revision||0);
    dirtyKinds.add(ev.kind);
@@ -199,20 +199,21 @@ export async function createApp(){const app=Fastify({logger:false,forceCloseConn
   const visibleWorkspaceSessions=all('workspaceSessions')
    .filter(ws=>canProject(u,ws.projectId))
    .sort((a,b)=>String(b.updated||'').localeCompare(String(a.updated||'')));
-  const workspaceSessionSet=new Set(visibleWorkspaceSessions.map(ws=>ws.id));
+  const visibleWorkspaceIds=visibleWorkspaceSessions.map(ws=>ws.id);
+  const secrets=collectSecrets();
   const workspaceEventSnippets=new Map<string,string>();
-  for(const ev of searchEvents(q,['user','text','result','communication','child_result'])){
-   if(!workspaceSessionSet.has(ev.job)||workspaceEventSnippets.has(ev.job))continue;
+  for(const ev of searchEvents(q,['user','result','communication','child_result','text'],1000,visibleWorkspaceIds)){
+   if(workspaceEventSnippets.has(ev.job))continue;
    const rawText=typeof ev.data==='string'?ev.data:typeof ev.data?.text==='string'?ev.data.text:'';
-   const safeText=rawText?String(redact(rawText)):'';
+   const safeText=rawText?redactText(rawText,secrets):'';
    const s=snippet(safeText,needle);
    if(s)workspaceEventSnippets.set(ev.job,s);
   }
   const workspaceSessions:any[]=[];
   for(const ws of visibleWorkspaceSessions){
    if(workspaceSessions.length>=limit)break;
-   const safeTitle=String(redact(ws.title||''));
-   const safeAgentName=String(redact(ws.agentName||''));
+   const safeTitle=redactText(String(ws.title||''),secrets);
+   const safeAgentName=redactText(String(ws.agentName||''),secrets);
    const titleMatch=snippet(safeTitle,needle);
    const agentMatch=snippet(safeAgentName,needle);
    const evMatch=workspaceEventSnippets.get(ws.id);
@@ -234,7 +235,7 @@ export async function createApp(){const app=Fastify({logger:false,forceCloseConn
     });
    }
   }
-  return {sessions,changes,workspaceSessions:redact(workspaceSessions)};
+  return {sessions,changes,workspaceSessions};
  });
  app.post('/api/agents',req=>{
   const b=body(req,z.object({name:z.string().trim().min(1).max(200),description:z.string().max(2000).default(''),instructions:str,projectId:optId,connectionId:z.string().nullable().optional(),model:z.string().nullable().optional(),thinkingLevel:optThinking,autonomy:optMode,kind:kind.default('implement'),tools:z.array(z.string()).optional(),mcpServers:z.array(z.string()).optional()}));

@@ -729,3 +729,86 @@ test('GET /api/search returns matching workspaceSessions scoped to permitted pro
   await w.recoverWorkspace();
  }
 });
+
+test('security hardening: diff rejects directory pathspecs & hardlinks, handles >128KB untracked files, blocks protected scopes, and stream emits initial session_update',async()=>{
+ const {unlink}=await import('node:fs/promises');
+ const {isChangeVisibleToUser}=await import('../src/server/protocol.js');
+ const dir=await mkdtemp(join(tmpdir(),'ws-sec-'));
+ await command('git',['init','-b','main',dir]);
+ await mkdir(join(dir,'config'),{recursive:true});
+ await writeFile(join(dir,'config','.env'),'TOP_SECRET=initial\n');
+ await writeFile(join(dir,'config','app.txt'),'hello\n');
+ await command('git',['-C',dir,'add','-f','.']);
+ await command('git',['-C',dir,'-c','user.name=Tester','-c','user.email=test@example.invalid','commit','-m','init']);
+ const secRepo=await importRepository(dir,'sec-repo',p.id);
+ const secScope=d.createScope(p.id,secRepo.id,'root','.');
+
+ // Protected directory segments rejected in createScope
+ assert.throws(()=>d.createScope(p.id,secRepo.id,'aws','.aws'),/Invalid subproject directory/);
+ assert.throws(()=>d.createScope(p.id,secRepo.id,'ssh','nested/.ssh'),/Invalid subproject directory/);
+ assert.throws(()=>d.createScope(p.id,secRepo.id,'env','.env.local'),/Invalid subproject directory/);
+
+ const chat=(await request('POST',`/projects/${p.id}/sessions`,{title:'Sec check',scopeId:secScope.id,mode:'host'})).json();
+ const resolved=(await d.resolveScope(p.id,secScope.id))!;
+
+ // Modify tracked .env inside config/ and create a hardlink over tracked config/app.txt
+ await writeFile(join(resolved.cwd,'config','.env'),'TOP_SECRET=LEAKED_ENV_VALUE\n');
+ const hardTarget=join(dir,'external-target.txt');
+ await writeFile(hardTarget,'HARDLINK_SECRET_DATA\n');
+ await unlink(join(resolved.cwd,'config','app.txt'));
+ await link(hardTarget,join(resolved.cwd,'config','app.txt'));
+ // Also create an oversized untracked file (>128 KiB)
+ await writeFile(join(resolved.cwd,'big-untracked.txt'),'A'.repeat(160*1024));
+
+ // 1. Directory pathspec ?path=config MUST be rejected (must NEVER diff config/.env!)
+ const dirDiff=await request('GET',`/sessions/${chat.id}/diff?path=config`);
+ assert.equal(dirDiff.statusCode,400);
+ assert.ok(!dirDiff.body.includes('LEAKED_ENV_VALUE'));
+
+ // 2. Hardlinked tracked file MUST be excluded from files list and rejected on direct request
+ const defaultDiff=await request('GET',`/sessions/${chat.id}/diff`);
+ assert.equal(defaultDiff.statusCode,200,defaultDiff.body);
+ const diffJson=defaultDiff.json();
+ assert.ok(!diffJson.files.some((f:any)=>f.path.includes('.env')));
+ assert.ok(!diffJson.files.some((f:any)=>f.path==='config/app.txt'));
+ assert.equal(diffJson.selectedPath,'big-untracked.txt');
+ assert.equal(diffJson.truncated,true);
+ assert.ok(!defaultDiff.body.includes('HARDLINK_SECRET_DATA'));
+ assert.ok(!defaultDiff.body.includes('LEAKED_ENV_VALUE'));
+
+ const hardDiff=await request('GET',`/sessions/${chat.id}/diff?path=config/app.txt`);
+ assert.equal(hardDiff.statusCode,400);
+ assert.ok(!hardDiff.body.includes('HARDLINK_SECRET_DATA'));
+
+ // 3. workspaceMigrations must never be visible to unauthorized outsider
+ const outsiderUser=s.put('users',{role:'operator',name:'SecOutsider',projects:[foreign.id]});
+ assert.equal(isChangeVisibleToUser({kind:'workspaceMigrations',id:p.id},outsiderUser.id),undefined);
+ assert.ok(isChangeVisibleToUser({kind:'workspaceMigrations',id:p.id},owner.id));
+
+ // 4. SSE /stream emits an initial session_update on connect
+ const streamApp=Fastify();
+ streamApp.setErrorHandler((e:any,_req,reply)=>reply.code(e.statusCode||400).send({error:e.message}));
+ streamApp.addHook('preHandler',async(req:any)=>{req.user=owner;req.device=device;});
+ registerWorkspaceRoutes(streamApp);
+ await streamApp.listen({host:'127.0.0.1',port:0});
+ try{
+  const port=(streamApp.server.address() as any).port;
+  const ac=new AbortController();
+  const res=await fetch(`http://127.0.0.1:${port}/api/workspace/sessions/${chat.id}/stream?after=0`,{signal:ac.signal});
+  assert.equal(res.status,200);
+  const reader=res.body!.getReader();
+  const decoder=new TextDecoder();
+  let buf='';
+  while(!buf.includes('event: session_update')){
+   const {value,done}=await reader.read();
+   if(done)break;
+   buf+=decoder.decode(value,{stream:true});
+  }
+  ac.abort();
+  assert.ok(buf.includes('event: ready'));
+  assert.ok(buf.includes('event: session_update'));
+  assert.ok(!buf.includes('sessionFile'));
+ }finally{
+  await streamApp.close();
+ }
+});

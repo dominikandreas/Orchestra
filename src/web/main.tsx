@@ -42,17 +42,25 @@ function App(){
  const [routeQuery,setRouteQueryState]=useState<Record<string,string>>(initialRoute.query);
  const [modalNode,setModalNode]=useState<React.ReactNode>(null);
  const [toast,setToast]=useState<{text:string,tone:'ok'|'bad'}|null>(null);
- const [theme,setTheme]=useState(localStorage.getItem('relay.theme')||'dark');
+ const [theme,setTheme]=useState(()=>{try{return localStorage.getItem('relay.theme')||'dark';}catch{return 'dark';}});
  const [isDesktop,setIsDesktop]=useState(()=>typeof window!=='undefined'?window.innerWidth>820:true);
  const [sidebarOpen,setSidebarOpen]=useState(()=>typeof window!=='undefined'?window.innerWidth>820:true);
  const [railExpanded,setRailExpanded]=useState(false);
  const [adminOpen,setAdminOpen]=useState(false);
  const [adminPending,setAdminPending]=useState(0);
  const [reloading,setReloading]=useState(false);
+ const wasDesktopRef=useRef(isDesktop);
 
  useEffect(()=>{
   if(typeof window==='undefined')return;
-  const onResize=()=>setIsDesktop(window.innerWidth>820);
+  const onResize=()=>{
+   const nextDesktop=window.innerWidth>820;
+   if(wasDesktopRef.current&&!nextDesktop){
+    setSidebarOpen(false);
+   }
+   wasDesktopRef.current=nextDesktop;
+   setIsDesktop(nextDesktop);
+  };
   window.addEventListener('resize',onResize);
   return ()=>window.removeEventListener('resize',onResize);
  },[]);
@@ -86,14 +94,14 @@ function App(){
 
  useEffect(()=>{
   document.documentElement.dataset.theme=theme;
-  localStorage.setItem('relay.theme',theme);
+  try{localStorage.setItem('relay.theme',theme);}catch{}
  },[theme]);
 
  useEffect(()=>{
   if(token()){
    api('/me')
     .then(x=>{setMe(x.user);void refresh();})
-    .catch(()=>localStorage.removeItem('relay.device'))
+    .catch(()=>{try{localStorage.removeItem('relay.device');}catch{}})
     .finally(()=>setLoading(false));
   }else{
    setLoading(false);
@@ -500,7 +508,7 @@ function App(){
       </div>
      </aside>
     ):(
-     <aside className="sidebar" aria-hidden={!sidebarOpen}>
+     <aside className="sidebar" aria-hidden={!sidebarOpen} inert={!sidebarOpen}>
       <div className="sidebar-top">
        <button type="button" className="brand-btn" onClick={()=>{go('home');setAdminOpen(false);}}>
         <span className="brand-mark"><GitBranch size={15}/></span>
@@ -834,7 +842,7 @@ function App(){
      <div className={cx('toast',toast.tone==='bad'&&'toast-bad')} role="status">
       {toast.tone==='bad'?<AlertCircle size={15}/>:<CheckCircle2 size={15}/>}
       <span>{toast.text}</span>
-      <button type="button" className="icon-btn" onClick={()=>setToast(null)}><X size={13}/></button>
+      <button type="button" className="icon-btn" aria-label="Dismiss notification" onClick={()=>setToast(null)}><X size={13}/></button>
      </div>
     )}
    </div>

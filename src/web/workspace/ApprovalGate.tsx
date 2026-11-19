@@ -76,12 +76,12 @@ export function ApprovalGate({ approvals, isAdmin, canEdit, busy, onDecide }: Ap
 
             <div className="ws-approval-footer">
               <div className="ws-approval-meta">
-                <span>
+                <span className="ws-approval-cwd" title={a.cwd}>
                   <FolderOpen size={12} aria-hidden="true" />
                   <code>{a.cwd}</code>
                 </span>
                 <span>·</span>
-                <span>{a.timeout / 1000}s timeout</span>
+                <span className="ws-approval-timeout">{a.timeout / 1000}s timeout</span>
               </div>
 
               {isAdmin && canEdit ? (

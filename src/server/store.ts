@@ -53,7 +53,24 @@ export function allEvents(job:string,after=0){return (db.prepare('SELECT * FROM 
 export function maxEventSeq(job:string):number{const row=db.prepare('SELECT COALESCE(MAX(seq),0) AS maxSeq FROM events WHERE job=?').get(job) as any;return Number(row?.maxSeq||0);}
 export function copyEvents(fromJob:string,toJob:string){db.prepare('INSERT INTO events(job,type,data,created) SELECT ?,type,data,created FROM events WHERE job=? ORDER BY seq').run(toJob,fromJob);}
 // Match against the JSON-encoded form so quotes and newlines in the query line up with stored text.
-export function searchEvents(q:string,types:string[],limit=2000){const pattern='%'+JSON.stringify(q).slice(1,-1).replace(/[\\%_]/g,m=>'\\'+m)+'%';return (db.prepare(`SELECT seq,job,type,data FROM events WHERE type IN (${types.map(()=>'?').join(',')}) AND data LIKE ? ESCAPE '\\' ORDER BY seq DESC LIMIT ?`).all(...types,pattern,limit) as any[]).map(r=>({...r,data:JSON.parse(r.data)}));}
+export function searchEvents(q:string,types:string[],limit=2000,jobs?:string[]){
+ if(jobs&&jobs.length===0)return [];
+ const pattern='%'+JSON.stringify(q).slice(1,-1).replace(/[\\%_]/g,m=>'\\'+m)+'%';
+ const typeSql=types.map(()=>'?').join(',');
+ if(jobs&&jobs.length>0){
+  // Batch large IN lists safely under SQLite's bind parameter limit.
+  const out:any[]=[];
+  const chunkSize=400;
+  for(let i=0;i<jobs.length&&out.length<limit;i+=chunkSize){
+   const slice=jobs.slice(i,i+chunkSize);
+   const rows=db.prepare(`SELECT seq,job,type,data FROM events WHERE job IN (${slice.map(()=>'?').join(',')}) AND type IN (${typeSql}) AND data LIKE ? ESCAPE '\\' ORDER BY seq DESC LIMIT ?`).all(...slice,...types,pattern,limit-out.length) as any[];
+   for(const r of rows)out.push({...r,data:JSON.parse(r.data)});
+  }
+  out.sort((a,b)=>b.seq-a.seq);
+  return out.slice(0,limit);
+ }
+ return (db.prepare(`SELECT seq,job,type,data FROM events WHERE type IN (${typeSql}) AND data LIKE ? ESCAPE '\\' ORDER BY seq DESC LIMIT ?`).all(...types,pattern,limit) as any[]).map(r=>({...r,data:JSON.parse(r.data)}));
+}
 export const admin=(u:Row)=>['owner','admin'].includes(u.role);
 export const canProject=(u:Row,id:string)=>admin(u)||(u.projects||[]).includes(id);
 export const canOperate=(u:Row,id:string)=>canProject(u,id)&&u.role!=='viewer';
@@ -61,7 +78,23 @@ export function audit(actor:string,action:string,target:string){put('audit',{act
 export function issueInvite(userId?:string,role='viewer',projects:string[]=[],hours=24){const secret=token();const row=put('invites',{hash:hash(secret),userId,role,projects,expires:Date.now()+hours*3600000});return {id:row.id,token:secret};}
 export function redeemInvite(secret:string,name:string){return transaction(()=>{const invite=all('invites').find(i=>i.hash===hash(secret)&&i.expires>Date.now());if(!invite)throw Error('This invite has expired or was already used.');const user=invite.userId?get('users',invite.userId):put('users',{name,role:invite.role,projects:invite.projects});if(!user||user.disabled)throw Error('Account unavailable');const raw=token();put('devices',{userId:user.id,name:'Browser',hash:hash(raw)});del('invites',invite.id);return {token:raw,user};});}
 
-export function redact(value:any):any{let text=JSON.stringify(value);if(text===undefined)return value;for(const c of all('connections')){if(!c.secret)continue;try{const secret=decrypt(c.secret);for(const key of ['key','access','refresh'])if(typeof secret[key]==='string'&&secret[key].length>7)text=text.split(secret[key]).join('[REDACTED]');}catch{}}try{return JSON.parse(text)}catch{return '[Redacted output]';}}
+export function collectSecrets():string[]{
+ const out:string[]=[];
+ for(const c of all('connections')){
+  if(!c.secret)continue;
+  try{
+   const secret=decrypt(c.secret);
+   for(const key of ['key','access','refresh'])if(typeof secret[key]==='string'&&secret[key].length>7)out.push(secret[key]);
+  }catch{}
+ }
+ return out;
+}
+export function redactText(input:string,secrets:string[]):string{
+ let text=input;
+ for(const s of secrets)if(text.includes(s))text=text.split(s).join('[REDACTED]');
+ return text;
+}
+export function redact(value:any):any{let text=JSON.stringify(value);if(text===undefined)return value;for(const s of collectSecrets())text=text.split(s).join('[REDACTED]');try{return JSON.parse(text)}catch{return '[Redacted output]';}}
 
 // Persist across restarts and share across provider connections on this installation.
 export function installationDeviceId():string {

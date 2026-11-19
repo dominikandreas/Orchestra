@@ -46,7 +46,7 @@ export function mapRepositories(projectId:string){
 }
 export function createScope(projectId:string,repoId:string,name:string,directory:string){
  scoped('repos',repoId,projectId);
- if(!directory||directory.includes('\\')||directory.startsWith('/')||directory.split('/').some(p=>p==='..'||p==='.git'||p==='' )||/[\x00-\x1f]/.test(directory))throw Error('Invalid subproject directory');
+ if(!directory||directory.includes('\\')||directory.startsWith('/')||directory.split('/').some(p=>p==='..'||p===''||isProtectedSegment(p))||/[\x00-\x1f\x7f]/.test(directory))throw Error('Invalid subproject directory');
  return put('workspaceScopes',{projectId,repoId,name,directory,revision:randomUUID()});
 }
 export async function resolveScope(projectId:string,scopeId?:string){
@@ -63,7 +63,8 @@ export async function resolveScope(projectId:string,scopeId?:string){
   renameSync(temp,checkout);
  });
  const root=realpathSync(checkout),cwd=realpathSync(resolve(root,scope.directory));
- if(!inside(root,cwd)||cwd.split(sep).includes('.git'))throw Error('Subproject escapes checkout');
+ const relParts=relative(root,cwd).split(sep).filter(Boolean);
+ if(!inside(root,cwd)||relParts.some(isProtectedSegment))throw Error('Subproject escapes checkout');
  if(!lstatSync(cwd).isDirectory())throw Error('Subproject is not a directory');
  return {scope,repo,root,cwd};
 }
@@ -92,6 +93,19 @@ export function readTextFile(path:string,maxBytes:number){
   return buffer.subarray(0,size).toString('utf8');
  }finally{closeSync(fd);}
 }
+/** Bounded prefix reader for diff previews; rejects symlinks, FIFOs/devices, and hardlinks. */
+function readTextPrefix(path:string,maxBytes:number):{content:string;truncated:boolean}{
+ const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+ try{
+  const stat=fstatSync(fd);
+  if(!stat.isFile()||stat.nlink!==1)throw Error('Only regular, non-hardlinked files are allowed');
+  const buffer=Buffer.alloc(maxBytes+1);let size=0,n=0;
+  while(size<buffer.length&&(n=readSync(fd,buffer,size,buffer.length-size,null))>0)size+=n;
+  const truncated=size>maxBytes;
+  const content=buffer.subarray(0,truncated?maxBytes:size).toString('utf8');
+  return {content,truncated};
+ }finally{closeSync(fd);}
+}
 /** Pin each parent directory with no-follow opens. A sandbox background process
  * cannot swap an already-checked parent for a symlink before a service file tool.
  * Linux /proc is required, as for host process recovery. Callbacks are synchronous.
@@ -110,7 +124,7 @@ export function withScopedPath<T>(root:string,path:string,createDirectories:bool
 }
 export function listFiles(root:string,path:string){return withScopedPath(root,path||'.',false,full=>{
  const fd=openSync(full,constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);
- try{return readdirSync(`/proc/self/fd/${fd}`,{withFileTypes:true}).filter(e=>!e.isSymbolicLink()&&!isProtectedSegment(e.name)).slice(0,500).map(e=>({name:e.name,directory:e.isDirectory()}));}finally{closeSync(fd);}
+ try{return readdirSync(`/proc/self/fd/${fd}`,{withFileTypes:true}).filter(e=>!e.isSymbolicLink()&&!isProtectedSegment(e.name)).map(e=>({name:e.name,directory:e.isDirectory()})).sort((a,b)=>Number(b.directory)-Number(a.directory)||a.name.localeCompare(b.name)).slice(0,500);}finally{closeSync(fd);}
 });}
 export function acquireLease(root:string,turnId:string){return transaction(()=>{
  for(const l of all('workspaceLeases'))if(inside(l.root,root)||inside(root,l.root)){if(l.quarantined)throw Error('Checkout quarantined after uncertain execution cleanup; administrator must stop orphans and restart before retrying');return false;}
@@ -135,7 +149,7 @@ export function readMemory(session:Row,key?:string){
  const keys=memoryKeys(session);if(key&&!keys.includes(key))throw Error('Memory scope denied');
  return (key?[key]:keys).map(path=>{
   const full=filePath(memoryRoot(session.projectId),path,true);
-  const content=existsSync(full)?readTextFile(full,65536):(path.endsWith('/IDENTITY.md')?session.identity:'');
+  const content=existsSync(full)?readTextFile(full,65536):(path.endsWith('/IDENTITY.md')?(session.identity||''):'');
   if(Buffer.byteLength(content)>65536)throw Error(`Memory file too large: ${path}`);
   return {path,content,revision:hash(content),missing:!existsSync(full)};
  });
@@ -351,13 +365,12 @@ export async function inspectWorkspaceDiff(projectId: string, scopeId: string, t
   if (hasSymlinkSegment(mapping.cwd, scopeRelPath)) continue;
   const xy = entry.slice(0, 2);
   const untracked = xy === '??';
-  if (untracked) {
-   try {
-    const stat = lstatSync(fullPath);
-    if (!stat.isFile() || stat.nlink !== 1) continue;
-   } catch {
-    continue;
-   }
+  try {
+   const stat = lstatSync(fullPath);
+   if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1) continue;
+  } catch (e: any) {
+   // Deleted tracked files no longer exist on disk (ENOENT); skip untracked/unreadable errors.
+   if (untracked || e?.code !== 'ENOENT') continue;
   }
   if (seen.has(scopeRelPath)) continue;
   seen.add(scopeRelPath);
@@ -392,33 +405,43 @@ export async function inspectWorkspaceDiff(projectId: string, scopeId: string, t
   if (hasSymlinkSegment(mapping.cwd, normalizedTarget)) {
    throw Error('Symlink paths are not allowed');
   }
-  selectedPath = normalizedTarget;
+  try {
+   const stat = lstatSync(absTarget);
+   if (stat.isDirectory()) throw Error('Path must refer to a file, not a directory');
+   if (stat.isSymbolicLink()) throw Error('Symlink paths are not allowed');
+   if (!stat.isFile() || stat.nlink !== 1) throw Error('Only regular, non-hardlinked files are allowed');
+  } catch (e: any) {
+   if (e?.code !== 'ENOENT') throw e;
+  }
 
   const matched = files.find((f) => f.path === normalizedTarget);
-  if (matched?.untracked) {
-   const content = withScopedPath(mapping.cwd, normalizedTarget, false, (full) =>
-    readTextFile(full, MAX_INSPECT_BYTES)
-   );
-   const formatted = formatNewFileDiff(normalizedTarget, content);
-   const capped = capUtf8(formatted, MAX_INSPECT_BYTES);
-   diff = capped.text;
-   truncated = capped.truncated;
-  } else {
-   const repoRelTarget = relative(mapping.root, absTarget).split(sep).join('/');
-   if (!inside(mapping.root, absTarget) || isProtectedRelPath(repoRelTarget)) {
-    throw Error('Protected file');
-   }
-   let result: { stdout: string; truncated: boolean };
-   try {
-    result = await gitBounded(mapping.root, ['diff', 'HEAD', '--', repoRelTarget], MAX_INSPECT_BYTES, 30000);
-   } catch {
-    result = await gitBounded(mapping.root, ['diff', '--', repoRelTarget], MAX_INSPECT_BYTES, 30000);
-    if (!result.stdout) {
-     result = await gitBounded(mapping.root, ['diff', '--cached', '--', repoRelTarget], MAX_INSPECT_BYTES, 30000);
+  if (matched) {
+   selectedPath = normalizedTarget;
+   if (matched.untracked) {
+    const preview = withScopedPath(mapping.cwd, normalizedTarget, false, (full) =>
+     readTextPrefix(full, MAX_INSPECT_BYTES)
+    );
+    const formatted = formatNewFileDiff(normalizedTarget, preview.content);
+    const capped = capUtf8(formatted, MAX_INSPECT_BYTES);
+    diff = capped.text;
+    truncated = preview.truncated || capped.truncated;
+   } else {
+    const repoRelTarget = relative(mapping.root, absTarget).split(sep).join('/');
+    if (!inside(mapping.root, absTarget) || isProtectedRelPath(repoRelTarget)) {
+     throw Error('Protected file');
     }
+    let result: { stdout: string; truncated: boolean };
+    try {
+     result = await gitBounded(mapping.root, ['diff', 'HEAD', '--', repoRelTarget], MAX_INSPECT_BYTES, 30000);
+    } catch {
+     result = await gitBounded(mapping.root, ['diff', '--', repoRelTarget], MAX_INSPECT_BYTES, 30000);
+     if (!result.stdout) {
+      result = await gitBounded(mapping.root, ['diff', '--cached', '--', repoRelTarget], MAX_INSPECT_BYTES, 30000);
+     }
+    }
+    diff = result.stdout;
+    truncated = result.truncated;
    }
-   diff = result.stdout;
-   truncated = result.truncated;
   }
  }
 

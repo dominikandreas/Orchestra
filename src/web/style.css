@@ -1,5 +1,6 @@
 :root,
 [data-theme="dark"] {
+  color-scheme: dark;
   --bg: #0b0d11;
   --bg-elevated: #11141b;
   --bg-panel: #141821;
@@ -10,7 +11,7 @@
   --line-strong: #2f384d;
   --text: #eef1f6;
   --text-secondary: #a6b0c3;
-  --muted: #6e788c;
+  --muted: #8590a6;
   --accent: #5e6ad2;
   --accent-hover: #6e7ae2;
   --accent-soft: rgba(94, 106, 210, 0.15);
@@ -32,6 +33,7 @@
 }
 
 [data-theme="light"] {
+  color-scheme: light;
   --bg: #f7f8fa;
   --bg-elevated: #ffffff;
   --bg-panel: #ffffff;
@@ -42,7 +44,7 @@
   --line-strong: #cbd2df;
   --text: #11151f;
   --text-secondary: #434c5e;
-  --muted: #6d7688;
+  --muted: #5a6375;
   --accent: #4f5bd5;
   --accent-hover: #424ec4;
   --accent-soft: rgba(79, 91, 213, 0.11);
@@ -62,6 +64,22 @@
 
 * {
   box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+*::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  background: var(--line-strong);
+  border-radius: 999px;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--muted);
 }
 
 html, body, #root {
@@ -120,14 +138,6 @@ h1, h2, h3, h4, p {
 
 .shell.shell-rail {
   grid-template-columns: 56px minmax(0, 1fr);
-}
-
-.sidebar-rail {
-  align-items: center;
-  padding: 12px 6px;
-  gap: 10px;
-  overflow: visible;
-  z-index: 30;
 }
 
 .rail-brand {
@@ -227,20 +237,31 @@ h1, h2, h3, h4, p {
   flex-direction: column;
   padding: 10px;
   gap: 8px;
-  overflow: hidden;
+  overflow: visible;
   user-select: none;
   min-width: 0;
+  z-index: 30;
+}
+
+.sidebar.sidebar-rail {
+  align-items: center;
+  padding: 12px 6px;
+  gap: 10px;
+  overflow: visible;
+  z-index: 35;
 }
 
 .shell.sidebar-collapsed .sidebar {
   padding: 0;
   border-right: none;
+  overflow: hidden;
   opacity: 0;
   pointer-events: none;
 }
 
 .topbar-compact {
   display: none;
+  flex-shrink: 0;
   align-items: center;
   justify-content: space-between;
   gap: 10px;

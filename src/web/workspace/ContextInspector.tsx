@@ -67,6 +67,7 @@ interface ContextInspectorProps {
   memoryPath: string;
   memoryDraft: string;
   memoryLoading: boolean;
+  memoryError?: string;
   onSelectMemoryPath: (path: string) => void;
   onMemoryDraftChange: (draft: string) => void;
   onReloadMemory: () => void;
@@ -116,6 +117,7 @@ export function ContextInspector({
   memoryPath,
   memoryDraft,
   memoryLoading,
+  memoryError,
   onSelectMemoryPath,
   onMemoryDraftChange,
   onReloadMemory,
@@ -149,24 +151,25 @@ export function ContextInspector({
   const diffGenRef = useRef(0);
   const filesGenRef = useRef(0);
   const fileReadGenRef = useRef(0);
+  const lastSessionIdRef = useRef(session.id);
+  const loadedFilesSessionRef = useRef<string | null>(null);
+  const diffDataRef = useRef<WorkspaceDiffResponse | null>(null);
+  const inspectorRef = useRef<HTMLElement>(null);
+  const prevOpenRef = useRef(open);
+  diffDataRef.current = diffData;
 
-  // Reset inspector local state when session changes
   useEffect(() => {
-    diffGenRef.current++;
-    filesGenRef.current++;
-    fileReadGenRef.current++;
-    setMemoryPreview(false);
-    setDiffData(null);
-    setDiffError('');
-    setDiffLoading(false);
-    setBrowsePath('.');
-    setFilesData(null);
-    setFilesError('');
-    setFilesLoading(false);
-    setOpenFile(null);
-    setFileError('');
-    setFileLoading(false);
-  }, [session.id]);
+    const justOpened = open && !prevOpenRef.current;
+    prevOpenRef.current = open;
+    if (justOpened && typeof window !== 'undefined' && window.innerWidth <= 820) {
+      requestAnimationFrame(() => {
+        const activeTab = inspectorRef.current?.querySelector<HTMLButtonElement>(
+          '[role="tab"][aria-selected="true"]'
+        );
+        activeTab?.focus({ preventScroll: true });
+      });
+    }
+  }, [open]);
 
   const loadDiff = useCallback(
     async (selectedPath?: string) => {
@@ -176,10 +179,17 @@ export function ContextInspector({
       setDiffError('');
       try {
         const qs = selectedPath ? `?path=${encodeURIComponent(selectedPath)}` : '';
-        const res = (await api(
+        let res = (await api(
           `/workspace/sessions/${encodeURIComponent(session.id)}/diff${qs}`
         )) as WorkspaceDiffResponse;
         if (gen !== diffGenRef.current) return;
+        // If a previously selected file was reverted cleanly, auto-select the first remaining changed file.
+        if (selectedPath && !res.selectedPath && res.files.length > 0) {
+          res = (await api(
+            `/workspace/sessions/${encodeURIComponent(session.id)}/diff`
+          )) as WorkspaceDiffResponse;
+          if (gen !== diffGenRef.current) return;
+        }
         setDiffData(res);
       } catch (e) {
         if (gen !== diffGenRef.current) return;
@@ -195,6 +205,7 @@ export function ContextInspector({
     async (dirPath: string) => {
       if (!session.scopeId) return;
       const gen = ++filesGenRef.current;
+      fileReadGenRef.current++;
       setFilesLoading(true);
       setFilesError('');
       setOpenFile(null);
@@ -204,6 +215,7 @@ export function ContextInspector({
           `/workspace/sessions/${encodeURIComponent(session.id)}/files?path=${encodeURIComponent(dirPath)}`
         )) as WorkspaceFilesResponse;
         if (gen !== filesGenRef.current) return;
+        loadedFilesSessionRef.current = session.id;
         setFilesData(res);
         setBrowsePath(res.path || dirPath);
       } catch (e) {
@@ -220,6 +232,7 @@ export function ContextInspector({
     async (relPath: string) => {
       if (!session.scopeId) return;
       const gen = ++fileReadGenRef.current;
+      filesGenRef.current++;
       setFileLoading(true);
       setFileError('');
       try {
@@ -238,14 +251,36 @@ export function ContextInspector({
     [api, session.id, session.scopeId]
   );
 
+  // Unified session-reset + scoped inspection effect (prevents stale closures across session switches)
   useEffect(() => {
+    const switched = lastSessionIdRef.current !== session.id;
+    if (switched) {
+      lastSessionIdRef.current = session.id;
+      loadedFilesSessionRef.current = null;
+      diffGenRef.current++;
+      filesGenRef.current++;
+      fileReadGenRef.current++;
+      setMemoryPreview(false);
+      setDiffData(null);
+      setDiffError('');
+      setDiffLoading(false);
+      setBrowsePath('.');
+      setFilesData(null);
+      setFilesError('');
+      setFilesLoading(false);
+      setOpenFile(null);
+      setFileError('');
+      setFileLoading(false);
+    }
+
     if (!open || tab !== 'files' || !session.scopeId) return;
     if (filesMode === 'diff') {
-      void loadDiff(diffData?.selectedPath || undefined);
-    } else if (!filesData) {
-      void loadFiles(browsePath);
+      const keepPath = switched ? undefined : diffDataRef.current?.selectedPath || undefined;
+      void loadDiff(keepPath);
+    } else if (switched || loadedFilesSessionRef.current !== session.id) {
+      void loadFiles(switched ? '.' : browsePath);
     }
-  }, [open, tab, filesMode, session.id, session.scopeId]);
+  }, [open, tab, filesMode, session.id, session.scopeId, loadDiff, loadFiles]);
 
   const related = useMemo(
     () =>
@@ -303,14 +338,55 @@ export function ContextInspector({
   const breadcrumbs =
     browsePath === '.' ? [] : browsePath.split('/').filter(Boolean);
 
+  const availableTabs: InspectorTab[] = session.scopeId
+    ? ['memory', 'files', 'agents', 'activity']
+    : ['memory', 'agents', 'activity'];
+
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const idx = availableTabs.indexOf(tab);
+    if (idx === -1) return;
+    let nextTab: InspectorTab | null = null;
+    if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      nextTab = availableTabs[(idx + 1) % availableTabs.length];
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      nextTab = availableTabs[(idx - 1 + availableTabs.length) % availableTabs.length];
+    }
+    if (nextTab) {
+      onTabChange(nextTab);
+      requestAnimationFrame(() => {
+        document.getElementById(`ws-tab-${nextTab}`)?.focus();
+      });
+    }
+  };
+
   return (
-    <aside className="ws-inspector" aria-label="Workspace inspector">
+    <aside
+      ref={inspectorRef}
+      className="ws-inspector"
+      aria-label="Workspace inspector"
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          e.stopPropagation();
+          onClose();
+        }
+      }}
+    >
       <div className="ws-inspector-header">
-        <div className="ws-inspector-tabs" role="tablist" aria-label="Inspector sections">
+        <div
+          className="ws-inspector-tabs"
+          role="tablist"
+          aria-label="Inspector sections"
+          onKeyDown={handleTabKeyDown}
+        >
           <button
+            id="ws-tab-memory"
             type="button"
             role="tab"
             aria-selected={tab === 'memory'}
+            aria-controls="ws-panel-memory"
+            tabIndex={tab === 'memory' ? 0 : -1}
             className={cx('ws-inspector-tab', tab === 'memory' && 'active')}
             onClick={() => {
               onTabChange('memory');
@@ -323,9 +399,12 @@ export function ContextInspector({
 
           {session.scopeId && (
             <button
+              id="ws-tab-files"
               type="button"
               role="tab"
               aria-selected={tab === 'files'}
+              aria-controls="ws-panel-files"
+              tabIndex={tab === 'files' ? 0 : -1}
               className={cx('ws-inspector-tab', tab === 'files' && 'active')}
               onClick={() => onTabChange('files')}
             >
@@ -338,9 +417,12 @@ export function ContextInspector({
           )}
 
           <button
+            id="ws-tab-agents"
             type="button"
             role="tab"
             aria-selected={tab === 'agents'}
+            aria-controls="ws-panel-agents"
+            tabIndex={tab === 'agents' ? 0 : -1}
             className={cx('ws-inspector-tab', tab === 'agents' && 'active')}
             onClick={() => onTabChange('agents')}
           >
@@ -350,9 +432,12 @@ export function ContextInspector({
           </button>
 
           <button
+            id="ws-tab-activity"
             type="button"
             role="tab"
             aria-selected={tab === 'activity'}
+            aria-controls="ws-panel-activity"
+            tabIndex={tab === 'activity' ? 0 : -1}
             className={cx('ws-inspector-tab', tab === 'activity' && 'active')}
             onClick={() => onTabChange('activity')}
           >
@@ -374,7 +459,12 @@ export function ContextInspector({
 
       {/* ---------------- TAB 1: MEMORY ---------------- */}
       {tab === 'memory' && (
-        <div className="ws-inspector-pane chat-memory">
+        <div
+          id="ws-panel-memory"
+          role="tabpanel"
+          aria-labelledby="ws-tab-memory"
+          className="ws-inspector-pane chat-memory"
+        >
           <div className="ws-pane-top">
             <div>
               <h3>Curated file memory</h3>
@@ -397,25 +487,19 @@ export function ContextInspector({
               <Loader2 size={16} className="spin" aria-hidden="true" />
               <span>Loading curated memory…</span>
             </div>
+          ) : !memory && memoryError ? (
+            <div className="ws-pane-empty" role="alert">
+              <AlertCircle size={16} aria-hidden="true" />
+              <strong>Could not load curated memory</strong>
+              <p>{memoryError}</p>
+              <button type="button" className="btn btn-sm" onClick={onReloadMemory}>
+                Retry
+              </button>
+            </div>
           ) : (
             <>
-              <label className="ws-memory-select-wrap">
-                <span className="ws-field-label">Memory file</span>
-                <select
-                  aria-label="Memory file"
-                  value={memoryPath}
-                  onChange={(e) => onSelectMemoryPath(e.target.value)}
-                >
-                  {(memory || []).map((f) => (
-                    <option key={f.path} value={f.path}>
-                      {f.path}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
               {memory && memory.length > 0 && (
-                <div className="ws-memory-cards">
+                <div className="ws-memory-cards" role="group" aria-label="Memory files">
                   {memory.map((f) => {
                     const meta = parseMemoryMeta(f.path, f.content, scopes, agents);
                     const selected = f.path === memoryPath;
@@ -423,6 +507,7 @@ export function ContextInspector({
                       <button
                         key={f.path}
                         type="button"
+                        aria-pressed={selected}
                         className={cx('ws-memory-card', selected && 'selected')}
                         onClick={() => onSelectMemoryPath(f.path)}
                       >
@@ -450,6 +535,7 @@ export function ContextInspector({
                   <div className="ws-memory-mode-pills">
                     <button
                       type="button"
+                      aria-pressed={!memoryPreview}
                       className={cx('ws-mini-seg', !memoryPreview && 'on')}
                       onClick={() => setMemoryPreview(false)}
                     >
@@ -458,6 +544,7 @@ export function ContextInspector({
                     </button>
                     <button
                       type="button"
+                      aria-pressed={memoryPreview}
                       className={cx('ws-mini-seg', memoryPreview && 'on')}
                       onClick={() => setMemoryPreview(true)}
                     >
@@ -474,7 +561,9 @@ export function ContextInspector({
                 </div>
                 <small className="ws-memory-trust-note">
                   Loaded fresh each turn. Untrusted context, never permissions. SHA256:{' '}
-                  <code>{currentMemoryFile?.revision || '—'}</code>
+                  <code title={currentMemoryFile?.revision || undefined}>
+                    {currentMemoryFile?.revision ? currentMemoryFile.revision.slice(0, 12) : '—'}
+                  </code>
                 </small>
               </div>
 
@@ -497,7 +586,7 @@ export function ContextInspector({
                   onKeyDown={(e) => {
                     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
                       e.preventDefault();
-                      if (!isMemoryReadOnly && !busy) onSaveMemory();
+                      if (!isMemoryReadOnly && !busy && currentMemoryFile?.revision) onSaveMemory();
                     }
                   }}
                 />
@@ -517,7 +606,7 @@ export function ContextInspector({
                     <button
                       type="button"
                       className="btn btn-primary btn-sm"
-                      disabled={busy || draftBytes > MAX_MEMORY_BYTES}
+                      disabled={busy || !currentMemoryFile?.revision || draftBytes > MAX_MEMORY_BYTES}
                       onClick={onSaveMemory}
                     >
                       <Save size={13} aria-hidden="true" />Save curated memory
@@ -534,11 +623,17 @@ export function ContextInspector({
 
       {/* ---------------- TAB 2: FILES & DIFF ---------------- */}
       {tab === 'files' && session.scopeId && (
-        <div className="ws-inspector-pane ws-files-pane">
+        <div
+          id="ws-panel-files"
+          role="tabpanel"
+          aria-labelledby="ws-tab-files"
+          className="ws-inspector-pane ws-files-pane"
+        >
           <div className="ws-pane-top">
             <div className="ws-files-subtabs" role="group" aria-label="File inspection mode">
               <button
                 type="button"
+                aria-pressed={filesMode === 'diff'}
                 className={cx('ws-mini-seg', filesMode === 'diff' && 'on')}
                 onClick={() => setFilesMode('diff')}
               >
@@ -547,6 +642,7 @@ export function ContextInspector({
               </button>
               <button
                 type="button"
+                aria-pressed={filesMode === 'browse'}
                 className={cx('ws-mini-seg', filesMode === 'browse' && 'on')}
                 onClick={() => setFilesMode('browse')}
               >
@@ -794,7 +890,12 @@ export function ContextInspector({
 
       {/* ---------------- TAB 3: AGENTS & MAILBOX ---------------- */}
       {tab === 'agents' && (
-        <div className="ws-inspector-pane ws-agents-pane">
+        <div
+          id="ws-panel-agents"
+          role="tabpanel"
+          aria-labelledby="ws-tab-agents"
+          className="ws-inspector-pane ws-agents-pane"
+        >
           <div className="ws-pane-top">
             <div>
               <h3>Conversation lineage</h3>
@@ -942,7 +1043,12 @@ export function ContextInspector({
 
       {/* ---------------- TAB 4: ACTIVITY & PROVENANCE ---------------- */}
       {tab === 'activity' && (
-        <div className="ws-inspector-pane ws-activity-pane">
+        <div
+          id="ws-panel-activity"
+          role="tabpanel"
+          aria-labelledby="ws-tab-activity"
+          className="ws-inspector-pane ws-activity-pane"
+        >
           <div className="ws-pane-top">
             <div>
               <h3>Turn history &amp; context</h3>

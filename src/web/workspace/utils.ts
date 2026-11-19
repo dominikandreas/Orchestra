@@ -7,7 +7,8 @@ import type {
   WorkspaceAgent,
   WorkspaceEvent,
   WorkspaceScope,
-  WorkspaceSession
+  WorkspaceSession,
+  WorkspaceTurn
 } from './types';
 
 const TONES: AgentTone[] = ['indigo', 'emerald', 'violet', 'cyan', 'amber', 'rose'];
@@ -186,7 +187,9 @@ function findPendingToolCall(
 export function groupTranscriptEvents(
   stream: WorkspaceEvent[],
   sessions: WorkspaceSession[],
-  currentAgentName: string
+  currentAgentName: string,
+  turns: WorkspaceTurn[] = [],
+  sessionActive = false
 ): { items: TranscriptItem[]; contextSnapshots: ContextSnapshot[] } {
   const items: TranscriptItem[] = [];
   const contextSnapshots: ContextSnapshot[] = [];
@@ -435,6 +438,36 @@ export function groupTranscriptEvents(
           created: ev.created,
           data
         });
+      }
+    }
+  }
+
+  // Never leave unmatched historical tool calls spinning as "running" once their turn has ended.
+  if (turns.length > 0 || !sessionActive) {
+    const turnStatusMap = new Map<string, string>();
+    for (const t of turns) turnStatusMap.set(t.id, t.status);
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (item.kind !== 'tool_group') continue;
+      const turnStatus = item.turnId ? turnStatusMap.get(item.turnId) : undefined;
+      const turnEnded = turnStatus
+        ? !['running', 'queued'].includes(turnStatus)
+        : turns.length > 0 && !sessionActive;
+      if (!turnEnded) continue;
+      if (item.items.some((c) => c.status === 'running')) {
+        items[i] = {
+          ...item,
+          items: item.items.map((c) =>
+            c.status === 'running'
+              ? {
+                  ...c,
+                  status: 'failed',
+                  isError: true,
+                  result: c.result ?? `Interrupted (${turnStatus || 'ended'})`
+                }
+              : c
+          )
+        };
       }
     }
   }

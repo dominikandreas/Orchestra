@@ -391,3 +391,81 @@ test('launchpad quick-start creates conversation and dispatches optional opening
   assert.equal(posts[1].data.allowCommands,false);
  }finally{await act(async()=>root.unmount());dom.window.close();}
 });
+
+test('switching sessions reloads open memory inspector, preserves per-file unsaved drafts, and disables save on load error',async()=>{
+ const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+ const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);
+ const s1={id:'s1',projectId:'p',title:'First',agentName:'Ada',status:'idle',mode:'sandbox',scopeId:'sc1'};
+ const s2={id:'s2',projectId:'p',title:'Second',agentName:'Ada',status:'idle',mode:'sandbox'};
+ const s3={id:'s3',projectId:'p',title:'Broken',agentName:'Ada',status:'idle',mode:'sandbox'};
+ const api=async(path:string)=>{
+  if(path.endsWith('/connections'))return [];
+  if(path.includes('/projects/'))return {sessions:[s1,s2,s3],scopes:[{id:'sc1',name:'App',directory:'app'}],agents:[],sandbox:{available:true}};
+  if(path.includes('/sessions/s1/memory'))return [{path:'MEMORY.md',content:'S1 project mem',revision:'rev1'},{path:'scopes/sc1/MEMORY.md',content:'S1 scope mem',revision:'rev1s'}];
+  if(path.includes('/sessions/s2/memory'))return [{path:'MEMORY.md',content:'S2 fresh mem',revision:'rev2'}];
+  if(path.includes('/sessions/s3/memory'))throw Error('Memory backend unavailable');
+  const sid=path.includes('s3')?'s3':path.includes('s2')?'s2':'s1';
+  const session=sid==='s3'?s3:sid==='s2'?s2:s1;
+  return {session,turns:[],events:[],next:0,hasMore:false,approvals:[]};
+ };
+ function Harness(){
+  const [id,setId]=React.useState<string|null>('s1');
+  return React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:id,canEdit:true,isAdmin:true,onProject:()=>{},onSession:setId});
+ }
+ try{
+  await act(async()=>root.render(React.createElement(Harness)));
+  await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent?.includes('File memory'))!.click();});
+  const ta=()=>host.querySelector('[aria-label="Memory content"]') as HTMLTextAreaElement;
+  assert.equal(ta().value,'S1 project mem');
+  // Edit MEMORY.md, switch to scope memory card, then switch back — unsaved edit MUST persist
+  await act(async()=>{Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype,'value')!.set!.call(ta(),'Unsaved S1 draft');ta().dispatchEvent(new dom.window.Event('input',{bubbles:true}));});
+  await act(async()=>{[...host.querySelectorAll('.ws-memory-card')][1].dispatchEvent(new dom.window.MouseEvent('click',{bubbles:true}));});
+  assert.equal(ta().value,'S1 scope mem');
+  await act(async()=>{[...host.querySelectorAll('.ws-memory-card')][0].dispatchEvent(new dom.window.MouseEvent('click',{bubbles:true}));});
+  assert.equal(ta().value,'Unsaved S1 draft');
+  // Switch to s2 while Memory tab is open — s2 memory MUST auto-load immediately
+  await act(async()=>{(host.querySelector('[aria-label="Ada, Second, idle, sandbox"]') as HTMLButtonElement).click();});
+  assert.equal(ta().value,'S2 fresh mem');
+  // Switch to s3 whose /memory fails — Retry UI must appear and Save must not be enabled
+  await act(async()=>{(host.querySelector('[aria-label="Ada, Broken, idle, sandbox"]') as HTMLButtonElement).click();});
+  assert.match(host.textContent!,/Could not load curated memory/);
+  assert.match(host.textContent!,/Memory backend unavailable/);
+  assert.equal([...host.querySelectorAll('button')].find(b=>b.textContent?.includes('Save curated memory')),undefined);
+ }finally{await act(async()=>root.unmount());dom.window.close();}
+});
+
+test('historical interrupted tool calls stop spinning and quick-start preserves prompt on message dispatch failure',async()=>{
+ const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+ const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);
+ const createdSession={id:'qs-err',projectId:'p',title:'New conversation',agentName:'Ada',mode:'host',status:'idle'};
+ const api=async(path:string,method='GET')=>{
+  if(path.endsWith('/connections'))return [{id:'c1',name:'OpenAI'}];
+  if(path.endsWith('/models'))return {models:[{id:'gpt-5'}]};
+  if(method==='POST'&&path.endsWith('/sessions'))return createdSession;
+  if(method==='POST'&&path.endsWith('/messages'))throw Error('Provider rate limited');
+  if(path.includes('/projects/'))return {sessions:[createdSession],scopes:[],agents:[{id:'ada',name:'Ada'}],sandbox:{available:false}};
+  return {
+   session:createdSession,
+   turns:[{id:'t-int',status:'cancelled',model:'gpt-5'}],
+   events:[{seq:1,type:'tool',data:{turnId:'t-int',toolCallId:'tc-1',name:'bash',args:{command:'sleep 99'}}}],
+   next:1,hasMore:false,approvals:[]
+  };
+ };
+ function Harness(){
+  const [id,setId]=React.useState<string|null>(null);
+  return React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'Studio'}],repos:[],connections:[],projectId:'p',sessionId:id,canEdit:true,isAdmin:true,onProject:()=>{},onSession:setId});
+ }
+ try{
+  await act(async()=>root.render(React.createElement(Harness)));
+  const opening=host.querySelector('[aria-label="Opening message"]') as HTMLInputElement;
+  await act(async()=>{Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype,'value')!.set!.call(opening,'Do not lose this prompt');opening.dispatchEvent(new dom.window.Event('input',{bubbles:true}));});
+  await act(async()=>{opening.form!.dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true}));});
+  // Error banner surfaces AND composer retains the user's opening prompt
+  assert.match(host.textContent!,/Provider rate limited/);
+  const composer=host.querySelector('[aria-label="Message"]') as HTMLTextAreaElement;
+  assert.equal(composer.value,'Do not lose this prompt');
+  // Unmatched tool call from cancelled turn MUST show Failed/Interrupted, NOT Running
+  assert.match(host.textContent!,/Tool failed: bash/);
+  assert.doesNotMatch(host.textContent!,/Tool started: bash.*Running/);
+ }finally{await act(async()=>root.unmount());dom.window.close();}
+});

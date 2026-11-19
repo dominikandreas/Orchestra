@@ -381,6 +381,8 @@ export function registerWorkspaceRoutes(
   }
 
   if (sse.isClosed()) return;
+  emitSessionUpdate();
+  if (sse.isClosed()) return;
   eventBus.on(`event:${s.id}`, onEvent);
   eventBus.on('change', onChange);
  });
@@ -452,6 +454,7 @@ export function registerWorkspaceRoutes(
  app.get('/api/workspace/sessions/:id/memory', async (req: any) => {
   const { s } = session(req);
   await initializeMemory(get('projects', s.projectId)!);
+  actor(req, s.projectId);
   return redact(readMemory(s));
  });
 

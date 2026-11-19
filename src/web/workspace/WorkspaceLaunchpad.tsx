@@ -32,7 +32,7 @@ interface WorkspaceLaunchpadProps {
   onModeChange: (m: string) => void;
   validModel: boolean;
   onSelectSession: (id: string) => void;
-  onQuickStart: (openingPrompt?: string) => void;
+  onQuickStart: (openingPrompt?: string) => Promise<boolean> | void;
 }
 
 export function WorkspaceLaunchpad({
@@ -147,6 +147,7 @@ export function WorkspaceLaunchpad({
                     <button
                       key={item.id}
                       type="button"
+                      aria-pressed={selected}
                       className={cx('ws-identity-chip', selected && 'selected')}
                       onClick={() => onAgentChange(item.id)}
                     >
@@ -167,6 +168,7 @@ export function WorkspaceLaunchpad({
                 <div className="ws-pill-wrap">
                   <button
                     type="button"
+                    aria-pressed={!scope}
                     className={cx('ws-scope-pill', !scope && 'selected')}
                     onClick={() => onScopeChange('')}
                   >
@@ -177,6 +179,7 @@ export function WorkspaceLaunchpad({
                     <button
                       key={sc.id}
                       type="button"
+                      aria-pressed={scope === sc.id}
                       className={cx('ws-scope-pill', scope === sc.id && 'selected')}
                       onClick={() => onScopeChange(sc.id)}
                     >
@@ -192,6 +195,7 @@ export function WorkspaceLaunchpad({
                 <div className="ws-mode-toggle">
                   <button
                     type="button"
+                    aria-pressed={mode === 'host'}
                     className={cx('ws-mode-btn', mode === 'host' && 'selected')}
                     onClick={() => onModeChange('host')}
                   >
@@ -200,6 +204,7 @@ export function WorkspaceLaunchpad({
                   </button>
                   <button
                     type="button"
+                    aria-pressed={mode === 'sandbox'}
                     className={cx('ws-mode-btn', mode === 'sandbox' && 'selected')}
                     disabled={!workspace.sandbox?.available}
                     title={workspace.sandbox?.reason || 'OS-isolated Docker sandbox'}
@@ -214,11 +219,11 @@ export function WorkspaceLaunchpad({
 
             <form
               className="ws-quickstart-form"
-              onSubmit={(e) => {
+              onSubmit={async (e) => {
                 e.preventDefault();
                 const prompt = openingPrompt.trim();
-                onQuickStart(prompt || undefined);
-                setOpeningPrompt('');
+                const ok = await onQuickStart(prompt || undefined);
+                if (ok !== false) setOpeningPrompt('');
               }}
             >
               <input

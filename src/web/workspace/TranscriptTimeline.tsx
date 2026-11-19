@@ -153,6 +153,7 @@ function ToolCallRow({ call }: { call: PairedToolCall }) {
 function ToolGroupCard({ calls }: { calls: PairedToolCall[] }) {
   const hasRunning = calls.some((c) => c.status === 'running');
   const hasFailed = calls.some((c) => c.status === 'failed');
+  const [expanded, setExpanded] = useState(() => hasRunning || hasFailed || calls.length <= 4);
   const uniqueNames = [...new Set(calls.map((c) => c.name))];
   const summaryNames =
     uniqueNames.length <= 3
@@ -167,7 +168,10 @@ function ToolGroupCard({ calls }: { calls: PairedToolCall[] }) {
         hasFailed && 'has-failed'
       )}
     >
-      <details open={hasRunning || hasFailed || calls.length <= 4}>
+      <details
+        open={expanded}
+        onToggle={(e) => setExpanded((e.currentTarget as HTMLDetailsElement).open)}
+      >
         <summary className="ws-tool-group-summary">
           <span className="ws-tool-group-icon">
             {hasRunning ? (

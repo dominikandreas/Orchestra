@@ -395,6 +395,10 @@ export function isChangeVisibleToUser(ev: any, userId: string): Row | undefined 
   if (!ev.projectId || !canProject(u, ev.projectId)) return undefined;
   return u;
  }
+ if (ev.kind === 'workspaceMigrations') {
+  if (!ev.id || !canProject(u, ev.id)) return undefined;
+  return u;
+ }
  if (ev.kind === 'connections') {
   const c = get('connections', ev.id);
   if (c && c.ownerId !== u.id && !admin(u) && !(c.shared && (c.projects || []).some((p: string) => canProject(u, p)))) {

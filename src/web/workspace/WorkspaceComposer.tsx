@@ -82,7 +82,7 @@ export function WorkspaceComposer({
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    const nextHeight = Math.min(Math.max(el.scrollHeight, 56), 220);
+    const nextHeight = Math.min(Math.max(el.scrollHeight, 38), 200);
     el.style.height = `${nextHeight}px`;
   }, [message]);
 
@@ -180,11 +180,6 @@ export function WorkspaceComposer({
             Loading connections…
           </small>
         )}
-        {connectionState === 'empty' && (
-          <small className="ws-discovery-note">
-            No connected providers are available to this project. Check your connection configuration.
-          </small>
-        )}
         {connectionState === 'error' && (
           <small role="alert" className="ws-discovery-error">
             <AlertCircle size={12} aria-hidden="true" />
@@ -211,7 +206,9 @@ export function WorkspaceComposer({
         )}
         {connectionState !== 'loading' && !validModel && (
           <p className="chat-composer-hint">
-            Connect a provider and select a model to send a message.{' '}
+            {connectionState === 'empty'
+              ? 'No connected providers are available to this project. Connect a provider and select a model to send a message. '
+              : 'Connect a provider and select a model to send a message. '}
             <a href={`/settings?project=${encodeURIComponent(project)}`}>
               Open connection settings
             </a>
@@ -228,7 +225,7 @@ export function WorkspaceComposer({
         onChange={(e) => onMessageChange(e.target.value)}
         onKeyDown={handleKeyDown}
         disabled={active}
-        rows={2}
+        rows={1}
       />
 
       <div className="chat-controls chat-permissions ws-composer-bottom">

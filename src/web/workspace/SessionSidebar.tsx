@@ -112,13 +112,9 @@ export function SessionSidebar({
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<SessionFilter>('all');
   const [showArchived, setShowArchived] = useState(false);
-  const [builderOpen, setBuilderOpen] = useState(!sessionId);
+  const [builderOpen, setBuilderOpen] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
-
-  useEffect(() => {
-    if (!sessionId) setBuilderOpen(true);
-  }, [sessionId]);
 
   useEffect(() => {
     setRenamingId(null);
@@ -234,7 +230,14 @@ export function SessionSidebar({
                 onKeyDown={(e) => {
                   if (e.key === 'Escape') {
                     e.stopPropagation();
+                    const sid = s.id;
                     setRenamingId(null);
+                    requestAnimationFrame(() => {
+                      const btn = document.querySelector<HTMLButtonElement>(
+                        `[data-rename-session="${CSS.escape ? CSS.escape(sid) : sid}"]`
+                      );
+                      btn?.focus();
+                    });
                   }
                 }}
               />
@@ -245,7 +248,16 @@ export function SessionSidebar({
                 type="button"
                 className="ws-row-icon-btn"
                 aria-label="Cancel rename"
-                onClick={() => setRenamingId(null)}
+                onClick={() => {
+                  const sid = s.id;
+                  setRenamingId(null);
+                  requestAnimationFrame(() => {
+                    const btn = document.querySelector<HTMLButtonElement>(
+                      `[data-rename-session="${CSS.escape ? CSS.escape(sid) : sid}"]`
+                    );
+                    btn?.focus();
+                  });
+                }}
               >
                 <X size={13} />
               </button>
@@ -269,6 +281,7 @@ export function SessionSidebar({
                     <strong className="ws-tree-title">{s.title}</strong>
                     {s.pinned && <Pin size={10} className="ws-pin-mark" aria-hidden="true" />}
                     {s.archived && <span className="ws-archived-pill">Archived</span>}
+                    {relTime && <span className="ws-tree-time">{relTime}</span>}
                   </span>
                   <small className="ws-tree-meta">
                     <span>{s.agentName}</span>
@@ -277,7 +290,6 @@ export function SessionSidebar({
                       {s.mode}
                     </span>
                     {isLive && <span className="ws-status-live-text">{s.status}</span>}
-                    {relTime && <span className="ws-tree-time">{relTime}</span>}
                   </small>
                 </span>
               </button>
@@ -297,6 +309,7 @@ export function SessionSidebar({
                   <button
                     type="button"
                     className="ws-row-icon-btn"
+                    data-rename-session={s.id}
                     title="Rename conversation"
                     aria-label={`Rename ${s.title}`}
                     disabled={busy}
@@ -536,6 +549,7 @@ export function SessionSidebar({
               <button
                 key={key}
                 type="button"
+                aria-pressed={filter === key}
                 className={cx('ws-filter-pill', filter === key && 'on')}
                 onClick={() => setFilter(key)}
               >
@@ -546,6 +560,7 @@ export function SessionSidebar({
             {stats.archivedCount > 0 && (
               <button
                 type="button"
+                aria-pressed={showArchived}
                 className={cx('ws-filter-pill', showArchived && 'on')}
                 onClick={() => setShowArchived((v) => !v)}
                 title="Show archived conversations"
@@ -659,7 +674,7 @@ export function SessionSidebar({
             Existing work, sessions and records are preserved separately.
           </p>
           <div className="ws-legacy-links">
-            <a className="ws-legacy-link" href={`/sessions?project=${project}`}>
+            <a className="ws-legacy-link" href={`/sessions?project=${encodeURIComponent(project)}`}>
               <ExternalLink size={12} aria-hidden="true" />
               Inspect / continue existing work
             </a>

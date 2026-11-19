@@ -1012,7 +1012,7 @@ export function SearchCommandModal({
  onNewDeployment:()=>void,
  onNewRepo:()=>void
 }){
- const {state,go,theme,setTheme,canEdit}=useWorkspace();
+ const {state,go,theme,setTheme,canEdit,isAdmin}=useWorkspace();
  const [q,setQ]=useState('');
  const [results,setResults]=useState<{sessions:Item[],changes:Item[],workspaceSessions?:Item[]}|null>(null);
  const [loading,setLoading]=useState(false);
@@ -1055,7 +1055,7 @@ export function SearchCommandModal({
    {id:'new-agent',label:'New identity',icon:Bot,action:()=>{onClose();onNewAgent();}},
    {id:'new-workflow',label:'New automation',icon:Zap,action:()=>{onClose();onNewWorkflow();}},
    {id:'new-deployment',label:'Start deployment',icon:Rocket,action:()=>{onClose();onNewDeployment();}},
-   {id:'new-repo',label:'Connect repository',icon:FolderGit2,action:()=>{onClose();onNewRepo();}}
+   ...(isAdmin?[{id:'new-repo',label:'Connect repository',icon:FolderGit2,action:()=>{onClose();onNewRepo();}}]:[])
   ]:[]),
   {id:'go-workspace',label:'Go to Workspace',icon:MessageSquare,action:()=>{onClose();go('home');}},
   {id:'go-repos',label:'Go to Repositories',icon:FolderGit2,action:()=>{onClose();go('repositories');}},
@@ -1065,7 +1065,7 @@ export function SearchCommandModal({
   {id:'go-changes',label:'Go to Change Requests',icon:GitPullRequest,action:()=>{onClose();go('changes');}},
   {id:'go-deployments',label:'Go to Deployments',icon:Rocket,action:()=>{onClose();go('deployments');}},
   {id:'toggle-theme',label:`Switch to ${theme==='light'?'dark':'light'} theme`,icon:SlidersHorizontal,action:()=>{setTheme(theme==='light'?'dark':'light');onClose();}}
- ].filter(c=>!q.trim()||c.label.toLowerCase().includes(q.trim().toLowerCase())).slice(0,6),[canEdit,q,theme,onClose,onNewConversation,onNewSession,onNewAgent,onNewWorkflow,onNewDeployment,onNewRepo,go,setTheme]);
+ ].filter(c=>!q.trim()||c.label.toLowerCase().includes(q.trim().toLowerCase())).slice(0,6),[canEdit,isAdmin,q,theme,onClose,onNewConversation,onNewSession,onNewAgent,onNewWorkflow,onNewDeployment,onNewRepo,go,setTheme]);
 
  const flatActions=useMemo(()=>{
   const actions:Array<()=>void>=[];
@@ -1087,11 +1087,19 @@ export function SearchCommandModal({
  },[q,results]);
 
  useEffect(()=>{
+  if(flatActions.length===0){
+   if(activeIdx!==0)setActiveIdx(0);
+  }else if(activeIdx>=flatActions.length){
+   setActiveIdx(flatActions.length-1);
+  }
+ },[flatActions.length,activeIdx]);
+
+ useEffect(()=>{
   const row=listRef.current?.querySelector(`[data-palette-idx="${activeIdx}"]`) as HTMLElement|null;
   row?.scrollIntoView?.({block:'nearest'});
  },[activeIdx]);
 
- const onInputKeyDown=(e:React.KeyboardEvent<HTMLInputElement>)=>{
+ const onPaletteKeyDown=(e:React.KeyboardEvent)=>{
   if(!flatActions.length)return;
   if(e.key==='ArrowDown'){
    e.preventDefault();
@@ -1110,20 +1118,26 @@ export function SearchCommandModal({
 
  return (
   <Modal title="Search & commands" size="lg" onClose={onClose}>
+   <div onKeyDown={onPaletteKeyDown}>
    <div className="palette-input-wrap">
-    <Search size={15}/>
+    <Search size={15} aria-hidden="true"/>
     <input
      autoFocus
+     role="combobox"
+     aria-label="Search conversations, sessions, changes, or commands"
+     aria-expanded={true}
+     aria-controls="cmdk-listbox"
+     aria-autocomplete="list"
+     aria-activedescendant={flatActions.length>0?`cmdk-opt-${activeIdx}`:undefined}
      className="palette-input"
      placeholder="Search conversations, sessions, transcripts, changes, or run a command…"
      value={q}
      onChange={e=>setQ(e.target.value)}
-     onKeyDown={onInputKeyDown}
     />
-    {loading&&<RotateCw size={13} className="spin"/>}
+    {loading&&<RotateCw size={13} className="spin" aria-hidden="true"/>}
    </div>
 
-   <div className="palette-results" ref={listRef}>
+   <div id="cmdk-listbox" role="listbox" aria-label="Search results and commands" className="palette-results" ref={listRef}>
     {workspaceConversations.length>0&&(
      <div className="palette-group">
       <div className="palette-group-title">Matching Conversations</div>
@@ -1132,7 +1146,10 @@ export function SearchCommandModal({
        return (
         <button
          key={`ws-${ws.id}`}
+         id={`cmdk-opt-${idx}`}
          type="button"
+         role="option"
+         aria-selected={activeIdx===idx}
          data-palette-idx={idx}
          className={cx('palette-row',activeIdx===idx&&'active')}
          onMouseEnter={()=>setActiveIdx(idx)}
@@ -1167,7 +1184,10 @@ export function SearchCommandModal({
        return (
         <button
          key={cmd.id}
+         id={`cmdk-opt-${idx}`}
          type="button"
+         role="option"
+         aria-selected={activeIdx===idx}
          data-palette-idx={idx}
          className={cx('palette-row',activeIdx===idx&&'active')}
          onMouseEnter={()=>setActiveIdx(idx)}
@@ -1190,7 +1210,10 @@ export function SearchCommandModal({
        return (
         <button
          key={s.id}
+         id={`cmdk-opt-${idx}`}
          type="button"
+         role="option"
+         aria-selected={activeIdx===idx}
          data-palette-idx={idx}
          className={cx('palette-row',activeIdx===idx&&'active')}
          onMouseEnter={()=>setActiveIdx(idx)}
@@ -1219,7 +1242,10 @@ export function SearchCommandModal({
        return (
         <button
          key={c.id}
+         id={`cmdk-opt-${idx}`}
          type="button"
+         role="option"
+         aria-selected={activeIdx===idx}
          data-palette-idx={idx}
          className={cx('palette-row',activeIdx===idx&&'active')}
          onMouseEnter={()=>setActiveIdx(idx)}
@@ -1249,6 +1275,7 @@ export function SearchCommandModal({
     <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
     <span><kbd>↵</kbd> select</span>
     <span><kbd>esc</kbd> close</span>
+   </div>
    </div>
   </Modal>
  );

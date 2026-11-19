@@ -96,8 +96,9 @@ export function ChatWorkspace({
 
   const [memory, setMemory] = useState<WorkspaceMemoryFile[] | null>(null);
   const [memoryPath, setMemoryPath] = useState('MEMORY.md');
-  const [memoryDraft, setMemoryDraft] = useState('');
+  const [memoryDrafts, setMemoryDrafts] = useState<Record<string, string>>({});
   const [memoryLoading, setMemoryLoading] = useState(false);
+  const [memoryError, setMemoryError] = useState('');
 
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('memory');
@@ -119,8 +120,12 @@ export function ChatWorkspace({
   const activityCount = useRef(0);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const navButtonRef = useRef<HTMLButtonElement>(null);
+  const headerEditBtnRef = useRef<HTMLButtonElement>(null);
+  const inspectorOpenerRef = useRef<HTMLElement | null>(null);
   const pendingFocus = useRef<string | null>(null);
   const pendingOpeningDraft = useRef<{ sessionId: string; text: string } | null>(null);
+  const pendingSessionError = useRef<{ sessionId: string; message: string } | null>(null);
+  const lastConnProjectRef = useRef(project);
 
   const [target, setTarget] = useState('');
   const [communication, setCommunication] = useState('');
@@ -158,6 +163,8 @@ export function ChatWorkspace({
   // Discover usable connections for the active project
   useEffect(() => {
     let stopped = false;
+    const projectSwitched = lastConnProjectRef.current !== project;
+    lastConnProjectRef.current = project;
     setProviderChoices([]);
     setConnectionState('loading');
     if (!project) {
@@ -171,6 +178,9 @@ export function ChatWorkspace({
         setConnectionState(list.length ? 'ready' : 'empty');
         const stored = readStoredModelPref(project);
         setConnection((old) => {
+          if (projectSwitched && stored?.connectionId && list.some((c) => c.id === stored.connectionId)) {
+            return stored.connectionId;
+          }
           if (list.some((c) => c.id === old)) return old;
           if (stored?.connectionId && list.some((c) => c.id === stored.connectionId)) {
             return stored.connectionId;
@@ -271,11 +281,17 @@ export function ChatWorkspace({
 
     let stopped = false;
     let loading = false;
+    let pendingReload = false;
     const load = async () => {
-      if (loading) return;
+      if (loading) {
+        pendingReload = true;
+        return;
+      }
       loading = true;
       try {
-        const next = (await api(`/workspace/projects/${project}`)) as WorkspaceProjectPayload;
+        const next = (await api(
+          `/workspace/projects/${encodeURIComponent(project)}`
+        )) as WorkspaceProjectPayload;
         if (!stopped && epoch === projectGeneration.current) {
           setWorkspace(next);
           setProjectState('ready');
@@ -288,6 +304,10 @@ export function ChatWorkspace({
         }
       } finally {
         loading = false;
+        if (pendingReload && !stopped && epoch === projectGeneration.current) {
+          pendingReload = false;
+          void load();
+        }
       }
     };
 
@@ -369,12 +389,19 @@ export function ChatWorkspace({
     setStream([]);
     setMemory(null);
     setMemoryPath('MEMORY.md');
-    setMemoryDraft('');
+    setMemoryDrafts({});
+    setMemoryError('');
     setHeaderRenaming(false);
     setTarget('');
     setEdits(false);
     setCommands(false);
-    setError('');
+
+    if (pendingSessionError.current && pendingSessionError.current.sessionId === sessionId) {
+      setError(pendingSessionError.current.message);
+      pendingSessionError.current = null;
+    } else {
+      setError('');
+    }
 
     if (pendingOpeningDraft.current && pendingOpeningDraft.current.sessionId === sessionId) {
       setMessage(pendingOpeningDraft.current.text);
@@ -391,6 +418,8 @@ export function ChatWorkspace({
     let stopped = false;
     let cursor = 0;
     let initialized = false;
+    let hasLoadedOnce = false;
+    let hadLoadError = false;
     let sseConnected = false;
     let latestAgentName = 'Agent';
     const announcedTurns = new Set<string>();
@@ -404,7 +433,18 @@ export function ChatWorkspace({
           seen.add(e.seq);
           return true;
         });
-        return added.length ? [...old, ...added] : old;
+        if (!added.length) return old;
+        const combined = [...old, ...added];
+        let prevSeq = old.length ? old[old.length - 1].seq : -Infinity;
+        let outOfOrder = false;
+        for (const item of added) {
+          if (item.seq < prevSeq) {
+            outOfOrder = true;
+            break;
+          }
+          prevSeq = item.seq;
+        }
+        return outOfOrder ? combined.sort((a, b) => a.seq - b.seq) : combined;
       });
     };
 
@@ -414,10 +454,11 @@ export function ChatWorkspace({
         let more = true;
         while (more && !stopped) {
           const next = (await api(
-            `/workspace/sessions/${sessionId}?after=${cursor}`
+            `/workspace/sessions/${encodeURIComponent(sessionId)}?after=${cursor}`
           )) as WorkspaceSessionSnapshot;
           if (stopped || epoch !== generation.current) return;
           if (next.session.projectId !== project) {
+            stopped = true;
             setError(
               'This session belongs to another project. Select a conversation in this project.'
             );
@@ -436,6 +477,11 @@ export function ChatWorkspace({
           appendEvents(batch);
           cursor = typeof next.next === 'number' ? next.next : cursor;
           more = Boolean(next.hasMore);
+          hasLoadedOnce = true;
+          if (hadLoadError) {
+            hadLoadError = false;
+            setError('');
+          }
         }
         if (notices.length) {
           emitActivityNotices(notices, latestAgentName, announcedTurns);
@@ -443,6 +489,7 @@ export function ChatWorkspace({
         initialized = true;
       } catch (e) {
         if (!stopped && epoch === generation.current) {
+          hadLoadError = true;
           setError(String(e));
         }
       }
@@ -471,6 +518,12 @@ export function ChatWorkspace({
             },
             onEvent: (eventName, detail) => {
               if (stopped || epoch !== generation.current) return;
+              if (eventName === 'ready') {
+                if (!hasLoadedOnce || hadLoadError) {
+                  void poll();
+                }
+                return;
+              }
               if (eventName === 'event' && detail && typeof detail.seq === 'number') {
                 if (detail.seq > cursor) cursor = detail.seq;
                 appendEvents([detail as WorkspaceEvent]);
@@ -478,8 +531,17 @@ export function ChatWorkspace({
                   emitActivityNotices([detail as WorkspaceEvent], latestAgentName, announcedTurns);
                 }
               } else if (eventName === 'session_update' && detail?.session) {
-                if (detail.session.projectId !== project) return;
+                if (detail.session.projectId !== project) {
+                  stopped = true;
+                  unsubscribeSse?.();
+                  return;
+                }
                 latestAgentName = detail.session.agentName || latestAgentName;
+                hasLoadedOnce = true;
+                if (hadLoadError) {
+                  hadLoadError = false;
+                  setError('');
+                }
                 setSnapshot((prev) => ({
                   ...(prev || {}),
                   session: detail.session,
@@ -495,7 +557,7 @@ export function ChatWorkspace({
       });
 
       const fallbackTimer = setInterval(() => {
-        if (!sseConnected && !stopped) {
+        if ((!sseConnected || !hasLoadedOnce) && !stopped) {
           void poll();
         }
       }, 2500);
@@ -544,7 +606,7 @@ export function ChatWorkspace({
         scrollToLatest();
       }
     }
-  }, [stream, sessionId, session?.id]);
+  }, [stream, sessionId, session?.id, snapshot?.approvals?.length]);
 
   const onTranscriptScroll = () => {
     const el = transcriptRef.current;
@@ -598,41 +660,78 @@ export function ChatWorkspace({
     }
   };
 
-  const create = async (parent?: string, customTitle?: string): Promise<WorkspaceSession | null> => {
+  const create = async (
+    parent?: string,
+    customTitle?: string,
+    opts?: { navigate?: boolean }
+  ): Promise<WorkspaceSession | null> => {
     const epoch = projectGeneration.current;
     const sessionEpoch = generation.current;
     const title = parent ? 'Child conversation' : customTitle?.trim() || 'New conversation';
-    const created = (await api(`/workspace/projects/${project}/sessions`, 'POST', {
-      title,
-      scopeId: parent ? session?.scopeId : scope || undefined,
-      agentId: parent ? session?.agentId : agent,
-      mode: parent ? session?.mode : mode,
-      parentSessionId: parent
-    })) as WorkspaceSession;
+    const created = (await api(
+      `/workspace/projects/${encodeURIComponent(project)}/sessions`,
+      'POST',
+      {
+        title,
+        scopeId: parent ? session?.scopeId : scope || undefined,
+        agentId: parent ? session?.agentId : agent,
+        mode: parent ? session?.mode : mode,
+        parentSessionId: parent
+      }
+    )) as WorkspaceSession;
     if (epoch !== projectGeneration.current || sessionEpoch !== generation.current) return null;
     setWorkspace((w) => ({
       ...w,
       sessions: w.sessions.some((x) => x.id === created.id) ? w.sessions : [...w.sessions, created]
     }));
     if (!parent) setNewTitle('');
-    navigateSession(created.id);
+    if (opts?.navigate !== false) {
+      navigateSession(created.id);
+    }
     return created;
   };
 
-  const handleQuickStart = async (openingPrompt?: string) => {
-    const created = await create(undefined, newTitle.trim() || undefined);
-    if (!created || !openingPrompt) return;
-    if (validModel && connection) {
-      await api(`/workspace/sessions/${created.id}/messages`, 'POST', {
-        message: openingPrompt,
-        connectionId: connection,
-        model,
-        allowEdits: false,
-        allowCommands: false
-      });
-    } else {
+  const handleQuickStart = async (openingPrompt?: string): Promise<boolean> => {
+    const epoch = generation.current;
+    setBusy(true);
+    setError('');
+    try {
+      const created = await create(undefined, newTitle.trim() || undefined, { navigate: false });
+      if (!created) return false;
+      if (!openingPrompt) {
+        navigateSession(created.id);
+        return true;
+      }
+      if (validModel && connection) {
+        try {
+          await api(`/workspace/sessions/${encodeURIComponent(created.id)}/messages`, 'POST', {
+            message: openingPrompt,
+            connectionId: connection,
+            model,
+            allowEdits: false,
+            allowCommands: false
+          });
+        } catch (e) {
+          // Preserve the user's opening prompt in the new conversation's composer and surface the error.
+          pendingOpeningDraft.current = { sessionId: created.id, text: openingPrompt };
+          pendingSessionError.current = {
+            sessionId: created.id,
+            message: (e as Error).message || 'Could not send opening message'
+          };
+          navigateSession(created.id);
+          return false;
+        }
+        navigateSession(created.id);
+        return true;
+      }
       pendingOpeningDraft.current = { sessionId: created.id, text: openingPrompt };
-      setMessage(openingPrompt);
+      navigateSession(created.id);
+      return true;
+    } catch (e) {
+      if (epoch === generation.current) setError((e as Error).message);
+      return false;
+    } finally {
+      if (epoch === generation.current) setBusy(false);
     }
   };
 
@@ -643,7 +742,7 @@ export function ChatWorkspace({
     resumeAfterSendRef.current = true;
     setFollowing(true);
     scrollToLatest();
-    await api(`/workspace/sessions/${session.id}/messages`, 'POST', {
+    await api(`/workspace/sessions/${encodeURIComponent(session.id)}/messages`, 'POST', {
       message,
       connectionId: connection,
       model,
@@ -657,36 +756,79 @@ export function ChatWorkspace({
     }
   };
 
-  const loadMemory = async () => {
-    if (!sessionId) return;
-    const epoch = generation.current;
-    const memEpoch = ++memoryGeneration.current;
-    setMemoryLoading(true);
-    try {
-      const result = (await api(`/workspace/sessions/${sessionId}/memory`)) as WorkspaceMemoryFile[];
-      if (epoch !== generation.current || memEpoch !== memoryGeneration.current) return;
-      setMemory(result);
-      const preferred = result.some((f) => f.path === memoryPathRef.current)
-        ? memoryPathRef.current
-        : result.find((f) => f.path === 'MEMORY.md')?.path || result[0]?.path || 'MEMORY.md';
-      setMemoryPath(preferred);
-      setMemoryDraft(result.find((f) => f.path === preferred)?.content || '');
-    } finally {
-      if (memEpoch === memoryGeneration.current) setMemoryLoading(false);
+  const loadMemory = useCallback(
+    async (opts?: { resetDrafts?: boolean; clearPath?: string }) => {
+      if (!sessionId) return;
+      const epoch = generation.current;
+      const memEpoch = ++memoryGeneration.current;
+      setMemoryLoading(true);
+      setMemoryError('');
+      try {
+        const result = (await api(
+          `/workspace/sessions/${encodeURIComponent(sessionId)}/memory`
+        )) as WorkspaceMemoryFile[];
+        if (epoch !== generation.current || memEpoch !== memoryGeneration.current) return;
+        setMemory(result);
+        const preferred = result.some((f) => f.path === memoryPathRef.current)
+          ? memoryPathRef.current
+          : result.find((f) => f.path === 'MEMORY.md')?.path || result[0]?.path || 'MEMORY.md';
+        setMemoryPath(preferred);
+        if (opts?.resetDrafts) {
+          setMemoryDrafts({});
+        } else if (opts?.clearPath) {
+          const cleared = opts.clearPath;
+          setMemoryDrafts((prev) => {
+            if (!Object.prototype.hasOwnProperty.call(prev, cleared)) return prev;
+            const next = { ...prev };
+            delete next[cleared];
+            return next;
+          });
+        }
+      } catch (e) {
+        if (epoch === generation.current && memEpoch === memoryGeneration.current) {
+          setMemoryError((e as Error).message || 'Could not load curated memory');
+        }
+      } finally {
+        if (memEpoch === memoryGeneration.current) setMemoryLoading(false);
+      }
+    },
+    [api, sessionId]
+  );
+
+  // Auto-load memory whenever the inspector is open on the Memory tab (including after session switch)
+  useEffect(() => {
+    if (session?.id && inspectorOpen && inspectorTab === 'memory' && memory === null && !memoryLoading && !memoryError) {
+      void loadMemory();
     }
-  };
+  }, [session?.id, inspectorOpen, inspectorTab, memory, memoryLoading, memoryError, loadMemory]);
+
+  const closeInspector = useCallback(() => {
+    setInspectorOpen(false);
+    const opener = inspectorOpenerRef.current;
+    inspectorOpenerRef.current = null;
+    if (opener && opener.isConnected) {
+      requestAnimationFrame(() => opener.focus());
+    }
+  }, []);
 
   const openInspectorTab = (nextTab: InspectorTab, toggleIfActive = false) => {
     if (toggleIfActive && inspectorOpen && inspectorTab === nextTab) {
-      setInspectorOpen(false);
+      closeInspector();
       return;
+    }
+    if (!inspectorOpen && typeof document !== 'undefined') {
+      inspectorOpenerRef.current = document.activeElement as HTMLElement | null;
     }
     setInspectorTab(nextTab);
     setInspectorOpen(true);
-    if (nextTab === 'memory') {
-      void action(loadMemory);
+    if (nextTab === 'memory' && memory === null && !memoryLoading) {
+      void loadMemory();
     }
   };
+
+  const memoryDraft = Object.prototype.hasOwnProperty.call(memoryDrafts, memoryPath)
+    ? memoryDrafts[memoryPath]
+    : memory?.find((f) => f.path === memoryPath)?.content || '';
 
   const patchSessionMeta = async (
     targetId: string,
@@ -723,8 +865,15 @@ export function ChatWorkspace({
   );
 
   const { items: transcriptItems, contextSnapshots } = useMemo(
-    () => groupTranscriptEvents(stream, workspace.sessions, session?.agentName || 'Agent'),
-    [stream, workspace.sessions, session?.agentName]
+    () =>
+      groupTranscriptEvents(
+        stream,
+        workspace.sessions,
+        session?.agentName || 'Agent',
+        snapshot?.turns || [],
+        active
+      ),
+    [stream, workspace.sessions, session?.agentName, snapshot?.turns, active]
   );
 
   const sessionTone = agentTone(session?.agentName || 'Orchestra');
@@ -736,7 +885,7 @@ export function ChatWorkspace({
     } else if ((e.metaKey || e.ctrlKey) && e.key === '.' && session) {
       e.preventDefault();
       if (inspectorOpen) {
-        setInspectorOpen(false);
+        closeInspector();
       } else {
         openInspectorTab(inspectorTab);
       }
@@ -807,12 +956,14 @@ export function ChatWorkspace({
         onAddScope={() =>
           void action(async () => {
             const epoch = projectGeneration.current;
-            await api(`/workspace/projects/${project}/scopes`, 'POST', {
+            await api(`/workspace/projects/${encodeURIComponent(project)}/scopes`, 'POST', {
               repoId: scopeRepo,
               name: scopeName,
               directory
             });
-            const next = (await api(`/workspace/projects/${project}`)) as WorkspaceProjectPayload;
+            const next = (await api(
+              `/workspace/projects/${encodeURIComponent(project)}`
+            )) as WorkspaceProjectPayload;
             if (epoch === projectGeneration.current) {
               setWorkspace(next);
               setScopeName('');
@@ -822,7 +973,9 @@ export function ChatWorkspace({
         }
         onExportLegacy={() =>
           void action(async () => {
-            const data = await api(`/workspace/projects/${project}/legacy-export`);
+            const data = await api(
+              `/workspace/projects/${encodeURIComponent(project)}/legacy-export`
+            );
             const url = URL.createObjectURL(
               new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
             );
@@ -830,7 +983,7 @@ export function ChatWorkspace({
             a.href = url;
             a.download = `orchestra-legacy-${project}.json`;
             a.click();
-            URL.revokeObjectURL(url);
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
           })
         }
       />
@@ -865,7 +1018,7 @@ export function ChatWorkspace({
             onModeChange={setMode}
             validModel={validModel}
             onSelectSession={navigateSession}
-            onQuickStart={(prompt) => void action(() => handleQuickStart(prompt))}
+            onQuickStart={handleQuickStart}
           />
         ) : (
           <>
@@ -898,7 +1051,11 @@ export function ChatWorkspace({
                           value={headerRenameDraft}
                           onChange={(e) => setHeaderRenameDraft(e.target.value)}
                           onKeyDown={(e) => {
-                            if (e.key === 'Escape') setHeaderRenaming(false);
+                            if (e.key === 'Escape') {
+                              e.stopPropagation();
+                              setHeaderRenaming(false);
+                              requestAnimationFrame(() => headerEditBtnRef.current?.focus());
+                            }
                           }}
                         />
                         <button type="submit" className="ws-row-icon-btn" aria-label="Save title">
@@ -908,7 +1065,10 @@ export function ChatWorkspace({
                           type="button"
                           className="ws-row-icon-btn"
                           aria-label="Cancel edit"
-                          onClick={() => setHeaderRenaming(false)}
+                          onClick={() => {
+                            setHeaderRenaming(false);
+                            requestAnimationFrame(() => headerEditBtnRef.current?.focus());
+                          }}
                         >
                           <X size={14} />
                         </button>
@@ -920,6 +1080,7 @@ export function ChatWorkspace({
                         </h2>
                         {canEdit && (
                           <button
+                            ref={headerEditBtnRef}
                             type="button"
                             className="ws-row-icon-btn ws-header-edit-btn"
                             title="Rename conversation"
@@ -977,6 +1138,7 @@ export function ChatWorkspace({
 
                 <button
                   type="button"
+                  aria-pressed={inspectorOpen && inspectorTab === 'memory'}
                   className={cx(
                     'btn btn-sm',
                     inspectorOpen && inspectorTab === 'memory' && 'ws-btn-active'
@@ -989,6 +1151,7 @@ export function ChatWorkspace({
                 {session.scopeId && (
                   <button
                     type="button"
+                    aria-pressed={inspectorOpen && inspectorTab === 'files'}
                     className={cx(
                       'btn btn-sm',
                       inspectorOpen && inspectorTab === 'files' && 'ws-btn-active'
@@ -1001,6 +1164,7 @@ export function ChatWorkspace({
 
                 <button
                   type="button"
+                  aria-pressed={inspectorOpen && inspectorTab === 'agents'}
                   className={cx(
                     'btn btn-sm',
                     inspectorOpen && inspectorTab === 'agents' && 'ws-btn-active'
@@ -1019,7 +1183,11 @@ export function ChatWorkspace({
                       disabled={busy}
                       onClick={() =>
                         void action(async () => {
-                          await api(`/workspace/sessions/${session.id}/cancel`, 'POST', {});
+                          await api(
+                            `/workspace/sessions/${encodeURIComponent(session.id)}/cancel`,
+                            'POST',
+                            {}
+                          );
                         })
                       }
                     >
@@ -1031,9 +1199,13 @@ export function ChatWorkspace({
                       disabled={busy}
                       onClick={() =>
                         void action(async () => {
-                          await api(`/workspace/sessions/${session.id}/cancel`, 'POST', {
-                            subtree: true
-                          });
+                          await api(
+                            `/workspace/sessions/${encodeURIComponent(session.id)}/cancel`,
+                            'POST',
+                            {
+                              subtree: true
+                            }
+                          );
                         })
                       }
                     >
@@ -1049,7 +1221,7 @@ export function ChatWorkspace({
                   aria-label={inspectorOpen ? 'Hide inspector' : 'Show inspector'}
                   aria-expanded={inspectorOpen}
                   onClick={() => {
-                    if (inspectorOpen) setInspectorOpen(false);
+                    if (inspectorOpen) closeInspector();
                     else openInspectorTab(inspectorTab);
                   }}
                 >
@@ -1102,7 +1274,11 @@ export function ChatWorkspace({
               busy={busy}
               onDecide={(approvalId, approve) =>
                 void action(async () => {
-                  await api(`/workspace/approvals/${approvalId}`, 'POST', { approve });
+                  await api(
+                    `/workspace/approvals/${encodeURIComponent(approvalId)}`,
+                    'POST',
+                    { approve }
+                  );
                 })
               }
             />
@@ -1138,7 +1314,11 @@ export function ChatWorkspace({
                   onSend={() => void action(send)}
                   onCancel={() =>
                     void action(async () => {
-                      await api(`/workspace/sessions/${session.id}/cancel`, 'POST', {});
+                      await api(
+                        `/workspace/sessions/${encodeURIComponent(session.id)}/cancel`,
+                        'POST',
+                        {}
+                      );
                     })
                   }
                 />
@@ -1160,27 +1340,30 @@ export function ChatWorkspace({
           open={inspectorOpen}
           tab={inspectorTab}
           onTabChange={setInspectorTab}
-          onClose={() => setInspectorOpen(false)}
+          onClose={closeInspector}
           canEdit={canEdit}
           busy={busy}
           memory={memory}
           memoryPath={memoryPath}
           memoryDraft={memoryDraft}
           memoryLoading={memoryLoading}
+          memoryError={memoryError}
           onSelectMemoryPath={(nextPath) => {
             setMemoryPath(nextPath);
-            setMemoryDraft(memory?.find((f) => f.path === nextPath)?.content || '');
           }}
-          onMemoryDraftChange={setMemoryDraft}
-          onReloadMemory={() => void action(loadMemory)}
+          onMemoryDraftChange={(nextDraft) => {
+            setMemoryDrafts((prev) => ({ ...prev, [memoryPath]: nextDraft }));
+          }}
+          onReloadMemory={() => void loadMemory({ resetDrafts: true })}
           onSaveMemory={() =>
             void action(async () => {
-              await api(`/workspace/sessions/${session.id}/memory`, 'PUT', {
-                path: memoryPath,
+              const savingPath = memoryPath;
+              await api(`/workspace/sessions/${encodeURIComponent(session.id)}/memory`, 'PUT', {
+                path: savingPath,
                 content: memoryDraft,
-                revision: memory?.find((f) => f.path === memoryPath)?.revision
+                revision: memory?.find((f) => f.path === savingPath)?.revision
               });
-              await loadMemory();
+              await loadMemory({ clearPath: savingPath });
             })
           }
           onSelectSession={navigateSession}
@@ -1191,10 +1374,14 @@ export function ChatWorkspace({
           onCommunicationChange={setCommunication}
           onCommunicate={() =>
             void action(async () => {
-              await api(`/workspace/sessions/${session.id}/communicate`, 'POST', {
-                toSessionId: target,
-                text: communication
-              });
+              await api(
+                `/workspace/sessions/${encodeURIComponent(session.id)}/communicate`,
+                'POST',
+                {
+                  toSessionId: target,
+                  text: communication
+                }
+              );
               setCommunication('');
             })
           }

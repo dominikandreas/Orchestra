@@ -12,6 +12,7 @@ import '@fontsource-variable/jetbrains-mono';
 import 'katex/dist/katex.min.css';
 import './style.css';
 import './workspace/workspace.css';
+import './self-workflow.css';
 import {parseRoute,buildUrl} from './routes';
 import {api,token,label,cx,activeStatuses,attentionStatuses,subscribeSse,emitInvalidate,type Item} from './lib';
 import {WorkspaceContext,Dot,Spinner,Menu,MenuItem} from './ui';

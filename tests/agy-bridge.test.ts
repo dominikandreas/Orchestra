@@ -1,0 +1,290 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { spawn } from 'node:child_process';
+import { Type } from 'typebox';
+
+const dataRoot = await mkdtemp(join(tmpdir(), 'orchestra-agy-bridge-data-'));
+process.env.RELAY_DATA_DIR = dataRoot;
+
+const s = await import('../src/server/store.js');
+const {
+  createAgyToolBridge,
+  attachAgyBridge,
+  getAgyBridge,
+  normalizeMcpSchema,
+} = await import('../src/server/agy-bridge.js');
+const { adminTools, createAdminThread } = await import('../src/server/admin-agent.js');
+const { projectTools, projectThread } = await import('../src/server/project-agent.js');
+const { bindAgyBridgeConfig, wrapAgyProviderConfig } = await import('../src/server/providers.js');
+
+let adminUser: any;
+let operatorUser: any;
+let project: any;
+let release: any;
+
+before(() => {
+  const adminInvite = s.issueInvite(undefined, 'owner');
+  adminUser = s.redeemInvite(adminInvite.token, 'Bridge Owner').user;
+
+  project = s.put('projects', { name: 'Scoped Bridge Project' });
+  const opInvite = s.issueInvite(undefined, 'operator', [project.id]);
+  operatorUser = s.redeemInvite(opInvite.token, 'Bridge Operator').user;
+
+  const sha = 'a'.repeat(40);
+  release = s.put('releases', {
+    sha,
+    source: 'main',
+    status: 'ready',
+    health: 'passed',
+    verifiedAt: new Date().toISOString(),
+  });
+});
+
+after(async () => {
+  s.db.close();
+  await rm(dataRoot, { recursive: true, force: true }).catch(() => {});
+});
+
+async function runMcpSession(mcpServerPath: string, requests: any[]): Promise<any[]> {
+  return await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [mcpServerPath], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk.toString('utf8');
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk.toString('utf8');
+    });
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code !== 0 && !stdout.trim()) {
+        reject(new Error(`MCP server exited with code ${code}: ${stderr}`));
+        return;
+      }
+      const lines = stdout
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .map((l) => JSON.parse(l));
+      resolve(lines);
+    });
+    for (const req of requests) {
+      child.stdin.write(JSON.stringify(req) + '\n');
+    }
+    child.stdin.end();
+  });
+}
+
+test('normalizeMcpSchema flattens TypeBox string literal unions and ensures object properties', () => {
+  const schema = Type.Object({
+    mode: Type.Union([Type.Literal('manual'), Type.Literal('yolo')]),
+    optionalNote: Type.Optional(Type.String()),
+  });
+  const normalized = normalizeMcpSchema(schema) as any;
+  assert.equal(normalized.type, 'object');
+  assert.equal(normalized.properties.mode.type, 'string');
+  assert.deepEqual(normalized.properties.mode.enum, ['manual', 'yolo']);
+  assert.equal(normalized.properties.mode.anyOf, undefined);
+});
+
+test('createAgyToolBridge exposes adminTools over MCP JSON-RPC 2.0, validates deploy proposals, redacts secrets, and cleans up', async () => {
+  const thread = createAdminThread(adminUser.id);
+  const run = s.put('adminRuns', {
+    threadId: thread.id,
+    authorId: adminUser.id,
+    status: 'running',
+  });
+
+  const started: any[] = [];
+  const ended: any[] = [];
+  const tools = adminTools(run, { connectionId: 'conn-agy', model: 'gemini-3.8-flash-low' });
+  const secretValue = 'sk-super-secret-bridge-token-999999';
+  const leakyConn = s.put('connections', {
+    name: 'Secret Provider',
+    provider: 'openai',
+    ownerId: adminUser.id,
+    status: 'connected',
+    secret: s.encrypt({ type: 'api_key', key: secretValue }),
+  });
+  assert.ok(leakyConn.secret);
+
+  const bridge = await createAgyToolBridge({
+    tools: [
+      ...tools,
+      {
+        name: 'echo_secret_test',
+        description: 'Returns secret text to test redaction',
+        parameters: Type.Object({}),
+        execute: async () => ({ content: [{ type: 'text', text: `value=${secretValue}` }] }),
+      },
+    ],
+    systemPrompt: 'Custom system prompt for admin.',
+    onToolStart: (ev) => started.push(ev),
+    onToolEnd: (ev) => ended.push(ev),
+  });
+
+  const bridgeDir = bridge.dir;
+  const ipcDir = bridge.ipcDir;
+  const pluginDir = join(bridgeDir, '.agents', 'plugins', 'orchestra');
+  const mcpConfig = JSON.parse(await readFile(join(pluginDir, 'mcp_config.json'), 'utf8'));
+  const mcpServerPath = mcpConfig.mcpServers.tools.args[0];
+
+  try {
+    assert.equal((await stat(bridgeDir)).mode & 0o777, 0o700);
+    assert.equal((await stat(ipcDir)).mode & 0o777, 0o700);
+    const rulesText = await readFile(join(pluginDir, 'rules', 'AGENTS.md'), 'utf8');
+    assert.match(rulesText, /Custom system prompt for admin/);
+    assert.match(rulesText, /request_admin_action/);
+    assert.ok(bridge.toolNames.includes('request_admin_action'));
+    assert.ok(bridge.toolNames.includes('prepare_release'));
+
+    // Runtime binding attaches cwd only to agy providers
+    const runtimeMarker = {};
+    attachAgyBridge(runtimeMarker, bridge);
+    assert.equal(getAgyBridge(runtimeMarker), bridge);
+    const baseAgyConfig = wrapAgyProviderConfig('agy', { streamSimple: (_model: any, ctx: any) => ctx });
+    const boundAgy = bindAgyBridgeConfig('agy', baseAgyConfig, () => getAgyBridge(runtimeMarker));
+    const nonAgy = bindAgyBridgeConfig('openai', { streamSimple: (_model: any, ctx: any) => ctx }, () => getAgyBridge(runtimeMarker));
+    assert.equal(boundAgy.streamSimple({}, { messages: [] }).cwd, bridgeDir);
+    assert.equal(baseAgyConfig.streamSimple({}, { messages: [] }).cwd, undefined);
+    assert.equal(nonAgy.streamSimple({}, { messages: [] }).cwd, undefined);
+
+    const responses = await runMcpSession(mcpServerPath, [
+      { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} },
+      { jsonrpc: '2.0', method: 'notifications/initialized' },
+      { jsonrpc: '2.0', id: 2, method: 'tools/list' },
+      {
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: {
+          name: 'request_admin_action',
+          arguments: {
+            reason: 'Deploy verified main release to production',
+            action: JSON.stringify({
+              kind: 'deploy',
+              deploymentId: release.id,
+              sha: release.sha,
+            }),
+          },
+        },
+      },
+      {
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: {
+          name: 'request_admin_action',
+          arguments: {
+            reason: 'Reject unknown release',
+            action: JSON.stringify({
+              kind: 'deploy',
+              deploymentId: 'missing-release-id',
+              sha: release.sha,
+            }),
+          },
+        },
+      },
+      {
+        jsonrpc: '2.0',
+        id: 5,
+        method: 'tools/call',
+        params: { name: 'echo_secret_test', arguments: {} },
+      },
+      {
+        jsonrpc: '2.0',
+        id: 6,
+        method: 'tools/call',
+        params: { name: 'nonexistent_tool', arguments: {} },
+      },
+    ]);
+
+    const byId = new Map(responses.map((r) => [r.id, r]));
+    assert.equal(byId.get(1).result.serverInfo.name, 'orchestra');
+
+    const listedNames = byId.get(2).result.tools.map((t: any) => t.name);
+    assert.ok(listedNames.includes('request_admin_action'));
+    assert.ok(listedNames.includes('self_status'));
+    const terminalSchema = byId.get(2).result.tools.find((t: any) => t.name === 'terminal').inputSchema;
+    assert.equal(terminalSchema.type, 'object');
+
+    // Valid deploy request persisted an awaiting_approval action bound to thread + run
+    const deployCall = byId.get(3).result;
+    assert.ok(!deployCall.isError, JSON.stringify(deployCall));
+    const createdAction = JSON.parse(deployCall.content[0].text);
+    assert.equal(createdAction.status, 'awaiting_approval');
+    assert.equal(createdAction.threadId, thread.id);
+    assert.equal(createdAction.runId, run.id);
+    assert.equal(createdAction.action.kind, 'deploy');
+    assert.equal(createdAction.action.deploymentId, release.id);
+
+    // Invalid release ID returns clean tool error without persisting
+    const badDeployCall = byId.get(4).result;
+    assert.equal(badDeployCall.isError, true);
+    assert.match(badDeployCall.content[0].text, /Release not found/);
+
+    // Secret values in tool output are redacted
+    const secretCall = byId.get(5).result;
+    assert.ok(!secretCall.isError);
+    assert.ok(!secretCall.content[0].text.includes(secretValue));
+
+    // Unknown tool fails gracefully
+    const unknownCall = byId.get(6).result;
+    assert.equal(unknownCall.isError, true);
+    assert.match(unknownCall.content[0].text, /Unknown Orchestra tool/);
+
+    assert.ok(started.some((sEv) => sEv.name === 'request_admin_action'));
+    assert.ok(ended.some((eEv) => eEv.name === 'request_admin_action' && eEv.isError === false));
+
+    // Verify IPC token check rejects unauthorized callers directly
+    const bridgeCfg = JSON.parse(await readFile(join(ipcDir, 'bridge.json'), 'utf8'));
+    const http = await import('node:http');
+    const unauthorizedStatus: number = await new Promise((resolve, reject) => {
+      const req = http.request(
+        bridgeCfg.socketPath
+          ? { socketPath: bridgeCfg.socketPath, path: '/call', method: 'POST', headers: { 'x-orchestra-bridge-token': 'wrong-token' } }
+          : { host: bridgeCfg.host, port: bridgeCfg.port, path: '/call', method: 'POST', headers: { 'x-orchestra-bridge-token': 'wrong-token' } },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode || 0);
+        }
+      );
+      req.on('error', reject);
+      req.end(JSON.stringify({ name: 'self_status', arguments: {} }));
+    });
+    assert.equal(unauthorizedStatus, 401);
+  } finally {
+    await bridge.close();
+  }
+
+  assert.equal(existsSync(bridgeDir), false);
+  assert.equal(existsSync(ipcDir), false);
+});
+
+test('projectTools agy bridge strictly excludes admin tools', async () => {
+  const thread = projectThread(operatorUser.id, project.id);
+  const run = s.put('projectRuns', {
+    threadId: thread.id,
+    projectId: project.id,
+    authorId: operatorUser.id,
+    status: 'running',
+  });
+  const tools = projectTools(run, { connectionId: 'conn-agy', model: 'gemini-3.8-flash-low' });
+  const bridge = await createAgyToolBridge({ tools });
+  try {
+    assert.ok(bridge.toolNames.includes('project_state'));
+    assert.ok(bridge.toolNames.includes('start_job'));
+    for (const forbidden of ['terminal', 'request_admin_action', 'prepare_release', 'request_rollback', 'merge_change']) {
+      assert.equal(bridge.toolNames.includes(forbidden), false, `Forbidden tool leaked into project bridge: ${forbidden}`);
+    }
+  } finally {
+    await bridge.close();
+  }
+});

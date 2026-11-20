@@ -12,6 +12,7 @@ import { VoiceButton } from './voice.js';
 import { thinkingLevels, thinkingLabel, ago, short, cx, modelsFor, subscribeSse, onInvalidate, imagePayload, type Item } from './lib.js';
 import { ThinkingBlock } from './session-view.js';
 import { Status, Dot, Modal, Confirm } from './ui.js';
+import { AdminActionCard, PendingApprovalsDock } from './admin-approval-card.js';
 import { useChatScroll } from './chat-scroll.js';
 
 type Api = (path: string, method?: string, data?: any) => Promise<any>;
@@ -113,7 +114,7 @@ export function SystemAssistantPage({
  const [sidebarOpen, setSidebarOpen] = useState(true);
  const [data, setData] = useState<Item>({ threads: [], runs: [], actions: [], plugins: [], selfJobs: [], deployments: [], skills: [] });
  const [thread, setThread] = useState(initialThreadId || '');
- const [chat, setChat] = useState<Item>({ messages: [], runs: [] });
+ const [chat, setChat] = useState<Item>({ messages: [], runs: [], actions: [] });
  const [message, setMessage] = useState('');
  const [searchQuery, setSearchQuery] = useState('');
  const [approvalsFilter, setApprovalsFilter] = useState<'all' | 'pending' | 'completed'>('all');
@@ -141,6 +142,9 @@ export function SystemAssistantPage({
  const [thinkingLevel, setThinkingLevel] = useState(localStorage.getItem('orchestra.admin.thinkingLevel') || 'off');
  const [error, setError] = useState('');
  const [busy, setBusy] = useState(false);
+ const [decidingActionId, setDecidingActionId] = useState<string | null>(null);
+ const [restartNotice, setRestartNotice] = useState<string | null>(null);
+ const restartPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
  const [source, setSource] = useState('');
  const [pluginName, setPluginName] = useState('');
  const [content, setContent] = useState('');
@@ -158,13 +162,24 @@ export function SystemAssistantPage({
   handleStreamWheel,
   scrollToBottom,
   ScrollToBottomButton
- } = useChatScroll([chat.messages.length, chat.runs.at(-1)?.events?.length, tab, thread]);
+ } = useChatScroll([
+  chat.messages.length,
+  chat.runs.at(-1)?.events?.length,
+  chat.actions?.length || 0,
+  data.actions.length,
+  tab,
+  thread
+ ]);
 
- // Sync thread when initialThreadId changes
+ // Sync thread only when the external initialThreadId prop actually changes
+ const prevInitialThreadIdRef = useRef(initialThreadId);
  useEffect(() => {
-  if (initialThreadId !== undefined && initialThreadId !== thread) {
-   setThread(initialThreadId);
-   scrollToBottom(false);
+  if (initialThreadId !== prevInitialThreadIdRef.current) {
+   prevInitialThreadIdRef.current = initialThreadId;
+   if (initialThreadId !== undefined && initialThreadId !== thread) {
+    setThread(initialThreadId);
+    scrollToBottom(false);
+   }
   }
  }, [initialThreadId, thread, scrollToBottom]);
 
@@ -221,11 +236,15 @@ export function SystemAssistantPage({
  useEffect(() => {
   void loadSnapshot();
   const offInvalidate = onInvalidate(
-   ['adminThreads', 'adminRuns', 'adminActions', 'adminPlugins', 'jobs', 'resources'],
+   ['adminThreads', 'adminRuns', 'adminActions', 'releases', 'adminPlugins', 'jobs', 'resources'],
    () => { void loadSnapshot(); }
   );
   return () => offInvalidate();
  }, [loadSnapshot]);
+
+ useEffect(() => () => {
+  if (restartPollRef.current) clearInterval(restartPollRef.current);
+ }, []);
 
  useEffect(() => {
   if (!thread) return;
@@ -245,6 +264,9 @@ export function SystemAssistantPage({
     }
     if (eventName === 'thread_update') {
      void loadThread(thread);
+     if (payload?.kind === 'adminActions' || payload?.kind === 'releases') {
+      void loadSnapshot();
+     }
      return;
     }
     if (eventName === 'run_event' && payload?.runId) {
@@ -352,6 +374,29 @@ export function SystemAssistantPage({
 
  const running = chat.runs.some((r: Item) => r.status === 'running');
  const pending = data.actions.filter((a: Item) => a.status === 'awaiting_approval');
+ const threadActions = useMemo(() => {
+  if (!thread) return [];
+  const map = new Map<string, Item>();
+  const rank = (a: Item) => {
+   const ts = new Date(a.resolved || a.started || a.updated || a.created || 0).getTime() || 0;
+   const terminalBonus = a.status && a.status !== 'awaiting_approval' ? 1 : 0;
+   return ts * 10 + terminalBonus;
+  };
+  for (const a of (data.actions || [])) {
+   if (a.threadId !== thread) continue;
+   map.set(a.id, a);
+  }
+  for (const a of (chat.actions || [])) {
+   if (a.threadId && a.threadId !== thread) continue;
+   const prev = map.get(a.id);
+   if (!prev || rank(a) >= rank(prev)) {
+    map.set(a.id, { ...prev, ...a, releaseSummary: a.releaseSummary || prev?.releaseSummary });
+   }
+  }
+  return Array.from(map.values()).sort((a: Item, b: Item) =>
+   String(a.created || '').localeCompare(String(b.created || ''))
+  );
+ }, [thread, chat.actions, data.actions]);
 
  const perform = async (fn: () => Promise<any>) => {
   setBusy(true); setError('');
@@ -382,7 +427,7 @@ export function SystemAssistantPage({
    setModel(found.model);
    localStorage.setItem('orchestra.admin.model', found.model);
   }
-  setChat({ messages: [], runs: [] });
+  setChat({ messages: [], runs: [], actions: [] });
   scrollToBottom(false);
  };
 
@@ -665,9 +710,71 @@ export function SystemAssistantPage({
   }
  };
 
+ const startRestartWatch = useCallback(() => {
+  if (typeof window === 'undefined' || typeof window.fetch !== 'function') return;
+  if (restartPollRef.current) clearInterval(restartPollRef.current);
+  let sawDown = false;
+  let attempts = 0;
+  restartPollRef.current = setInterval(async () => {
+   attempts += 1;
+   try {
+    const res = await fetch('/api/health', { cache: 'no-store' });
+    if (res.ok && sawDown) {
+     if (restartPollRef.current) clearInterval(restartPollRef.current);
+     restartPollRef.current = null;
+     setRestartNotice(null);
+     try { window.location.reload(); } catch {}
+     return;
+    }
+   } catch {
+    sawDown = true;
+   }
+   if (attempts >= 45) {
+    if (restartPollRef.current) clearInterval(restartPollRef.current);
+    restartPollRef.current = null;
+   }
+  }, 800);
+ }, []);
+
+ const decideAction = async (actionId: string, decision: 'approve' | 'reject') => {
+  const target = threadActions.find((a: Item) => a.id === actionId) || data.actions.find((a: Item) => a.id === actionId);
+  const kind = target?.action?.kind || target?.kind;
+  const isRestartKind = decision === 'approve' && (kind === 'deploy' || kind === 'rollback');
+  setDecidingActionId(actionId);
+  setBusy(true);
+  setError('');
+  try {
+   const result = await api(`/admin/actions/${actionId}/decision`, 'POST', { decision });
+   if (result?.id) {
+    setData((prev: Item) => ({
+     ...prev,
+     actions: (prev.actions || []).map((a: Item) => (a.id === result.id ? { ...a, ...result } : a)),
+    }));
+    setChat((prev: Item) => ({
+     ...prev,
+     actions: (prev.actions || []).map((a: Item) => (a.id === result.id ? { ...a, ...result } : a)),
+    }));
+   }
+   if (isRestartKind && result?.status !== 'failed' && result?.status !== 'rejected') {
+    setRestartNotice(
+     kind === 'deploy'
+      ? 'Deployment approved — activating the tested release and restarting Orchestra. This view will reload once the new build responds.'
+      : 'Rollback approved — reverting active release and restarting Orchestra. This view will reload once the service responds.'
+    );
+    startRestartWatch();
+   }
+   await Promise.all([load().catch(() => {}), refresh().catch(() => {})]);
+  } catch (e: any) {
+   setError(e.message);
+  } finally {
+   setDecidingActionId(null);
+   setBusy(false);
+  }
+ };
+
  const requestAction = (action: Item, reason: string) => perform(async () => {
-  await api('/admin/actions', 'POST', { action, reason });
-  setTab('approvals');
+  await api('/admin/actions', 'POST', { action, reason, ...(thread ? { threadId: thread } : {}) });
+  if (tab !== 'chat') setTab('approvals');
  });
 
  const contextName = context.changeId
@@ -708,6 +815,7 @@ export function SystemAssistantPage({
  type TimelineEntry =
   | { kind: 'message'; data: Item; created: string; role: string }
   | { kind: 'run'; data: Item; created: string; role: string }
+  | { kind: 'action'; data: Item; created: string; role: string }
   | { kind: 'compaction'; data: Item; created: string; role: string };
 
  const timelineEntries = useMemo(() => {
@@ -719,6 +827,11 @@ export function SystemAssistantPage({
    !completedAssistantRunIds.has(r.id) &&
    (r.status === 'running' || r.status === 'failed' || r.status === 'interrupted' || r.status === 'cancelled' ||
     r.events?.some((e: Item) => e.type === 'text' || e.type === 'result'))
+  );
+  const unfinalizedRunIds = new Set(unfinalizedRuns.map((r: Item) => r.id));
+
+  const standaloneActions = threadActions.filter((a: Item) =>
+   !a.runId || (!completedAssistantRunIds.has(a.runId) && !unfinalizedRunIds.has(a.runId))
   );
 
   const items: TimelineEntry[] = [
@@ -732,6 +845,12 @@ export function SystemAssistantPage({
     kind: 'run' as const,
     data: r,
     created: r.created || '',
+    role: 'assistant'
+   })),
+   ...standaloneActions.map((a: Item) => ({
+    kind: 'action' as const,
+    data: a,
+    created: a.created || '',
     role: 'assistant'
    })),
    ...(chat.compactions || []).map((c: Item) => ({
@@ -752,7 +871,7 @@ export function SystemAssistantPage({
    if (a.role === 'assistant' && b.role === 'user') return 1;
    return 0;
   });
- }, [chat.messages, chat.runs, chat.compactions]);
+ }, [chat.messages, chat.runs, chat.compactions, threadActions]);
 
  const threadGroups = useMemo(() => groupThreadsByDate(data.threads, searchQuery), [data.threads, searchQuery]);
 
@@ -772,6 +891,9 @@ export function SystemAssistantPage({
   const linkedRun = m.runId ? chat.runs?.find((r: Item) => r.id === m.runId) : null;
   const runThinking = linkedRun?.events?.filter((e: Item) => e.type === 'thinking').map((e: Item) => e.data).join('');
   const associatedJobs = getJobsForRun(m.runId);
+  const runActions = m.role === 'assistant' && m.runId
+   ? threadActions.filter((a: Item) => a.runId === m.runId)
+   : [];
   const isEditing = editingMessageId === m.id;
   return (
    <article key={`msg-${m.id}`} className={cx('turn', m.role === 'user' ? 'turn-user' : 'turn-agent', isEditing && 'editing')}>
@@ -879,6 +1001,22 @@ export function SystemAssistantPage({
       })}
      </div>
     )}
+    {runActions.length > 0 && (
+     <div className="assistant-turn-actions stack-xs">
+      {runActions.map((a: Item) => (
+       <AdminActionCard
+        key={a.id}
+        action={a}
+        variant="inline"
+        busy={busy}
+        deciding={decidingActionId === a.id}
+        actionLog={actionLogs[a.id]}
+        onDecide={(id, decision) => void decideAction(id, decision)}
+        onLoadLog={(id) => void loadActionLog(id)}
+       />
+      ))}
+     </div>
+    )}
    </article>
   );
  };
@@ -886,6 +1024,7 @@ export function SystemAssistantPage({
  const renderRunTurn = (r: Item) => {
   const thinkingText = r.events?.filter((e: Item) => e.type === 'thinking').map((e: Item) => e.data).join('');
   const textOutput = r.events?.filter((e: Item) => e.type === 'text').map((e: Item) => e.data).join('') || r.events?.find((e: Item) => e.type === 'result')?.data;
+  const runActions = threadActions.filter((a: Item) => a.runId === r.id);
   const correlatedTools: Item[] = [];
   for (const e of r.events || []) {
    if (e.type === 'tool') {
@@ -1036,6 +1175,42 @@ export function SystemAssistantPage({
       })}
      </div>
     )}
+    {runActions.length > 0 && (
+     <div className="assistant-turn-actions stack-xs">
+      {runActions.map((a: Item) => (
+       <AdminActionCard
+        key={a.id}
+        action={a}
+        variant="inline"
+        busy={busy}
+        deciding={decidingActionId === a.id}
+        actionLog={actionLogs[a.id]}
+        onDecide={(id, decision) => void decideAction(id, decision)}
+        onLoadLog={(id) => void loadActionLog(id)}
+       />
+      ))}
+     </div>
+    )}
+   </article>
+  );
+ };
+
+ const renderActionTurn = (a: Item) => {
+  return (
+   <article key={`action-${a.id}`} className="turn turn-agent turn-action">
+    <header className="turn-meta">
+     <span className="turn-author">Approval Request</span>
+     {a.created && <span className="muted-meta">{ago(a.created)}</span>}
+    </header>
+    <AdminActionCard
+     action={a}
+     variant="inline"
+     busy={busy}
+     deciding={decidingActionId === a.id}
+     actionLog={actionLogs[a.id]}
+     onDecide={(id, decision) => void decideAction(id, decision)}
+     onLoadLog={(id) => void loadActionLog(id)}
+    />
    </article>
   );
  };
@@ -1297,17 +1472,39 @@ export function SystemAssistantPage({
      </div>
     )}
 
+    {restartNotice && (
+     <div className="note note-warn assistant-restart-banner" role="status">
+      <span className="assistant-restart-banner-text">
+       <RotateCw size={13} className="spin" aria-hidden="true"/>
+       <span>{restartNotice}</span>
+      </span>
+      <span className="assistant-restart-banner-actions">
+       <button
+        type="button"
+        className="btn btn-xs"
+        onClick={() => { try { window.location.reload(); } catch {} }}
+       >
+        Reload now
+       </button>
+       <button type="button" className="icon-btn" aria-label="Dismiss restart notice" onClick={() => setRestartNotice(null)}>
+        <X size={13}/>
+       </button>
+      </span>
+     </div>
+    )}
+
     {/* Tab: Chat */}
     {tab === 'chat' && (
      <div className="assistant-chat-pane">
-      <div
-       ref={streamWrapRef}
-       className="assistant-stream-wrap"
-       onScroll={handleStreamScroll}
-       onWheel={handleStreamWheel}
-      >
-       <div ref={streamInnerRef} className="assistant-stream-inner">
-        {!chat.messages.length && (
+      <div className="assistant-stream-stage">
+       <div
+        ref={streamWrapRef}
+        className="assistant-stream-wrap"
+        onScroll={handleStreamScroll}
+        onWheel={handleStreamWheel}
+       >
+        <div ref={streamInnerRef} className="assistant-stream-inner">
+        {!timelineEntries.length && (
          <div className="card padded stack-sm" style={{ padding: '2rem 1.5rem', textAlign: 'center', maxWidth: 640, margin: '2rem auto' }}>
           <Sparkles size={24} style={{ margin: '0 auto', color: 'var(--accent)' }}/>
           <h2 style={{ fontSize: '15px', fontWeight: 650, margin: '4px 0' }}>How can System Assistant help you today?</h2>
@@ -1335,16 +1532,32 @@ export function SystemAssistantPage({
           return renderMessageTurn(entry.data);
          } else if (entry.kind === 'run') {
           return renderRunTurn(entry.data);
+         } else if (entry.kind === 'action') {
+          return renderActionTurn(entry.data);
          } else if (entry.kind === 'compaction') {
           return renderCompactionDivider(entry.data);
          }
          return null;
         })}
         <div ref={end}/>
+        </div>
        </div>
+
+       <ScrollToBottomButton />
       </div>
 
-      <ScrollToBottomButton />
+      <PendingApprovalsDock
+       pending={pending}
+       currentThreadId={thread}
+       decidingActionId={decidingActionId}
+       busy={busy}
+       onDecide={(id, decision) => void decideAction(id, decision)}
+       onOpenApprovalsTab={() => setTab('approvals')}
+       onOpenThread={(targetThreadId) => {
+        selectThread(targetThreadId);
+        setTab('chat');
+       }}
+      />
 
       <div className="assistant-composer-wrap">
        {editingMessageId && (
@@ -1490,82 +1703,23 @@ export function SystemAssistantPage({
         <p className="muted" style={{ marginTop: '0.5rem' }}>No actions found matching filter.</p>
        </div>
       ) : (
-       filteredActions.map((a: Item) => {
-        const isPending = a.status === 'awaiting_approval';
-        return (
-         <article key={a.id} className="card padded stack-sm">
-          <div className="section-bar">
-           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <strong>{label(a.action?.kind || a.kind || 'Action')}</strong>
-            <span className="tag">{label(a.status || 'unknown')}</span>
-            {a.approvalMode === 'yolo' && <span className="tag">YOLO</span>}
-           </div>
-           <div className="toolbar-actions">
-            <span className="muted-meta">{ago(a.created)}</span>
-            <button
-             type="button"
-             className="icon-btn"
-             title="Dismiss / delete action"
-             onClick={() => setConfirmDeleteActionId(a.id)}
-            >
-             <Trash2 size={13}/>
-            </button>
-           </div>
-          </div>
-
-          {a.reason && <p style={{ fontSize: '13px', margin: 0 }}>{a.reason}</p>}
-
-          {a.action && (
-           <pre className="code-snippet" style={{ maxHeight: '180px', overflowY: 'auto' }}>
-            {JSON.stringify(a.action, null, 2)}
-           </pre>
-          )}
-
-          {isPending && (
-           <div className="toolbar-actions" style={{ gap: '8px', paddingTop: '4px' }}>
-            <button
-             type="button"
-             className="btn btn-sm btn-primary"
-             disabled={busy}
-             onClick={() => void perform(() => api(`/admin/actions/${a.id}/decision`, 'POST', { decision: 'approve' }))}
-            >
-             <Check size={13}/>
-             <span>Approve</span>
-            </button>
-            <button
-             type="button"
-             className="btn btn-sm"
-             disabled={busy}
-             onClick={() => void perform(() => api(`/admin/actions/${a.id}/decision`, 'POST', { decision: 'reject' }))}
-            >
-             <X size={13}/>
-             <span>Reject</span>
-            </button>
-           </div>
-          )}
-
-          {(a.log || a.hasLog) && (
-           <details onToggle={e => {
-            if ((e.currentTarget as HTMLDetailsElement).open && a.hasLog && a.log === undefined) {
-             void loadActionLog(a.id);
-            }
-           }}>
-            <summary className="muted-meta" style={{ cursor: 'pointer', padding: '2px 0' }}>Show execution output</summary>
-            <pre className="terminal" style={{ maxHeight: '200px', marginTop: '4px' }}>
-             {actionLogs[a.id]?.loading ? 'Loading output…' : actionLogs[a.id]?.error || a.log || actionLogs[a.id]?.log || ''}
-            </pre>
-           </details>
-          )}
-
-          {a.error && (
-           <div className="note note-bad" style={{ fontSize: '12px' }}>
-            <AlertCircle size={13}/>
-            <span>{a.error}</span>
-           </div>
-          )}
-         </article>
-        );
-       })
+       filteredActions.map((a: Item) => (
+        <AdminActionCard
+         key={a.id}
+         action={a}
+         variant="list"
+         busy={busy}
+         deciding={decidingActionId === a.id}
+         actionLog={actionLogs[a.id]}
+         onDecide={(id, decision) => void decideAction(id, decision)}
+         onDelete={(id) => setConfirmDeleteActionId(id)}
+         onOpenThread={(targetThreadId) => {
+          selectThread(targetThreadId);
+          setTab('chat');
+         }}
+         onLoadLog={(id) => void loadActionLog(id)}
+        />
+       ))
       )}
      </div>
     )}

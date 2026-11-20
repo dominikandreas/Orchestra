@@ -2,6 +2,7 @@ import { ModelRuntime, DefaultResourceLoader, SettingsManager, getAgentDir } fro
 import type { CredentialStore, Credential, Context, Message } from '@earendil-works/pi-ai';
 import { all,get,put,del,encrypt,decrypt,transaction,token,dataDir } from './store.js';
 import { packageManager, pluginPaths, adminDir } from './admin-control.js';
+import { getAgyBridge } from './agy-bridge.js';
 import { join, resolve } from 'node:path';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -382,15 +383,45 @@ export function credentialStore(connectionId:string):CredentialStore {
  async function exclusive<T>(fn:()=>Promise<T>):Promise<T>{const owner=token(),key=`credential:${connectionId}`;let held=false;for(let n=0;n<300&&!held;n++){held=transaction(()=>{const l=get('locks',key);if(l&&l.expires>Date.now())return false;put('locks',{id:key,owner,expires:Date.now()+120000});return true;});if(!held)await new Promise(r=>setTimeout(r,100));}if(!held)throw Error('Credential is busy; retry shortly');try{return await fn()}finally{if(get('locks',key)?.owner===owner)del('locks',key);}}
  return {read:async()=>read(),list:async()=>{const c=await read();const r=get('connections',connectionId);return c&&r?[{providerId:r.provider,type:c.type}]:[];},modify:async(_,fn)=>exclusive(async()=>{const next=await fn(await read());if(next){const r=get('connections',connectionId);if(!r)throw Error('Connection revoked');put('connections',{...r,secret:encrypt(next),status:'connected'});}return next||await read();}),delete:async()=>exclusive(async()=>{const r=get('connections',connectionId);if(r)put('connections',{...r,secret:null,status:'disconnected'});})};
 }
+export function bindAgyBridgeConfig<T extends Record<string, any>>(
+ name: string,
+ config: T,
+ getBridge: () => { dir: string } | undefined
+): T {
+ if (!config || (name !== 'agy' && config.api !== 'agy-runner')) return config;
+ const base = wrapAgyProviderConfig(name, config);
+ const bound: Record<string, any> = { ...base };
+ if (typeof base.streamSimple === 'function') {
+  const orig = base.streamSimple;
+  bound.streamSimple = (model: any, context: Context, options?: any) => {
+   const bridge = getBridge();
+   const nextContext = bridge ? ({ ...(context as any), cwd: bridge.dir } as Context) : context;
+   return orig(model, nextContext, options);
+  };
+ }
+ if (typeof base.stream === 'function') {
+  const orig = base.stream;
+  bound.stream = (model: any, context: Context, options?: any) => {
+   const bridge = getBridge();
+   const nextContext = bridge ? ({ ...(context as any), cwd: bridge.dir } as Context) : context;
+   return orig(model, nextContext, options);
+  };
+ }
+ return bound as T;
+}
+
 export async function runtime(id?:string){
  const modelsPath = resolveModelsPath();
  const r=await ModelRuntime.create({credentials:id?credentialStore(id):{read:async()=>undefined,list:async()=>[],modify:async(_,fn)=>fn(undefined),delete:async()=>{}},modelsPath,refreshOnCreate:false});
  const extensionProviders=await getExtensionProviders();
  for(const reg of extensionProviders){
-  try{r.registerProvider(reg.name,reg.config);}catch(err){console.error('Failed to register extension provider',reg.name,err);}
+  try{
+   const config = bindAgyBridgeConfig(reg.name, reg.config, () => getAgyBridge(r));
+   r.registerProvider(reg.name,config);
+  }catch(err){console.error('Failed to register extension provider',reg.name,err);}
  }
  const c=id?get('connections',id):undefined;
- if(c?.config)r.registerProvider(c.provider,c.config);
+ if(c?.config)r.registerProvider(c.provider,bindAgyBridgeConfig(c.provider, c.config, () => getAgyBridge(r)));
  return r;
 }
 export function usable(connectionId:string,userId:string,projectId:string){const c=get('connections',connectionId);return c&&c.status==='connected'&&(c.ownerId===userId||c.shared&&(c.projects||[]).includes(projectId))?c:undefined;}

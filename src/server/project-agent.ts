@@ -279,6 +279,7 @@ async function runProjectTurn(run:Row,b:Selection){
    });
    attachAgyBridge(mr,agyBridge);
   }
+  if(shuttingDown||get('projectRuns',run.id)?.status!=='running')return;
   timer=setTimeout(()=>void session.abort(),10*60*1000);
   session.subscribe((e:any)=>{
    if(e.type==='message_end'&&e.message?.role==='user'){

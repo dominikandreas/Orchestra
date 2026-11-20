@@ -617,6 +617,7 @@ Environment & skills:
   });
   attachAgyBridge(mr,agyBridge);
  }
+ if(shuttingDown||get('adminRuns',run.id)?.status!=='running')return;
  session.subscribe((e:any)=>{if(e.type==='message_end'&&e.message?.role==='user'){put('adminRuns',{id:run.id,promptPersisted:true});}else if(e.type==='message_update'){if(e.assistantMessageEvent.type==='text_delta')event(run.id,'text',e.assistantMessageEvent.delta);else if(e.assistantMessageEvent.type==='thinking_delta'){streamedThinking+=e.assistantMessageEvent.delta;event(run.id,'thinking',e.assistantMessageEvent.delta);}else if(e.assistantMessageEvent.type==='thinking_end'){if(!streamedThinking&&e.assistantMessageEvent.content){streamedThinking=e.assistantMessageEvent.content;event(run.id,'thinking',e.assistantMessageEvent.content);}}}if(e.type==='tool_execution_start'){event(run.id,'tool',{toolCallId:e.toolCallId,name:e.toolName,args:e.args});if(++toolCount>30)void session.abort();}if(e.type==='tool_execution_update'){event(run.id,'tool_update',{toolCallId:e.toolCallId,name:e.toolName,args:e.args,partialResult:e.partialResult});}if(e.type==='tool_execution_end')event(run.id,'tool_result',{toolCallId:e.toolCallId,name:e.toolName,result:e.result,isError:e.isError,durationMs:e.durationMs});});
  const lastCompletedRun=all('adminRuns').filter(r=>r.threadId===run.threadId&&r.id!==run.id&&r.status==='completed').sort((a,c)=>String(c.finished||c.created).localeCompare(String(a.finished||a.created)))[0];
  const sf=resolveAdminThreadSessionFile(thread);

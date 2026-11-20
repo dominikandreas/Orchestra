@@ -391,16 +391,17 @@ export async function createAgyToolBridge(options: AgyTurnBridgeOptions): Promis
   );
 
   const ruleSections: string[] = [];
-  if (options.systemPrompt?.trim()) {
-    ruleSections.push(options.systemPrompt.trim());
-  }
   if (mcpTools.length > 0) {
     const defaultGuidance = [
       '## Orchestra MCP Tools',
       `Orchestra tools are exposed to you via the \`orchestra_tools\` MCP server (${mcpTools.map((t) => `\`${t.name}\``).join(', ')}).`,
       'Always call these Orchestra MCP tools instead of claiming Orchestra tools are unavailable or accessing internal SQLite files directly.'
     ].join('\n');
+    // Put MCP tool guidance first so large system prompts or skills cannot push it past MAX_RULES_BYTES.
     ruleSections.push(options.toolGuidance?.trim() || defaultGuidance);
+  }
+  if (options.systemPrompt?.trim()) {
+    ruleSections.push(options.systemPrompt.trim());
   }
   if (ruleSections.length > 0) {
     await writeFile(

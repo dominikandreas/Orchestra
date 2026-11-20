@@ -268,6 +268,28 @@ test('createAgyToolBridge exposes adminTools over MCP JSON-RPC 2.0, validates de
   assert.equal(existsSync(ipcDir), false);
 });
 
+test('createAgyToolBridge preserves toolGuidance ahead of oversized systemPrompt', async () => {
+  const bridge = await createAgyToolBridge({
+    tools: [
+      {
+        name: 'request_admin_action',
+        description: 'Request approval',
+        parameters: Type.Object({ reason: Type.String(), action: Type.String() }),
+        execute: async () => ({ content: [{ type: 'text', text: '{}' }] }),
+      },
+    ],
+    systemPrompt: 'X'.repeat(25_000),
+    toolGuidance: 'IMPORTANT_TOOL_GUIDANCE: call request_admin_action via orchestra_tools.',
+  });
+  try {
+    const rulesText = await readFile(join(bridge.dir, '.agents', 'plugins', 'orchestra', 'rules', 'AGENTS.md'), 'utf8');
+    assert.match(rulesText, /IMPORTANT_TOOL_GUIDANCE: call request_admin_action via orchestra_tools\./);
+    assert.ok(Buffer.byteLength(rulesText, 'utf8') <= 20_000);
+  } finally {
+    await bridge.close();
+  }
+});
+
 test('projectTools agy bridge strictly excludes admin tools', async () => {
   const thread = projectThread(operatorUser.id, project.id);
   const run = s.put('projectRuns', {

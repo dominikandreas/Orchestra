@@ -317,3 +317,103 @@ test('SystemAssistantPage renders pending approval immediately inside an unfinal
     dom.window.close();
   }
 });
+
+test('startRestartWatch treats non-OK proxy responses (e.g. 502) as restart downtime and clears banner on recovery', async () => {
+  const dom = setupDom();
+  const { createRoot } = await import('react-dom/client');
+  const { SystemAssistantPage } = await import('../src/web/admin-console.js');
+
+  const host = document.getElementById('root')!;
+  const root = createRoot(host);
+  const sha = 'a'.repeat(40);
+  const deployAction: any = {
+    id: 'act-proxy-deploy',
+    threadId: 'thread-proxy',
+    runId: 'run-proxy',
+    kind: 'deploy',
+    status: 'awaiting_approval',
+    reason: 'Activate release behind reverse proxy',
+    created: '2026-11-20T16:00:00.000Z',
+    action: { kind: 'deploy', deploymentId: 'rel-proxy', sha },
+    releaseSummary: { id: 'rel-proxy', sha, status: 'ready', health: 'passed' },
+  };
+  let status = 'awaiting_approval';
+
+  const origFetch = globalThis.fetch;
+  let healthCalls = 0;
+  globalThis.fetch = (async (input: any) => {
+    const url = typeof input === 'string' ? input : input?.url || '';
+    if (url !== '/api/health') {
+      return { ok: false, status: 404, body: null } as any;
+    }
+    healthCalls += 1;
+    // Call 1: 502 Bad Gateway while service is restarting; Call 2+: 200 OK after restart
+    return { ok: healthCalls >= 2, status: healthCalls >= 2 ? 200 : 502 } as any;
+  }) as any;
+
+  const api = async (path: string, method = 'GET') => {
+    if (path.startsWith('/admin?')) {
+      return {
+        threads: [{ id: 'thread-proxy', title: 'Proxy test', permissionMode: 'manual' }],
+        runs: [],
+        actions: [{ ...deployAction, status }],
+        plugins: [],
+        selfJobs: [],
+        deployments: [],
+        skills: [],
+      };
+    }
+    if (path.startsWith('/admin/threads/thread-proxy')) {
+      return {
+        thread: { id: 'thread-proxy', title: 'Proxy test', permissionMode: 'manual' },
+        messages: [{ id: 'ma', role: 'assistant', runId: 'run-proxy', text: 'Ready to deploy.', created: '2026-11-20T16:00:05.000Z' }],
+        runs: [{ id: 'run-proxy', threadId: 'thread-proxy', status: 'completed', events: [] }],
+        actions: [{ ...deployAction, status }],
+        compactions: [],
+        tokens: { input: 10, output: 5, total: 15 },
+      };
+    }
+    if (method === 'POST' && path === '/admin/actions/act-proxy-deploy/decision') {
+      status = 'completed';
+      return { ...deployAction, status: 'completed' };
+    }
+    return {};
+  };
+
+  try {
+    await act(async () => {
+      root.render(
+        React.createElement(SystemAssistantPage, {
+          api,
+          me: { id: 'admin-1', name: 'Admin', role: 'owner' },
+          state: { projects: [], repos: [], jobs: [], connections: [], changes: [] },
+          catalog: [],
+          context: { page: 'assistant' },
+          onJob: () => {},
+          refresh: async () => {},
+          initialThreadId: 'thread-proxy',
+        })
+      );
+    });
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+
+    const approveBtn = [...host.querySelectorAll('.turn-agent [data-action-id="act-proxy-deploy"] button')]
+      .find((b) => b.textContent?.includes('Approve & Deploy')) as HTMLButtonElement;
+    assert.ok(approveBtn);
+    await act(async () => { approveBtn.click(); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    assert.ok(host.querySelector('.assistant-restart-banner'));
+
+    // Wait for at least two 800ms health polls (502 -> 200) to trigger recovery & clear banner
+    const deadline = Date.now() + 5000;
+    while ((healthCalls < 2 || host.querySelector('.assistant-restart-banner')) && Date.now() < deadline) {
+      await act(async () => { await new Promise((r) => setTimeout(r, 100)); });
+    }
+    assert.ok(healthCalls >= 2, `Expected >=2 health checks, got ${healthCalls}`);
+    assert.equal(host.querySelector('.assistant-restart-banner'), null);
+  } finally {
+    globalThis.fetch = origFetch;
+    await act(async () => root.unmount());
+    dom.window.close();
+  }
+});

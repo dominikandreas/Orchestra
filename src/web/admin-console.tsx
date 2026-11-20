@@ -192,14 +192,20 @@ export function SystemAssistantPage({
   }
  }, [api]);
 
+ const activeThreadRef = useRef(thread);
+ activeThreadRef.current = thread;
+
  const loadThread = useCallback(async (targetId?: string) => {
   const tid = targetId ?? thread;
   if (!tid) return;
   try {
    const c = await api(`/admin/threads/${tid}?view=summary&coalesce=1`);
+   if (activeThreadRef.current && activeThreadRef.current !== tid) return;
    setChat(c);
   } catch (e: any) {
-   setError(e.message);
+   if (!activeThreadRef.current || activeThreadRef.current === tid) {
+    setError(e.message);
+   }
   }
  }, [api, thread]);
 
@@ -711,7 +717,7 @@ export function SystemAssistantPage({
  };
 
  const startRestartWatch = useCallback(() => {
-  if (typeof window === 'undefined' || typeof window.fetch !== 'function') return;
+  if (typeof window === 'undefined' || typeof fetch !== 'function') return;
   if (restartPollRef.current) clearInterval(restartPollRef.current);
   let sawDown = false;
   let attempts = 0;
@@ -719,7 +725,9 @@ export function SystemAssistantPage({
    attempts += 1;
    try {
     const res = await fetch('/api/health', { cache: 'no-store' });
-    if (res.ok && sawDown) {
+    if (!res.ok) {
+     sawDown = true;
+    } else if (sawDown) {
      if (restartPollRef.current) clearInterval(restartPollRef.current);
      restartPollRef.current = null;
      setRestartNotice(null);

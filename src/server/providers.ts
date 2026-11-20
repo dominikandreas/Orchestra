@@ -439,9 +439,46 @@ export function safeConnection(c:any,r?:any){
  return safe;
 }
 
-/** Workspace transport deliberately excludes executable provider extensions and ambient auth. */
+export function isAllowedWorkspaceModel(connection: Record<string, any>, model: any): boolean {
+ if (!model) return false;
+ if (typeof model.baseUrl === 'string' && /^https?:\/\//.test(model.baseUrl)) return true;
+ if (connection.provider === 'agy' && !connection.config && (model.baseUrl === 'cli:agy' || model.api === 'agy-runner')) {
+  return true;
+ }
+ return false;
+}
+
+/**
+ * Workspace transport excludes ambient host auth for network providers and arbitrary
+ * unapproved executable transports, while permitting the admin-enabled Agy CLI bridge.
+ */
 export async function workspaceModelRuntime(id:string){
  const c=get('connections',id);if(!c)throw Error('Connection unavailable');
+ if(c.provider==='agy'&&!c.config){
+  const credentials:CredentialStore={
+   read:async(provider)=>{
+    if(provider!==c.provider)throw Error('Workspace credential provider mismatch');
+    return undefined;
+   },
+   list:async()=>[],
+   modify:async(_,fn)=>fn(undefined),
+   delete:async()=>{}
+  };
+  const r=await ModelRuntime.create({credentials,modelsPath:null,refreshOnCreate:false});
+  const extensionProviders=await getExtensionProviders();
+  for(const reg of extensionProviders){
+   if(reg.name==='agy'&&(reg.config?.baseUrl==='cli:agy'||reg.config?.api==='agy-runner')){
+    try{
+     const config=bindAgyBridgeConfig(reg.name,reg.config,()=>getAgyBridge(r));
+     r.registerProvider(reg.name,config);
+    }catch(err){
+     console.error('Failed to register workspace agy provider',err);
+    }
+   }
+  }
+  if(!r.getProviders().some(p=>p.id===c.provider))throw Error('Provider requires an extension; unavailable in the isolated workspace runtime');
+  return r;
+ }
  // A selected connection must own its credentials. Pi otherwise legitimately falls
  // back to ambient host auth, which is not an execution grant from this user.
  const stored=credentialStore(id);

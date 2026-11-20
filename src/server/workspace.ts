@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { all, get, put, db, events, eventBus, redact, type Row } from './store.js';
 import { openSseStream } from './protocol.js';
-import { usable, workspaceModelRuntime } from './providers.js';
+import { isAllowedWorkspaceModel, usable, workspaceModelRuntime } from './providers.js';
 import {
  access,
  scoped,
@@ -171,7 +171,7 @@ export function registerWorkspaceRoutes(
    }
    const models = runtime
     .getModels(c.provider)
-    .filter((m) => typeof m.baseUrl === 'string' && /^https?:\/\//.test(m.baseUrl))
+    .filter((m) => isAllowedWorkspaceModel(c, m))
     .map((m) => ({ id: m.id, name: m.name, reasoning: Boolean(m.reasoning) }));
    return { models };
   } catch (e) {

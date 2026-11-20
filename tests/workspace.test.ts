@@ -1006,3 +1006,126 @@ test('sessions persist initial provider, model and thinking effort, stream think
  assert.equal((await wait(childTurn.id)).status,'completed');
  assert.equal(childTurn.thinkingLevel,'high');
 });
+
+test('project workspace discovers and runs admin-enabled agy CLI models via MCP bridge while rejecting unapproved or malformed CLI configs',async()=>{
+ const {invalidateExtensionProvidersCache}=await import('../src/server/providers.js');
+ const agyConn=s.put('connections',{name:'Agy CLI',provider:'agy',ownerId:owner.id,shared:true,projects:[p.id],status:'connected'});
+ const badAgyConn=s.put('connections',{name:'Bad Agy Config',provider:'agy',ownerId:owner.id,status:'connected',secret:connection.secret,config:{baseUrl:'cli:evil'}});
+
+ // Before agy extension is enabled, agy connection is unavailable in workspace runtime
+ invalidateExtensionProvidersCache();
+ const beforeErr=await request('GET',`/projects/${p.id}/connections/${agyConn.id}/models`);
+ assert.equal(beforeErr.statusCode,400);
+ assert.match(beforeErr.body,/requires an extension/);
+
+ // Explicit connection config with cli: baseUrl remains rejected even for provider=agy
+ const badErr=await request('GET',`/projects/${p.id}/connections/${badAgyConn.id}/models`);
+ assert.equal(badErr.statusCode,400);
+ assert.match(badErr.body,/network model provider/);
+
+ const extPath=join(root,'agy-workspace-fixture.mjs');
+ const observedPath=join(root,'agy-observed.json');
+ await writeFile(extPath,`
+import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+export default function(pi) {
+  pi.registerProvider('agy', {
+    name: 'Agy',
+    baseUrl: 'cli:agy',
+    apiKey: 'agy-cli-no-api-key',
+    api: 'agy-runner',
+    models: [{
+      id: 'gemini-4-hydrogen',
+      name: 'Gemini 4 Hydrogen (Agy)',
+      reasoning: true,
+      input: ['text'],
+      contextWindow: 1000000,
+      maxTokens: 8192,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+    }],
+    streamSimple(model, context) {
+      const stream = createAssistantMessageEventStream();
+      const cwd = context?.cwd || '';
+      const mcpPath = join(cwd, '.agents', 'plugins', 'orchestra', 'mcp_config.json');
+      const rulesPath = join(cwd, '.agents', 'plugins', 'orchestra', 'rules', 'AGENTS.md');
+      writeFileSync(${JSON.stringify(observedPath)}, JSON.stringify({
+        cwd,
+        hasMcp: existsSync(mcpPath),
+        rules: existsSync(rulesPath) ? readFileSync(rulesPath, 'utf8') : ''
+      }));
+      queueMicrotask(() => {
+        const msg = {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'Agy workspace reply.' }],
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+          stopReason: 'stop',
+          timestamp: Date.now()
+        };
+        stream.push({ type: 'start', partial: msg });
+        stream.push({ type: 'text_start', contentIndex: 0, partial: msg });
+        stream.push({ type: 'text_delta', contentIndex: 0, delta: 'Agy workspace reply.', partial: msg });
+        stream.push({ type: 'text_end', contentIndex: 0, content: 'Agy workspace reply.', partial: msg });
+        stream.push({ type: 'done', reason: 'stop', message: msg });
+      });
+      return stream;
+    }
+  });
+}
+`);
+ const plugin=s.put('adminPlugins',{name:'Agy Fixture',kind:'extension',status:'enabled',path:extPath});
+ invalidateExtensionProvidersCache();
+ try{
+  const listRes=await request('GET',`/projects/${p.id}/connections`);
+  assert.equal(listRes.statusCode,200);
+  assert.ok(listRes.json().some((c:any)=>c.id===agyConn.id));
+
+  const modelsRes=await request('GET',`/projects/${p.id}/connections/${agyConn.id}/models`);
+  assert.equal(modelsRes.statusCode,200,modelsRes.body);
+  assert.deepEqual(modelsRes.json().models,[{id:'gemini-4-hydrogen',name:'Gemini 4 Hydrogen (Agy)',reasoning:true}]);
+
+  // Project access check still applies to agy connections for non-owner users
+  s.put('connections',{id:agyConn.id,projects:[]});
+  assert.equal((await request('GET',`/projects/${p.id}/connections/${agyConn.id}/models`,undefined,operator,operatorDevice)).statusCode,404);
+  s.put('connections',{id:agyConn.id,projects:[p.id]});
+  assert.equal((await request('GET',`/projects/${p.id}/connections/${agyConn.id}/models`,undefined,operator,operatorDevice)).statusCode,200);
+
+  const chatRes=await request('POST',`/projects/${p.id}/sessions`,{
+   title:'Agy workspace chat',
+   scopeId:scope.id,
+   mode:'host',
+   connectionId:agyConn.id,
+   model:'gemini-4-hydrogen',
+   thinkingLevel:'medium'
+  });
+  assert.equal(chatRes.statusCode,200,chatRes.body);
+  const chat=chatRes.json();
+  const turnRes=await request('POST',`/sessions/${chat.id}/messages`,{
+   message:'Hello from project chat',
+   connectionId:agyConn.id,
+   model:'gemini-4-hydrogen',
+   thinkingLevel:'medium'
+  });
+  assert.equal(turnRes.statusCode,200,turnRes.body);
+  const done=await wait(turnRes.json().id);
+  assert.equal(done.status,'completed',done.error);
+
+  const observed=JSON.parse(await readFile(observedPath,'utf8'));
+  assert.equal(observed.hasMcp,true);
+  assert.match(observed.rules,/orchestra_tools/);
+  assert.match(observed.rules,/read_file/);
+  assert.equal(existsSync(observed.cwd),false,'agy bridge directory must be cleaned up after turn');
+
+  const snap=await request('GET',`/sessions/${chat.id}`);
+  assert.ok(snap.json().events.some((e:any)=>e.type==='result'&&e.data?.text==='Agy workspace reply.'));
+ }finally{
+  s.del('adminPlugins',plugin.id);
+  s.del('connections',agyConn.id);
+  s.del('connections',badAgyConn.id);
+  invalidateExtensionProvidersCache();
+ }
+});

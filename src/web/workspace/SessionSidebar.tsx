@@ -25,6 +25,7 @@ import type {
   WorkspaceSession
 } from './types';
 import { agentTone, formatRelativeTime, scheduleFrame } from './utils';
+import { ModelThinkingPickers, type ModelSelectionProps } from './ModelThinkingPickers';
 
 type SessionFilter = 'all' | 'active' | 'pinned';
 
@@ -49,6 +50,7 @@ interface SessionSidebarProps {
   onModeChange: (v: string) => void;
   newTitle: string;
   onNewTitleChange: (v: string) => void;
+  modelSelection: ModelSelectionProps;
   onProjectChange: (id: string) => void;
   onSelectSession: (id: string) => void;
   onCreateSession: () => void;
@@ -96,6 +98,7 @@ export function SessionSidebar({
   onModeChange,
   newTitle,
   onNewTitleChange,
+  modelSelection,
   onProjectChange,
   onSelectSession,
   onCreateSession,
@@ -494,6 +497,8 @@ export function SessionSidebar({
                 onChange={(e) => onNewTitleChange(e.target.value)}
               />
             </label>
+
+            <ModelThinkingPickers variant="sidebar" disabled={busy} {...modelSelection} />
 
             <small className="ws-builder-note">
               {workspace.sandbox?.available ? (

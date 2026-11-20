@@ -1,4 +1,5 @@
 export type ExecutionMode = 'host' | 'sandbox';
+export type ThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
 
 export interface WorkspaceSandboxInfo {
   available: boolean;
@@ -33,6 +34,9 @@ export interface WorkspaceSession {
   scopeRevision?: string;
   mode: ExecutionMode | string;
   status: string;
+  connectionId?: string;
+  model?: string;
+  thinkingLevel?: ThinkingLevel | string;
   pinned?: boolean;
   archived?: boolean;
   pendingApprovalCount?: number;
@@ -48,6 +52,7 @@ export interface WorkspaceTurn {
   status: string;
   model?: string;
   connectionId?: string;
+  thinkingLevel?: ThinkingLevel | string;
   allowEdits?: boolean;
   allowCommands?: boolean;
   error?: string;
@@ -186,6 +191,15 @@ export type TranscriptItem =
     }
   | {
       kind: 'assistant';
+      id: string;
+      seq: number;
+      turnId?: string;
+      agentName: string;
+      text: string;
+      created?: string;
+    }
+  | {
+      kind: 'thinking';
       id: string;
       seq: number;
       turnId?: string;

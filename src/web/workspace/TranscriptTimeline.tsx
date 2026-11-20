@@ -1,10 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
   ArrowRight,
   BookOpen,
   Bot,
+  Brain,
   Check,
   CheckCircle2,
   ChevronRight,
@@ -20,7 +21,7 @@ import {
   Wrench,
   XCircle
 } from 'lucide-react';
-import { cx } from '../lib';
+import { cx, thinkingLabel } from '../lib';
 import type {
   PairedToolCall,
   TranscriptItem,
@@ -147,6 +148,59 @@ function ToolCallRow({ call }: { call: PairedToolCall }) {
         )}
       </div>
     </details>
+  );
+}
+
+function ThinkingCard({ text, isLive }: { text: string; isLive: boolean }) {
+  const [userOpen, setUserOpen] = useState<boolean | null>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const atBottomRef = useRef(true);
+  const isOpen = userOpen !== null ? userOpen : isLive;
+
+  useEffect(() => {
+    if (isLive && isOpen && bodyRef.current && atBottomRef.current) {
+      bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
+    }
+  }, [text, isLive, isOpen]);
+
+  return (
+    <article className={cx('chat-event chat-event-thinking ws-thinking-card', isLive && 'is-live')}>
+      <details
+        open={isOpen}
+        onToggle={(e) => {
+          const next = (e.currentTarget as HTMLDetailsElement).open;
+          setUserOpen(next);
+          if (next) {
+            atBottomRef.current = true;
+            if (bodyRef.current) bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
+          }
+        }}
+      >
+        <summary className="ws-thinking-summary">
+          <ChevronRight size={13} className="ws-thinking-chevron" aria-hidden="true" />
+          <Brain size={13} className={cx('ws-thinking-icon', isLive && 'pulse-icon')} aria-hidden="true" />
+          <span className="ws-thinking-title">{isLive ? 'Reasoning…' : 'Reasoning'}</span>
+          <span className="ws-thinking-meta">
+            {isLive && <span className="ws-live-dot" aria-hidden="true" />}
+            <span>{text.length.toLocaleString()} chars</span>
+          </span>
+        </summary>
+        <div
+          ref={bodyRef}
+          className="ws-thinking-body"
+          onScroll={() => {
+            if (!bodyRef.current) return;
+            const { scrollTop, scrollHeight, clientHeight } = bodyRef.current;
+            atBottomRef.current = scrollHeight - scrollTop - clientHeight <= 30;
+          }}
+        >
+          <div className="ws-thinking-actions">
+            <CopyMiniButton text={text} label="Copy reasoning" />
+          </div>
+          <pre className="ws-thinking-pre">{text}</pre>
+        </div>
+      </details>
+    </article>
   );
 }
 
@@ -286,7 +340,7 @@ export function TranscriptTimeline({
           </div>
         )}
 
-        {items.map((item) => {
+        {items.map((item, idx) => {
           if (item.kind === 'user') {
             const turn = item.turnId ? turnMap.get(item.turnId) : undefined;
             return (
@@ -296,6 +350,12 @@ export function TranscriptTimeline({
                   <div className="ws-msg-badges">
                     {turn?.allowEdits && <span className="ws-turn-badge">Edits</span>}
                     {turn?.allowCommands && <span className="ws-turn-badge warn">Commands</span>}
+                    {turn?.thinkingLevel && turn.thinkingLevel !== 'off' && (
+                      <span className="ws-turn-badge ws-turn-thinking">
+                        <Brain size={10} aria-hidden="true" />
+                        {thinkingLabel[turn.thinkingLevel] || turn.thinkingLevel}
+                      </span>
+                    )}
                     {turn?.model && <span className="ws-turn-model">{turn.model}</span>}
                     {item.created && (
                       <span className="ws-msg-time">{formatRelativeTime(item.created)}</span>
@@ -304,6 +364,16 @@ export function TranscriptTimeline({
                 </div>
                 <p className="chat-plain-message">{item.text}</p>
               </article>
+            );
+          }
+
+          if (item.kind === 'thinking') {
+            return (
+              <ThinkingCard
+                key={item.id}
+                text={item.text}
+                isLive={active && idx === items.length - 1}
+              />
             );
           }
 

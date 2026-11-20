@@ -624,3 +624,127 @@ test('WorkspaceMarkdown math normalization and link sanitization, plus SearchCom
   assert.equal(closed,1);
  }finally{await act(async()=>root.unmount());dom.window.close();}
 });
+
+test('launchpad and sidebar select provider, model and thinking effort on start; sessions restore selection and render thinking blocks',async()=>{
+ const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});
+ Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+ const {createRoot}=await import('react-dom/client');
+ const host=document.getElementById('root')!,root=createRoot(host);
+ const posts:any[]=[];
+ const sExisting:any={id:'s-old',projectId:'p',title:'Saved chat',agentName:'Ada',status:'idle',mode:'host',connectionId:'c1',model:'m1',thinkingLevel:'low'};
+ const sessions:any[]=[sExisting];
+ const api=async(path:string,method='GET',data?:any)=>{
+  if(path==='/workspace/projects/p/connections')return [{id:'c1',name:'Anthropic'},{id:'c2',name:'OpenAI'}];
+  if(path.endsWith('/c1/models'))return {models:[{id:'m1',name:'Claude',reasoning:true}]};
+  if(path.endsWith('/c2/models'))return {models:[{id:'m2',name:'GPT Reasoner',reasoning:true},{id:'m3',name:'GPT Plain',reasoning:false}]};
+  if(method==='POST'&&path==='/workspace/projects/p/sessions'){
+   posts.push({path,data});
+   const created={id:`s-${posts.length}`,projectId:'p',title:data.title||'New conversation',agentName:'Orchestra',mode:data.mode||'host',status:'idle',...data};
+   sessions.push(created);
+   return created;
+  }
+  if(method==='POST'&&path.endsWith('/messages')){
+   posts.push({path,data});
+   return {};
+  }
+  if(path==='/workspace/projects/p')return {sessions,scopes:[],agents:[{id:'ada',name:'Ada'}],sandbox:{available:false}};
+  if(path.includes('/sessions/s-old?')){
+   return {
+    session:sExisting,
+    turns:[{id:'t-old',status:'completed',model:'m1',thinkingLevel:'low',allowEdits:false,allowCommands:false}],
+    events:[
+     {seq:1,type:'user',data:{turnId:'t-old',text:'Think deeply'}},
+     {seq:2,type:'thinking',data:{turnId:'t-old',agentName:'Ada',text:'Step 1. '}},
+     {seq:3,type:'thinking',data:{turnId:'t-old',agentName:'Ada',text:'Step 2.'}},
+     {seq:4,type:'text',data:{turnId:'t-old',agentName:'Ada',text:'Final answer.'}}
+    ],
+    next:4,
+    hasMore:false,
+    approvals:[]
+   };
+  }
+  const sid=path.split('/').pop()?.split('?')[0];
+  const found=sessions.find(s=>s.id===sid)||sessions[0];
+  return {session:found,turns:[],events:[],next:0,hasMore:false,approvals:[]};
+ };
+ function Harness(){
+  const [id,setId]=React.useState<string|null>(null);
+  return React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'Studio'}],repos:[],connections:[],projectId:'p',sessionId:id,canEdit:true,isAdmin:true,onProject:()=>{},onSession:setId});
+ }
+ try{
+  await act(async()=>root.render(React.createElement(Harness)));
+
+  // 1. Launchpad exposes provider, model, and thinking effort pickers before starting
+  const connSel=host.querySelector('[aria-label="Model connection"]') as HTMLSelectElement;
+  const modelSel=host.querySelector('[aria-label="Model"]') as HTMLSelectElement;
+  const thinkSel=host.querySelector('[aria-label="Thinking effort"]') as HTMLSelectElement;
+  assert.ok(connSel&&modelSel&&thinkSel);
+  assert.match(host.textContent!,/Claude \(reasoning\)/);
+
+  await act(async()=>{connSel.value='c2';connSel.dispatchEvent(new dom.window.Event('change',{bubbles:true}));});
+  assert.equal((host.querySelector('[aria-label="Model"]') as HTMLSelectElement).value,'m2');
+  await act(async()=>{
+   const t=host.querySelector('[aria-label="Thinking effort"]') as HTMLSelectElement;
+   t.value='high';
+   t.dispatchEvent(new dom.window.Event('change',{bubbles:true}));
+  });
+
+  // Non-reasoning model warning displays honestly without disabling picker
+  await act(async()=>{
+   const m=host.querySelector('[aria-label="Model"]') as HTMLSelectElement;
+   m.value='m3';
+   m.dispatchEvent(new dom.window.Event('change',{bubbles:true}));
+  });
+  assert.match(host.textContent!,/does not advertise reasoning/);
+  await act(async()=>{
+   const m=host.querySelector('[aria-label="Model"]') as HTMLSelectElement;
+   m.value='m2';
+   m.dispatchEvent(new dom.window.Event('change',{bubbles:true}));
+  });
+
+  // Start & send forwards provider, model, and thinkingLevel to session creation & first message
+  const opening=host.querySelector('[aria-label="Opening message"]') as HTMLInputElement;
+  await act(async()=>{Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype,'value')!.set!.call(opening,'Review design');opening.dispatchEvent(new dom.window.Event('input',{bubbles:true}));});
+  await act(async()=>{opening.form!.dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true}));});
+
+  assert.equal(posts[0].path,'/workspace/projects/p/sessions');
+  assert.equal(posts[0].data.connectionId,'c2');
+  assert.equal(posts[0].data.model,'m2');
+  assert.equal(posts[0].data.thinkingLevel,'high');
+  assert.equal(posts[1].path,'/workspace/sessions/s-1/messages');
+  assert.equal(posts[1].data.connectionId,'c2');
+  assert.equal(posts[1].data.model,'m2');
+  assert.equal(posts[1].data.thinkingLevel,'high');
+
+  // Composer inside newly created session preserves selection
+  assert.equal((host.querySelector('[aria-label="Model connection"]') as HTMLSelectElement).value,'c2');
+  assert.equal((host.querySelector('[aria-label="Model"]') as HTMLSelectElement).value,'m2');
+  assert.equal((host.querySelector('[aria-label="Thinking effort"]') as HTMLSelectElement).value,'high');
+
+  // 2. Sidebar new-conversation builder also configures provider, model, and thinking effort
+  const sbConn=host.querySelector('[aria-label="New conversation provider"]') as HTMLSelectElement;
+  const sbThink=host.querySelector('[aria-label="New conversation thinking effort"]') as HTMLSelectElement;
+  await act(async()=>{sbConn.value='c1';sbConn.dispatchEvent(new dom.window.Event('change',{bubbles:true}));});
+  await act(async()=>{sbThink.value='xhigh';sbThink.dispatchEvent(new dom.window.Event('change',{bubbles:true}));});
+  await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent==='New conversation')!.click();});
+  assert.equal(posts[2].path,'/workspace/projects/p/sessions');
+  assert.equal(posts[2].data.connectionId,'c1');
+  assert.equal(posts[2].data.model,'m1');
+  assert.equal(posts[2].data.thinkingLevel,'xhigh');
+
+  // 3. Switching to s-old restores s-old's saved connection/model/thinkingLevel and renders thinking block + badges
+  await act(async()=>{(host.querySelector('[aria-label="Ada, Saved chat, idle, host"]') as HTMLButtonElement).click();});
+  assert.equal((host.querySelector('[aria-label="Model connection"]') as HTMLSelectElement).value,'c1');
+  assert.equal((host.querySelector('[aria-label="Model"]') as HTMLSelectElement).value,'m1');
+  assert.equal((host.querySelector('[aria-label="Thinking effort"]') as HTMLSelectElement).value,'low');
+  const thinkingCards=host.querySelectorAll('.ws-thinking-card');
+  assert.equal(thinkingCards.length,1);
+  assert.match(thinkingCards[0].textContent!,/Step 1\. Step 2\./);
+  assert.match(host.querySelector('.ws-msg-user .ws-turn-thinking')!.textContent!,/Low/);
+
+  // Activity inspector turn card displays thinking effort
+  await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent?.includes('Agents'))!.click();});
+  await act(async()=>{host.querySelector('#ws-tab-activity')!.dispatchEvent(new dom.window.MouseEvent('click',{bubbles:true}));});
+  assert.match(host.textContent!,/Thinking: Low/);
+ }finally{await act(async()=>root.unmount());dom.window.close();}
+});

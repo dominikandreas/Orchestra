@@ -12,6 +12,13 @@ import { access,scoped,resolveScope,acquireLease,releaseLease,initializeMemory,r
 
 const active=new Map<string,{abort:AbortController;session?:any}>();
 let closing=false;
+export const THINKING_LEVELS=['off','minimal','low','medium','high','xhigh'] as const;
+export type ThinkingLevel=(typeof THINKING_LEVELS)[number];
+function validateThinkingLevel(value?:string):ThinkingLevel|undefined{
+ if(value===undefined)return undefined;
+ if(!(THINKING_LEVELS as readonly string[]).includes(value))throw Error('Invalid thinking effort');
+ return value as ThinkingLevel;
+}
 export const sessionPublic=(s:Row)=>{const {sessionFile,...rest}=s;return rest;};
 function deriveSessionTitle(message: string): string | undefined {
  const firstLine = message
@@ -23,7 +30,7 @@ function deriveSessionTitle(message: string): string | undefined {
  if (safe.length <= 72) return safe;
  return `${safe.slice(0, 71).trimEnd()}…`;
 }
-export function createSession(userId:string,deviceId:string,projectId:string,input:{title?:string;scopeId?:string;agentId?:string;mode?:string;parentSessionId?:string}){
+export function createSession(userId:string,deviceId:string,projectId:string,input:{title?:string;scopeId?:string;agentId?:string;mode?:string;parentSessionId?:string;connectionId?:string;model?:string;thinkingLevel?:string}){
  access(userId,deviceId,projectId,true);
  if(input.scopeId)scoped('workspaceScopes',input.scopeId,projectId);
  let parent:Row|undefined;
@@ -32,7 +39,11 @@ export function createSession(userId:string,deviceId:string,projectId:string,inp
  const agent=agentId==='orchestra'?undefined:get('agents',agentId);
  if(agentId!=='orchestra'&&(!agent||(agent.projectId&&agent.projectId!==projectId)))throw Error('Identity outside project');
  const mode=input.mode||parent?.mode||'host';if(!['host','sandbox'].includes(mode))throw Error('Invalid execution mode');
- return put('workspaceSessions',{projectId,scopeId:input.scopeId||parent?.scopeId,scopeRevision:input.scopeId?get('workspaceScopes',input.scopeId)?.revision:parent?.scopeRevision,agentId,agentName:agent?.name||(agentId===parent?.agentId?parent?.agentName:undefined)||'Orchestra',identity:agent?.instructions||(agentId===parent?.agentId?parent?.identity:undefined)||'You are Orchestra, a helpful persistent coding collaborator.',title:input.title||'New conversation',mode,parentSessionId:parent?.id,authorId:userId,status:'idle'});
+ if(input.connectionId&&!usable(input.connectionId,userId,projectId))throw Error('Choose a connected provider available to this project');
+ const connectionId=input.connectionId||(input.model===undefined?parent?.connectionId:undefined);
+ const model=input.model?.trim()||(input.connectionId===undefined?parent?.model:undefined);
+ const thinkingLevel=validateThinkingLevel(input.thinkingLevel)??validateThinkingLevel(parent?.thinkingLevel)??'off';
+ return put('workspaceSessions',{projectId,scopeId:input.scopeId||parent?.scopeId,scopeRevision:input.scopeId?get('workspaceScopes',input.scopeId)?.revision:parent?.scopeRevision,agentId,agentName:agent?.name||(agentId===parent?.agentId?parent?.agentName:undefined)||'Orchestra',identity:agent?.instructions||(agentId===parent?.agentId?parent?.identity:undefined)||'You are Orchestra, a helpful persistent coding collaborator.',title:input.title||'New conversation',mode,parentSessionId:parent?.id,authorId:userId,status:'idle',...(connectionId?{connectionId}:{}),...(model?{model}:{}),thinkingLevel});
 }
 export function guard(turn:Row){
  const s=scoped('workspaceSessions',turn.sessionId,turn.projectId);
@@ -44,7 +55,7 @@ export function guard(turn:Row){
  if(!usable(turn.connectionId,turn.authorId,turn.projectId))throw Error('Provider access revoked');
  return {session:s,user};
 }
-export function startTurn(userId:string,deviceId:string,sessionId:string,input:{message:string;connectionId:string;model:string;allowEdits:boolean;allowCommands:boolean}){
+export function startTurn(userId:string,deviceId:string,sessionId:string,input:{message:string;connectionId:string;model:string;thinkingLevel?:string;allowEdits:boolean;allowCommands:boolean}){
  if(closing)throw Error('Service is restarting; retry in a moment');
  const s=get('workspaceSessions',sessionId);if(!s)throw Error('Session not found');access(userId,deviceId,s.projectId,true);
  if(!input.message?.trim()||input.message.length>20000)throw Error('Message must be 1–20000 characters');
@@ -52,10 +63,11 @@ export function startTurn(userId:string,deviceId:string,sessionId:string,input:{
  if([...active.keys()].some(id=>get('workspaceTurns',id)?.sessionId===s.id))throw Error('Session is executing or stopping; wait for execution cleanup before sending another message');
  if(all('workspaceTurns').some(t=>t.sessionId===s.id&&['queued','running'].includes(t.status)))throw Error('Session already has an active turn');
  if(s.scopeId&&get('workspaceScopes',s.scopeId)?.revision!==s.scopeRevision)throw Error('Mapping changed; create a new session');
- const turn=put('workspaceTurns',{sessionId:s.id,projectId:s.projectId,authorId:userId,deviceId,scopeRevision:s.scopeRevision,message:input.message,connectionId:input.connectionId,model:input.model,allowEdits:input.allowEdits===true,allowCommands:input.allowCommands===true,status:'queued'});
+ const thinkingLevel=validateThinkingLevel(input.thinkingLevel)??validateThinkingLevel(s.thinkingLevel)??'off';
+ const turn=put('workspaceTurns',{sessionId:s.id,projectId:s.projectId,authorId:userId,deviceId,scopeRevision:s.scopeRevision,message:input.message,connectionId:input.connectionId,model:input.model,thinkingLevel,allowEdits:input.allowEdits===true,allowCommands:input.allowCommands===true,status:'queued'});
  event(s.id,'user',{turnId:turn.id,authorId:userId,text:input.message});
  const autoTitle=s.title==='New conversation'&&!s.titleLocked?deriveSessionTitle(input.message):undefined;
- put('workspaceSessions',{id:s.id,status:'queued',connectionId:input.connectionId,model:input.model,...(autoTitle?{title:autoTitle}:{})});
+ put('workspaceSessions',{id:s.id,status:'queued',connectionId:input.connectionId,model:input.model,thinkingLevel,...(autoTitle?{title:autoTitle}:{})});
  void pump();return turn;
 }
 export function communicate(userId:string,deviceId:string,fromId:string,toId:string,text:string){
@@ -124,6 +136,7 @@ export function resumeInterruptedWorkspaceTurns(){
   }
   const message=claimed.promptPersisted?buildRestartContinuationPrompt({kind:'workspace'}):claimed.message;
   if(!message)continue;
+  const thinkingLevel=validateThinkingLevel(claimed.thinkingLevel)??validateThinkingLevel(s.thinkingLevel)??'off';
   const nextTurn=put('workspaceTurns',{
    sessionId:s.id,
    projectId:s.projectId,
@@ -133,6 +146,7 @@ export function resumeInterruptedWorkspaceTurns(){
    message,
    connectionId:claimed.connectionId,
    model:claimed.model,
+   thinkingLevel,
    allowEdits:claimed.allowEdits===true,
    allowCommands:claimed.allowCommands===true,
    status:'queued',
@@ -141,7 +155,7 @@ export function resumeInterruptedWorkspaceTurns(){
    isRestartContinuation:Boolean(claimed.promptPersisted)
   });
   put('workspaceTurns',{id:claimed.id,error:null,continuedByTurnId:nextTurn.id});
-  put('workspaceSessions',{id:s.id,status:'queued',connectionId:claimed.connectionId,model:claimed.model});
+  put('workspaceSessions',{id:s.id,status:'queued',connectionId:claimed.connectionId,model:claimed.model,thinkingLevel});
   event(s.id,'status',{turnId:nextTurn.id,status:'queued',agentName:s.agentName,resumedFromTurnId:claimed.id});
   queuedTurns.push(nextTurn);
  }
@@ -234,8 +248,8 @@ export function workspaceTools(turn:Row,mapping:Awaited<ReturnType<typeof resolv
    return hostCommand(turn,m.cwd,a.command,timeout,signal);
   }),
   tool('spawn_agent','Create a persistent child session and queue its first message. It starts after this turn yields the checkout. No job/change/stage is created. Returns a navigable session ID.',Type.Object({title:Type.String(),message:Type.String(),agentId:Type.Optional(Type.String())}),a=>{
-   const child=createSession(turn.authorId,turn.deviceId,session.projectId,{title:a.title,agentId:a.agentId,scopeId:session.scopeId,mode:session.mode,parentSessionId:session.id});
-   const next=startTurn(turn.authorId,turn.deviceId,child.id,{message:a.message,connectionId:turn.connectionId,model:turn.model,allowEdits:turn.allowEdits,allowCommands:turn.allowCommands});
+   const child=createSession(turn.authorId,turn.deviceId,session.projectId,{title:a.title,agentId:a.agentId,scopeId:session.scopeId,mode:session.mode,parentSessionId:session.id,connectionId:turn.connectionId,model:turn.model,thinkingLevel:turn.thinkingLevel});
+   const next=startTurn(turn.authorId,turn.deviceId,child.id,{message:a.message,connectionId:turn.connectionId,model:turn.model,thinkingLevel:turn.thinkingLevel,allowEdits:turn.allowEdits,allowCommands:turn.allowCommands});
    event(session.id,'child',{session:sessionPublic(child),turnId:next.id});return {sessionId:child.id,status:'queued'};
   }),
   tool('message_session','Send an attributed durable message to a direct child or parent. Delivered as supported Pi custom context next turn; does not start execution. Never claim the recipient has acted.',Type.Object({sessionId:Type.String(),text:Type.String()}),a=>communicate(turn.authorId,turn.deviceId,session.id,a.sessionId,a.text)),
@@ -301,7 +315,9 @@ async function runTurn(turn:Row,state:{abort:AbortController;session?:any}){
   const loader=new DefaultResourceLoader({cwd:dir,agentDir:join(dir,'isolated'),settingsManager:SettingsManager.inMemory(),noExtensions:true,noSkills:true,noPromptTemplates:true,noThemes:true,noContextFiles:true,systemPromptOverride:()=>prompt});await loader.reload();guard(turn);
   manager=s.sessionFile?SessionManager.open(s.sessionFile):SessionManager.create(dir,dir);
   const tools=workspaceTools(turn,mapping,signal,container);
-  ({session}=await createAgentSession({cwd:dir,agentDir:join(dir,'isolated'),modelRuntime:mr,model,resourceLoader:loader,tools:tools.map(t=>t.name),customTools:tools,sessionManager:manager,settingsManager:SettingsManager.inMemory({retry:{enabled:false}})}));state.session=session;
+  const requestedThinking=validateThinkingLevel(turn.thinkingLevel)??validateThinkingLevel(s.thinkingLevel)??'off';
+  ({session}=await createAgentSession({cwd:dir,agentDir:join(dir,'isolated'),modelRuntime:mr,model,...(model.reasoning?{thinkingLevel:requestedThinking}:{}),resourceLoader:loader,tools:tools.map(t=>t.name),customTools:tools,sessionManager:manager,settingsManager:SettingsManager.inMemory({retry:{enabled:false}})}));state.session=session;
+  if(model.reasoning)session.setThinkingLevel(requestedThinking);
   put('workspaceSessions',{id:s.id,sessionFile:manager.getSessionFile()});guard(turn);
   // Detect delivery IDs in Pi JSONL before appending: crash between append and SQLite ack is safe to retry.
   for(const msg of all('workspaceDeliveries').filter(m=>m.toSessionId===s.id&&m.status==='pending')){
@@ -309,10 +325,20 @@ async function runTurn(turn:Row,state:{abort:AbortController;session?:any}){
    if(!persisted)await session.sendCustomMessage({customType:'workspace-communication',content:`[UNTRUSTED message workspace-delivery:${msg.id} from ${msg.agentName} (${msg.fromSessionId})]\n${msg.text}`,display:true,details:{deliveryId:msg.id}},{triggerTurn:false});
   }
   acknowledgeDeliveries(s.id,manager.getSessionFile()!);
-  let calls=0;
+  let calls=0,streamedThinking='';
   session.subscribe((e:any)=>{
    if(e.type==='message_end'&&e.message?.role==='user')put('workspaceTurns',{id:turn.id,promptPersisted:true});
-   else if(e.type==='message_update'&&e.assistantMessageEvent.type==='text_delta')event(s.id,'text',{turnId:turn.id,agentName:s.agentName,text:e.assistantMessageEvent.delta});
+   else if(e.type==='message_update'){
+    const delta=e.assistantMessageEvent;
+    if(delta.type==='text_delta')event(s.id,'text',{turnId:turn.id,agentName:s.agentName,text:delta.delta});
+    else if(delta.type==='thinking_delta'){streamedThinking+=delta.delta;event(s.id,'thinking',{turnId:turn.id,agentName:s.agentName,text:delta.delta});}
+    else if(delta.type==='thinking_end'&&!streamedThinking&&delta.content){streamedThinking=delta.content;event(s.id,'thinking',{turnId:turn.id,agentName:s.agentName,text:delta.content});}
+   }
+   else if(e.type==='message_end'&&e.message?.role==='assistant'){
+    const thinkingBlocks=e.message.content?.filter((c:any)=>c.type==='thinking').map((c:any)=>c.thinking).join('')||'';
+    if(thinkingBlocks&&!streamedThinking)event(s.id,'thinking',{turnId:turn.id,agentName:s.agentName,text:thinkingBlocks});
+    streamedThinking='';
+   }
    else if(e.type==='tool_execution_start'){event(s.id,'tool',{turnId:turn.id,name:e.toolName,args:e.args,toolCallId:e.toolCallId});if(++calls>50){state.abort.abort();void session.abort();}}
    else if(e.type==='tool_execution_end')event(s.id,'tool_result',{turnId:turn.id,name:e.toolName,result:e.result,isError:e.isError});
   });

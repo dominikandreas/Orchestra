@@ -24,11 +24,13 @@ import {
  recoverWorkspace,
  shutdownWorkspace,
  sandboxAvailability,
- decideWorkspaceApproval
+ decideWorkspaceApproval,
+ THINKING_LEVELS
 } from './workspace-runtime.js';
 
 const id = z.string().min(1).max(160);
 const text = z.string().trim().min(1).max(20000);
+const thinkingLevelSchema = z.enum(THINKING_LEVELS);
 
 function maxTimestamp(...values: Array<string | undefined | null>): string {
  let latest = '';
@@ -201,7 +203,10 @@ export function registerWorkspaceRoutes(
     scopeId: id.optional(),
     agentId: id.optional(),
     mode: z.enum(['host', 'sandbox']).default('host'),
-    parentSessionId: id.optional()
+    parentSessionId: id.optional(),
+    connectionId: id.optional(),
+    model: text.optional(),
+    thinkingLevel: thinkingLevelSchema.optional()
    })
    .parse(req.body);
   return redact(sessionPublic(createSession(a.userId, a.deviceId, req.params.projectId, b)));
@@ -222,12 +227,15 @@ export function registerWorkspaceRoutes(
  });
 
  app.patch('/api/workspace/sessions/:id', (req: any) => {
-  const { s } = session(req, true);
+  const { s, userId } = session(req, true);
   const b = z
    .object({
     title: z.string().trim().min(1).max(200).optional(),
     pinned: z.boolean().optional(),
-    archived: z.boolean().optional()
+    archived: z.boolean().optional(),
+    connectionId: id.optional(),
+    model: text.optional(),
+    thinkingLevel: thinkingLevelSchema.optional()
    })
    .parse(req.body || {});
   const patch: Record<string, any> = {};
@@ -237,6 +245,14 @@ export function registerWorkspaceRoutes(
   }
   if (b.pinned !== undefined) patch.pinned = b.pinned;
   if (b.archived !== undefined) patch.archived = b.archived;
+  if (b.connectionId !== undefined) {
+   if (!usable(b.connectionId, userId, s.projectId)) {
+    throw Error('Choose a connected provider available to this project');
+   }
+   patch.connectionId = b.connectionId;
+  }
+  if (b.model !== undefined) patch.model = b.model;
+  if (b.thinkingLevel !== undefined) patch.thinkingLevel = b.thinkingLevel;
   const updated = Object.keys(patch).length > 0 ? put('workspaceSessions', { id: s.id, ...patch }) : s;
   return redact(sessionPublic(updated));
  });
@@ -421,6 +437,7 @@ export function registerWorkspaceRoutes(
     message: text,
     connectionId: id,
     model: text,
+    thinkingLevel: thinkingLevelSchema.optional(),
     allowEdits: z.boolean().default(false),
     allowCommands: z.boolean().default(false)
    })

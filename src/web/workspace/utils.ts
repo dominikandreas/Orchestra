@@ -1,8 +1,10 @@
+import { thinkingLevels } from '../lib';
 import type {
   AgentTone,
   ContextSnapshot,
   MemoryFileMeta,
   PairedToolCall,
+  ThinkingLevel,
   TranscriptItem,
   WorkspaceAgent,
   WorkspaceEvent,
@@ -10,6 +12,10 @@ import type {
   WorkspaceSession,
   WorkspaceTurn
 } from './types';
+
+export function isValidThinkingLevel(value: unknown): value is ThinkingLevel {
+  return typeof value === 'string' && (thinkingLevels as readonly string[]).includes(value);
+}
 
 const TONES: AgentTone[] = ['indigo', 'emerald', 'violet', 'cyan', 'amber', 'rose'];
 
@@ -254,6 +260,29 @@ export function groupTranscriptEvents(
           turnId,
           agentName: data.agentName || currentAgentName,
           text: String(data.text || ''),
+          created: ev.created
+        });
+      }
+      continue;
+    }
+
+    if (ev.type === 'thinking') {
+      const chunk = String(data.text || '');
+      if (!chunk) continue;
+      const prev = items[items.length - 1];
+      if (prev && prev.kind === 'thinking' && prev.turnId && prev.turnId === turnId) {
+        items[items.length - 1] = {
+          ...prev,
+          text: prev.text + chunk
+        };
+      } else {
+        items.push({
+          kind: 'thinking',
+          id: `think-${ev.seq}`,
+          seq: ev.seq,
+          turnId,
+          agentName: data.agentName || currentAgentName,
+          text: chunk,
           created: ev.created
         });
       }
@@ -578,24 +607,42 @@ export function parseMemoryMeta(
   };
 }
 
-export function readStoredModelPref(projectId: string): { connectionId?: string; model?: string } | null {
+export function readStoredModelPref(
+  projectId: string
+): { connectionId?: string; model?: string; thinkingLevel?: ThinkingLevel } | null {
   try {
     if (!projectId || typeof window === 'undefined' || !window.localStorage) return null;
     const raw = window.localStorage.getItem(`orchestra.workspace.model.${projectId}`);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : null;
+    if (!parsed || typeof parsed !== 'object') return null;
+    const out: { connectionId?: string; model?: string; thinkingLevel?: ThinkingLevel } = {};
+    if (typeof parsed.connectionId === 'string') out.connectionId = parsed.connectionId;
+    if (typeof parsed.model === 'string') out.model = parsed.model;
+    if (isValidThinkingLevel(parsed.thinkingLevel)) out.thinkingLevel = parsed.thinkingLevel;
+    return out;
   } catch {
     return null;
   }
 }
 
-export function writeStoredModelPref(projectId: string, connectionId: string, model: string): void {
+export function writeStoredModelPref(
+  projectId: string,
+  connectionId: string,
+  model: string,
+  thinkingLevel?: ThinkingLevel
+): void {
   try {
     if (!projectId || typeof window === 'undefined' || !window.localStorage) return;
+    const existing = thinkingLevel === undefined ? readStoredModelPref(projectId) : null;
+    const effectiveThinking = thinkingLevel ?? existing?.thinkingLevel;
     window.localStorage.setItem(
       `orchestra.workspace.model.${projectId}`,
-      JSON.stringify({ connectionId, model })
+      JSON.stringify({
+        connectionId,
+        model,
+        ...(effectiveThinking ? { thinkingLevel: effectiveThinking } : {})
+      })
     );
   } catch {
     // Ignore storage quota / security errors

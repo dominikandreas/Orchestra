@@ -1,0 +1,509 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { JSDOM } from 'jsdom';
+import React, { act, useState } from 'react';
+
+function setupDom() {
+  const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost/settings?tab=system' });
+  Object.assign(globalThis, {
+    window: dom.window,
+    document: dom.window.document,
+    IS_REACT_ACT_ENVIRONMENT: true
+  });
+  return dom;
+}
+
+function makeWorkspaceValue(overrides: Record<string, any> = {}) {
+  return {
+    me: { id: 'admin-1', name: 'Admin', role: 'owner' },
+    state: {
+      projects: [{ id: 'p-self', name: 'Orchestra' }],
+      repos: [],
+      jobs: [],
+      changes: [],
+      connections: [
+        {
+          id: 'conn-1',
+          name: 'Anthropic',
+          provider: 'anthropic',
+          status: 'connected',
+          ownerId: 'admin-1',
+          shared: true,
+          models: [{ id: 'claude-sonnet-4', name: 'Claude Sonnet 4', reasoning: true }]
+        }
+      ]
+    },
+    catalog: [
+      {
+        id: 'anthropic',
+        name: 'Anthropic',
+        models: [{ id: 'claude-sonnet-4', name: 'Claude Sonnet 4', reasoning: true }]
+      }
+    ],
+    refresh: async () => {},
+    project: 'all',
+    setProject: () => {},
+    go: () => {},
+    notify: () => {},
+    modal: () => {},
+    close: () => {},
+    run: async (fn: () => Promise<any>) => {
+      await fn();
+      return true;
+    },
+    isAdmin: true,
+    canEdit: true,
+    theme: 'dark',
+    setTheme: () => {},
+    ...overrides
+  };
+}
+
+test('SystemSettingsPanel shows unregistered setup CTA and registers Orchestra repo', async () => {
+  const dom = setupDom();
+  const { createRoot } = await import('react-dom/client');
+  const { WorkspaceContext } = await import('../src/web/ui.js');
+  const { SystemSettingsPanel } = await import('../src/web/self-workflow.js');
+
+  const calls: Array<{ path: string; method: string; data: any }> = [];
+  let registered = false;
+  const apiFn = async (path: string, method = 'GET', data?: any) => {
+    calls.push({ path, method, data });
+    if (path === '/self/register' && method === 'POST') {
+      registered = true;
+      return { id: 'repo-self', self: true };
+    }
+    if (path === '/self?view=summary') {
+      return {
+        repo: registered ? { id: 'repo-self', self: true, base: 'main' } : null,
+        deployments: [],
+        runningSha: '1111111111111111111111111111111111111111',
+        sources: { installation: { path: '/srv/orchestra', sha: '1111111111111111111111111111111111111111', dirty: '' } }
+      };
+    }
+    if (path === '/self/automation') return { settings: { enabled: false }, runs: [] };
+    if (path === '/pipeline-stage-defaults') return { stages: {}, order: [] };
+    return {};
+  };
+
+  const host = document.getElementById('root')!;
+  const root = createRoot(host);
+  try {
+    await act(async () => {
+      root.render(
+        React.createElement(
+          WorkspaceContext.Provider,
+          { value: makeWorkspaceValue() },
+          React.createElement(SystemSettingsPanel, { apiFn, onTriggerReload: () => {}, reloading: false })
+        )
+      );
+    });
+
+    assert.match(host.textContent!, /Self-repo not registered/);
+    const regBtn = [...host.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Register Orchestra repo')
+    );
+    assert.ok(regBtn);
+
+    await act(async () => {
+      regBtn!.click();
+    });
+
+    assert.ok(calls.some((c) => c.path === '/self/register' && c.method === 'POST'));
+    assert.match(host.textContent!, /Self-repo registered/);
+  } finally {
+    await act(async () => root.unmount());
+    dom.window.close();
+  }
+});
+
+test('SystemSettingsPanel renders source topology, release filters, lazy logs, Confirm modals, and automation retry', async () => {
+  const dom = setupDom();
+  const { createRoot } = await import('react-dom/client');
+  const { WorkspaceContext } = await import('../src/web/ui.js');
+  const { SystemSettingsPanel } = await import('../src/web/self-workflow.js');
+
+  const shaRun = 'aaaaaaa111111111111111111111111111111111';
+  const shaSel = 'bbbbbbb222222222222222222222222222222222';
+  const shaManaged = 'ccccccc333333333333333333333333333333333';
+  const shaPrev = 'ddddddd444444444444444444444444444444444';
+
+  const calls: Array<{ path: string; method: string; data: any }> = [];
+  const navigated: Array<{ page: string; id?: string | null }> = [];
+  const notices: string[] = [];
+
+  const apiFn = async (path: string, method = 'GET', data?: any) => {
+    calls.push({ path, method, data });
+    if (path === '/self?view=summary') {
+      return {
+        repo: { id: 'repo-self', self: true, base: 'main' },
+        runningSha: shaRun,
+        selection: {
+          deploymentId: 'rel-sel',
+          sha: shaSel,
+          previous: '/srv/releases/prev',
+          previousSha: shaPrev
+        },
+        sources: {
+          managed: { path: '/data/repos/self', sha: shaManaged, diverged: [] },
+          mirror: { path: '/data/self-source', sha: shaManaged, dirty: '' },
+          installation: { path: '/srv/orchestra', sha: shaRun, dirty: ' M package.json' }
+        },
+        deployments: [
+          {
+            id: 'rel-old-fail',
+            sha: 'eeeeeee555555555555555555555555555555555',
+            status: 'failed',
+            created: '2026-11-20T10:00:00Z',
+            error: 'Tests exited 1',
+            hasLog: true
+          },
+          {
+            id: 'rel-ready',
+            sha: shaSel,
+            changeId: 'cr-1',
+            status: 'ready',
+            health: 'passed',
+            artifactDigest: 'digest1234567890abcdef',
+            created: '2026-11-20T12:00:00Z',
+            verifiedAt: '2026-11-20T12:05:00Z',
+            hasLog: true
+          }
+        ]
+      };
+    }
+    if (path === '/self/automation') {
+      return {
+        settings: { enabled: false },
+        runs: [
+          {
+            id: 'run-blocked',
+            changeId: 'cr-1',
+            sha: shaSel,
+            status: 'blocked',
+            attempt: 1,
+            error: 'Dirty installation checkout',
+            created: '2026-11-20T12:01:00Z'
+          }
+        ]
+      };
+    }
+    if (path === '/self/releases/rel-ready/log') {
+      return { id: 'rel-ready', log: 'ALL TESTS PASSED IN DOCKER', error: '' };
+    }
+    if (path === '/pipeline-stage-defaults') return { stages: {}, order: [] };
+    return { ok: true };
+  };
+
+  function Harness() {
+    const [modalNode, setModalNode] = useState<React.ReactNode>(null);
+    const val = makeWorkspaceValue({
+      go: (page: string, id?: string | null) => navigated.push({ page, id }),
+      notify: (msg: string) => notices.push(msg),
+      modal: (node: React.ReactNode) => setModalNode(node),
+      close: () => setModalNode(null),
+      state: {
+        ...makeWorkspaceValue().state,
+        jobs: [{ id: 'j-1', status: 'running' }],
+        changes: [
+          {
+            id: 'cr-1',
+            repoId: 'repo-self',
+            title: 'Polish settings UI',
+            status: 'merged',
+            mergedSha: shaSel,
+            created: '2026-11-20T11:50:00Z'
+          }
+        ]
+      }
+    });
+    return React.createElement(
+      WorkspaceContext.Provider,
+      { value: val },
+      React.createElement(SystemSettingsPanel, { apiFn, onTriggerReload: () => {}, reloading: false }),
+      modalNode
+    );
+  }
+
+  const host = document.getElementById('root')!;
+  const root = createRoot(host);
+  try {
+    await act(async () => {
+      root.render(React.createElement(Harness));
+    });
+
+    // Pending restart banner & active jobs banner
+    assert.match(host.textContent!, /selected for the next boot, while/);
+    assert.match(host.textContent!, /1 active job is running/);
+    // Dirty installation indicator
+    assert.match(host.textContent!, /Dirty/);
+    assert.match(host.textContent!, /View uncommitted local files/);
+    // Alignment tags
+    assert.match(host.textContent!, /In sync/);
+    assert.match(host.textContent!, /Behind managed/);
+
+    // Release order: newest first (rel-ready / Polish settings UI before rel-old-fail)
+    const releaseText = host.querySelector('.sys-release-list')!.textContent!;
+    assert.ok(releaseText.indexOf('Polish settings UI') < releaseText.indexOf('Tests exited 1'));
+
+    // Filter releases to Failed only
+    const failedFilterBtn = [...host.querySelectorAll('[role="radio"]')].find((b) =>
+      b.textContent?.includes('Failed')
+    ) as HTMLButtonElement;
+    await act(async () => {
+      failedFilterBtn.click();
+    });
+    assert.doesNotMatch(host.querySelector('.sys-release-list')!.textContent!, /Polish settings UI/);
+    assert.match(host.querySelector('.sys-release-list')!.textContent!, /Tests exited 1/);
+
+    // Switch back to All
+    const allFilterBtn = [...host.querySelectorAll('[role="radio"]')].find((b) =>
+      b.textContent?.includes('All')
+    ) as HTMLButtonElement;
+    await act(async () => {
+      allFilterBtn.click();
+    });
+
+    // Lazy load build log
+    const buildOutputBtn = [...host.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Build output')
+    ) as HTMLButtonElement;
+    await act(async () => {
+      buildOutputBtn.click();
+    });
+    assert.match(host.textContent!, /ALL TESTS PASSED IN DOCKER/);
+
+    // Build managed main
+    const buildManagedBtn = [...host.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Build & test managed main')
+    ) as HTMLButtonElement;
+    await act(async () => {
+      buildManagedBtn.click();
+    });
+    assert.deepEqual(
+      calls.find((c) => c.path === '/self/build-revision')?.data,
+      { sha: shaManaged }
+    );
+
+    // Build from merged CR
+    const crSelect = host.querySelector('[aria-label="Merged change request"]') as HTMLSelectElement;
+    await act(async () => {
+      crSelect.value = 'cr-1';
+      crSelect.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    });
+    const buildCrBtn = [...host.querySelectorAll('button')].find((b) =>
+      b.textContent === 'Build release'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      buildCrBtn.click();
+    });
+    assert.deepEqual(
+      calls.find((c) => c.path === '/self/build')?.data,
+      { changeId: 'cr-1' }
+    );
+
+    // Toggle post-merge automation switch
+    const autoSwitch = host.querySelector('[role="switch"]') as HTMLButtonElement;
+    await act(async () => {
+      autoSwitch.click();
+    });
+    assert.deepEqual(
+      calls.find((c) => c.path === '/self/automation' && c.method === 'PUT')?.data,
+      { enabled: true }
+    );
+
+    // Retry blocked automation run
+    const retryBtn = [...host.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Retry after resolving blocker')
+    ) as HTMLButtonElement;
+    await act(async () => {
+      retryBtn.click();
+    });
+    assert.ok(calls.some((c) => c.path === '/self/automation/run-blocked/retry' && c.method === 'POST'));
+
+    // Approve activation opens Confirm modal, then calls /self/activate
+    const activateBtn = [...host.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Approve activation')
+    ) as HTMLButtonElement;
+    await act(async () => {
+      activateBtn.click();
+    });
+    const dialog = host.querySelector('[role="dialog"]');
+    assert.ok(dialog);
+    assert.match(dialog!.textContent!, /Approve release activation/);
+    const confirmActivateBtn = [...dialog!.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Activate & restart')
+    ) as HTMLButtonElement;
+    await act(async () => {
+      confirmActivateBtn.click();
+    });
+    assert.deepEqual(
+      calls.find((c) => c.path === '/self/activate')?.data,
+      { id: 'rel-ready' }
+    );
+
+    // Approve rollback opens Confirm modal, then calls /self/rollback
+    const rollbackBtn = [...host.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Approve rollback')
+    ) as HTMLButtonElement;
+    await act(async () => {
+      rollbackBtn.click();
+    });
+    const rbDialog = host.querySelector('[role="dialog"]');
+    assert.ok(rbDialog);
+    assert.match(rbDialog!.textContent!, /ddddddd/);
+    const confirmRbBtn = [...rbDialog!.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Roll back & restart')
+    ) as HTMLButtonElement;
+    await act(async () => {
+      confirmRbBtn.click();
+    });
+    assert.ok(calls.some((c) => c.path === '/self/rollback' && c.method === 'POST'));
+  } finally {
+    await act(async () => root.unmount());
+    dom.window.close();
+  }
+});
+
+test('PipelineDefaults configures model and thinking effort per stage, tracks dirty state, and supports reset', async () => {
+  const dom = setupDom();
+  const { createRoot } = await import('react-dom/client');
+  const { WorkspaceContext } = await import('../src/web/ui.js');
+  const { PipelineDefaults } = await import('../src/web/self-workflow.js');
+
+  const savedPayloads: any[] = [];
+  const apiFn = async (path: string, method = 'GET', data?: any) => {
+    if (path === '/pipeline-stage-defaults' && method === 'GET') {
+      return {
+        stages: {
+          review: { connectionId: 'missing-conn', model: 'legacy-model', thinkingLevel: 'high' }
+        },
+        order: ['design', 'research', 'implement', 'review', 'test', 'address']
+      };
+    }
+    if (path === '/pipeline-stage-defaults' && method === 'PUT') {
+      savedPayloads.push(data);
+      return { stages: data.stages };
+    }
+    return {};
+  };
+
+  const host = document.getElementById('root')!;
+  const root = createRoot(host);
+  try {
+    await act(async () => {
+      root.render(
+        React.createElement(
+          WorkspaceContext.Provider,
+          { value: makeWorkspaceValue() },
+          React.createElement(PipelineDefaults, { apiFn })
+        )
+      );
+    });
+
+    // Unavailable explicit model is flagged cleanly
+    assert.match(host.textContent!, /Unavailable: legacy-model/);
+    assert.match(host.textContent!, /1 customized · 5 inheriting/);
+
+    const saveBtn = [...host.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Save stage defaults')
+    ) as HTMLButtonElement;
+    assert.equal(saveBtn.disabled, true);
+
+    // Set Implement stage model and thinking effort
+    const implModel = host.querySelector('[aria-label="Implement model"]') as HTMLSelectElement;
+    const implEffort = host.querySelector('[aria-label="Implement thinking effort"]') as HTMLSelectElement;
+    await act(async () => {
+      implModel.value = JSON.stringify(['conn-1', 'claude-sonnet-4']);
+      implModel.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+      implEffort.value = 'xhigh';
+      implEffort.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    });
+
+    assert.match(host.textContent!, /Unsaved changes/);
+    assert.equal(saveBtn.disabled, false);
+
+    await act(async () => {
+      saveBtn.click();
+    });
+
+    assert.equal(savedPayloads.length, 1);
+    assert.deepEqual(savedPayloads[0].stages.implement, {
+      connectionId: 'conn-1',
+      model: 'claude-sonnet-4',
+      thinkingLevel: 'xhigh'
+    });
+
+    // Reset all to inherit
+    const resetBtn = [...host.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Reset all to inherit')
+    ) as HTMLButtonElement;
+    await act(async () => {
+      resetBtn.click();
+    });
+    assert.match(host.textContent!, /0 customized · 6 inheriting/);
+  } finally {
+    await act(async () => root.unmount());
+    dom.window.close();
+  }
+});
+
+test('SettingsPage opens System tab via query param and renders SystemSettingsPanel for admins', async () => {
+  const dom = setupDom();
+  const { createRoot } = await import('react-dom/client');
+  const { WorkspaceContext } = await import('../src/web/ui.js');
+  const { SettingsPage } = await import('../src/web/pages.js');
+
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: any) => {
+    const url = String(input);
+    const json = (data: any) =>
+      new Response(JSON.stringify(data), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      });
+    if (url.includes('/api/providers')) return json([]);
+    if (url.includes('/api/access')) return json({ users: [], devices: [] });
+    if (url.includes('/api/self/automation')) return json({ settings: { enabled: false }, runs: [] });
+    if (url.includes('/api/self')) return json({ repo: null, deployments: [], sources: {} });
+    if (url.includes('/api/pipeline-stage-defaults')) return json({ stages: {}, order: [] });
+    return json({});
+  }) as typeof fetch;
+
+  const host = document.getElementById('root')!;
+  const root = createRoot(host);
+  try {
+    await act(async () => {
+      root.render(
+        React.createElement(
+          WorkspaceContext.Provider,
+          { value: makeWorkspaceValue() },
+          React.createElement(SettingsPage, { onTriggerReload: () => {}, reloading: false })
+        )
+      );
+    });
+    assert.match(host.textContent!, /System & Self-Hosting/);
+    assert.match(host.textContent!, /Pipeline Stage Models/);
+
+    // Switching tabs back to Connections and back to System works cleanly
+    const connTab = [...host.querySelectorAll('nav.tabs button')].find((b) =>
+      b.textContent?.includes('Connections')
+    ) as HTMLButtonElement;
+    await act(async () => {
+      connTab.click();
+    });
+    assert.match(host.textContent!, /Configured Connections/);
+
+    const sysTab = [...host.querySelectorAll('nav.tabs button')].find((b) =>
+      b.textContent?.includes('System')
+    ) as HTMLButtonElement;
+    await act(async () => {
+      sysTab.click();
+    });
+    assert.match(host.textContent!, /System & Self-Hosting/);
+  } finally {
+    globalThis.fetch = origFetch;
+    await act(async () => root.unmount());
+    dom.window.close();
+  }
+});

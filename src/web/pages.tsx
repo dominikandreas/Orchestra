@@ -1,4 +1,4 @@
-import {PipelineDefaults,SelfReleaseStatus} from './self-workflow';
+import {SystemSettingsPanel} from './self-workflow';
 import React,{useState,useEffect,useRef,useMemo} from 'react';
 import {
  Plus,Sparkles,GitPullRequest,GitBranch,GitFork,FolderGit2,Bot,Zap,Rocket,
@@ -2445,16 +2445,21 @@ function ProviderLoginModal({connection,provider,isNew=false,onClose}:{connectio
 
 export function SettingsPage({onTriggerReload,reloading}:{onTriggerReload:()=>void,reloading:boolean}){
  const {me,state,catalog,modal,close,refresh,notify,run,isAdmin}=useWorkspace();
- const [tab,setTab]=useState('connections');
+ const [tab,setTab]=useState(()=>{
+  try{
+   const search=typeof window!=='undefined'?window.location.search:'';
+   const t=new URLSearchParams(search).get('tab');
+   if(t==='system'&&isAdmin)return 'system';
+   if(t==='access'||t==='devices'||t==='connections')return t;
+  }catch{}
+  return 'connections';
+ });
  const [providers,setProviders]=useState<Item[]>(catalog||[]);
  const [access,setAccess]=useState<Item|null>(null);
- const [selfData,setSelfData]=useState<Item>({deployments:[]});
- const [selectedMerge,setSelectedMerge]=useState('');
 
  useEffect(()=>{
   api('/providers').then(setProviders).catch(()=>{});
   api('/access').then(setAccess).catch(()=>{});
-  if(isAdmin)api('/self').then(setSelfData).catch(()=>{});
  },[isAdmin]);
 
  const openLogin=(c:Item,isNew=false)=>{
@@ -2691,58 +2696,7 @@ export function SettingsPage({onTriggerReload,reloading}:{onTriggerReload:()=>vo
    )}
 
    {tab==='system'&&isAdmin&&(
-    <div className="stack-md">
-     <div className="section-bar">
-      <h2 className="section-title">Self-Hosting & Releases</h2>
-      <div className="toolbar-actions">
-       <button type="button" className="btn btn-sm" onClick={onTriggerReload} disabled={reloading}>
-        <RotateCw size={13} className={reloading?'spin':''}/>
-        <span>{reloading?'Restarting…':'Restart service'}</span>
-       </button>
-       {!selfData.repo&&(
-        <button
-         type="button"
-         className="btn btn-primary btn-sm"
-         onClick={()=>void run(async()=>{
-          await api('/self/register','POST',{});
-          await refresh();
-          setSelfData(await api('/self'));
-         },'Registered Orchestra repository')}
-        >
-         <span>Register Orchestra repo</span>
-        </button>
-       )}
-      </div>
-     </div>
-
-     <PipelineDefaults/>
-     <SelfReleaseStatus/>
-     {selfData.repo&&(
-      <section className="card padded stack-sm">
-       <Field label="Build release from merged change request">
-        <div style={{display:'flex',gap:8}}>
-         <select style={{flex:1}} value={selectedMerge} onChange={e=>setSelectedMerge(e.target.value)}>
-          <option value="">Select merged change request…</option>
-          {state.changes.filter((c:Item)=>c.repoId===selfData.repo.id&&c.status==='merged').map((c:Item)=>(
-           <option key={c.id} value={c.id}>{c.title}</option>
-          ))}
-         </select>
-         <button
-          type="button"
-          className="btn btn-primary btn-sm"
-          disabled={!selectedMerge}
-          onClick={()=>void run(async()=>{
-           await api('/self/build','POST',{changeId:selectedMerge});
-           setSelfData(await api('/self'));
-          },'Release build started')}
-         >
-          <span>Build release</span>
-         </button>
-        </div>
-       </Field>
-      </section>
-     )}
-    </div>
+    <SystemSettingsPanel onTriggerReload={onTriggerReload} reloading={reloading}/>
    )}
   </div>
  );

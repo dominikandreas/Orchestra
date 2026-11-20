@@ -516,7 +516,7 @@ function App(){
        </button>
        <div className="toolbar-actions">
         {canEdit&&!isStudioView&&(
-         <button type="button" className="icon-btn" title="New session" onClick={()=>openNewSession()}>
+         <button type="button" className="icon-btn" aria-label="New session" title="New session" onClick={()=>openNewSession()}>
           <Plus size={15}/>
          </button>
         )}
@@ -552,7 +552,7 @@ function App(){
         {state.projects.map((p:Item)=><option key={p.id} value={p.id}>{p.name}</option>)}
        </select>
        {isAdmin&&(
-        <button type="button" className="icon-btn" title="New project" onClick={openNewProject}>
+        <button type="button" className="icon-btn" aria-label="New project" title="New project" onClick={openNewProject}>
          <Plus size={13}/>
         </button>
        )}
@@ -690,6 +690,7 @@ function App(){
         <button
          type="button"
          className="icon-btn"
+         aria-label={isAdmin?'Restart service and reload':'Reload'}
          title={isAdmin?'Restart service & reload':'Reload'}
          onClick={triggerReload}
          disabled={reloading}
@@ -751,11 +752,11 @@ function App(){
        )}
       </div>
       <div className="toolbar-actions">
-       <button type="button" className="icon-btn" title="Search & commands (⌘K)" onClick={openSearchPalette}>
+       <button type="button" className="icon-btn" aria-label="Search and commands" title="Search & commands (⌘K)" onClick={openSearchPalette}>
         <Search size={15}/>
        </button>
        {canEdit&&!['home','chat'].includes(page)&&(
-        <button type="button" className="icon-btn" title="New session" onClick={()=>openNewSession()}>
+        <button type="button" className="icon-btn" aria-label="New session" title="New session" onClick={()=>openNewSession()}>
          <Plus size={15}/>
         </button>
        )}

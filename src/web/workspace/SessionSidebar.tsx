@@ -24,7 +24,7 @@ import type {
   WorkspaceScope,
   WorkspaceSession
 } from './types';
-import { agentTone, formatRelativeTime } from './utils';
+import { agentTone, formatRelativeTime, scheduleFrame } from './utils';
 
 type SessionFilter = 'all' | 'active' | 'pinned';
 
@@ -40,6 +40,7 @@ interface SessionSidebarProps {
   canEdit: boolean;
   busy: boolean;
   navOpen: boolean;
+  inertHidden?: boolean;
   scope: string;
   onScopeChange: (v: string) => void;
   agent: string;
@@ -86,6 +87,7 @@ export function SessionSidebar({
   canEdit,
   busy,
   navOpen,
+  inertHidden = false,
   scope,
   onScopeChange,
   agent,
@@ -232,10 +234,10 @@ export function SessionSidebar({
                     e.stopPropagation();
                     const sid = s.id;
                     setRenamingId(null);
-                    requestAnimationFrame(() => {
-                      const btn = document.querySelector<HTMLButtonElement>(
-                        `[data-rename-session="${CSS.escape ? CSS.escape(sid) : sid}"]`
-                      );
+                    scheduleFrame(() => {
+                      const btn = Array.from(
+                        document.querySelectorAll<HTMLButtonElement>('[data-rename-session]')
+                      ).find((el) => el.dataset.renameSession === sid);
                       btn?.focus();
                     });
                   }
@@ -251,10 +253,10 @@ export function SessionSidebar({
                 onClick={() => {
                   const sid = s.id;
                   setRenamingId(null);
-                  requestAnimationFrame(() => {
-                    const btn = document.querySelector<HTMLButtonElement>(
-                      `[data-rename-session="${CSS.escape ? CSS.escape(sid) : sid}"]`
-                    );
+                  scheduleFrame(() => {
+                    const btn = Array.from(
+                      document.querySelectorAll<HTMLButtonElement>('[data-rename-session]')
+                    ).find((el) => el.dataset.renameSession === sid);
                     btn?.focus();
                   });
                 }}
@@ -354,6 +356,8 @@ export function SessionSidebar({
     <aside
       id="chat-session-navigation"
       className={cx('chat-sessions ws-sidebar', navOpen && 'chat-sessions-open')}
+      aria-hidden={inertHidden || undefined}
+      inert={(inertHidden || undefined) as any}
     >
       <div className="ws-sidebar-header">
         <div className="ws-sidebar-brand-row">

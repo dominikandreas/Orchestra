@@ -448,7 +448,7 @@ export function registerWorkspaceRoutes(
  app.put('/api/workspace/sessions/:id/memory', (req: any) => {
   const { s, userId } = session(req, true);
   const b = z.object({ path: text, content: z.string().max(65536), revision: text }).parse(req.body);
-  return writeMemory(s, b.path, b.content, b.revision, userId, true);
+  return redact(writeMemory(s, b.path, b.content, b.revision, userId, true));
  });
 
  app.get('/api/workspace/sessions/:id/memory', async (req: any) => {

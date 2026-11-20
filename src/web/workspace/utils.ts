@@ -601,3 +601,11 @@ export function writeStoredModelPref(projectId: string, connectionId: string, mo
     // Ignore storage quota / security errors
   }
 }
+
+export function scheduleFrame(fn: () => void): void {
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(fn);
+  } else {
+    setTimeout(fn, 0);
+  }
+}

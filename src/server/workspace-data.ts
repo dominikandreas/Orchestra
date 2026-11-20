@@ -336,7 +336,7 @@ export async function inspectWorkspaceDiff(projectId: string, scopeId: string, t
   .then((value) => value.trim() || null)
   .catch(() => null);
 
- const scopeDir = scope.directory === '.' ? '.' : scope.directory;
+ const scopeDir = relative(mapping.root, mapping.cwd).split(sep).join('/') || '.';
  const rawStatus = await gitOutput(
   mapping.root,
   ['status', '--porcelain=v1', '-uall', '-z', '--', scopeDir],
@@ -434,9 +434,17 @@ export async function inspectWorkspaceDiff(projectId: string, scopeId: string, t
     try {
      result = await gitBounded(mapping.root, ['diff', 'HEAD', '--', repoRelTarget], MAX_INSPECT_BYTES, 30000);
     } catch {
-     result = await gitBounded(mapping.root, ['diff', '--', repoRelTarget], MAX_INSPECT_BYTES, 30000);
-     if (!result.stdout) {
-      result = await gitBounded(mapping.root, ['diff', '--cached', '--', repoRelTarget], MAX_INSPECT_BYTES, 30000);
+     // Unborn repository (no HEAD yet): combine staged index diff and unstaged working-tree diff.
+     const cached = await gitBounded(mapping.root, ['diff', '--cached', '--', repoRelTarget], MAX_INSPECT_BYTES, 30000);
+     const unstaged = await gitBounded(mapping.root, ['diff', '--', repoRelTarget], MAX_INSPECT_BYTES, 30000);
+     if (cached.stdout && unstaged.stdout) {
+      const capped = capUtf8(`${cached.stdout.trimEnd()}\n${unstaged.stdout}`, MAX_INSPECT_BYTES);
+      result = {
+       stdout: capped.text,
+       truncated: cached.truncated || unstaged.truncated || capped.truncated
+      };
+     } else {
+      result = cached.stdout ? cached : unstaged;
      }
     }
     diff = result.stdout;

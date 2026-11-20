@@ -401,7 +401,7 @@ test('switching sessions reloads open memory inspector, preserves per-file unsav
  const api=async(path:string)=>{
   if(path.endsWith('/connections'))return [];
   if(path.includes('/projects/'))return {sessions:[s1,s2,s3],scopes:[{id:'sc1',name:'App',directory:'app'}],agents:[],sandbox:{available:true}};
-  if(path.includes('/sessions/s1/memory'))return [{path:'MEMORY.md',content:'S1 project mem',revision:'rev1'},{path:'scopes/sc1/MEMORY.md',content:'S1 scope mem',revision:'rev1s'}];
+  if(path.includes('/sessions/s1/memory'))return [{path:'MEMORY.md',content:'S1 project mem',revision:'rev1'},{path:'subprojects/sc1/MEMORY.md',content:'S1 scope mem',revision:'rev1s'}];
   if(path.includes('/sessions/s2/memory'))return [{path:'MEMORY.md',content:'S2 fresh mem',revision:'rev2'}];
   if(path.includes('/sessions/s3/memory'))throw Error('Memory backend unavailable');
   const sid=path.includes('s3')?'s3':path.includes('s2')?'s2':'s1';
@@ -467,5 +467,160 @@ test('historical interrupted tool calls stop spinning and quick-start preserves 
   // Unmatched tool call from cancelled turn MUST show Failed/Interrupted, NOT Running
   assert.match(host.textContent!,/Tool failed: bash/);
   assert.doesNotMatch(host.textContent!,/Tool started: bash.*Running/);
+ }finally{await act(async()=>root.unmount());dom.window.close();}
+});
+
+test('switching sessions mid-memory load does not wedge memoryLoading, and rename Escape restores focus without CSS global',async()=>{
+ const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});
+ Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+ const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);
+ const s1={id:'s1',projectId:'p',title:'First chat',agentName:'Ada',status:'idle',mode:'sandbox'};
+ const s2={id:'s2',projectId:'p',title:'Second chat',agentName:'Ada',status:'idle',mode:'sandbox'};
+ let resolveS1Mem:(v:any)=>void=()=>{};
+ const api=async(path:string)=>{
+  if(path.endsWith('/connections'))return [];
+  if(path.includes('/projects/'))return {sessions:[s1,s2],scopes:[],agents:[],sandbox:{available:true}};
+  if(path.includes('/sessions/s1/memory'))return new Promise(r=>{resolveS1Mem=r;});
+  if(path.includes('/sessions/s2/memory'))return [{path:'MEMORY.md',content:'S2 loaded cleanly',revision:'rev2'}];
+  const sess=path.includes('s2')?s2:s1;
+  return {session:sess,turns:[],events:[],next:0,hasMore:false,approvals:[]};
+ };
+ function Harness(){
+  const [id,setId]=React.useState<string|null>('s1');
+  return React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:id,canEdit:true,isAdmin:true,onProject:()=>{},onSession:setId});
+ }
+ try{
+  await act(async()=>root.render(React.createElement(Harness)));
+  // Open Memory inspector on s1 while /memory remains pending
+  await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent?.includes('File memory'))!.click();});
+  assert.match(host.textContent!,/Loading curated memory/);
+  // Switch to s2 before s1's memory resolves; s2 MUST NOT be stuck in loading state
+  await act(async()=>{(host.querySelector('[aria-label="Ada, Second chat, idle, sandbox"]') as HTMLButtonElement).click();});
+  await act(async()=>{resolveS1Mem([{path:'MEMORY.md',content:'stale s1',revision:'stale'}]);});
+  const ta=host.querySelector('[aria-label="Memory content"]') as HTMLTextAreaElement;
+  assert.equal(ta.value,'S2 loaded cleanly');
+
+  // Inline rename Escape & Cancel restore focus cleanly without requiring global CSS.escape
+  const renameBtn=host.querySelector('[data-rename-session="s1"]') as HTMLButtonElement;
+  await act(async()=>{renameBtn.click();});
+  const inp=host.querySelector('[aria-label="Rename conversation"]') as HTMLInputElement;
+  await act(async()=>{inp.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));await new Promise(r=>setTimeout(r,30));});
+  assert.equal(document.activeElement,host.querySelector('[data-rename-session="s1"]'));
+
+  // ContextInspector roving tab arrow keys and Escape focus restoration
+  const opener=host.querySelector('.ws-inspector-toggle') as HTMLButtonElement;
+  const memTab=host.querySelector('#ws-tab-memory') as HTMLButtonElement;
+  await act(async()=>{memTab.focus();memTab.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));await new Promise(r=>setTimeout(r,30));});
+  assert.equal(document.activeElement?.id,'ws-tab-agents');
+  await act(async()=>{opener.focus();await new Promise(r=>setTimeout(r,0));});
+  await act(async()=>{host.querySelector('.ws-inspector')!.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));await new Promise(r=>setTimeout(r,30));});
+  assert.equal(host.querySelector('.ws-inspector'),null);
+ }finally{await act(async()=>root.unmount());dom.window.close();}
+});
+
+test('liveStream SSE orders out-of-order seqs, avoids duplicate notices on reconnect, and recovers from initial poll failure',async()=>{
+ const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});
+ Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+ const origFetch=globalThis.fetch;
+ const streamUrls:string[]=[];
+ const controllers:ReadableStreamDefaultController<Uint8Array>[]=[];
+ const enc=new TextEncoder();
+ (globalThis as any).fetch=async(url:string)=>{
+  streamUrls.push(url);
+  let ctrl!:ReadableStreamDefaultController<Uint8Array>;
+  const body=new ReadableStream<Uint8Array>({start(c){ctrl=c;controllers.push(c);}});
+  return new Response(body,{status:200,headers:{'Content-Type':'text/event-stream'}});
+ };
+ const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);
+ const s1={id:'s1',projectId:'p',title:'Live',agentName:'Ada',status:'running',mode:'sandbox'};
+ let failFirst=true;
+ const api=async(path:string)=>{
+  if(path.endsWith('/connections'))return [];
+  if(path.includes('/projects/'))return {sessions:[s1],scopes:[],agents:[],sandbox:{available:true}};
+  if(failFirst){failFirst=false;throw Error('Temporary network error');}
+  return {session:s1,turns:[{id:'t1',status:'running'}],events:[{seq:1,type:'user',data:{turnId:'t1',text:'Start'}}],next:1,hasMore:false,approvals:[]};
+ };
+ try{
+  await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s1',canEdit:true,isAdmin:true,liveStream:true,onProject:()=>{},onSession:()=>{}})));
+  await act(async()=>{await new Promise(r=>setTimeout(r,40));});
+  assert.equal(streamUrls.length,1);
+  // Push session_update to clear initial poll failure, then out-of-order events seq=3 before seq=2
+  await act(async()=>{
+   controllers[0].enqueue(enc.encode(`event: session_update\ndata: ${JSON.stringify({session:s1,turns:[{id:'t1',status:'running'}],approvals:[]})}\n\n`));
+   controllers[0].enqueue(enc.encode(`event: event\ndata: ${JSON.stringify({seq:3,type:'text',data:{turnId:'t1',text:'world'}})}\n\n`));
+   controllers[0].enqueue(enc.encode(`event: event\ndata: ${JSON.stringify({seq:2,type:'text',data:{turnId:'t1',text:'Hello '}})}\n\n`));
+   await new Promise(r=>setTimeout(r,40));
+  });
+  assert.equal(host.querySelector('[role="alert"]'),null,'Error banner must clear on session_update recovery');
+  assert.match(host.textContent!,/Hello world/);
+ }finally{
+  await act(async()=>root.unmount());
+  for(const c of controllers){try{c.close();}catch{}}
+  globalThis.fetch=origFetch;
+  dom.window.close();
+ }
+});
+
+test('WorkspaceMarkdown math normalization and link sanitization, plus SearchCommandModal ARIA & keyboard',async()=>{
+ const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});
+ Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+ const {createRoot}=await import('react-dom/client');
+ const {WorkspaceMarkdown}=await import('../src/web/workspace/WorkspaceMarkdown.js');
+ const {SearchCommandModal}=await import('../src/web/pages.js');
+ const {WorkspaceContext}=await import('../src/web/ui.js');
+ const host=document.getElementById('root')!,root=createRoot(host);
+ try{
+  // 1. Markdown math + backticks + protocol-relative/backslash links
+  const md=[
+   'Inline math \\(x+1\\) and code `\\[not math\\]`.',
+   '',
+   '~~~txt',
+   '\\(raw inside tilde fence\\)',
+   '~~~',
+   '',
+   '[ok](https://example.com) [proto](//evil.example) [bs](/\\evil.example)'
+  ].join('\n');
+  await act(async()=>root.render(React.createElement(WorkspaceMarkdown,{children:md})));
+  assert.ok(host.querySelector('.katex'),'LaTeX outside code must render via KaTeX');
+  assert.ok(host.textContent!.includes('\\[not math\\]'),'Inline code must remain untouched');
+  assert.ok(host.textContent!.includes('\\(raw inside tilde fence\\)'),'Tilde fence must remain untouched');
+  const safeAnchor=host.querySelector('a[href="https://example.com"]');
+  assert.ok(safeAnchor);
+  assert.equal(safeAnchor.getAttribute('rel'),'noopener noreferrer');
+  assert.equal(host.querySelector('a[href="//evil.example"]'),null);
+  assert.equal(host.querySelector('a[href="/\\evil.example"]'),null);
+
+  // 2. SearchCommandModal ARIA combobox/listbox/group, admin gating, and Enter on Close button
+  let closed=0,navigated:string[]=[];
+  const ctx:any={
+   me:{id:'u1',name:'Op',role:'operator'},
+   state:{projects:[{id:'p1',name:'Studio'}],repos:[],jobs:[],changes:[]},
+   catalog:[],refresh:async()=>{},project:'p1',setProject:()=>{},
+   go:(p:string)=>{navigated.push(p);},notify:()=>{},modal:()=>{},close:()=>{},
+   run:async()=>true,isAdmin:false,canEdit:true,theme:'dark',setTheme:()=>{}
+  };
+  await act(async()=>root.render(
+   React.createElement(WorkspaceContext.Provider,{value:ctx},
+    React.createElement(SearchCommandModal,{
+     onClose:()=>{closed++;},
+     onNewConversation:()=>{navigated.push('new-conv');},
+     onNewSession:()=>{},onNewAgent:()=>{},onNewWorkflow:()=>{},onNewDeployment:()=>{},onNewRepo:()=>{navigated.push('new-repo');}
+    })
+   )
+  ));
+  const combo=host.querySelector('[role="combobox"]') as HTMLInputElement;
+  assert.ok(combo);
+  assert.ok(host.querySelector('#cmdk-listbox[role="listbox"]'));
+  assert.ok(host.querySelectorAll('#cmdk-listbox [role="group"]').length>=1);
+  assert.ok(!host.textContent!.includes('Connect repository'),'Non-admin operator must not see admin-only Connect repository');
+  // ArrowDown moves active option; Enter inside combobox executes active option
+  await act(async()=>{combo.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));});
+  assert.equal(combo.getAttribute('aria-activedescendant'),'cmdk-opt-1');
+  // Pressing Enter on the Close button MUST NOT trigger option 0/1 from outer wrapper
+  const closeBtn=host.querySelector('button[aria-label="Close"]') as HTMLButtonElement;
+  await act(async()=>{closeBtn.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Enter',bubbles:true}));});
+  assert.equal(navigated.length,0);
+  await act(async()=>{combo.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Enter',bubbles:true}));});
+  assert.equal(closed,1);
  }finally{await act(async()=>root.unmount());dom.window.close();}
 });

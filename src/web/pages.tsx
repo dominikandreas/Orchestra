@@ -1118,7 +1118,7 @@ export function SearchCommandModal({
 
  return (
   <Modal title="Search & commands" size="lg" onClose={onClose}>
-   <div onKeyDown={onPaletteKeyDown}>
+   <div>
    <div className="palette-input-wrap">
     <Search size={15} aria-hidden="true"/>
     <input
@@ -1133,14 +1133,15 @@ export function SearchCommandModal({
      placeholder="Search conversations, sessions, transcripts, changes, or run a command…"
      value={q}
      onChange={e=>setQ(e.target.value)}
+     onKeyDown={onPaletteKeyDown}
     />
     {loading&&<RotateCw size={13} className="spin" aria-hidden="true"/>}
    </div>
 
    <div id="cmdk-listbox" role="listbox" aria-label="Search results and commands" className="palette-results" ref={listRef}>
     {workspaceConversations.length>0&&(
-     <div className="palette-group">
-      <div className="palette-group-title">Matching Conversations</div>
+     <div className="palette-group" role="group" aria-labelledby="cmdk-grp-conversations">
+      <div id="cmdk-grp-conversations" className="palette-group-title">Matching Conversations</div>
       {workspaceConversations.map((ws:Item)=>{
        const idx=cursor++;
        return (
@@ -1148,6 +1149,7 @@ export function SearchCommandModal({
          key={`ws-${ws.id}`}
          id={`cmdk-opt-${idx}`}
          type="button"
+         tabIndex={-1}
          role="option"
          aria-selected={activeIdx===idx}
          data-palette-idx={idx}
@@ -1177,8 +1179,8 @@ export function SearchCommandModal({
     )}
 
     {commands.length>0&&(
-     <div className="palette-group">
-      <div className="palette-group-title">Commands</div>
+     <div className="palette-group" role="group" aria-labelledby="cmdk-grp-commands">
+      <div id="cmdk-grp-commands" className="palette-group-title">Commands</div>
       {commands.map(cmd=>{
        const idx=cursor++;
        return (
@@ -1186,6 +1188,7 @@ export function SearchCommandModal({
          key={cmd.id}
          id={`cmdk-opt-${idx}`}
          type="button"
+         tabIndex={-1}
          role="option"
          aria-selected={activeIdx===idx}
          data-palette-idx={idx}
@@ -1203,8 +1206,8 @@ export function SearchCommandModal({
     )}
 
     {quickSessions.length>0&&(
-     <div className="palette-group">
-      <div className="palette-group-title">{results?'Matching Legacy Sessions':'Recent Legacy Sessions'}</div>
+     <div className="palette-group" role="group" aria-labelledby="cmdk-grp-sessions">
+      <div id="cmdk-grp-sessions" className="palette-group-title">{results?'Matching Legacy Sessions':'Recent Legacy Sessions'}</div>
       {quickSessions.map((s:Item)=>{
        const idx=cursor++;
        return (
@@ -1212,6 +1215,7 @@ export function SearchCommandModal({
          key={s.id}
          id={`cmdk-opt-${idx}`}
          type="button"
+         tabIndex={-1}
          role="option"
          aria-selected={activeIdx===idx}
          data-palette-idx={idx}
@@ -1235,8 +1239,8 @@ export function SearchCommandModal({
     )}
 
     {quickChanges.length>0&&(
-     <div className="palette-group">
-      <div className="palette-group-title">{results?'Matching Change Requests':'Recent Change Requests'}</div>
+     <div className="palette-group" role="group" aria-labelledby="cmdk-grp-changes">
+      <div id="cmdk-grp-changes" className="palette-group-title">{results?'Matching Change Requests':'Recent Change Requests'}</div>
       {quickChanges.map((c:Item)=>{
        const idx=cursor++;
        return (
@@ -1244,6 +1248,7 @@ export function SearchCommandModal({
          key={c.id}
          id={`cmdk-opt-${idx}`}
          type="button"
+         tabIndex={-1}
          role="option"
          aria-selected={activeIdx===idx}
          data-palette-idx={idx}

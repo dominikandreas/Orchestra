@@ -95,7 +95,8 @@
   display: none;
 }
 
-.ws-mobile-backdrop {
+.ws-mobile-backdrop,
+.ws-inspector-backdrop {
   display: none;
 }
 
@@ -180,7 +181,7 @@
 }
 
 .ws-btn-danger-ghost {
-  color: var(--bad) !important;
+  color: var(--bad-fg, var(--bad)) !important;
   border-color: rgba(239, 68, 68, 0.35) !important;
   background: var(--bad-soft) !important;
 }
@@ -320,13 +321,13 @@
 .ws-meta-chip.ok {
   background: var(--ok-soft);
   border-color: rgba(46, 204, 113, 0.3);
-  color: var(--ok);
+  color: var(--ok-fg, var(--ok));
 }
 
 .ws-meta-chip.warn {
   background: var(--warn-soft);
   border-color: rgba(245, 158, 11, 0.35);
-  color: var(--warn);
+  color: var(--warn-fg, var(--warn));
 }
 
 .ws-meta-chip.muted {
@@ -481,7 +482,7 @@
   border-radius: 8px;
   border: 1px solid var(--ws-approval-line);
   background: var(--warn-soft);
-  color: var(--warn);
+  color: var(--warn-fg, var(--warn));
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
@@ -772,7 +773,7 @@
   font-weight: 550;
 }
 .ws-mode-dot.sandbox {
-  color: var(--ok);
+  color: var(--ok-fg, var(--ok));
 }
 .ws-mode-dot.host {
   color: var(--muted);
@@ -1221,7 +1222,7 @@
 }
 .ws-turn-badge.warn {
   background: var(--warn-soft);
-  color: var(--warn);
+  color: var(--warn-fg, var(--warn));
 }
 
 .ws-turn-model {
@@ -1527,10 +1528,10 @@
 
 .ws-tool-group-icon {
   display: inline-flex;
-  color: var(--ok);
+  color: var(--ok-fg, var(--ok));
 }
 .ws-tool-group.is-running .ws-tool-group-icon { color: var(--live); }
-.ws-tool-group.has-failed .ws-tool-group-icon { color: var(--bad); }
+.ws-tool-group.has-failed .ws-tool-group-icon { color: var(--bad-fg, var(--bad)); }
 
 .ws-tool-group-title {
   font-weight: 600;
@@ -1626,9 +1627,9 @@
   font-weight: 600;
   flex-shrink: 0;
 }
-.ws-tool-pill-completed { background: var(--ok-soft); color: var(--ok); }
+.ws-tool-pill-completed { background: var(--ok-soft); color: var(--ok-fg, var(--ok)); }
 .ws-tool-pill-running { background: var(--live-soft); color: var(--live); }
-.ws-tool-pill-failed { background: var(--bad-soft); color: var(--bad); }
+.ws-tool-pill-failed { background: var(--bad-soft); color: var(--bad-fg, var(--bad)); }
 
 .ws-tool-call-body {
   display: grid;
@@ -1815,7 +1816,7 @@
   border-radius: 9px;
   border: 1px solid rgba(239, 68, 68, 0.4);
   background: var(--bad-soft);
-  color: var(--bad);
+  color: var(--bad-fg, var(--bad));
   font-size: 12.5px;
 }
 .ws-turn-error svg {
@@ -1932,7 +1933,7 @@
 .ws-approval-timer.urgent {
   border-color: rgba(239, 68, 68, 0.5);
   background: var(--bad-soft);
-  color: var(--bad);
+  color: var(--bad-fg, var(--bad));
 }
 
 .ws-approval-copy {
@@ -2043,7 +2044,7 @@
 .ws-approval-admin-note {
   font-size: 12px;
   font-weight: 550;
-  color: var(--warn);
+  color: var(--warn-fg, var(--warn));
 }
 
 /* ============================================================================
@@ -2103,7 +2104,7 @@
 }
 
 .ws-composer-stop {
-  color: var(--bad) !important;
+  color: var(--bad-fg, var(--bad)) !important;
   border-color: rgba(239, 68, 68, 0.35) !important;
 }
 
@@ -2157,7 +2158,7 @@
   font-size: 11.5px;
 }
 .ws-discovery-note { color: var(--text-secondary); }
-.ws-discovery-error { color: var(--bad); }
+.ws-discovery-error { color: var(--bad-fg, var(--bad)); }
 
 .chat-composer-hint {
   font-size: 11.5px;
@@ -2730,8 +2731,8 @@
 .ws-memory-card {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 6px 8px;
+  gap: 3px;
+  padding: 7px 8px;
   border-radius: 7px;
   border: 1px solid var(--line);
   background: var(--ws-surface);
@@ -2751,8 +2752,6 @@
 .ws-memory-card-top {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 4px;
   min-width: 0;
 }
 .ws-memory-card-top strong {
@@ -2762,17 +2761,25 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.ws-memory-card-top .ws-meta-chip {
-  font-size: 9.5px;
-  padding: 1px 5px;
-  flex-shrink: 0;
+.ws-memory-card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
 }
-.ws-memory-card small {
-  font-size: 10.5px;
+.ws-memory-card-meta small {
+  font-size: 10px;
   color: var(--text-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
+}
+.ws-memory-card-meta .ws-meta-chip {
+  font-size: 9.5px;
+  padding: 0 5px;
+  flex-shrink: 0;
 }
 
 .ws-memory-meta-box {
@@ -2783,6 +2790,28 @@
   border-radius: 8px;
   border: 1px solid var(--line);
   background: var(--ws-surface);
+}
+
+.ws-memory-active-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.ws-memory-active-head strong {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text);
+  white-space: nowrap;
+}
+.ws-memory-active-head code {
+  font-size: 10.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .ws-memory-meter-row {
@@ -2960,9 +2989,9 @@
   font-weight: 700;
   flex-shrink: 0;
 }
-.ws-git-badge.tone-add { background: var(--ok-soft); color: var(--ok); }
-.ws-git-badge.tone-del { background: var(--bad-soft); color: var(--bad); }
-.ws-git-badge.tone-mod { background: var(--warn-soft); color: var(--warn); }
+.ws-git-badge.tone-add { background: var(--ok-soft); color: var(--ok-fg, var(--ok)); }
+.ws-git-badge.tone-del { background: var(--bad-soft); color: var(--bad-fg, var(--bad)); }
+.ws-git-badge.tone-mod { background: var(--warn-soft); color: var(--warn-fg, var(--warn)); }
 
 .ws-diff-file-path,
 .ws-entry-name {
@@ -3012,7 +3041,7 @@
 .ws-diff-truncated {
   padding: 5px 10px;
   background: var(--warn-soft);
-  color: var(--warn);
+  color: var(--warn-fg, var(--warn));
   font-size: 11px;
   border-bottom: 1px solid var(--line);
 }
@@ -3249,12 +3278,12 @@ button.ws-lineage-item:hover {
 }
 .ws-grant-pill.warn {
   background: var(--warn-soft);
-  color: var(--warn);
+  color: var(--warn-fg, var(--warn));
 }
 
 .ws-turn-err-text {
   font-size: 11.5px;
-  color: var(--bad);
+  color: var(--bad-fg, var(--bad));
   line-height: 1.45;
 }
 
@@ -3288,10 +3317,18 @@ button.ws-lineage-item:hover {
  * 7. Responsive Breakpoints & Reduced Motion
  * ========================================================================== */
 
-/* Medium laptop: keep center stage wide by overlaying inspector cleanly */
+/* Medium laptop: keep center stage wide by overlaying inspector cleanly with scrim */
 @media (max-width: 1180px) and (min-width: 821px) {
   .ws-workbench.ws-has-inspector {
     grid-template-columns: 268px minmax(0, 1fr);
+  }
+  .ws-inspector-backdrop {
+    display: block;
+    position: absolute;
+    inset: 0;
+    z-index: 32;
+    background: rgba(0, 0, 0, 0.36);
+    backdrop-filter: blur(1px);
   }
   .ws-inspector {
     position: absolute;
@@ -3299,8 +3336,20 @@ button.ws-lineage-item:hover {
     right: 0;
     bottom: 0;
     width: min(400px, 52vw);
-    z-index: 30;
+    z-index: 36;
     box-shadow: var(--shadow-lg);
+  }
+}
+
+/* Short viewport guard: prevent approval gate + composer from ever clipping off-screen */
+@media (max-height: 640px) {
+  .ws-stage {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .ws-transcript-shell {
+    flex: 1 0 140px;
+    min-height: 140px;
   }
 }
 
@@ -3318,7 +3367,7 @@ button.ws-lineage-item:hover {
     align-items: center;
     gap: 7px;
     flex: none;
-    margin: 8px 12px 6px;
+    margin: 6px 12px 4px;
     align-self: flex-start;
     z-index: 15;
   }
@@ -3350,11 +3399,23 @@ button.ws-lineage-item:hover {
   .ws-stage {
     flex: 1;
     min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .ws-transcript-shell {
+    flex: 1 0 160px;
+    min-height: 160px;
   }
 
   .ws-session-header {
-    padding: 8px 12px;
-    gap: 8px;
+    padding: 7px 12px;
+    gap: 6px;
+  }
+
+  .ws-session-actions .btn-sm {
+    padding: 4px 8px;
+    font-size: 11.5px;
   }
 
   .ws-host-notice {
@@ -3368,7 +3429,8 @@ button.ws-lineage-item:hover {
 
   .ws-approval-dock {
     padding: 5px 10px 2px;
-    max-height: 46vh;
+    max-height: none;
+    overflow-y: visible;
   }
   .ws-approval-card {
     padding: 9px 11px;
@@ -3380,7 +3442,7 @@ button.ws-lineage-item:hover {
     line-height: 1.38;
   }
   .ws-approval-cmd {
-    max-height: 74px;
+    max-height: 68px;
     font-size: 11.5px;
   }
   .ws-approval-meta code {
@@ -3389,6 +3451,10 @@ button.ws-lineage-item:hover {
 
   .ws-composer-dock {
     padding: 6px 10px 10px;
+  }
+
+  .ws-composer-input {
+    min-height: 38px;
   }
 
   .ws-model-pickers {

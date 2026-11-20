@@ -28,7 +28,7 @@ function normalizeMath(raw: string): string {
 function safeHref(href?: string): string | undefined {
   if (!href) return undefined;
   const trimmed = href.trim();
-  if (!trimmed || trimmed.startsWith('//')) return undefined;
+  if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('/\\')) return undefined;
   if (/^(https?:|mailto:|#|\/)/i.test(trimmed)) return trimmed;
   return undefined;
 }

@@ -43,6 +43,7 @@ import {
   formatBytes,
   formatRelativeTime,
   parseMemoryMeta,
+  scheduleFrame,
   utf8ByteLength
 } from './utils';
 import { WorkspaceMarkdown } from './WorkspaceMarkdown';
@@ -162,7 +163,7 @@ export function ContextInspector({
     const justOpened = open && !prevOpenRef.current;
     prevOpenRef.current = open;
     if (justOpened && typeof window !== 'undefined' && window.innerWidth <= 820) {
-      requestAnimationFrame(() => {
+      scheduleFrame(() => {
         const activeTab = inspectorRef.current?.querySelector<HTMLButtonElement>(
           '[role="tab"][aria-selected="true"]'
         );
@@ -271,6 +272,7 @@ export function ContextInspector({
       setOpenFile(null);
       setFileError('');
       setFileLoading(false);
+      setCopiedCode(false);
     }
 
     if (!open || tab !== 'files' || !session.scopeId) return;
@@ -355,9 +357,36 @@ export function ContextInspector({
     }
     if (nextTab) {
       onTabChange(nextTab);
-      requestAnimationFrame(() => {
+      scheduleFrame(() => {
         document.getElementById(`ws-tab-${nextTab}`)?.focus();
       });
+    }
+  };
+
+  const handleInspectorKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      onClose();
+      return;
+    }
+    if (e.key === 'Tab' && typeof window !== 'undefined' && window.innerWidth <= 820) {
+      const rootEl = inspectorRef.current;
+      if (!rootEl) return;
+      const focusables = Array.from(
+        rootEl.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        )
+      ).filter((el) => el.tabIndex >= 0 || ['BUTTON', 'A', 'INPUT', 'SELECT', 'TEXTAREA'].includes(el.tagName));
+      if (!focusables.length) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey && (document.activeElement === first || !rootEl.contains(document.activeElement))) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
     }
   };
 
@@ -366,12 +395,7 @@ export function ContextInspector({
       ref={inspectorRef}
       className="ws-inspector"
       aria-label="Workspace inspector"
-      onKeyDown={(e) => {
-        if (e.key === 'Escape') {
-          e.stopPropagation();
-          onClose();
-        }
-      }}
+      onKeyDown={handleInspectorKeyDown}
     >
       <div className="ws-inspector-header">
         <div
@@ -507,20 +531,23 @@ export function ContextInspector({
                       <button
                         key={f.path}
                         type="button"
+                        title={`${meta.title} (${f.path})`}
                         aria-pressed={selected}
                         className={cx('ws-memory-card', selected && 'selected')}
                         onClick={() => onSelectMemoryPath(f.path)}
                       >
                         <div className="ws-memory-card-top">
                           <strong>{meta.title}</strong>
+                        </div>
+                        <div className="ws-memory-card-meta">
+                          <small>
+                            {meta.scopeLabel} · {formatBytes(meta.bytes)}
+                          </small>
                           <span className={cx('ws-meta-chip', meta.isReadOnly && 'muted')}>
-                            {meta.isReadOnly && <Lock size={10} aria-hidden="true" />}
+                            {meta.isReadOnly && <Lock size={9} aria-hidden="true" />}
                             {meta.badge}
                           </span>
                         </div>
-                        <small>
-                          {meta.scopeLabel} · {formatBytes(meta.bytes)}
-                        </small>
                       </button>
                     );
                   })}
@@ -528,6 +555,10 @@ export function ContextInspector({
               )}
 
               <div className="ws-memory-meta-box">
+                <div className="ws-memory-active-head">
+                  <strong>{currentMemoryMeta.title}</strong>
+                  <code>{memoryPath}</code>
+                </div>
                 <div className="ws-memory-meter-row">
                   <span>
                     {formatBytes(draftBytes)} / {formatBytes(MAX_MEMORY_BYTES)}

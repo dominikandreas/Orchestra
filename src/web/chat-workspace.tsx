@@ -32,6 +32,7 @@ import {
   agentTone,
   groupTranscriptEvents,
   readStoredModelPref,
+  scheduleFrame,
   writeStoredModelPref
 } from './workspace/utils';
 import { SessionSidebar } from './workspace/SessionSidebar';
@@ -107,6 +108,9 @@ export function ChatWorkspace({
   const [headerRenameDraft, setHeaderRenameDraft] = useState('');
 
   const [navOpen, setNavOpen] = useState(false);
+  const [isMobile, setIsMobile] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth <= 820 : false
+  );
   const [projectState, setProjectState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [projectError, setProjectError] = useState('');
   const [activity, setActivity] = useState('');
@@ -136,6 +140,13 @@ export function ChatWorkspace({
   useEffect(() => {
     if (initialAgentId) setAgent(initialAgentId);
   }, [initialAgentId]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onResize = () => setIsMobile(window.innerWidth <= 820);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   const generation = useRef(0);
   const projectGeneration = useRef(0);
@@ -390,6 +401,7 @@ export function ChatWorkspace({
     setMemory(null);
     setMemoryPath('MEMORY.md');
     setMemoryDrafts({});
+    setMemoryLoading(false);
     setMemoryError('');
     setHeaderRenaming(false);
     setTarget('');
@@ -417,6 +429,7 @@ export function ChatWorkspace({
 
     let stopped = false;
     let cursor = 0;
+    let maxNoticedSeq = 0;
     let initialized = false;
     let hasLoadedOnce = false;
     let hadLoadError = false;
@@ -466,16 +479,20 @@ export function ChatWorkspace({
           }
           latestAgentName = next.session.agentName || latestAgentName;
           const batch = next.events || [];
-          if (initialized) {
-            notices.push(...batch);
-          } else {
-            for (const ev of batch) {
-              if (ev.type === 'text') announcedTurns.add(ev.data?.turnId);
+          for (const ev of batch) {
+            if (typeof ev.seq === 'number' && ev.seq > maxNoticedSeq) {
+              if (initialized) notices.push(ev);
+              maxNoticedSeq = ev.seq;
+            }
+            if (!initialized && ev.type === 'text') {
+              announcedTurns.add(ev.data?.turnId);
             }
           }
           setSnapshot(next);
           appendEvents(batch);
-          cursor = typeof next.next === 'number' ? next.next : cursor;
+          if (typeof next.next === 'number' && next.next > cursor) {
+            cursor = next.next;
+          }
           more = Boolean(next.hasMore);
           hasLoadedOnce = true;
           if (hadLoadError) {
@@ -527,8 +544,11 @@ export function ChatWorkspace({
               if (eventName === 'event' && detail && typeof detail.seq === 'number') {
                 if (detail.seq > cursor) cursor = detail.seq;
                 appendEvents([detail as WorkspaceEvent]);
-                if (initialized) {
+                if (initialized && detail.seq > maxNoticedSeq) {
+                  maxNoticedSeq = detail.seq;
                   emitActivityNotices([detail as WorkspaceEvent], latestAgentName, announcedTurns);
+                } else if (detail.seq > maxNoticedSeq) {
+                  maxNoticedSeq = detail.seq;
                 }
               } else if (eventName === 'session_update' && detail?.session) {
                 if (detail.session.projectId !== project) {
@@ -606,7 +626,19 @@ export function ChatWorkspace({
         scrollToLatest();
       }
     }
-  }, [stream, sessionId, session?.id, snapshot?.approvals?.length]);
+  }, [stream, sessionId, session?.id, snapshot?.approvals?.length, inspectorOpen]);
+
+  useEffect(() => {
+    const el = transcriptRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      if (followRef.current && (!composerEngaged() || resumeAfterSendRef.current)) {
+        scrollToLatest();
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [session?.id]);
 
   const onTranscriptScroll = () => {
     const el = transcriptRef.current;
@@ -712,6 +744,7 @@ export function ChatWorkspace({
             allowCommands: false
           });
         } catch (e) {
+          if (epoch !== generation.current) return false;
           // Preserve the user's opening prompt in the new conversation's composer and surface the error.
           pendingOpeningDraft.current = { sessionId: created.id, text: openingPrompt };
           pendingSessionError.current = {
@@ -721,6 +754,7 @@ export function ChatWorkspace({
           navigateSession(created.id);
           return false;
         }
+        if (epoch !== generation.current) return false;
         navigateSession(created.id);
         return true;
       }
@@ -807,7 +841,7 @@ export function ChatWorkspace({
     const opener = inspectorOpenerRef.current;
     inspectorOpenerRef.current = null;
     if (opener && opener.isConnected) {
-      requestAnimationFrame(() => opener.focus());
+      scheduleFrame(() => opener.focus());
     }
   }, []);
 
@@ -882,6 +916,15 @@ export function ChatWorkspace({
     if (e.key === 'Escape' && navOpen) {
       setNavOpen(false);
       navButtonRef.current?.focus();
+    } else if (
+      e.key === 'Escape' &&
+      inspectorOpen &&
+      session &&
+      typeof window !== 'undefined' &&
+      window.innerWidth <= 1180
+    ) {
+      e.stopPropagation();
+      closeInspector();
     } else if ((e.metaKey || e.ctrlKey) && e.key === '.' && session) {
       e.preventDefault();
       if (inspectorOpen) {
@@ -891,6 +934,9 @@ export function ChatWorkspace({
       }
     }
   };
+
+  const mobileStageObscured = isMobile && (navOpen || (inspectorOpen && Boolean(session)));
+  const mobileSidebarObscured = isMobile && inspectorOpen && Boolean(session);
 
   return (
     <section
@@ -904,6 +950,7 @@ export function ChatWorkspace({
         className="chat-mobile-nav btn"
         aria-expanded={navOpen}
         aria-controls="chat-session-navigation"
+        inert={(mobileSidebarObscured || undefined) as any}
         onClick={() => setNavOpen(!navOpen)}
       >
         <Menu size={14} aria-hidden="true" />
@@ -933,6 +980,7 @@ export function ChatWorkspace({
         canEdit={canEdit}
         busy={busy}
         navOpen={navOpen}
+        inertHidden={mobileSidebarObscured}
         scope={scope}
         onScopeChange={setScope}
         agent={agent}
@@ -988,7 +1036,12 @@ export function ChatWorkspace({
         }
       />
 
-      <div ref={conversationRef} className="chat-conversation ws-stage">
+      <div
+        ref={conversationRef}
+        className="chat-conversation ws-stage"
+        aria-hidden={mobileStageObscured || undefined}
+        inert={(mobileStageObscured || undefined) as any}
+      >
         <div className="chat-live-status" role="status" aria-live="polite" aria-atomic="true">
           {activity}
         </div>
@@ -1054,7 +1107,7 @@ export function ChatWorkspace({
                             if (e.key === 'Escape') {
                               e.stopPropagation();
                               setHeaderRenaming(false);
-                              requestAnimationFrame(() => headerEditBtnRef.current?.focus());
+                              scheduleFrame(() => headerEditBtnRef.current?.focus());
                             }
                           }}
                         />
@@ -1067,7 +1120,7 @@ export function ChatWorkspace({
                           aria-label="Cancel edit"
                           onClick={() => {
                             setHeaderRenaming(false);
-                            requestAnimationFrame(() => headerEditBtnRef.current?.focus());
+                            scheduleFrame(() => headerEditBtnRef.current?.focus());
                           }}
                         >
                           <X size={14} />
@@ -1253,7 +1306,14 @@ export function ChatWorkspace({
                 transcriptEndRef={transcriptEndRef}
                 onTranscriptScroll={onTranscriptScroll}
                 onSelectSession={navigateSession}
-                onUseStarterPrompt={(prompt) => setMessage(prompt)}
+                onUseStarterPrompt={(prompt) => {
+                  setMessage(prompt);
+                  scheduleFrame(() => {
+                    conversationRef.current
+                      ?.querySelector<HTMLTextAreaElement>('.ws-composer-input')
+                      ?.focus();
+                  });
+                }}
               />
 
               {!following && (
@@ -1327,6 +1387,10 @@ export function ChatWorkspace({
           </>
         )}
       </div>
+
+      {inspectorOpen && session && (
+        <div className="ws-inspector-backdrop" aria-hidden="true" onClick={closeInspector} />
+      )}
 
       {session && (
         <ContextInspector

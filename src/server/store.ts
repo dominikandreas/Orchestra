@@ -58,12 +58,12 @@ export function searchEvents(q:string,types:string[],limit=2000,jobs?:string[]){
  const pattern='%'+JSON.stringify(q).slice(1,-1).replace(/[\\%_]/g,m=>'\\'+m)+'%';
  const typeSql=types.map(()=>'?').join(',');
  if(jobs&&jobs.length>0){
-  // Batch large IN lists safely under SQLite's bind parameter limit.
+  // Batch large IN lists safely under SQLite's bind parameter limit without starving later chunks.
   const out:any[]=[];
   const chunkSize=400;
-  for(let i=0;i<jobs.length&&out.length<limit;i+=chunkSize){
+  for(let i=0;i<jobs.length;i+=chunkSize){
    const slice=jobs.slice(i,i+chunkSize);
-   const rows=db.prepare(`SELECT seq,job,type,data FROM events WHERE job IN (${slice.map(()=>'?').join(',')}) AND type IN (${typeSql}) AND data LIKE ? ESCAPE '\\' ORDER BY seq DESC LIMIT ?`).all(...slice,...types,pattern,limit-out.length) as any[];
+   const rows=db.prepare(`SELECT seq,job,type,data FROM events WHERE job IN (${slice.map(()=>'?').join(',')}) AND type IN (${typeSql}) AND data LIKE ? ESCAPE '\\' ORDER BY seq DESC LIMIT ?`).all(...slice,...types,pattern,limit) as any[];
    for(const r of rows)out.push({...r,data:JSON.parse(r.data)});
   }
   out.sort((a,b)=>b.seq-a.seq);
@@ -87,7 +87,8 @@ export function collectSecrets():string[]{
    for(const key of ['key','access','refresh'])if(typeof secret[key]==='string'&&secret[key].length>7)out.push(secret[key]);
   }catch{}
  }
- return out;
+ // Sort longest-first so shorter secret prefixes never mask longer secret tails during replacement.
+ return [...new Set(out)].sort((a,b)=>b.length-a.length);
 }
 export function redactText(input:string,secrets:string[]):string{
  let text=input;

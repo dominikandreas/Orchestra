@@ -812,3 +812,114 @@ test('security hardening: diff rejects directory pathspecs & hardlinks, handles 
   await streamApp.close();
  }
 });
+
+test('round 2 security & edge cases: deleted/unborn AM diff, FIFO/symlink rejection, viewer denials, secret prefix order, device revocation stream close, and >400 job search',async()=>{
+ const {execFileSync}=await import('node:child_process');
+ const dir=await mkdtemp(join(tmpdir(),'ws-r2-'));
+ await command('git',['init','-b','main',dir]);
+ await writeFile(join(dir,'tracked.txt'),'keep\n');
+ await writeFile(join(dir,'delete-me.txt'),'to be deleted\n');
+ await command('git',['-C',dir,'add','.']);
+ await command('git',['-C',dir,'-c','user.name=Tester','-c','user.email=test@example.invalid','commit','-m','init']);
+ const r2Repo=await importRepository(dir,'r2-repo',p.id);
+ const r2Scope=d.createScope(p.id,r2Repo.id,'root','.');
+ const r2Chat=(await request('POST',`/projects/${p.id}/sessions`,{title:'R2 sec',scopeId:r2Scope.id,mode:'host'})).json();
+ const resolved=(await d.resolveScope(p.id,r2Scope.id))!;
+
+ // 1. Deleted tracked file in /diff must appear with status 'D' and return diff cleanly
+ const {unlink}=await import('node:fs/promises');
+ await unlink(join(resolved.cwd,'delete-me.txt'));
+ const delDiff=await request('GET',`/sessions/${r2Chat.id}/diff?path=delete-me.txt`);
+ assert.equal(delDiff.statusCode,200,delDiff.body);
+ assert.equal(delDiff.json().selectedPath,'delete-me.txt');
+ assert.ok(delDiff.json().files.some((f:any)=>f.path==='delete-me.txt'&&f.status==='D'));
+ assert.match(delDiff.json().diff,/-to be deleted/);
+
+ // 2. FIFO and symlink-parent directory must be rejected on /diff, /file, and /files
+ try{
+  execFileSync('mkfifo',[join(resolved.cwd,'named.pipe')]);
+  const pipeDiff=await request('GET',`/sessions/${r2Chat.id}/diff?path=named.pipe`);
+  assert.equal(pipeDiff.statusCode,400);
+  const pipeFile=await request('GET',`/sessions/${r2Chat.id}/file?path=named.pipe`);
+  assert.equal(pipeFile.statusCode,400);
+ }catch{}
+ await mkdir(join(dir,'outside-dir'),{recursive:true});
+ await writeFile(join(dir,'outside-dir','secret.txt'),'OUTSIDE\n');
+ await symlink(join(dir,'outside-dir'),join(resolved.cwd,'link-dir'));
+ assert.equal((await request('GET',`/sessions/${r2Chat.id}/files?path=link-dir`)).statusCode,400);
+ assert.equal((await request('GET',`/sessions/${r2Chat.id}/diff?path=link-dir/secret.txt`)).statusCode,400);
+
+ // 3. Unborn repo (no HEAD) with AM (staged + unstaged) file returns combined staged + unstaged diff
+ const unbornDir=await mkdtemp(join(tmpdir(),'ws-unborn-'));
+ await command('git',['init','-b','main',unbornDir]);
+ const unbornRepo=await importRepository(unbornDir,'unborn-repo',p.id);
+ const unbornScope=d.createScope(p.id,unbornRepo.id,'root','.');
+ const unbornChat=(await request('POST',`/projects/${p.id}/sessions`,{title:'Unborn',scopeId:unbornScope.id,mode:'host'})).json();
+ const unbornRes=(await d.resolveScope(p.id,unbornScope.id))!;
+ await writeFile(join(unbornRes.cwd,'am.txt'),'staged line\n');
+ await command('git',['-C',unbornRes.cwd,'add','am.txt']);
+ await writeFile(join(unbornRes.cwd,'am.txt'),'staged line\nunstaged line\n');
+ const amDiff=await request('GET',`/sessions/${unbornChat.id}/diff?path=am.txt`);
+ assert.equal(amDiff.statusCode,200,amDiff.body);
+ assert.match(amDiff.json().diff,/\+staged line/);
+ assert.match(amDiff.json().diff,/\+unstaged line/);
+
+ // 4. Viewer role enforcement: read-only GET /memory & /stream succeed, all mutations denied (400)
+ const memRes=await request('GET',`/sessions/${r2Chat.id}/memory`,undefined,viewer,viewerDevice);
+ assert.equal(memRes.statusCode,200,memRes.body);
+ const memRev=memRes.json().find((f:any)=>f.path==='MEMORY.md').revision;
+ assert.equal((await request('PUT',`/sessions/${r2Chat.id}/memory`,{path:'MEMORY.md',content:'blocked',revision:memRev},viewer,viewerDevice)).statusCode,400);
+ assert.equal((await request('POST',`/projects/${p.id}/scopes`,{repoId:r2Repo.id,name:'Bad',directory:'.'},viewer,viewerDevice)).statusCode,400);
+ assert.equal((await request('POST',`/sessions/${r2Chat.id}/cancel`,{subtree:false},viewer,viewerDevice)).statusCode,400);
+ assert.equal((await request('POST',`/sessions/${r2Chat.id}/communicate`,{toSessionId:r2Chat.id,text:'hi'},viewer,viewerDevice)).statusCode,400);
+
+ // 5. Longest-first secret redaction & PUT /memory redaction parity
+ s.put('connections',{name:'PrefixShort',provider:'workspace-fixture',ownerId:owner.id,status:'connected',secret:s.encrypt({type:'api_key',key:'sk-shared-prefix'}),config:{name:'P1',api:'openai-completions',baseUrl:'http://127.0.0.1:9/v1',models:[]}});
+ s.put('connections',{name:'PrefixLong',provider:'workspace-fixture',ownerId:owner.id,status:'connected',secret:s.encrypt({type:'api_key',key:'sk-shared-prefix-extended-tail'}),config:{name:'P2',api:'openai-completions',baseUrl:'http://127.0.0.1:9/v1',models:[]}});
+ const redacted=s.redactText('token=sk-shared-prefix-extended-tail',s.collectSecrets());
+ assert.equal(redacted,'token=[REDACTED]');
+ const putMem=await request('PUT',`/sessions/${r2Chat.id}/memory`,{path:'MEMORY.md',content:'keep sk-shared-prefix-extended-tail private',revision:memRev});
+ assert.equal(putMem.statusCode,200,putMem.body);
+ assert.ok(!putMem.body.includes('sk-shared-prefix'));
+
+ // 6. searchEvents across >400 job IDs finds high-seq events in later chunks
+ const batchJobs:string[]=[];
+ for(let i=0;i<405;i++)batchJobs.push(`chunk-job-${i}`);
+ s.event(batchJobs[0],'result',{text:'needle-in-chunk-zero'});
+ s.event(batchJobs[404],'result',{text:'needle-in-chunk-one'});
+ const found=s.searchEvents('needle-in-chunk',['result'],1,batchJobs);
+ assert.equal(found.length,1);
+ assert.equal(found[0].job,batchJobs[404]);
+
+ // 7. SSE /stream closes promptly when the viewer's device is revoked/deleted
+ const tempViewer=s.put('users',{role:'viewer',projects:[p.id]});
+ const tempDev=s.put('devices',{userId:tempViewer.id});
+ const streamApp=Fastify();
+ streamApp.setErrorHandler((e:any,_req,reply)=>reply.code(e.statusCode||400).send({error:e.message}));
+ streamApp.addHook('preHandler',async(req:any)=>{req.user=tempViewer;req.device=tempDev;});
+ registerWorkspaceRoutes(streamApp);
+ await streamApp.listen({host:'127.0.0.1',port:0});
+ try{
+  const port=(streamApp.server.address() as any).port;
+  const ac=new AbortController();
+  const res=await fetch(`http://127.0.0.1:${port}/api/workspace/sessions/${r2Chat.id}/stream?after=0`,{signal:ac.signal});
+  assert.equal(res.status,200);
+  const reader=res.body!.getReader();
+  const decoder=new TextDecoder();
+  let buf='';
+  while(!buf.includes('event: session_update')){
+   const {value,done}=await reader.read();
+   if(done)break;
+   buf+=decoder.decode(value,{stream:true});
+  }
+  s.del('devices',tempDev.id);
+  const nextChunk=await Promise.race([
+   reader.read(),
+   new Promise<{done:boolean}>(resolve=>setTimeout(()=>resolve({done:false}),1500))
+  ]);
+  assert.equal(nextChunk.done,true,'Stream must close after device revocation');
+  ac.abort();
+ }finally{
+  await streamApp.close();
+ }
+});

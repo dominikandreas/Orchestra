@@ -1,8 +1,8 @@
 import { Type } from 'typebox';
 import { z } from 'zod';
 import { all, get, put, del, audit, event, allEvents, eventBus, redact, admin, transaction, type Row } from './store.js';
-import { summarizeAction, summarizeJob, summarizePipeline, summarizeRelease } from './protocol.js';
-import { summarizeJobForAgent as summarizeJobContextForAgent } from './agent-context.js';
+import { summarizeJob, summarizePipeline, summarizeRelease } from './protocol.js';
+import { compactActionRow, sortActiveFirstNewest, summarizeJobForAgent as summarizeJobContextForAgent } from './agent-context.js';
 import { usable } from './providers.js';
 import { projectAccess } from './project-access.js';
 import { resumeChangePipeline } from './change-pipeline.js';
@@ -359,7 +359,7 @@ function buildJobCounts(
  pipelines: Row[],
  subagents: Array<{ isActive: boolean }>,
  workflows: Row[],
- pendingActions: Array<{ status?: string }>,
+ pendingActions: Row[],
  releases: Array<{ status?: string }> = []
 ) {
  const counts = {
@@ -420,11 +420,25 @@ const checkJobsSchema = z.object({
   kind: z.string().min(1).optional(),
   includeChildren: z.boolean().default(true),
   includeWorkflows: z.boolean().default(true),
-  includeSubagents: z.boolean().default(true)
+  includeSubagents: z.boolean().default(true),
+  limit: z.number().int().min(1).max(200).optional()
 });
+
+function compactWatchRow(w: Row): Record<string, any> {
+  const { resumeMessage, ...rest } = w;
+  if (typeof resumeMessage !== 'string') return rest;
+  const trimmed = truncateText(resumeMessage, 300);
+  return {
+    ...rest,
+    resumeMessage: trimmed.value,
+    ...(trimmed.truncated ? { resumeMessageTruncated: true, resumeMessageLength: trimmed.length } : {})
+  };
+}
 
 export function checkAgentJobs(scope: AgentScope, rawArgs: unknown) {
   const args = checkJobsSchema.parse(rawArgs || {});
+  const limit = Math.min(Math.max(1, Number(args.limit) || 40), 200);
+  const actionWatchLimit = Math.min(limit, 25);
   const defaultScope = 'thread';
   let effectiveScope = args.scope || defaultScope;
   if (scope.kind === 'project' && effectiveScope === 'all') effectiveScope = 'project';
@@ -466,7 +480,7 @@ export function checkAgentJobs(scope: AgentScope, rawArgs: unknown) {
     });
   }
 
-  selectedJobs.sort((a, b) => String(b.updated || b.created || '').localeCompare(String(a.updated || a.created || '')));
+  selectedJobs = sortActiveFirstNewest(selectedJobs, ['queued', 'running', 'awaiting_approval', 'blocked']);
 
   let selectedPipelines = lineage.pipelines.filter(p => {
     if (args.projectId && scope.kind === 'admin' && p.projectId !== args.projectId) return false;
@@ -474,6 +488,7 @@ export function checkAgentJobs(scope: AgentScope, rawArgs: unknown) {
     if (effectiveScope === 'thread') return lineage.threadPipelineIds.has(p.id);
     return true;
   });
+  selectedPipelines = sortActiveFirstNewest(selectedPipelines, ['running', 'paused', 'blocked']);
 
   let selectedWorkflows = args.includeWorkflows
     ? lineage.workflows.filter(w => {
@@ -484,6 +499,7 @@ export function checkAgentJobs(scope: AgentScope, rawArgs: unknown) {
         return true;
       })
     : [];
+  selectedWorkflows.sort((a, b) => (b.enabled ? 1 : 0) - (a.enabled ? 1 : 0) || String(b.updated || b.created || '').localeCompare(String(a.updated || a.created || '')));
 
   const allTurns = args.includeSubagents ? all('workspaceTurns') : [];
   const allDeliveries = args.includeSubagents ? all('workspaceDeliveries') : [];
@@ -491,29 +507,50 @@ export function checkAgentJobs(scope: AgentScope, rawArgs: unknown) {
     ? lineage.sessions
         .filter(s => !args.projectId || scope.kind !== 'admin' || s.projectId === args.projectId)
         .map(s => summarizeSubagentSession(s, allTurns, allDeliveries))
+        .sort((a, b) => (b.isActive ? 1 : 0) - (a.isActive ? 1 : 0) || String(b.updated || b.created || '').localeCompare(String(a.updated || a.created || '')))
     : [];
 
-  const threadActions = scope.kind === 'admin'
-    ? all('adminActions').filter(a => a.threadId === scope.threadId).map(summarizeAction)
+  const rawThreadActions = scope.kind === 'admin'
+    ? sortActiveFirstNewest(all('adminActions').filter(a => a.threadId === scope.threadId), ['awaiting_approval', 'running'])
     : [];
 
   const scopedReleases = scope.kind === 'admin'
     ? all('releases')
         .filter(r => effectiveScope === 'all' ? true : effectiveScope === 'run' ? r.adminRunId === scope.runId : r.adminThreadId === scope.threadId)
         .sort((a, b) => String(b.created || '').localeCompare(String(a.created || '')))
-        .slice(0, 20)
+        .slice(0, Math.min(limit, 20))
         .map(summarizeRelease)
     : [];
 
-  const watches = all('agentWatches').filter(w => w.kind === scope.kind && w.threadId === scope.threadId);
+  const rawWatches = sortActiveFirstNewest(
+    all('agentWatches').filter(w => w.kind === scope.kind && w.threadId === scope.threadId),
+    ['watching']
+  );
+
+  const summary = buildJobCounts(selectedJobs, selectedPipelines, selectedSubagents as Array<{ isActive: boolean }>, selectedWorkflows, rawThreadActions, scopedReleases);
+
+  const boundedJobs = selectedJobs.slice(0, limit);
+  const boundedPipelines = selectedPipelines.slice(0, limit);
+  const boundedWorkflows = selectedWorkflows.slice(0, limit);
+  const boundedSubagents = selectedSubagents.slice(0, limit);
+  const boundedActions = rawThreadActions.slice(0, actionWatchLimit).map(compactActionRow);
+  const boundedWatches = rawWatches.slice(0, actionWatchLimit).map(compactWatchRow);
+
+  const truncated =
+    boundedJobs.length < selectedJobs.length ||
+    boundedPipelines.length < selectedPipelines.length ||
+    boundedWorkflows.length < selectedWorkflows.length ||
+    boundedSubagents.length < selectedSubagents.length ||
+    boundedActions.length < rawThreadActions.length ||
+    boundedWatches.length < rawWatches.length;
 
   return {
     scope: effectiveScope,
     threadId: scope.threadId,
     runId: scope.runId,
     ...(scope.kind === 'project' ? { projectId: scope.projectId } : {}),
-    summary: buildJobCounts(selectedJobs, selectedPipelines, selectedSubagents as Array<{ isActive: boolean }>, selectedWorkflows, threadActions, scopedReleases),
-    jobs: selectedJobs.map(j =>
+    summary,
+    jobs: boundedJobs.map(j =>
       summarizeJobBriefForAgent(j, {
         scopeKind: scope.kind,
         threadJobIds: lineage.threadJobIds,
@@ -522,11 +559,22 @@ export function checkAgentJobs(scope: AgentScope, rawArgs: unknown) {
         includeActions: scope.kind === 'admin'
       })
     ),
-    pipelines: selectedPipelines.map(p => summarizePipeline(p)),
-    workflows: selectedWorkflows.map(w => summarizeWorkflowForAgent(w, lineage.jobs, lineage.threadWorkflowIds)),
-    subagents: selectedSubagents,
-    ...(scope.kind === 'admin' ? { actions: threadActions, releases: scopedReleases } : {}),
-    watches
+    pipelines: boundedPipelines.map(p => summarizePipeline(p)),
+    workflows: boundedWorkflows.map(w => summarizeWorkflowForAgent(w, lineage.jobs, lineage.threadWorkflowIds)),
+    subagents: boundedSubagents,
+    ...(scope.kind === 'admin' ? { actions: boundedActions, releases: scopedReleases } : {}),
+    watches: boundedWatches,
+    ...(truncated ? {
+      truncated: true,
+      totalCounts: {
+        jobs: selectedJobs.length,
+        pipelines: selectedPipelines.length,
+        workflows: selectedWorkflows.length,
+        subagents: selectedSubagents.length,
+        ...(scope.kind === 'admin' ? { actions: rawThreadActions.length } : {}),
+        watches: rawWatches.length
+      }
+    } : {})
   };
 }
 
@@ -578,7 +626,7 @@ export function inspectAgentJob(scope: AgentScope, rawArgs: unknown) {
     ? { id: wfRow.id, name: wfRow.name, trigger: wfRow.trigger, enabled: wfRow.enabled, intervalMinutes: wfRow.intervalMinutes, nextRun: wfRow.nextRun, error: wfRow.error }
     : null;
   const actions = scope.kind === 'admin'
-    ? all('adminActions').filter(a => a.jobId === job.id).map(summarizeAction)
+    ? all('adminActions').filter(a => a.jobId === job.id).map(compactActionRow)
     : undefined;
   const { canResume, resumeHint } = resumeEligibility(job, scope.kind);
 
@@ -850,7 +898,7 @@ function evaluateTargets(
       items.push({ targetType: 'action', id: aid, title: aid, status: 'missing', settled: true, error: 'Admin action missing' });
       continue;
     }
-    actionRows.push(summarizeAction(a));
+    actionRows.push(compactActionRow(a));
     const settled = ACTION_SETTLED_STATUSES.has(a.status);
     items.push({
       targetType: 'action',
@@ -1456,7 +1504,8 @@ export function createAgentJobTools(
         kind: Type.Optional(Type.String()),
         includeChildren: Type.Optional(Type.Boolean()),
         includeWorkflows: Type.Optional(Type.Boolean()),
-        includeSubagents: Type.Optional(Type.Boolean())
+        includeSubagents: Type.Optional(Type.Boolean()),
+        limit: Type.Optional(Type.Number())
       }),
       a => checkAgentJobs(scope, a)
     ),

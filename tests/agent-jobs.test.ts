@@ -600,3 +600,33 @@ test('workspace project agent tools check_subagents and check_jobs inspect subag
 
  s.put('workspaceTurns', { id: turn.id, status: 'completed' });
 });
+
+test('check_jobs bounds large admin action results, watches, and total list sizes while preserving summary counts', async () => {
+ const thread = adminAgent.createAdminThread(owner.id);
+ const run = s.put('adminRuns', { threadId: thread.id, authorId: owner.id, status: 'running' });
+ const hugeResult = 'HOST_STDOUT_LINE_'.repeat(3500); // ~59 KB
+ for (let i = 0; i < 30; i++) {
+  s.put('adminActions', {
+   threadId: thread.id,
+   authorId: owner.id,
+   reason: `Action ${i}`,
+   action: { kind: 'host', command: `echo ${i}`, cwd: root },
+   status: i === 0 ? 'awaiting_approval' : 'completed',
+   result: i === 0 ? undefined : hugeResult
+  });
+ }
+ const tools = adminAgent.adminTools(run, { connectionId: connection.id, model: 'fixture' });
+ const checkJobsTool = tools.find(t => t.name === 'check_jobs')!;
+ const res = JSON.parse((await checkJobsTool.execute('call_bounded', {})).content[0].text);
+
+ assert.equal(res.summary.pendingApprovals, 1, 'summary must still count all actions');
+ assert.equal(res.actions.length, 25, 'actions array must be capped');
+ assert.equal(res.actions[0].status, 'awaiting_approval', 'active/awaiting_approval actions must sort first');
+ assert.equal(res.truncated, true);
+ assert.equal(res.totalCounts.actions, 30);
+ const completedAction = res.actions.find((a: any) => a.status === 'completed');
+ assert.ok(completedAction.resultTruncated, 'large action.result must be truncated');
+ assert.ok(completedAction.result.length <= 305);
+
+ s.put('adminRuns', { id: run.id, status: 'completed' });
+});

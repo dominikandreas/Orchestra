@@ -1,5 +1,5 @@
 import { ModelRuntime, DefaultResourceLoader, SettingsManager, getAgentDir } from '@earendil-works/pi-coding-agent';
-import type { CredentialStore,Credential } from '@earendil-works/pi-ai';
+import type { CredentialStore, Credential, Context, Message } from '@earendil-works/pi-ai';
 import { all,get,put,del,encrypt,decrypt,transaction,token,dataDir } from './store.js';
 import { packageManager, pluginPaths, adminDir } from './admin-control.js';
 import { join, resolve } from 'node:path';
@@ -56,6 +56,270 @@ export function ensureAgyEnvironment(){
 export const ensureAgyModelsDiscovered = ensureAgyEnvironment;
 ensureAgyEnvironment();
 
+export const MAX_AGY_PROMPT_BYTES = 150_000;
+const AGY_RECENT_TAIL_PRESERVE = 4;
+const AGY_OLD_TOOL_RESULT_MAX_BYTES = 600;
+const AGY_RECENT_TOOL_RESULT_SOFT_MAX_BYTES = 4_000;
+const AGY_COMPACTION_SUMMARY_PREFIX = 'The conversation history before this point was compacted';
+
+function utf8Bytes(text: string): number {
+ return Buffer.byteLength(text, 'utf8');
+}
+
+function sliceUtf8Head(text: string, maxBytes: number): string {
+ if (maxBytes <= 0 || !text) return '';
+ if (utf8Bytes(text) <= maxBytes) return text;
+ let lo = 0;
+ let hi = text.length;
+ while (lo < hi) {
+  const mid = (lo + hi + 1) >> 1;
+  if (utf8Bytes(text.slice(0, mid)) <= maxBytes) lo = mid;
+  else hi = mid - 1;
+ }
+ if (lo > 0 && lo < text.length) {
+  const code = text.charCodeAt(lo - 1);
+  if (code >= 0xd800 && code <= 0xdbff) lo -= 1;
+ }
+ return text.slice(0, lo);
+}
+
+function sliceUtf8Tail(text: string, maxBytes: number): string {
+ if (maxBytes <= 0 || !text) return '';
+ if (utf8Bytes(text) <= maxBytes) return text;
+ let lo = 0;
+ let hi = text.length;
+ while (lo < hi) {
+  const mid = (lo + hi) >> 1;
+  if (utf8Bytes(text.slice(mid)) <= maxBytes) hi = mid;
+  else lo = mid + 1;
+ }
+ if (lo > 0 && lo < text.length) {
+  const code = text.charCodeAt(lo);
+  if (code >= 0xdc00 && code <= 0xdfff) lo += 1;
+ }
+ return text.slice(lo);
+}
+
+function compactTextHeadTail(text: string, maxBytes: number, headRatio = 0.25): string {
+ const totalBytes = utf8Bytes(text);
+ if (totalBytes <= maxBytes) return text;
+ if (maxBytes <= 96) return sliceUtf8Tail(text, maxBytes);
+ const marker = (omitted: number) => `\n\n[... ${omitted} bytes omitted to fit agy prompt budget ...]\n\n`;
+ const usable = Math.max(32, maxBytes - utf8Bytes(marker(totalBytes)));
+ const headBudget = Math.floor(usable * headRatio);
+ const tailBudget = usable - headBudget;
+ const head = headBudget > 0 ? sliceUtf8Head(text, headBudget) : '';
+ const tail = tailBudget > 0 ? sliceUtf8Tail(text, tailBudget) : '';
+ const omitted = Math.max(0, totalBytes - utf8Bytes(head) - utf8Bytes(tail));
+ return `${head}${marker(omitted)}${tail}`;
+}
+
+function shrinkSerializedToolResults(conversationBody: string, maxPerResultBytes = 500): string {
+ const marker = '\n\n[Tool result]: ';
+ const nextHeadingRe = /\n\n\[(?:User|Assistant|Assistant tool calls|Tool result)\]: /g;
+ let out = '';
+ let pos = 0;
+ while (pos < conversationBody.length) {
+  const idx = conversationBody.startsWith('[Tool result]: ', pos) && pos === 0
+   ? 0
+   : conversationBody.indexOf(marker, pos);
+  if (idx === -1) {
+   out += conversationBody.slice(pos);
+   break;
+  }
+  const prefixEnd = idx === 0 ? '[Tool result]: '.length : idx + marker.length;
+  out += conversationBody.slice(pos, prefixEnd);
+  nextHeadingRe.lastIndex = prefixEnd;
+  const nextMatch = nextHeadingRe.exec(conversationBody);
+  const blockEnd = nextMatch ? nextMatch.index : conversationBody.length;
+  const body = conversationBody.slice(prefixEnd, blockEnd);
+  out += utf8Bytes(body) > maxPerResultBytes ? compactTextHeadTail(body, maxPerResultBytes, 0.6) : body;
+  pos = blockEnd;
+ }
+ return out;
+}
+
+function fitOversizedPromptText(text: string, maxBytes: number): string {
+ if (utf8Bytes(text) <= maxBytes) return text;
+ const openTag = '<conversation>';
+ const closeTag = '</conversation>';
+ const openIdx = text.indexOf(openTag);
+ const closeIdx = text.lastIndexOf(closeTag);
+ if (openIdx !== -1 && closeIdx > openIdx) {
+  const prefix = text.slice(0, openIdx + openTag.length);
+  const suffix = text.slice(closeIdx);
+  const fixedBytes = utf8Bytes(prefix) + utf8Bytes(suffix);
+  if (fixedBytes + 256 < maxBytes) {
+   const innerBudget = maxBytes - fixedBytes;
+   let inner = text.slice(openIdx + openTag.length, closeIdx);
+   if (utf8Bytes(inner) > innerBudget) {
+    inner = shrinkSerializedToolResults(inner, 500);
+   }
+   if (utf8Bytes(inner) > innerBudget) {
+    inner = compactTextHeadTail(inner, innerBudget, 0.2);
+   }
+   return `${prefix}${inner}${suffix}`;
+  }
+ }
+ return compactTextHeadTail(text, maxBytes, 0.25);
+}
+
+function extractMessageText(msg: Message): string {
+ const content = (msg as any).content;
+ if (typeof content === 'string') return content;
+ if (!Array.isArray(content)) return '';
+ const parts: string[] = [];
+ for (const block of content) {
+  if (block?.type === 'text' && typeof block.text === 'string' && block.text) {
+   parts.push(block.text);
+  } else if (msg.role === 'assistant' && block?.type === 'toolCall') {
+   const argsStr = block.arguments ? JSON.stringify(block.arguments) : '{}';
+   const preview = argsStr.length > 240 ? `${argsStr.slice(0, 240)}…` : argsStr;
+   parts.push(`[tool_call: ${block.name}(${preview})]`);
+  }
+ }
+ return parts.join('\n');
+}
+
+function replaceMessageText(msg: Message, text: string): Message {
+ return { ...(msg as any), content: [{ type: 'text', text }] } as Message;
+}
+
+function serializedMsgBytes(msg: Message): number {
+ const body = extractMessageText(msg);
+ if (!body) return 0;
+ const headerBytes = msg.role === 'toolResult' ? 40 : 14;
+ return headerBytes + utf8Bytes(body);
+}
+
+/**
+ * Cap Pi's message context below agy CLI's ~190KB input truncation limit,
+ * shrinking old tool results first and always preserving the latest message and tail.
+ */
+export function budgetContextForAgy(context: Context, maxBytes = MAX_AGY_PROMPT_BYTES): Context {
+ const msgs = context.messages;
+ if (!msgs.length) return context;
+
+ const totalSerialized = msgs.reduce((sum, m) => sum + serializedMsgBytes(m), 0) + Math.max(0, msgs.length - 1) * 2;
+ if (totalSerialized <= maxBytes) return context;
+
+ // Step 1: Compact older toolResult messages while keeping the recent tail intact.
+ const tailBoundary = Math.max(0, msgs.length - AGY_RECENT_TAIL_PRESERVE);
+ const compacted = msgs.map((m, idx) => {
+  if (m.role === 'toolResult' && idx < tailBoundary) {
+   const body = extractMessageText(m);
+   if (utf8Bytes(body) > AGY_OLD_TOOL_RESULT_MAX_BYTES) {
+    return replaceMessageText(m, compactTextHeadTail(body, AGY_OLD_TOOL_RESULT_MAX_BYTES, 0.65));
+   }
+  }
+  return m;
+ });
+
+ const afterToolCompact = compacted.reduce((sum, m) => sum + serializedMsgBytes(m), 0) + Math.max(0, compacted.length - 1) * 2;
+ if (afterToolCompact <= maxBytes) {
+  return { ...context, messages: compacted };
+ }
+
+ // Step 2: Single oversized message (e.g. compaction summarization prompt).
+ if (compacted.length === 1) {
+  const only = compacted[0];
+  const fitted = fitOversizedPromptText(extractMessageText(only), Math.max(128, maxBytes - 48));
+  return { ...context, messages: [replaceMessageText(only, fitted)] };
+ }
+
+ // Step 3: Preserve optional leading compaction summary + tail backwards from newest.
+ const firstBody = extractMessageText(compacted[0]);
+ const hasLeadingSummary = compacted[0].role === 'user' && firstBody.startsWith(AGY_COMPACTION_SUMMARY_PREFIX);
+ const startIndex = hasLeadingSummary ? 1 : 0;
+
+ const keptPrefix: Message[] = [];
+ let prefixBytes = 0;
+ if (hasLeadingSummary) {
+  const summaryCap = Math.min(24_000, Math.floor(maxBytes * 0.2));
+  const fittedSummary = compactTextHeadTail(firstBody, Math.max(256, summaryCap - 24), 0.7);
+  const summaryMsg = replaceMessageText(compacted[0], fittedSummary);
+  keptPrefix.push(summaryMsg);
+  prefixBytes = serializedMsgBytes(summaryMsg) + 2;
+ }
+
+ const markerReserve = 160;
+ let remaining = Math.max(256, maxBytes - prefixBytes - markerReserve);
+ const keptTail: Message[] = [];
+
+ const lastMsg = compacted[compacted.length - 1];
+ const lastBytes = serializedMsgBytes(lastMsg);
+ if (lastBytes <= remaining) {
+  keptTail.push(lastMsg);
+  remaining -= lastBytes + 2;
+ } else {
+  const fittedLast = fitOversizedPromptText(extractMessageText(lastMsg), Math.max(128, remaining - 48));
+  keptTail.push(replaceMessageText(lastMsg, fittedLast));
+  remaining = 0;
+ }
+
+ let firstKeptIdx = compacted.length - 1;
+ for (let i = compacted.length - 2; i >= startIndex; i--) {
+  let candidate = compacted[i];
+  let need = serializedMsgBytes(candidate) + 2;
+  if (candidate.role === 'toolResult' && need > remaining) {
+   const body = extractMessageText(candidate);
+   if (utf8Bytes(body) > AGY_RECENT_TOOL_RESULT_SOFT_MAX_BYTES) {
+    const shrunk = replaceMessageText(candidate, compactTextHeadTail(body, AGY_RECENT_TOOL_RESULT_SOFT_MAX_BYTES, 0.65));
+    if (serializedMsgBytes(shrunk) + 2 <= remaining) {
+     candidate = shrunk;
+     need = serializedMsgBytes(candidate) + 2;
+    }
+   }
+  }
+  if (need > remaining) break;
+  keptTail.unshift(candidate);
+  remaining -= need;
+  firstKeptIdx = i;
+ }
+
+ const omittedCount = firstKeptIdx - startIndex;
+ const finalMessages: Message[] = [...keptPrefix];
+ if (omittedCount > 0) {
+  let omittedBytes = 0;
+  for (let i = startIndex; i < firstKeptIdx; i++) {
+   omittedBytes += serializedMsgBytes(msgs[i]);
+  }
+  finalMessages.push({
+   role: 'user',
+   content: [{
+    type: 'text',
+    text: `[... ${omittedCount} earlier message(s) (${omittedBytes} bytes) omitted to fit agy prompt budget; showing most recent context ...]`
+   }],
+   timestamp: Date.now()
+  });
+ }
+ finalMessages.push(...keptTail);
+ return { ...context, messages: finalMessages };
+}
+
+export function wrapAgyProviderConfig<T extends Record<string, any>>(name: string, config: T): T {
+ if (!config || (name !== 'agy' && config.api !== 'agy-runner')) return config;
+ if ((config as any).__agyPromptBudgetWrapped) return config;
+ const wrapped: Record<string, any> = { ...config, __agyPromptBudgetWrapped: true };
+ if (typeof config.streamSimple === 'function') {
+  const orig = config.streamSimple;
+  wrapped.streamSimple = (model: any, context: Context, options?: any) => orig(model, budgetContextForAgy(context), options);
+ }
+ if (typeof config.stream === 'function') {
+  const orig = config.stream;
+  wrapped.stream = (model: any, context: Context, options?: any) => orig(model, budgetContextForAgy(context), options);
+ }
+ return wrapped as T;
+}
+
+export function protectExtensionProviderRegistrations(registrations: Array<{ name: string; config: any }> | undefined): Array<{ name: string; config: any }> {
+ if (!Array.isArray(registrations)) return [];
+ for (const reg of registrations) {
+  if (reg && reg.config) reg.config = wrapAgyProviderConfig(reg.name, reg.config);
+ }
+ return registrations;
+}
+
 export async function getExtensionProviders(){
  const enabledRecords=all('adminPlugins').filter(p=>p.status==='enabled');
  const fingerprint=enabledRecords.map(p=>`${p.id}:${p.updated||p.created}`).sort().join(';');
@@ -84,7 +348,7 @@ export async function getExtensionProviders(){
    additionalExtensionPaths:extensionPaths,
   });
   await loader.reload();
-  cachedExtensionProviders=loader.getExtensions().runtime.pendingProviderRegistrations||[];
+  cachedExtensionProviders=protectExtensionProviderRegistrations(loader.getExtensions().runtime.pendingProviderRegistrations||[]);
   lastExtensionFingerprint=fingerprint;
   return cachedExtensionProviders;
  }catch(err){

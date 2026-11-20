@@ -233,3 +233,70 @@ test('models.json overrides use an explicit isolated configuration', async () =>
  process.env.ORCHESTRA_MODELS_PATH=file;
  try{const r=await providers.runtime();const copilot=r.getModel('github-copilot','gemini-3.8-flash')!;assert.ok(copilot);assert.equal((copilot.compat as any)?.supportsReasoningEffort,true);assert.ok(copilot.thinkingLevelMap);const google=r.getModel('google','gemini-3.8-flash')!;assert.ok(google);assert.equal(google.reasoning,true);assert.equal(google.thinkingLevelMap?.minimal,'minimal');}finally{if(prior===undefined)delete process.env.ORCHESTRA_MODELS_PATH;else process.env.ORCHESTRA_MODELS_PATH=prior;}
 });
+
+test('budgetContextForAgy preserves latest user message, compaction summary, and wraps agy-runner streamSimple', async () => {
+ const providers = await import('../src/server/providers.js');
+ const bigToolOutput = 'TOOL_OUTPUT_CHUNK_'.repeat(3500); // ~63 KB each
+ const messages: any[] = [
+  {
+   role: 'user',
+   content: [{ type: 'text', text: 'The conversation history before this point was compacted into the following summary:\n\nPRIOR_COMPACTION_GOAL_MARKER' }],
+   timestamp: 1
+  }
+ ];
+ for (let i = 0; i < 8; i++) {
+  messages.push({ role: 'user', content: [{ type: 'text', text: `Turn ${i}: check status` }], timestamp: i * 10 + 2 });
+  messages.push({
+   role: 'assistant',
+   content: [{ type: 'toolCall', id: `call_${i}`, name: 'check_jobs', arguments: { scope: 'all' } }],
+   api: 'openai-responses', provider: 'openai', model: 'gpt-6.1-sol',
+   usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+   stopReason: 'toolUse', timestamp: i * 10 + 3
+  });
+  messages.push({
+   role: 'toolResult',
+   toolCallId: `call_${i}`,
+   toolName: 'check_jobs',
+   content: [{ type: 'text', text: `BEGIN_${i}_` + bigToolOutput + `_END_${i}` }],
+   isError: false,
+   timestamp: i * 10 + 4
+  });
+ }
+ const latestRequest = 'LATEST_ADMIN_REQUEST: please merge and deploy now';
+ messages.push({ role: 'user', content: [{ type: 'text', text: latestRequest }], timestamp: 999 });
+
+ const budgeted = providers.budgetContextForAgy({ messages });
+ const serialized = JSON.stringify(budgeted.messages);
+ assert.ok(Buffer.byteLength(serialized, 'utf8') <= providers.MAX_AGY_PROMPT_BYTES + 2048);
+ assert.ok(serialized.includes('PRIOR_COMPACTION_GOAL_MARKER'), 'leading compaction summary must survive');
+ assert.ok(serialized.includes(latestRequest), 'latest user request at tail must survive');
+
+ // Also verify single-message compaction summarization keeps <previous-summary> and instructions at tail
+ const turns = Array.from({ length: 40 }, (_, i) => `[User]: Step ${i}\n\n[Tool result]: ${'X'.repeat(8000)}`).join('\n\n');
+ const summaryPrompt = `<conversation>\n${turns}\n</conversation>\n\n<previous-summary>\nKEEP_PREVIOUS_SUMMARY\n</previous-summary>\n\nCreate a structured context checkpoint summary.`;
+ const budgetedSummary = providers.budgetContextForAgy({
+  messages: [{ role: 'user', content: [{ type: 'text', text: summaryPrompt }], timestamp: 1000 }]
+ });
+ const summaryText = (budgetedSummary.messages[0].content as any)[0].text;
+ assert.ok(Buffer.byteLength(summaryText, 'utf8') <= providers.MAX_AGY_PROMPT_BYTES);
+ assert.ok(summaryText.includes('KEEP_PREVIOUS_SUMMARY'), 'previous-summary must be preserved');
+ assert.ok(summaryText.includes('Create a structured context checkpoint summary.'), 'summarization instructions at tail must be preserved');
+
+ // Verify wrapAgyProviderConfig intercepts agy-runner streamSimple and leaves non-agy alone
+ let seenContext: any;
+ const agyWrapped = providers.wrapAgyProviderConfig('agy', {
+  api: 'agy-runner',
+  streamSimple: (_m: any, ctx: any) => { seenContext = ctx; return {} as any; }
+ });
+ agyWrapped.streamSimple({}, { messages });
+ assert.ok(JSON.stringify(seenContext.messages).includes(latestRequest));
+ assert.ok(Buffer.byteLength(JSON.stringify(seenContext.messages), 'utf8') <= providers.MAX_AGY_PROMPT_BYTES + 2048);
+
+ let seenPlain: any;
+ const plain = providers.wrapAgyProviderConfig('openai', {
+  api: 'openai-responses',
+  streamSimple: (_m: any, ctx: any) => { seenPlain = ctx; return {} as any; }
+ });
+ plain.streamSimple({}, { messages });
+ assert.equal(seenPlain.messages.length, messages.length);
+});

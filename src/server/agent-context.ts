@@ -663,7 +663,7 @@ export function summarizeRecordForAgent(
  return { ...rest, log: sliceField(log || '', true) };
 }
 
-function sortActiveFirstNewest(rows: Row[], activeStatuses: string[]): Row[] {
+export function sortActiveFirstNewest(rows: Row[], activeStatuses: string[]): Row[] {
  const activeSet = new Set(activeStatuses);
  return [...rows].sort((a, b) => {
   const aAct = activeSet.has(a.status) ? 0 : 1;
@@ -731,7 +731,7 @@ function compactChangeRow(c: Row) {
  };
 }
 
-function compactActionRow(a: Row) {
+export function compactActionRow(a: Row) {
  const s = summarizeAction(a);
  const rawResult = typeof s.result === 'string' ? s.result : s.result !== undefined ? JSON.stringify(s.result) : '';
  if (rawResult.length > 300) {

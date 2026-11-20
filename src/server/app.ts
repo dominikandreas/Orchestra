@@ -17,7 +17,7 @@ import { existsSync,readFileSync,statSync } from 'node:fs';
 import { readFile,writeFile,mkdir,rm } from 'node:fs/promises';
 import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
-import { all,get,put,del,hash,admin,canProject,canOperate,issueInvite,redeemInvite,audit,event,events,allEvents,maxEventSeq,storeRevision,eventBus,searchEvents,encrypt,dataDir,installationDeviceId,type Row } from './store.js';
+import { all,get,put,del,hash,admin,canProject,canOperate,issueInvite,redeemInvite,audit,event,events,allEvents,maxEventSeq,storeRevision,eventBus,searchEvents,encrypt,redact,collectSecrets,redactText,dataDir,installationDeviceId,type Row } from './store.js';
 import { importRepository,createLocalRepository,branches,branchDetails,createBranch,deleteBranch,repoTree,repoBlob,streamRepoRaw,repoCommits,createChange,diffChange,refreshChange,mergeChange,command,git,syncRepository,revision } from './git.js';
 import { runtime,safeConnection,usable } from './providers.js';
 import { enqueue,signalJob,emitAutomation,maybeAutoMerge,submitChangeForJob,updateJobSettings,forkJob,jobDiff,structuredJobDiff,structuredJobFileDiff,visibleAgent } from './jobs.js';
@@ -116,7 +116,7 @@ export async function createApp(){const app=Fastify({logger:false,forceCloseConn
    dirtyKinds.clear();dirtyIds.clear();
   };
   const onChange=(ev:any)=>{
-   if(!ev||ev.kind==='locks'||ev.kind==='triggers')return;
+   if(!ev||ev.kind==='locks'||ev.kind==='triggers'||ev.kind==='workspaceLeases'||ev.kind==='workspaceProcesses'||ev.kind==='workspaceMigrations')return;
    if(!isChangeVisibleToUser(ev,u.id))return;
    latestRev=Math.max(latestRev,ev.revision||0);
    dirtyKinds.add(ev.kind);
@@ -166,7 +166,7 @@ export async function createApp(){const app=Fastify({logger:false,forceCloseConn
   const u=user(req);
   const q=String(req.query?.q||'').trim();
   const limit=Math.min(Math.max(Number(req.query?.limit)||30,1),100);
-  if(q.length<2)return {sessions:[],changes:[]};
+  if(q.length<2)return {sessions:[],changes:[],workspaceSessions:[]};
   const needle=q.toLowerCase();
   const visibleJobs=all('jobs').filter(j=>canProject(u,j.projectId)).sort((a,b)=>b.updated.localeCompare(a.updated));
   const jobSet=new Set(visibleJobs.map(j=>j.id));
@@ -196,7 +196,46 @@ export async function createApp(){const app=Fastify({logger:false,forceCloseConn
    if(!matched){for(const rv of reviews){if(rv.changeId===c.id){matched=snippet(rv.body,needle);if(matched)break;}}}
    if(matched)changes.push({id:c.id,title:c.title,repoId:c.repoId,projectId:c.projectId,status:c.status,updated:c.updated,snippet:matched});
   }
-  return {sessions,changes};
+  const visibleWorkspaceSessions=all('workspaceSessions')
+   .filter(ws=>canProject(u,ws.projectId))
+   .sort((a,b)=>String(b.updated||'').localeCompare(String(a.updated||'')));
+  const visibleWorkspaceIds=visibleWorkspaceSessions.map(ws=>ws.id);
+  const secrets=collectSecrets();
+  const workspaceEventSnippets=new Map<string,string>();
+  for(const ev of searchEvents(q,['user','result','communication','child_result','text'],1000,visibleWorkspaceIds)){
+   if(workspaceEventSnippets.has(ev.job))continue;
+   const rawText=typeof ev.data==='string'?ev.data:typeof ev.data?.text==='string'?ev.data.text:'';
+   const safeText=rawText?redactText(rawText,secrets):'';
+   const s=snippet(safeText,needle);
+   if(s)workspaceEventSnippets.set(ev.job,s);
+  }
+  const workspaceSessions:any[]=[];
+  for(const ws of visibleWorkspaceSessions){
+   if(workspaceSessions.length>=limit)break;
+   const safeTitle=redactText(String(ws.title||''),secrets);
+   const safeAgentName=redactText(String(ws.agentName||''),secrets);
+   const titleMatch=snippet(safeTitle,needle);
+   const agentMatch=snippet(safeAgentName,needle);
+   const evMatch=workspaceEventSnippets.get(ws.id);
+   const matched=titleMatch||evMatch||agentMatch;
+   if(matched){
+    workspaceSessions.push({
+     id:ws.id,
+     title:safeTitle,
+     agentName:safeAgentName,
+     projectId:ws.projectId,
+     scopeId:ws.scopeId,
+     status:ws.status,
+     mode:ws.mode,
+     pinned:Boolean(ws.pinned),
+     archived:Boolean(ws.archived),
+     updated:ws.updated,
+     created:ws.created,
+     snippet:matched
+    });
+   }
+  }
+  return {sessions,changes,workspaceSessions};
  });
  app.post('/api/agents',req=>{
   const b=body(req,z.object({name:z.string().trim().min(1).max(200),description:z.string().max(2000).default(''),instructions:str,projectId:optId,connectionId:z.string().nullable().optional(),model:z.string().nullable().optional(),thinkingLevel:optThinking,autonomy:optMode,kind:kind.default('implement'),tools:z.array(z.string()).optional(),mcpServers:z.array(z.string()).optional()}));

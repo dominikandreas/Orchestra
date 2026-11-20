@@ -367,6 +367,15 @@ const ADMIN_ONLY_KINDS = new Set([
  'adminRuns'
 ]);
 
+const WORKSPACE_SCOPED_KINDS = new Set([
+ 'workspaceSessions',
+ 'workspaceTurns',
+ 'workspaceScopes',
+ 'workspaceApprovals',
+ 'workspaceDeliveries',
+ 'workspaceMemoryEdits'
+]);
+
 /** Determine whether a store change event falls inside the authenticated user's visibility boundary. */
 export function isChangeVisibleToUser(ev: any, userId: string): Row | undefined {
  const u = get('users', userId);
@@ -380,6 +389,14 @@ export function isChangeVisibleToUser(ev: any, userId: string): Row | undefined 
    const thread = get('adminThreads', ev.threadId);
    if (thread?.authorId && thread.authorId !== u.id) return undefined;
   }
+  return u;
+ }
+ if (WORKSPACE_SCOPED_KINDS.has(ev.kind)) {
+  if (!ev.projectId || !canProject(u, ev.projectId)) return undefined;
+  return u;
+ }
+ if (ev.kind === 'workspaceMigrations') {
+  if (!ev.id || !canProject(u, ev.id)) return undefined;
   return u;
  }
  if (ev.kind === 'connections') {

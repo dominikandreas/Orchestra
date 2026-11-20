@@ -1,9 +1,32 @@
 import { existsSync, mkdirSync, writeFileSync, renameSync, realpathSync, lstatSync, readdirSync, openSync, closeSync, fstatSync, readSync, constants } from 'node:fs';
 import { join, resolve, relative, dirname, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { all, get, put, del, transaction, hash, dataDir, canProject, canOperate, type Row } from './store.js';
+import { spawn } from 'node:child_process';
+import { all, get, put, del, transaction, hash, redact, dataDir, canProject, canOperate, type Row } from './store.js';
 import { projectKnowledge } from './project-metadata.js';
 import { command, locked } from './git.js';
+import { cleanGitEnvironment, gitOutput } from './git-process.js';
+
+const MAX_INSPECT_BYTES = 131072;
+
+function isProtectedSegment(part: string): boolean {
+ const lower = part.toLowerCase();
+ return (
+  lower === '.git' ||
+  lower === '.ssh' ||
+  lower === '.aws' ||
+  lower === '.env' ||
+  lower.startsWith('.env.') ||
+  /\.(pem|key)$/i.test(lower)
+ );
+}
+
+export function isProtectedRelPath(relPath: string): boolean {
+ if (!relPath || relPath.startsWith('/') || relPath.includes('\\') || /[\x00-\x1f\x7f]/.test(relPath)) {
+  return true;
+ }
+ return relPath.split('/').some((part) => part === '..' || isProtectedSegment(part));
+}
 
 export function access(userId:string,deviceId:string,projectId:string,write=false){
  const user=get('users',userId),device=get('devices',deviceId);
@@ -23,7 +46,7 @@ export function mapRepositories(projectId:string){
 }
 export function createScope(projectId:string,repoId:string,name:string,directory:string){
  scoped('repos',repoId,projectId);
- if(!directory||directory.includes('\\')||directory.startsWith('/')||directory.split('/').some(p=>p==='..'||p==='.git'||p==='' )||/[\x00-\x1f]/.test(directory))throw Error('Invalid subproject directory');
+ if(!directory||directory.includes('\\')||directory.startsWith('/')||directory.split('/').some(p=>p==='..'||p===''||isProtectedSegment(p))||/[\x00-\x1f\x7f]/.test(directory))throw Error('Invalid subproject directory');
  return put('workspaceScopes',{projectId,repoId,name,directory,revision:randomUUID()});
 }
 export async function resolveScope(projectId:string,scopeId?:string){
@@ -40,17 +63,18 @@ export async function resolveScope(projectId:string,scopeId?:string){
   renameSync(temp,checkout);
  });
  const root=realpathSync(checkout),cwd=realpathSync(resolve(root,scope.directory));
- if(!inside(root,cwd)||cwd.split(sep).includes('.git'))throw Error('Subproject escapes checkout');
+ const relParts=relative(root,cwd).split(sep).filter(Boolean);
+ if(!inside(root,cwd)||relParts.some(isProtectedSegment))throw Error('Subproject escapes checkout');
  if(!lstatSync(cwd).isDirectory())throw Error('Subproject is not a directory');
  return {scope,repo,root,cwd};
 }
 /** All file tools prohibit symlinks, Git control files, and common credential files. Host bash is separately privileged. */
 export function filePath(root:string,path:string,write=false){
- if(!path||path.includes('\\')||/[\x00-\x1f]/.test(path))throw Error('Invalid file path');
+ if(!path||path.includes('\\')||/[\x00-\x1f\x7f]/.test(path))throw Error('Invalid file path');
  const target=resolve(root,path);
  if(!inside(root,target))throw Error('Path outside subproject');
  const parts=relative(root,target).split(sep);
- if(parts.some(p=>p==='.git'||p==='.ssh'||p==='.aws'||p==='.env'||p.startsWith('.env.')||/\.(pem|key)$/i.test(p)))throw Error('Protected file');
+ if(parts.some(isProtectedSegment))throw Error('Protected file');
  let cursor=root;
  for(const part of parts){cursor=join(cursor,part);try{if(lstatSync(cursor).isSymbolicLink())throw Error('Symlink paths are not allowed');}catch(e:any){if(e.code!=='ENOENT')throw e;}}
  if(!write&&!existsSync(target))throw Error('File not found');
@@ -67,6 +91,19 @@ export function readTextFile(path:string,maxBytes:number){
   while(size<buffer.length&&(n=readSync(fd,buffer,size,buffer.length-size,null))>0)size+=n;
   if(size>maxBytes)throw Error(`File too large (limit ${maxBytes} bytes)`);
   return buffer.subarray(0,size).toString('utf8');
+ }finally{closeSync(fd);}
+}
+/** Bounded prefix reader for diff previews; rejects symlinks, FIFOs/devices, and hardlinks. */
+function readTextPrefix(path:string,maxBytes:number):{content:string;truncated:boolean}{
+ const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+ try{
+  const stat=fstatSync(fd);
+  if(!stat.isFile()||stat.nlink!==1)throw Error('Only regular, non-hardlinked files are allowed');
+  const buffer=Buffer.alloc(maxBytes+1);let size=0,n=0;
+  while(size<buffer.length&&(n=readSync(fd,buffer,size,buffer.length-size,null))>0)size+=n;
+  const truncated=size>maxBytes;
+  const content=buffer.subarray(0,truncated?maxBytes:size).toString('utf8');
+  return {content,truncated};
  }finally{closeSync(fd);}
 }
 /** Pin each parent directory with no-follow opens. A sandbox background process
@@ -87,7 +124,7 @@ export function withScopedPath<T>(root:string,path:string,createDirectories:bool
 }
 export function listFiles(root:string,path:string){return withScopedPath(root,path||'.',false,full=>{
  const fd=openSync(full,constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);
- try{return readdirSync(`/proc/self/fd/${fd}`,{withFileTypes:true}).filter(e=>!e.isSymbolicLink()&&!['.git','.env','.ssh','.aws'].includes(e.name)&&!e.name.startsWith('.env.')&&!/\.(pem|key)$/i.test(e.name)).slice(0,500).map(e=>({name:e.name,directory:e.isDirectory()}));}finally{closeSync(fd);}
+ try{return readdirSync(`/proc/self/fd/${fd}`,{withFileTypes:true}).filter(e=>!e.isSymbolicLink()&&!isProtectedSegment(e.name)).map(e=>({name:e.name,directory:e.isDirectory()})).sort((a,b)=>Number(b.directory)-Number(a.directory)||a.name.localeCompare(b.name)).slice(0,500);}finally{closeSync(fd);}
 });}
 export function acquireLease(root:string,turnId:string){return transaction(()=>{
  for(const l of all('workspaceLeases'))if(inside(l.root,root)||inside(root,l.root)){if(l.quarantined)throw Error('Checkout quarantined after uncertain execution cleanup; administrator must stop orphans and restart before retrying');return false;}
@@ -112,7 +149,7 @@ export function readMemory(session:Row,key?:string){
  const keys=memoryKeys(session);if(key&&!keys.includes(key))throw Error('Memory scope denied');
  return (key?[key]:keys).map(path=>{
   const full=filePath(memoryRoot(session.projectId),path,true);
-  const content=existsSync(full)?readTextFile(full,65536):(path.endsWith('/IDENTITY.md')?session.identity:'');
+  const content=existsSync(full)?readTextFile(full,65536):(path.endsWith('/IDENTITY.md')?(session.identity||''):'');
   if(Buffer.byteLength(content)>65536)throw Error(`Memory file too large: ${path}`);
   return {path,content,revision:hash(content),missing:!existsSync(full)};
  });
@@ -126,5 +163,302 @@ export function writeMemory(session:Row,path:string,content:string,revision:stri
   const temp=full+'.'+randomUUID();writeFileSync(temp,content,{mode:0o600,flag:'wx'});renameSync(temp,full);
   put('workspaceMemoryEdits',{projectId:session.projectId,sessionId:session.id,agentId:session.agentId,path,actor,previousRevision:revision,revision:hash(content)});
   return readMemory(session,path)[0];
+ });
+}
+
+function hasSymlinkSegment(baseDir: string, relPosixPath: string): boolean {
+ let cursor = baseDir;
+ for (const part of relPosixPath.split('/')) {
+  if (!part || part === '.') continue;
+  cursor = join(cursor, part);
+  try {
+   if (lstatSync(cursor).isSymbolicLink()) return true;
+  } catch (e: any) {
+   if (e.code !== 'ENOENT') return true;
+   break;
+  }
+ }
+ return false;
+}
+
+function capUtf8(text: string, maxBytes: number): { text: string; truncated: boolean } {
+ const buf = Buffer.from(text, 'utf8');
+ if (buf.length <= maxBytes) return { text, truncated: false };
+ return { text: buf.subarray(0, maxBytes).toString('utf8'), truncated: true };
+}
+
+function formatNewFileDiff(relPath: string, content: string): string {
+ const header = `--- /dev/null\n+++ b/${relPath}\n`;
+ if (!content) return header;
+ const hasTrailingNewline = content.endsWith('\n');
+ const lines = hasTrailingNewline ? content.slice(0, -1).split('\n') : content.split('\n');
+ const body = lines.map((line) => `+${line}`).join('\n');
+ const suffix = hasTrailingNewline ? '\n' : '\n\\ No newline at end of file\n';
+ return `${header}@@ -0,0 +1,${lines.length} @@\n${body}${suffix}`;
+}
+
+async function gitBounded(
+ cwd: string,
+ args: string[],
+ maxBytes: number,
+ timeout = 30000
+): Promise<{ stdout: string; truncated: boolean }> {
+ return new Promise((resolvePromise, rejectPromise) => {
+  const p = spawn('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'core.quotePath=false', ...args], {
+   cwd,
+   env: { ...cleanGitEnvironment(), GIT_LITERAL_PATHSPECS: '1' },
+   stdio: ['ignore', 'pipe', 'pipe']
+  });
+  const chunks: Buffer[] = [];
+  const errChunks: Buffer[] = [];
+  let bytes = 0;
+  let errBytes = 0;
+  let truncated = false;
+  let settled = false;
+
+  const finish = (err?: Error) => {
+   if (settled) return;
+   settled = true;
+   clearTimeout(timer);
+   if (err) {
+    rejectPromise(err);
+   } else {
+    resolvePromise({
+     stdout: Buffer.concat(chunks).toString('utf8'),
+     truncated
+    });
+   }
+  };
+
+  const timer = setTimeout(() => {
+   p.kill('SIGKILL');
+   finish(Error('Git inspection timed out'));
+  }, timeout);
+
+  p.stdout.on('data', (chunk: Buffer) => {
+   if (truncated || settled) return;
+   if (bytes + chunk.length > maxBytes) {
+    const remaining = maxBytes - bytes;
+    if (remaining > 0) chunks.push(chunk.subarray(0, remaining));
+    bytes = maxBytes;
+    truncated = true;
+    p.kill('SIGKILL');
+    finish();
+    return;
+   }
+   chunks.push(chunk);
+   bytes += chunk.length;
+  });
+
+  p.stderr.on('data', (chunk: Buffer) => {
+   if (errBytes < 20000) {
+    const slice = chunk.subarray(0, 20000 - errBytes);
+    errChunks.push(slice);
+    errBytes += slice.length;
+   }
+  });
+
+  p.on('error', (err) => finish(err));
+  p.on('close', (code) => {
+   if (settled) return;
+   if (code === 0 || truncated) {
+    finish();
+   } else {
+    const stderr = Buffer.concat(errChunks).toString('utf8').trim();
+    finish(Error(stderr || `Git exited ${code}`));
+   }
+  });
+ });
+}
+
+export async function inspectWorkspaceFiles(projectId: string, scopeId: string, relPath = '.') {
+ const scope = scoped('workspaceScopes', scopeId, projectId);
+ const repo = scoped('repos', scope.repoId, projectId);
+ const cleanPath = relPath || '.';
+ if (isProtectedRelPath(cleanPath)) {
+  throw Error('Protected file');
+ }
+ if (!existsSync(checkoutPath(repo.id))) {
+  return redact({ initialized: false, scope, path: cleanPath, entries: [] });
+ }
+ const mapping = (await resolveScope(projectId, scopeId))!;
+ const entries = listFiles(mapping.cwd, cleanPath).sort((a, b) => {
+  if (a.directory !== b.directory) return a.directory ? -1 : 1;
+  return a.name.localeCompare(b.name);
+ });
+ return redact({ initialized: true, scope: mapping.scope, path: cleanPath, entries });
+}
+
+export async function readWorkspaceScopedFile(projectId: string, scopeId: string, relPath: string) {
+ const scope = scoped('workspaceScopes', scopeId, projectId);
+ const repo = scoped('repos', scope.repoId, projectId);
+ if (isProtectedRelPath(relPath) || relPath === '.') {
+  throw Error('Protected file');
+ }
+ if (!existsSync(checkoutPath(repo.id))) {
+  throw Error('Checkout not initialized yet');
+ }
+ const mapping = (await resolveScope(projectId, scopeId))!;
+ const content = withScopedPath(mapping.cwd, relPath, false, (full) => readTextFile(full, MAX_INSPECT_BYTES));
+ return redact({
+  path: relPath,
+  content,
+  revision: hash(content),
+  bytes: Buffer.byteLength(content, 'utf8')
+ });
+}
+
+export interface WorkspaceDiffFile {
+ path: string;
+ status: string;
+ untracked: boolean;
+}
+
+export async function inspectWorkspaceDiff(projectId: string, scopeId: string, targetPath?: string) {
+ const scope = scoped('workspaceScopes', scopeId, projectId);
+ const repo = scoped('repos', scope.repoId, projectId);
+ if (targetPath !== undefined && targetPath !== '' && (isProtectedRelPath(targetPath) || targetPath === '.')) {
+  throw Error('Protected file');
+ }
+ if (!existsSync(checkoutPath(repo.id))) {
+  return {
+   initialized: false,
+   branch: null as string | null,
+   files: [] as WorkspaceDiffFile[],
+   diff: '',
+   selectedPath: null as string | null,
+   truncated: false
+  };
+ }
+
+ const mapping = (await resolveScope(projectId, scopeId))!;
+ const branch = await gitOutput(mapping.root, ['rev-parse', '--abbrev-ref', 'HEAD'], 1024, 15000)
+  .then((value) => value.trim() || null)
+  .catch(() => null);
+
+ const scopeDir = relative(mapping.root, mapping.cwd).split(sep).join('/') || '.';
+ const rawStatus = await gitOutput(
+  mapping.root,
+  ['status', '--porcelain=v1', '-uall', '-z', '--', scopeDir],
+  1024 * 1024,
+  30000
+ );
+
+ const files: WorkspaceDiffFile[] = [];
+ const seen = new Set<string>();
+ const tokens = rawStatus.split('\0');
+ for (let i = 0; i < tokens.length; i++) {
+  const entry = tokens[i];
+  if (!entry || entry.length < 4) continue;
+  const x = entry[0];
+  const y = entry[1];
+  const repoRelPath = entry.slice(3);
+  // In git status --porcelain=v1 -z, renames/copies emit "XY new\0old\0".
+  if (x === 'R' || x === 'C' || y === 'R' || y === 'C') {
+   i++;
+  }
+  if (!repoRelPath || isProtectedRelPath(repoRelPath)) continue;
+  const fullPath = resolve(mapping.root, repoRelPath);
+  if (!inside(mapping.cwd, fullPath)) continue;
+  const scopeRelPath = relative(mapping.cwd, fullPath).split(sep).join('/');
+  if (!scopeRelPath || scopeRelPath === '.' || isProtectedRelPath(scopeRelPath)) continue;
+  if (hasSymlinkSegment(mapping.cwd, scopeRelPath)) continue;
+  const xy = entry.slice(0, 2);
+  const untracked = xy === '??';
+  try {
+   const stat = lstatSync(fullPath);
+   if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1) continue;
+  } catch (e: any) {
+   // Deleted tracked files no longer exist on disk (ENOENT); skip untracked/unreadable errors.
+   if (untracked || e?.code !== 'ENOENT') continue;
+  }
+  if (seen.has(scopeRelPath)) continue;
+  seen.add(scopeRelPath);
+  files.push({
+   path: scopeRelPath,
+   status: untracked ? '??' : xy.trim() || xy,
+   untracked
+  });
+ }
+ files.sort((a, b) => a.path.localeCompare(b.path));
+
+ const requestedPath =
+  targetPath === undefined
+   ? (files.length > 0 ? files[0].path : null)
+   : targetPath === ''
+    ? null
+    : targetPath;
+
+ let selectedPath: string | null = null;
+ let diff = '';
+ let truncated = false;
+
+ if (requestedPath) {
+  if (isProtectedRelPath(requestedPath) || requestedPath === '.') {
+   throw Error('Protected file');
+  }
+  const absTarget = filePath(mapping.cwd, requestedPath, true);
+  const normalizedTarget = relative(mapping.cwd, absTarget).split(sep).join('/');
+  if (!normalizedTarget || normalizedTarget === '.' || isProtectedRelPath(normalizedTarget)) {
+   throw Error('Protected file');
+  }
+  if (hasSymlinkSegment(mapping.cwd, normalizedTarget)) {
+   throw Error('Symlink paths are not allowed');
+  }
+  try {
+   const stat = lstatSync(absTarget);
+   if (stat.isDirectory()) throw Error('Path must refer to a file, not a directory');
+   if (stat.isSymbolicLink()) throw Error('Symlink paths are not allowed');
+   if (!stat.isFile() || stat.nlink !== 1) throw Error('Only regular, non-hardlinked files are allowed');
+  } catch (e: any) {
+   if (e?.code !== 'ENOENT') throw e;
+  }
+
+  const matched = files.find((f) => f.path === normalizedTarget);
+  if (matched) {
+   selectedPath = normalizedTarget;
+   if (matched.untracked) {
+    const preview = withScopedPath(mapping.cwd, normalizedTarget, false, (full) =>
+     readTextPrefix(full, MAX_INSPECT_BYTES)
+    );
+    const formatted = formatNewFileDiff(normalizedTarget, preview.content);
+    const capped = capUtf8(formatted, MAX_INSPECT_BYTES);
+    diff = capped.text;
+    truncated = preview.truncated || capped.truncated;
+   } else {
+    const repoRelTarget = relative(mapping.root, absTarget).split(sep).join('/');
+    if (!inside(mapping.root, absTarget) || isProtectedRelPath(repoRelTarget)) {
+     throw Error('Protected file');
+    }
+    let result: { stdout: string; truncated: boolean };
+    try {
+     result = await gitBounded(mapping.root, ['diff', 'HEAD', '--', repoRelTarget], MAX_INSPECT_BYTES, 30000);
+    } catch {
+     // Unborn repository (no HEAD yet): combine staged index diff and unstaged working-tree diff.
+     const cached = await gitBounded(mapping.root, ['diff', '--cached', '--', repoRelTarget], MAX_INSPECT_BYTES, 30000);
+     const unstaged = await gitBounded(mapping.root, ['diff', '--', repoRelTarget], MAX_INSPECT_BYTES, 30000);
+     if (cached.stdout && unstaged.stdout) {
+      const capped = capUtf8(`${cached.stdout.trimEnd()}\n${unstaged.stdout}`, MAX_INSPECT_BYTES);
+      result = {
+       stdout: capped.text,
+       truncated: cached.truncated || unstaged.truncated || capped.truncated
+      };
+     } else {
+      result = cached.stdout ? cached : unstaged;
+     }
+    }
+    diff = result.stdout;
+    truncated = result.truncated;
+   }
+  }
+ }
+
+ return redact({
+  initialized: true,
+  branch,
+  files,
+  diff,
+  selectedPath,
+  truncated
  });
 }

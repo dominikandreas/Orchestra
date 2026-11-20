@@ -1,7 +1,7 @@
 import {requestOptions} from './request';
 export type Item=Record<string,any>;
 
-export const token=()=>localStorage.getItem('relay.device');
+export const token=()=>{try{return localStorage.getItem('relay.device');}catch{return null;}};
 const etagCache=new Map<string,{etag:string;data:any}>();
 let etagToken='';
 export function clearApiCache(){etagCache.clear();}

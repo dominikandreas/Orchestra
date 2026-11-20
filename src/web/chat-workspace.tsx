@@ -20,6 +20,7 @@ import {
 import { cx, onInvalidate, subscribeSse, type Item } from './lib';
 import type {
   InspectorTab,
+  ThinkingLevel,
   WorkspaceConnectionChoice,
   WorkspaceEvent,
   WorkspaceMemoryFile,
@@ -31,6 +32,7 @@ import type {
 import {
   agentTone,
   groupTranscriptEvents,
+  isValidThinkingLevel,
   readStoredModelPref,
   scheduleFrame,
   writeStoredModelPref
@@ -41,6 +43,7 @@ import { ApprovalGate } from './workspace/ApprovalGate';
 import { WorkspaceComposer } from './workspace/WorkspaceComposer';
 import { ContextInspector } from './workspace/ContextInspector';
 import { WorkspaceLaunchpad } from './workspace/WorkspaceLaunchpad';
+import type { ModelSelectionProps } from './workspace/ModelThinkingPickers';
 
 type Props = {
   api: (path: string, method?: string, data?: any) => Promise<any>;
@@ -89,6 +92,10 @@ export function ChatWorkspace({
 
   const [connection, setConnection] = useState('');
   const [model, setModel] = useState('');
+  const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>(() => {
+    const stored = readStoredModelPref(project);
+    return isValidThinkingLevel(stored?.thinkingLevel) ? stored.thinkingLevel : 'off';
+  });
   const [message, setMessage] = useState('');
   const [edits, setEdits] = useState(false);
   const [commands, setCommands] = useState(false);
@@ -130,6 +137,13 @@ export function ChatWorkspace({
   const pendingOpeningDraft = useRef<{ sessionId: string; text: string } | null>(null);
   const pendingSessionError = useRef<{ sessionId: string; message: string } | null>(null);
   const lastConnProjectRef = useRef(project);
+  const syncedSessionPrefRef = useRef<string | null>(null);
+  const sessionPrefRef = useRef<{
+    sessionId: string;
+    connectionId?: string;
+    model?: string;
+    thinkingLevel?: ThinkingLevel;
+  } | null>(null);
 
   const [target, setTarget] = useState('');
   const [communication, setCommunication] = useState('');
@@ -178,6 +192,13 @@ export function ChatWorkspace({
     lastConnProjectRef.current = project;
     setProviderChoices([]);
     setConnectionState('loading');
+    const stored = readStoredModelPref(project);
+    if (projectSwitched) {
+      const sessPref = sessionPrefRef.current?.sessionId === sessionId ? sessionPrefRef.current : null;
+      if (!sessPref?.thinkingLevel) {
+        setThinkingLevel(isValidThinkingLevel(stored?.thinkingLevel) ? stored.thinkingLevel : 'off');
+      }
+    }
     if (!project) {
       setConnectionState('empty');
       return;
@@ -187,14 +208,18 @@ export function ChatWorkspace({
         if (stopped) return;
         setProviderChoices(list);
         setConnectionState(list.length ? 'ready' : 'empty');
-        const stored = readStoredModelPref(project);
+        const currentStored = readStoredModelPref(project);
+        const sessPref = sessionPrefRef.current?.sessionId === sessionId ? sessionPrefRef.current : null;
         setConnection((old) => {
-          if (projectSwitched && stored?.connectionId && list.some((c) => c.id === stored.connectionId)) {
-            return stored.connectionId;
+          if (sessPref?.connectionId && list.some((c) => c.id === sessPref.connectionId)) {
+            return sessPref.connectionId;
+          }
+          if (projectSwitched && currentStored?.connectionId && list.some((c) => c.id === currentStored.connectionId)) {
+            return currentStored.connectionId;
           }
           if (list.some((c) => c.id === old)) return old;
-          if (stored?.connectionId && list.some((c) => c.id === stored.connectionId)) {
-            return stored.connectionId;
+          if (currentStored?.connectionId && list.some((c) => c.id === currentStored.connectionId)) {
+            return currentStored.connectionId;
           }
           return list[0]?.id || '';
         });
@@ -225,7 +250,16 @@ export function ChatWorkspace({
         const models = (result?.models || []) as WorkspaceModelChoice[];
         setCatalog({ project, connection, models });
         const stored = readStoredModelPref(project);
+        const sessPref = sessionPrefRef.current?.sessionId === sessionId ? sessionPrefRef.current : null;
         setModel((old) => {
+          if (
+            sessPref &&
+            (!sessPref.connectionId || sessPref.connectionId === connection) &&
+            sessPref.model &&
+            models.some((m) => m.id === sessPref.model)
+          ) {
+            return sessPref.model;
+          }
           if (models.some((m) => m.id === old)) return old;
           if (
             stored?.connectionId === connection &&
@@ -260,14 +294,98 @@ export function ChatWorkspace({
     providerChoices.some((c) => c.id === connection) &&
     validModels.some((m) => m.id === model);
 
+  // Sync persisted connection, model, and thinking effort once when switching to a saved session
+  useEffect(() => {
+    if (!session?.id || syncedSessionPrefRef.current === session.id) return;
+    syncedSessionPrefRef.current = session.id;
+    const nextThinking = isValidThinkingLevel(session.thinkingLevel)
+      ? session.thinkingLevel
+      : undefined;
+    const nextConn =
+      typeof session.connectionId === 'string' && session.connectionId
+        ? session.connectionId
+        : undefined;
+    const nextModel =
+      typeof session.model === 'string' && session.model ? session.model : undefined;
+    if (!nextConn && !nextModel && !nextThinking) {
+      sessionPrefRef.current = null;
+      return;
+    }
+    sessionPrefRef.current = {
+      sessionId: session.id,
+      connectionId: nextConn,
+      model: nextModel,
+      thinkingLevel: nextThinking
+    };
+    if (nextThinking) {
+      setThinkingLevel(nextThinking);
+    }
+    if (nextConn && providerChoices.some((c) => c.id === nextConn)) {
+      setConnection(nextConn);
+      if (
+        nextModel &&
+        catalog?.project === project &&
+        catalog?.connection === nextConn &&
+        catalog.models.some((m) => m.id === nextModel)
+      ) {
+        setModel(nextModel);
+      }
+    } else if (
+      !nextConn &&
+      nextModel &&
+      catalog?.project === project &&
+      catalog?.connection === connection &&
+      catalog.models.some((m) => m.id === nextModel)
+    ) {
+      setModel(nextModel);
+    }
+  }, [
+    session?.id,
+    session?.connectionId,
+    session?.model,
+    session?.thinkingLevel,
+    providerChoices,
+    catalog,
+    project,
+    connection
+  ]);
+
   const handleConnectionChange = (nextConn: string) => {
+    sessionPrefRef.current = null;
+    if (sessionId) syncedSessionPrefRef.current = sessionId;
     setConnection(nextConn);
-    writeStoredModelPref(project, nextConn, '');
+    writeStoredModelPref(project, nextConn, '', thinkingLevel);
   };
 
   const handleModelChange = (nextModel: string) => {
+    sessionPrefRef.current = null;
+    if (sessionId) syncedSessionPrefRef.current = sessionId;
     setModel(nextModel);
-    writeStoredModelPref(project, connection, nextModel);
+    writeStoredModelPref(project, connection, nextModel, thinkingLevel);
+  };
+
+  const handleThinkingLevelChange = (nextThinking: ThinkingLevel) => {
+    sessionPrefRef.current = null;
+    if (sessionId) syncedSessionPrefRef.current = sessionId;
+    setThinkingLevel(nextThinking);
+    writeStoredModelPref(project, connection, model, nextThinking);
+  };
+
+  const modelSelection: ModelSelectionProps = {
+    project,
+    providerChoices,
+    connectionState,
+    connection,
+    onConnectionChange: handleConnectionChange,
+    validModels,
+    modelState,
+    modelError,
+    model,
+    onModelChange: handleModelChange,
+    validModel,
+    thinkingLevel,
+    onThinkingLevelChange: handleThinkingLevelChange,
+    onRetryDiscovery: () => setRetry((n) => n + 1)
   };
 
   // Load & refresh project workspace payload
@@ -390,6 +508,8 @@ export function ChatWorkspace({
   useEffect(() => {
     const epoch = ++generation.current;
     memoryGeneration.current++;
+    syncedSessionPrefRef.current = null;
+    sessionPrefRef.current = null;
     followRef.current = true;
     resumeAfterSendRef.current = false;
     setFollowing(true);
@@ -708,7 +828,10 @@ export function ChatWorkspace({
         scopeId: parent ? session?.scopeId : scope || undefined,
         agentId: parent ? session?.agentId : agent,
         mode: parent ? session?.mode : mode,
-        parentSessionId: parent
+        parentSessionId: parent,
+        ...(!parent && connection ? { connectionId: connection } : {}),
+        ...(!parent && model ? { model } : {}),
+        ...(!parent && thinkingLevel !== 'off' ? { thinkingLevel } : {})
       }
     )) as WorkspaceSession;
     if (epoch !== projectGeneration.current || sessionEpoch !== generation.current) return null;
@@ -740,6 +863,7 @@ export function ChatWorkspace({
             message: openingPrompt,
             connectionId: connection,
             model,
+            thinkingLevel,
             allowEdits: false,
             allowCommands: false
           });
@@ -780,6 +904,7 @@ export function ChatWorkspace({
       message,
       connectionId: connection,
       model,
+      thinkingLevel,
       allowEdits: edits,
       allowCommands: commands
     });
@@ -989,6 +1114,7 @@ export function ChatWorkspace({
         onModeChange={setMode}
         newTitle={newTitle}
         onNewTitleChange={setNewTitle}
+        modelSelection={modelSelection}
         onProjectChange={onProject}
         onSelectSession={navigateSession}
         onCreateSession={() => void action(async () => { await create(undefined, newTitle.trim() || undefined); })}
@@ -1069,7 +1195,7 @@ export function ChatWorkspace({
             onAgentChange={setAgent}
             mode={mode}
             onModeChange={setMode}
-            validModel={validModel}
+            modelSelection={modelSelection}
             onSelectSession={navigateSession}
             onQuickStart={handleQuickStart}
           />
@@ -1346,22 +1472,11 @@ export function ChatWorkspace({
             {canEdit && (
               <div className="ws-composer-dock">
                 <WorkspaceComposer
-                  project={project}
                   session={session}
                   isAdmin={isAdmin}
                   busy={busy}
                   active={active}
-                  providerChoices={providerChoices}
-                  connectionState={connectionState}
-                  connection={connection}
-                  onConnectionChange={handleConnectionChange}
-                  validModels={validModels}
-                  modelState={modelState}
-                  modelError={modelError}
-                  model={model}
-                  onModelChange={handleModelChange}
-                  validModel={validModel}
-                  onRetryDiscovery={() => setRetry((n) => n + 1)}
+                  {...modelSelection}
                   message={message}
                   onMessageChange={(next) => {
                     if (next.trim().length > 0) resumeAfterSendRef.current = false;

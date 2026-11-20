@@ -25,7 +25,7 @@ import {
   Send,
   X
 } from 'lucide-react';
-import { cx } from '../lib';
+import { cx, thinkingLabel } from '../lib';
 import type {
   ContextSnapshot,
   InspectorTab,
@@ -1112,6 +1112,11 @@ export function ContextInspector({
                       </span>
                       {t.allowCommands && (
                         <span className="ws-grant-pill warn">Commands granted</span>
+                      )}
+                      {t.thinkingLevel && t.thinkingLevel !== 'off' && (
+                        <span className="ws-grant-pill">
+                          Thinking: {thinkingLabel[t.thinkingLevel] || t.thinkingLevel}
+                        </span>
                       )}
                     </div>
                     {t.error && <p className="ws-turn-err-text">{t.error}</p>}

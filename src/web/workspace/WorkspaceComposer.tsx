@@ -1,39 +1,15 @@
 import React, { useEffect, useRef } from 'react';
-import {
-  AlertCircle,
-  ArrowUp,
-  Cpu,
-  FileEdit,
-  Loader2,
-  RefreshCw,
-  Square,
-  Terminal
-} from 'lucide-react';
+import { ArrowUp, FileEdit, Square, Terminal } from 'lucide-react';
 import { cx } from '../lib';
 import { VoiceButton } from '../voice';
-import type {
-  WorkspaceConnectionChoice,
-  WorkspaceModelChoice,
-  WorkspaceSession
-} from './types';
+import type { WorkspaceSession } from './types';
+import { ModelThinkingPickers, type ModelSelectionProps } from './ModelThinkingPickers';
 
-interface WorkspaceComposerProps {
-  project: string;
+interface WorkspaceComposerProps extends ModelSelectionProps {
   session: WorkspaceSession;
   isAdmin: boolean;
   busy: boolean;
   active: boolean;
-  providerChoices: WorkspaceConnectionChoice[];
-  connectionState: string;
-  connection: string;
-  onConnectionChange: (nextConnection: string) => void;
-  validModels: WorkspaceModelChoice[];
-  modelState: string;
-  modelError: string;
-  model: string;
-  onModelChange: (nextModel: string) => void;
-  validModel: boolean;
-  onRetryDiscovery: () => void;
   message: string;
   onMessageChange: (next: string) => void;
   edits: boolean;
@@ -65,6 +41,8 @@ export function WorkspaceComposer({
   model,
   onModelChange,
   validModel,
+  thinkingLevel,
+  onThinkingLevelChange,
   onRetryDiscovery,
   message,
   onMessageChange,
@@ -132,89 +110,23 @@ export function WorkspaceComposer({
         </div>
       )}
 
-      <div className="chat-controls ws-composer-top">
-        <div className="ws-model-pickers">
-          <Cpu size={13} className="ws-model-icon" aria-hidden="true" />
-          <select
-            aria-label="Model connection"
-            value={connection}
-            onChange={(e) => onConnectionChange(e.target.value)}
-          >
-            <option value="">Choose connected provider</option>
-            {providerChoices.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-
-          <select
-            aria-label="Model"
-            value={model}
-            onChange={(e) => onModelChange(e.target.value)}
-          >
-            <option value="">Choose model</option>
-            {validModels.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.name || m.id}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        {(connectionState === 'error' || modelState === 'error' || modelState === 'empty') && (
-          <button
-            type="button"
-            className="btn btn-sm ws-retry-btn"
-            onClick={onRetryDiscovery}
-          >
-            <RefreshCw size={12} aria-hidden="true" />Retry model discovery
-          </button>
-        )}
-      </div>
-
-      <div className="ws-composer-notices">
-        {connectionState === 'loading' && (
-          <small className="ws-discovery-note">
-            <Loader2 size={12} className="spin" aria-hidden="true" />
-            Loading connections…
-          </small>
-        )}
-        {connectionState === 'error' && (
-          <small role="alert" className="ws-discovery-error">
-            <AlertCircle size={12} aria-hidden="true" />
-            Could not load project connections. Retry or check project access.
-          </small>
-        )}
-        {modelState === 'loading' && (
-          <small className="ws-discovery-note">
-            <Loader2 size={12} className="spin" aria-hidden="true" />
-            Loading workspace models…
-          </small>
-        )}
-        {modelState === 'empty' && (
-          <small className="ws-discovery-note">
-            No network models are available for this connection in the isolated workspace runtime.
-            Check the provider configuration.
-          </small>
-        )}
-        {modelState === 'error' && (
-          <small role="alert" className="ws-discovery-error">
-            <AlertCircle size={12} aria-hidden="true" />
-            {modelError}
-          </small>
-        )}
-        {connectionState !== 'loading' && !validModel && (
-          <p className="chat-composer-hint">
-            {connectionState === 'empty'
-              ? 'No connected providers are available to this project. Connect a provider and select a model to send a message. '
-              : 'Connect a provider and select a model to send a message. '}
-            <a href={`/settings?project=${encodeURIComponent(project)}`}>
-              Open connection settings
-            </a>
-          </p>
-        )}
-      </div>
+      <ModelThinkingPickers
+        variant="composer"
+        project={project}
+        providerChoices={providerChoices}
+        connectionState={connectionState}
+        connection={connection}
+        onConnectionChange={onConnectionChange}
+        validModels={validModels}
+        modelState={modelState}
+        modelError={modelError}
+        model={model}
+        onModelChange={onModelChange}
+        validModel={validModel}
+        thinkingLevel={thinkingLevel}
+        onThinkingLevelChange={onThinkingLevelChange}
+        onRetryDiscovery={onRetryDiscovery}
+      />
 
       <textarea
         ref={textareaRef}

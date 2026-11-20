@@ -14,6 +14,7 @@ import {
 import { cx } from '../lib';
 import type { WorkspaceProjectPayload, WorkspaceScope, WorkspaceSession } from './types';
 import { agentTone, formatRelativeTime } from './utils';
+import { ModelThinkingPickers, type ModelSelectionProps } from './ModelThinkingPickers';
 
 interface WorkspaceLaunchpadProps {
   project: string;
@@ -30,7 +31,7 @@ interface WorkspaceLaunchpadProps {
   onAgentChange: (id: string) => void;
   mode: string;
   onModeChange: (m: string) => void;
-  validModel: boolean;
+  modelSelection: ModelSelectionProps;
   onSelectSession: (id: string) => void;
   onQuickStart: (openingPrompt?: string) => Promise<boolean> | void;
 }
@@ -50,7 +51,7 @@ export function WorkspaceLaunchpad({
   onAgentChange,
   mode,
   onModeChange,
-  validModel,
+  modelSelection,
   onSelectSession,
   onQuickStart
 }: WorkspaceLaunchpadProps) {
@@ -110,7 +111,7 @@ export function WorkspaceLaunchpad({
     ...(workspace.agents || [])
   ];
 
-  const canSendOpening = Boolean(openingPrompt.trim()) && validModel;
+  const canSendOpening = Boolean(openingPrompt.trim()) && modelSelection.validModel;
 
   return (
     <div className="ws-launchpad-scroll">
@@ -217,6 +218,14 @@ export function WorkspaceLaunchpad({
               </div>
             </div>
 
+            <div className="ws-quickstart-section">
+              <div className="ws-quickstart-section-head">
+                <span className="ws-quickstart-label">Provider, model &amp; thinking effort</span>
+                <span className="ws-quickstart-hint">Adjustable per turn after starting</span>
+              </div>
+              <ModelThinkingPickers variant="launchpad" disabled={busy} {...modelSelection} />
+            </div>
+
             <form
               className="ws-quickstart-form"
               onSubmit={async (e) => {
@@ -230,9 +239,9 @@ export function WorkspaceLaunchpad({
                 type="text"
                 aria-label="Opening message"
                 placeholder={
-                  validModel
+                  modelSelection.validModel
                     ? 'Optional: type your first message to start and send immediately…'
-                    : 'Optional: draft your opening message (select a model after starting)…'
+                    : 'Optional: draft your opening message (choose a provider and model above to send)…'
                 }
                 value={openingPrompt}
                 onChange={(e) => setOpeningPrompt(e.target.value)}

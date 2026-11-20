@@ -24,6 +24,7 @@ const server=http.createServer(async(req,res)=>{
  if(last.role==='user'&&text.includes('EDIT-FIXTURE')){chunk({role:'assistant',tool_calls:[{index:0,id:'edit',type:'function',function:{name:'write_file',arguments:JSON.stringify({path:'direct.txt',content:'direct edit',revision:s.hash('')})}}]});chunk({},'tool_calls');}
  else if(last.role==='user'&&text.includes('SPAWN-FIXTURE')){chunk({role:'assistant',tool_calls:[{index:0,id:'spawn',type:'function',function:{name:'spawn_agent',arguments:JSON.stringify({title:'Child output',message:'Child remembers identity'})}}]});chunk({},'tool_calls');}
  else if(last.role==='user'&&text.includes('COMMAND-FIXTURE')){chunk({role:'assistant',tool_calls:[{index:0,id:'cmd',type:'function',function:{name:'bash',arguments:JSON.stringify({command:text.includes('HOLD-COMMAND-FIXTURE')?'sleep 30; printf forbidden > demoted.txt':'printf approved > approved.txt',timeoutSeconds:10})}}]});chunk({},'tool_calls');}
+ else if(last.role==='user'&&text.includes('REASONING-FIXTURE')){chunk({role:'assistant',reasoning_content:'Deliberating carefully. '});chunk({reasoning_content:'Done thinking.'});chunk({content:'Reasoned answer.'});chunk({},'stop');}
  else {chunk({role:'assistant',content:'Persistent named agent response.'});chunk({},'stop');}
  res.end('data: [DONE]\n\n');
 });
@@ -810,6 +811,7 @@ test('security hardening: diff rejects directory pathspecs & hardlinks, handles 
   assert.ok(!buf.includes('sessionFile'));
  }finally{
   await streamApp.close();
+  await w.recoverWorkspace();
  }
 });
 
@@ -921,5 +923,86 @@ test('round 2 security & edge cases: deleted/unborn AM diff, FIFO/symlink reject
   ac.abort();
  }finally{
   await streamApp.close();
+  await w.recoverWorkspace();
  }
+});
+
+test('sessions persist initial provider, model and thinking effort, stream thinking deltas, and propagate to child sessions',async()=>{
+ const reasonerConn=s.put('connections',{
+  name:'Reasoner Fixture',
+  provider:'workspace-reasoner',
+  ownerId:owner.id,
+  status:'connected',
+  secret:s.encrypt({type:'api_key',key:'reasoner-secret'}),
+  config:{
+   name:'Reasoner Fixture',
+   api:'openai-completions',
+   baseUrl:`http://127.0.0.1:${(server.address() as any).port}/v1`,
+   models:[{id:'fixture-reasoner',name:'Fixture Reasoner',reasoning:true,compat:{supportsReasoningEffort:true},input:['text'],contextWindow:32000,maxTokens:2048,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}}]
+  }
+ });
+
+ // Reject invalid thinking effort or inaccessible connection on session creation
+ assert.equal((await request('POST',`/projects/${p.id}/sessions`,{thinkingLevel:'max-invalid'})).statusCode,400);
+ assert.equal((await request('POST',`/projects/${p.id}/sessions`,{connectionId:reasonerConn.id},operator,operatorDevice)).statusCode,400);
+
+ // Create session with explicit provider, model, and thinkingLevel
+ const createdRes=await request('POST',`/projects/${p.id}/sessions`,{
+  title:'Reasoned chat',
+  scopeId:scope.id,
+  mode:'host',
+  connectionId:reasonerConn.id,
+  model:'fixture-reasoner',
+  thinkingLevel:'high'
+ });
+ assert.equal(createdRes.statusCode,200,createdRes.body);
+ const created=createdRes.json();
+ assert.equal(created.connectionId,reasonerConn.id);
+ assert.equal(created.model,'fixture-reasoner');
+ assert.equal(created.thinkingLevel,'high');
+
+ // PATCH updates model and thinkingLevel, rejects invalid thinkingLevel
+ const patchBad=await request('PATCH',`/sessions/${created.id}`,{thinkingLevel:'invalid'});
+ assert.equal(patchBad.statusCode,400);
+ const patchOk=await request('PATCH',`/sessions/${created.id}`,{thinkingLevel:'xhigh'});
+ assert.equal(patchOk.statusCode,200,patchOk.body);
+ assert.equal(patchOk.json().thinkingLevel,'xhigh');
+
+ // Send turn inheriting/explicitly using thinkingLevel and verify wire reasoning_effort + thinking events
+ const turnRes=await request('POST',`/sessions/${created.id}/messages`,{
+  message:'REASONING-FIXTURE analyze carefully',
+  connectionId:reasonerConn.id,
+  model:'fixture-reasoner',
+  thinkingLevel:'medium'
+ });
+ assert.equal(turnRes.statusCode,200,turnRes.body);
+ const turn=await wait(turnRes.json().id);
+ assert.equal(turn.status,'completed',turn.error);
+ assert.equal(turn.thinkingLevel,'medium');
+ assert.equal(wire.at(-1)?.reasoning_effort,'medium');
+
+ const snapRes=await request('GET',`/sessions/${created.id}`);
+ assert.equal(snapRes.statusCode,200);
+ const snap=snapRes.json();
+ assert.equal(snap.session.thinkingLevel,'medium');
+ const thinkingText=snap.events.filter((e:any)=>e.type==='thinking').map((e:any)=>e.data?.text||'').join('');
+ assert.match(thinkingText,/Deliberating carefully\. Done thinking\./);
+
+ // Spawned child inherits parent's connectionId, model, and thinkingLevel
+ const spawnTurnRes=await request('POST',`/sessions/${created.id}/messages`,{
+  message:'SPAWN-FIXTURE',
+  connectionId:reasonerConn.id,
+  model:'fixture-reasoner',
+  thinkingLevel:'high'
+ });
+ assert.equal(spawnTurnRes.statusCode,200);
+ assert.equal((await wait(spawnTurnRes.json().id)).status,'completed');
+ const child=s.all('workspaceSessions').find(c=>c.parentSessionId===created.id)!;
+ assert.ok(child);
+ assert.equal(child.connectionId,reasonerConn.id);
+ assert.equal(child.model,'fixture-reasoner');
+ assert.equal(child.thinkingLevel,'high');
+ const childTurn=s.all('workspaceTurns').find(t=>t.sessionId===child.id)!;
+ assert.equal((await wait(childTurn.id)).status,'completed');
+ assert.equal(childTurn.thinkingLevel,'high');
 });

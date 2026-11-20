@@ -7,7 +7,8 @@ import { join, dirname } from 'node:path';
 import { all,get,put,del,event,events,redact,dataDir,admin,hash,type Row } from './store.js';
 import { buildRestartContinuationPrompt,claimRestartCandidates,compactSessionTree,formatWorkspaceMemorySections } from './agent-context.js';
 import { createWorkspaceJobTools,notifyWatchMonitor } from './agent-jobs.js';
-import { usable,workspaceModelRuntime } from './providers.js';
+import { isAllowedWorkspaceModel,usable,workspaceModelRuntime } from './providers.js';
+import { attachAgyBridge,createAgyToolBridge,type AgyTurnBridge } from './agy-bridge.js';
 import { access,scoped,resolveScope,acquireLease,releaseLease,initializeMemory,readMemory,writeMemory,withScopedPath,readTextFile,listFiles,checkoutPath,inside } from './workspace-data.js';
 
 const active=new Map<string,{abort:AbortController;session?:any}>();
@@ -280,7 +281,7 @@ export async function pump(){
  }finally{pumping=false;}
 }
 async function runTurn(turn:Row,state:{abort:AbortController;session?:any}){
- let session:any,manager:SessionManager|undefined,mapping:Awaited<ReturnType<typeof resolveScope>>,container:string|undefined,watch:ReturnType<typeof setInterval>|undefined,limit:ReturnType<typeof setTimeout>|undefined,leased=false,started=false;
+ let session:any,manager:SessionManager|undefined,mapping:Awaited<ReturnType<typeof resolveScope>>,container:string|undefined,agyBridge:AgyTurnBridge|undefined,watch:ReturnType<typeof setInterval>|undefined,limit:ReturnType<typeof setTimeout>|undefined,leased=false,started=false;
  const signal=state.abort.signal;
  try{
   access(turn.authorId,turn.deviceId,turn.projectId,true);
@@ -307,7 +308,7 @@ async function runTurn(turn:Row,state:{abort:AbortController;session?:any}){
   }
   guard(turn);if(signal.aborted)throw Error('Execution cancelled');
   const mr=await workspaceModelRuntime(turn.connectionId),c=get('connections',turn.connectionId)!;
-  const model=mr.getModel(c.provider,turn.model);if(!model||!(model as any).baseUrl?.match(/^https?:\/\//))throw Error('Selected network model unavailable in workspace');
+  const model=mr.getModel(c.provider,turn.model);if(!model||!isAllowedWorkspaceModel(c,model))throw Error('Selected network model unavailable in workspace');
   const dir=join(dataDir,'workspace-sessions',s.id);mkdirSync(dir,{recursive:true,mode:0o700});
   const {effectiveIdentity,memoryBlock}=formatWorkspaceMemorySections(s,memory);
   const parentLine=s.parentSessionId?` Parent session: ${s.parentSessionId} (use message_session to report outcomes).`:'';
@@ -326,6 +327,26 @@ async function runTurn(turn:Row,state:{abort:AbortController;session?:any}){
   }
   acknowledgeDeliveries(s.id,manager.getSessionFile()!);
   let calls=0,streamedThinking='';
+  if(c.provider==='agy'||(model as any).api==='agy-runner'){
+   agyBridge=await createAgyToolBridge({
+    tools,
+    systemPrompt:prompt,
+    toolGuidance:[
+     '## Orchestra Workspace MCP Tools',
+     `All Orchestra project chat tools (${tools.map(t=>`\`${t.name}\``).join(', ')}) are exposed on your \`orchestra_tools\` MCP server.`,
+     'Always use these Orchestra MCP tools for repository files, curated memory, commands, subagent sessions, and jobs instead of directly accessing host files or running shell commands outside the MCP server.',
+     `Current turn permissions: allowEdits=${turn.allowEdits}, allowCommands=${turn.allowCommands}, mode=${s.mode}.`
+    ].join('\n'),
+    onToolStart:({toolCallId,name,args})=>{
+     event(s.id,'tool',{turnId:turn.id,name,args,toolCallId});
+     if(++calls>50){state.abort.abort();void session?.abort();}
+    },
+    onToolEnd:({toolCallId,name,result,isError})=>{
+     event(s.id,'tool_result',{turnId:turn.id,name,result,isError,toolCallId});
+    }
+   });
+   attachAgyBridge(mr,agyBridge);
+  }
   session.subscribe((e:any)=>{
    if(e.type==='message_end'&&e.message?.role==='user')put('workspaceTurns',{id:turn.id,promptPersisted:true});
    else if(e.type==='message_update'){
@@ -344,6 +365,7 @@ async function runTurn(turn:Row,state:{abort:AbortController;session?:any}){
   });
   if(signal.aborted)throw Error('Execution cancelled');
   await session.prompt(turn.message,{expandPromptTemplates:false});guard(turn);
+  await agyBridge?.close().catch(()=>{});agyBridge=undefined;
   if(signal.aborted)throw Error('Execution cancelled or execution limit reached');
   const last=session.messages.filter((m:any)=>m.role==='assistant').at(-1);if(['error','aborted'].includes(last?.stopReason))throw Error(last.errorMessage||'Model turn failed');
   const text=redact(session.getLastAssistantText()||'Tools completed.');event(s.id,'result',{turnId:turn.id,agentId:s.agentId,agentName:s.agentName,text});
@@ -354,7 +376,7 @@ async function runTurn(turn:Row,state:{abort:AbortController;session?:any}){
    const error=redact(String(e));put('workspaceTurns',{id:turn.id,status:closing?'interrupted':'failed',error,...(closing?{interruptedByRestart:true,restartPending:true}:{})});put('workspaceSessions',{id:turn.sessionId,status:closing?'interrupted':'failed'});event(turn.sessionId,'status',{turnId:turn.id,status:closing?'interrupted':'failed',error});
   }
  }finally{
-  clearInterval(watch);clearTimeout(limit);session?.dispose();
+  clearInterval(watch);clearTimeout(limit);await agyBridge?.close().catch(()=>{});session?.dispose();
   // Leave pending on a pre-prompt failure/crash; a later turn deduplicates persisted IDs.
   if(manager?.getSessionFile())try{acknowledgeDeliveries(turn.sessionId,manager.getSessionFile()!);}catch{/* Retain pending delivery for retry/inspection. */}
   let cleanupFailed=all('workspaceProcesses').some(p=>p.turnId===turn.id);

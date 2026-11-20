@@ -561,8 +561,9 @@ export async function createApp(){const app=Fastify({logger:false,forceCloseConn
   if(sf&&existsSync(sf)){try{const st=statSync(sf);sfStamp=`${st.mtimeMs}:${st.size}`;}catch{}}
   const runs=all('adminRuns').filter(r=>r.threadId===id);
   const messages=all('adminMessages').filter(m=>m.threadId===id);
+  const actions=all('adminActions').filter(a=>a.threadId===id);
   const runMaxSeq=runs.reduce((m,r)=>Math.max(m,maxEventSeq(r.id)),0);
-  const etag=makeEtag('admin-thread',id,summary?'s1':'s0',coalesce?'c1':'c0',t.updated,sfStamp,messages.map(m=>`${m.id}:${m.updated}`),runs.map(r=>`${r.id}:${r.status}:${r.updated}`),runMaxSeq);
+  const etag=makeEtag('admin-thread',id,summary?'s1':'s0',coalesce?'c1':'c0',t.updated,sfStamp,messages.map(m=>`${m.id}:${m.updated}`),runs.map(r=>`${r.id}:${r.status}:${r.updated}`),actions.map(a=>{const rel=a.action?.deploymentId?get('releases',a.action.deploymentId):undefined;return `${a.id}:${a.status}:${a.updated}:${rel?`${rel.status}:${rel.health||''}:${rel.updated}`:''}`;}),runMaxSeq);
   if(sendNotModifiedIfMatch(req,reply,etag))return;
   return adminThread(id,u.id,{summary,coalesce});
  });
@@ -604,6 +605,18 @@ export async function createApp(){const app=Fastify({logger:false,forceCloseConn
    }else if(ev.kind==='adminThreads'&&ev.id===id){
     if(!isAuthorized()){sse.close();return;}
     sse.send({revision:ev.revision,kind:ev.kind,id:ev.id},'thread_update',ev.revision);
+   }else if(ev.kind==='adminActions'){
+    const actionThreadId=ev.threadId||get('adminActions',ev.id)?.threadId;
+    if(actionThreadId===id){
+     if(!isAuthorized()){sse.close();return;}
+     sse.send({revision:ev.revision,kind:ev.kind,id:ev.id},'thread_update',ev.revision);
+    }
+   }else if(ev.kind==='releases'){
+    const hasLinkedAction=all('adminActions').some(a=>a.threadId===id&&a.action?.deploymentId===ev.id);
+    if(hasLinkedAction){
+     if(!isAuthorized()){sse.close();return;}
+     sse.send({revision:ev.revision,kind:ev.kind,id:ev.id},'thread_update',ev.revision);
+    }
    }
   };
   const sse=openSseStream(reply,20000,()=>{
@@ -630,7 +643,7 @@ export async function createApp(){const app=Fastify({logger:false,forceCloseConn
  app.post('/api/admin/threads/:id/compact',async(req:any)=>{needAdmin(req);const b=body(req,z.object({instructions:z.string().optional(),connectionId:z.string().optional(),model:z.string().optional()}).default({}));return compactAdminThread(req.params.id,user(req).id,b);});
  app.post('/api/admin/threads/:id/stop',(req:any)=>{needAdmin(req);return stopAdminTurn(req.params.id,user(req).id)});
  app.delete('/api/admin/threads/:id',(req:any)=>{needAdmin(req);return deleteAdminThread(req.params.id,user(req).id);});
- app.post('/api/admin/actions',req=>{needAdmin(req);const b=body(req,z.object({reason:str,action:z.unknown()}));return proposeAction(user(req).id,b.reason,b.action)});
+ app.post('/api/admin/actions',req=>{needAdmin(req);const b=body(req,z.object({reason:str,action:z.unknown(),threadId:id.optional()}));return proposeAction(user(req).id,b.reason,b.action,b.threadId)});
  app.post('/api/admin/actions/:id/decision',(req:any)=>{needAdmin(req);const b=body(req,z.object({decision:z.enum(['approve','reject'])}));return decideAction(req.params.id,b.decision,user(req).id)});
  app.delete('/api/admin/actions/:id',(req:any)=>{needAdmin(req);del('adminActions',req.params.id);return {ok:true,id:req.params.id};});
  app.post('/api/admin/plugins',req=>{needAdmin(req);return draftPlugin(user(req).id,body(req,z.object({name:str,content:z.string().min(1).max(200000)})))});

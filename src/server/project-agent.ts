@@ -16,6 +16,7 @@ import {
  summarizeChangeForAgent
 } from './agent-context.js';
 import { runtime,usable } from './providers.js';
+import { attachAgyBridge,createAgyToolBridge,type AgyTurnBridge } from './agy-bridge.js';
 import { enqueue,signalJob } from './jobs.js';
 import { saveProjectKnowledge } from './project-metadata.js';
 import { startChangePipeline,stopChangePipeline } from './change-pipeline.js';
@@ -240,7 +241,7 @@ export function projectTools(run:Row,selection:{connectionId:string,model:string
 }
 
 async function runProjectTurn(run:Row,b:Selection){
- let session:any,timer:ReturnType<typeof setTimeout>|undefined;
+ let session:any,timer:ReturnType<typeof setTimeout>|undefined,agyBridge:AgyTurnBridge|undefined;
  try{
   if(shuttingDown||get('projectRuns',run.id)?.status!=='running')return;
   const dir=join(coordinatorDir,'sessions',run.threadId);await mkdir(dir,{recursive:true,mode:0o700});if(shuttingDown||get('projectRuns',run.id)?.status!=='running')return;
@@ -264,6 +265,21 @@ async function runProjectTurn(run:Row,b:Selection){
   active.set(thread.id,session);starting.delete(thread.id);
   if(shuttingDown||get('projectRuns',run.id)?.status!=='running')return;
   let tools=0;
+  if(connection.provider==='agy'||model.api==='agy-runner'){
+   agyBridge=await createAgyToolBridge({
+    tools:customTools,
+    systemPrompt:prompt,
+    onToolStart:({toolCallId,name,args})=>{
+     event(run.id,'tool',{toolCallId,name,args});
+     if(++tools>30)void session.abort();
+    },
+    onToolEnd:({toolCallId,name,result,isError})=>{
+     event(run.id,'tool_result',{toolCallId,name,result,isError});
+    }
+   });
+   attachAgyBridge(mr,agyBridge);
+  }
+  if(shuttingDown||get('projectRuns',run.id)?.status!=='running')return;
   timer=setTimeout(()=>void session.abort(),10*60*1000);
   session.subscribe((e:any)=>{
    if(e.type==='message_end'&&e.message?.role==='user'){
@@ -285,7 +301,7 @@ async function runProjectTurn(run:Row,b:Selection){
   put('projectRuns',{id:run.id,status:'completed',finished:new Date().toISOString()});
  }catch(error){
   if(get('projectRuns',run.id)?.status==='running')put('projectRuns',{id:run.id,status:'failed',error:redact(String(error)),finished:new Date().toISOString()});
- }finally{clearTimeout(timer);session?.dispose();active.delete(run.threadId);starting.delete(run.threadId);notifyWatchMonitor();}
+ }finally{clearTimeout(timer);await agyBridge?.close().catch(()=>{});session?.dispose();active.delete(run.threadId);starting.delete(run.threadId);notifyWatchMonitor();}
 }
 
 /** Register after the app's authentication hook, which supplies req.user. */

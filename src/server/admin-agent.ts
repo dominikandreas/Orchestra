@@ -22,6 +22,7 @@ import {
  truncateText
 } from './agent-context.js';
 import { protectExtensionProviderRegistrations,runtime,usable } from './providers.js';
+import { attachAgyBridge,createAgyToolBridge,type AgyToolSpec,type AgyTurnBridge } from './agy-bridge.js';
 import { enqueue,signalJob } from './jobs.js';
 import { mergeChange,revision } from './git.js';
 import { planProjectChange } from './planned-change.js';
@@ -38,6 +39,27 @@ const starting=new Set<string>();
 const activePromises=new Set<Promise<void>>();
 let shuttingDown=false;
 const tokenCache=new Map<string,{mtimeMs:number;size:number;value:{tokens:{input:number;output:number;cacheRead:number;cacheWrite:number;total:number};compactions:any[]}}>();
+export function summarizeAdminAction(action:Row){
+ const base=summarizeAction(action);
+ if(action.action?.kind==='deploy'&&action.action?.deploymentId){
+  const rel=get('releases',action.action.deploymentId);
+  if(rel){
+   return {
+    ...base,
+    releaseSummary:{
+     id:rel.id,
+     sha:rel.sha,
+     status:rel.status,
+     health:rel.health,
+     verifiedAt:rel.verifiedAt,
+     source:rel.source,
+     changeId:rel.changeId
+    }
+   };
+  }
+ }
+ return base;
+}
 export function adminSnapshot(userId:string,options:{summary?:boolean}={}){
  requireAdministrator(userId);
  const byDate=(a:Row,b:Row)=>new Date(b.updated||b.created).getTime()-new Date(a.updated||a.created).getTime();
@@ -50,7 +72,7 @@ export function adminSnapshot(userId:string,options:{summary?:boolean}={}){
   return {
    threads:threads.map(({sessionFile,...t})=>t),
    runs:[],
-   actions:actions.map(summarizeAction),
+   actions:actions.map(summarizeAdminAction),
    plugins:plugins.map(summarizePlugin),
    selfJobs:selfJobs.map(summarizeJob),
    deployments:[],
@@ -111,6 +133,7 @@ export function adminThread(id:string,userId:string,options:{summary?:boolean;co
  const byCreated=(a:Row,b:Row)=>{const diff=(a.created||'').localeCompare(b.created||'');if(diff!==0)return diff;if(a.role==='user'&&b.role==='assistant')return -1;if(a.role==='assistant'&&b.role==='user')return 1;return 0;};
  const rawMessages=all('adminMessages').filter(m=>m.threadId===id).sort(byCreated);
  const rawRuns=all('adminRuns').filter(r=>r.threadId===id).sort(byCreated);
+ const threadActions=all('adminActions').filter(a=>a.threadId===id).sort((a,b)=>String(a.created||'').localeCompare(String(b.created||'')));
  if(options.summary||options.coalesce){
   const finalizedRunIds=new Set(rawMessages.filter(m=>m.role==='assistant'&&m.runId).map(m=>m.runId));
   const {sessionFile:_sf,...safeThread}=t;
@@ -125,9 +148,9 @@ export function adminThread(id:string,userId:string,options:{summary?:boolean;co
    const {events:coalesced}=coalesceEvents(rawEv,{stripNoise:true,dropFinalDuplicates:true});
    return {...r,events:coalesced,maxSeq};
   });
-  return {...safeThread,tokens,compactions,messages,runs};
+  return {...safeThread,tokens,compactions,messages,runs,actions:threadActions.map(summarizeAdminAction)};
  }
- return {...t,tokens,compactions,messages:rawMessages,runs:rawRuns.map(r=>({...r,events:events(r.id)}))};
+ return {...t,tokens,compactions,messages:rawMessages,runs:rawRuns.map(r=>({...r,events:events(r.id)})),actions:threadActions};
 }
 export function createAdminThread(userId:string){requireAdministrator(userId);return put('adminThreads',{authorId:userId,title:'New conversation',permissionMode:'manual'});}
 export function deleteAdminThread(id:string,userId:string){requireAdministrator(userId);const t=get('adminThreads',id);if(!t||t.authorId!==userId)throw Error('Conversation access denied');del('adminThreads',id);cleanupThreadWatches(id);for(const child of all('adminThreads').filter(c=>c.parentThreadId===id))put('adminThreads',{id:child.id,parentThreadId:null});for(const m of all('adminMessages').filter(m=>m.threadId===id))del('adminMessages',m.id);for(const r of all('adminRuns').filter(r=>r.threadId===id))del('adminRuns',r.id);for(const a of all('adminActions').filter(a=>a.threadId===id))del('adminActions',a.id);return {ok:true,id};}
@@ -385,7 +408,7 @@ export function adminTools(run:Row,selection:{connectionId:string,model:string,t
  knowledgeTool('project_knowledge_revision','Inspect canonical metadata at an exact revision, including name, description and unrelated files for publication verification.',Type.Object({projectId:Type.String(),revision:z.string()}),projectScope.extend({revision:z.string().regex(/^[a-f0-9]{40,64}$/)}),false,async(a,{project})=>readProjectMetadata(project.id,a.revision)),
  tool('terminal','Run an exact host shell command. Manual mode waits for dashboard approval; YOLO mode executes immediately. Output is audited and returned. Use for host/systemd/container administration, or as a last resort when delegated jobs/pipelines/builds break and direct intervention is needed. Use repo_* tools for read-only codebase inspection and start_job for repository edits.',Type.Object({command:Type.String(),cwd:Type.Optional(Type.String()),timeout:Type.Optional(Type.Number()),reason:Type.String()}),async a=>{
   if(!a.cwd)await mkdir(adminDir,{recursive:true,mode:0o700});
-  const action=proposeAction(run.authorId,a.reason,{kind:'host',command:a.command,cwd:a.cwd||adminDir,timeout:a.timeout||120},run.threadId);
+  const action=proposeAction(run.authorId,a.reason,{kind:'host',command:a.command,cwd:a.cwd||adminDir,timeout:a.timeout||120},run.threadId,run.id);
   while(['running','awaiting_approval'].includes(get('adminActions',action.id)!.status)){guard();await new Promise(r=>setTimeout(r,250));}
   const finished=get('adminActions',action.id)!;
   onActionObserved?.(finished);
@@ -472,7 +495,20 @@ export function adminTools(run:Row,selection:{connectionId:string,model:string,t
   audit(actor.id,'self.sync',sha);
   return {ok:true,sync};
  }),
- tool('request_admin_action','Request human approval. action is JSON: {kind:"host",command,cwd,timeout}, {kind:"plugin_install"|"plugin_update"|"plugin_remove",source}, {kind:"extension_enable"|"extension_disable",pluginId,digest}, {kind:"deploy",deploymentId,sha}, {kind:"repo_policy",repoId,autonomy}, {kind:"merge",changeId,sourceSha,targetSha,force} (strictly for force-merges bypassing gates; normal merges use merge_change), {kind:"docker_test",sha,releaseId,changeId,suite,testFiles,timeout}. Manual mode requires dashboard approval. Explicit user-enabled YOLO mode executes automatically, except deployment activation and rollback which always require approval. Never claim a proposal executed.',Type.Object({reason:Type.String(),action:Type.String()}),a=>{const act=proposeAction(run.authorId,a.reason,JSON.parse(a.action),run.threadId);onActionObserved?.(act);return act;}),
+ tool('request_admin_action','Request human approval. action is JSON: {kind:"host",command,cwd,timeout}, {kind:"plugin_install"|"plugin_update"|"plugin_remove",source}, {kind:"extension_enable"|"extension_disable",pluginId,digest}, {kind:"deploy",deploymentId,sha}, {kind:"repo_policy",repoId,autonomy}, {kind:"merge",changeId,sourceSha,targetSha,force} (strictly for force-merges bypassing gates; normal merges use merge_change), {kind:"docker_test",sha,releaseId,changeId,suite,testFiles,timeout}. Manual mode requires dashboard approval. Explicit user-enabled YOLO mode executes automatically, except deployment activation and rollback which always require approval. Never claim a proposal executed.',Type.Object({reason:Type.String(),action:Type.String()}),a=>{
+  const parsed=typeof a.action==='string'?JSON.parse(a.action):a.action;
+  if(parsed&&parsed.kind==='deploy'){
+   const rel=parsed.deploymentId?get('releases',parsed.deploymentId):undefined;
+   if(!rel)throw Error('Release not found; inspect self_status or prepare it with prepare_release first.');
+   if(rel.status!=='ready')throw Error(`Release ${rel.id} is "${rel.status}", not "ready". Wait for the build or inspect failure before requesting deployment approval.`);
+   if(rel.sha!==parsed.sha)throw Error('Release SHA does not match the prepared release.');
+   const existing=all('adminActions').find(x=>x.threadId===run.threadId&&x.status==='awaiting_approval'&&x.action?.kind==='deploy'&&x.action?.deploymentId===parsed.deploymentId&&x.action?.sha===parsed.sha);
+   if(existing){onActionObserved?.(existing);return {...summarizeAdminAction(existing),alreadyPending:true};}
+  }
+  const act=proposeAction(run.authorId,a.reason,parsed,run.threadId,run.id);
+  onActionObserved?.(act);
+  return summarizeAdminAction(act);
+ }),
  tool('prepare_release','Build and test a merged Orchestra change (changeId) or managed main commit (sha) in Docker. Watch with watch_jobs(releaseIds=[id]); deployment activation requires separate human approval via request_admin_action(kind="deploy").',Type.Object({changeId:Type.Optional(Type.String()),sha:Type.Optional(Type.String())}),async a=>{
   let d:Row;
   if(a.changeId)d=await prepareDeployment(a.changeId,run.authorId);
@@ -488,7 +524,7 @@ export function adminTools(run:Row,selection:{connectionId:string,model:string,t
   else if(a.changeId){const c=get('changes',a.changeId);if(!c)throw Error('Change not found');sha=sha||(c.status==='merged'?c.mergedSha:c.sourceSha);}
   else if(!sha){sha=await revision(repo,repo.base);}
   if(!sha||!/^[0-9a-f]{40}$/.test(sha))throw Error('Could not resolve an exact 40-character commit SHA');
-  const action=proposeAction(run.authorId,a.reason,{kind:'docker_test',sha,...(a.releaseId?{releaseId:a.releaseId}:{}),...(a.changeId?{changeId:a.changeId}:{}),suite:a.suite||'docker',...(a.testFiles?.length?{testFiles:a.testFiles}:{}),timeout:a.timeout||600},run.threadId);
+  const action=proposeAction(run.authorId,a.reason,{kind:'docker_test',sha,...(a.releaseId?{releaseId:a.releaseId}:{}),...(a.changeId?{changeId:a.changeId}:{}),suite:a.suite||'docker',...(a.testFiles?.length?{testFiles:a.testFiles}:{}),timeout:a.timeout||600},run.threadId,run.id);
   onActionObserved?.(action);
   if(action.status==='awaiting_approval')return {...summarizeAction(action),message:'Docker verification proposed and awaiting administrator approval.'};
   while(['running','awaiting_approval'].includes(get('adminActions',action.id)!.status)){guard();await new Promise(r=>setTimeout(r,250));}
@@ -498,10 +534,10 @@ export function adminTools(run:Row,selection:{connectionId:string,model:string,t
  }),
  tool('close_change','Decline / close an open change request without merging.',Type.Object({changeId:Type.String(),reason:Type.Optional(Type.String())}),a=>{const c=get('changes',a.changeId);if(!c)throw Error('Change not found');if(c.status!=='open')throw Error('Only open change requests can be closed');const updated=put('changes',{id:c.id,status:'closed',closedBy:run.authorId,closedAt:new Date().toISOString()});audit(run.authorId,'change.close',c.id);return updated;}),
  tool('delete_change','Permanently delete a change request and its associated comments, reviews, and test checks.',Type.Object({changeId:Type.String()}),a=>{const c=get('changes',a.changeId);if(!c)throw Error('Change not found');del('changes',c.id);for(const item of all('comments').filter(x=>x.changeId===c.id))del('comments',item.id);for(const item of all('reviews').filter(x=>x.changeId===c.id))del('reviews',item.id);for(const item of all('checks').filter(x=>x.changeId===c.id))del('checks',item.id);audit(run.authorId,'change.delete',c.id);return {ok:true,id:c.id};}),
- tool('request_rollback','Request approval to roll back the current Orchestra deployment.',Type.Object({reason:Type.String()}),async a=>{const act=proposeAction(run.authorId,a.reason,{kind:'rollback',selection:hash(await readFile(join(dataDir,'active-release.json'),'utf8'))},run.threadId);onActionObserved?.(act);return act;})
+ tool('request_rollback','Request approval to roll back the current Orchestra deployment.',Type.Object({reason:Type.String()}),async a=>{const act=proposeAction(run.authorId,a.reason,{kind:'rollback',selection:hash(await readFile(join(dataDir,'active-release.json'),'utf8'))},run.threadId,run.id);onActionObserved?.(act);return summarizeAdminAction(act);})
  ];
 }
-async function runAdminTurn(run:Row,b:z.infer<typeof messageSchema>){let session:any;try{
+async function runAdminTurn(run:Row,b:z.infer<typeof messageSchema>){let session:any,agyBridge:AgyTurnBridge|undefined;try{
  if(shuttingDown||get('adminRuns',run.id)?.status!=='running')return;
  await mkdir(join(adminDir,'sessions',run.threadId),{recursive:true,mode:0o700});const mr=await runtime(b.connectionId);if(shuttingDown||get('adminRuns',run.id)?.status!=='running')return;const c=get('connections',b.connectionId)!;const model=mr.getModel(c.provider,b.model);if(!model)throw Error('Selected model is unavailable');
  const contextProjectId=b.context?.projectId;
@@ -522,7 +558,7 @@ Standard 4-step orchestration workflow:
 
 Host administration, last-resort recovery & approvals:
 - Use terminal for host/systemd/container administration, or as a last resort when delegated jobs, pipelines, builds, or tools break and direct host diagnosis or recovery is required. Do not use terminal for routine codebase reading or editing.
-- In manual mode privileged actions wait for human approval; in user-enabled YOLO mode they execute immediately, except deployment activation and rollback (request_admin_action / request_rollback), which always require explicit human approval. For pending approvals, explain the proposal and consequences and end the turn.
+- In manual mode privileged actions wait for human approval; in user-enabled YOLO mode they execute immediately, except deployment activation and rollback (request_admin_action / request_rollback), which always require explicit human approval. Proposals created by request_admin_action or request_rollback surface directly in the chat and in the Approvals tab. For pending approvals, explain the proposal and consequences and end the turn.
 
 Project knowledge routing:
 - Canonical project knowledge uses project_knowledge, save_project_knowledge, project_knowledge_history, and project_knowledge_revision with an explicit projectId; clarify ambiguous project/destination before writing.
@@ -550,7 +586,39 @@ Environment & skills:
   session.setThinkingLevel(effectiveThinking);
  }
  put('adminThreads',{id:run.threadId,sessionFile:manager.getSessionFile()});active.set(run.threadId,session);starting.delete(run.threadId);if(shuttingDown||get('adminRuns',run.id)?.status!=='running')return;
- let toolCount=0,streamedThinking='';session.subscribe((e:any)=>{if(e.type==='message_end'&&e.message?.role==='user'){put('adminRuns',{id:run.id,promptPersisted:true});}else if(e.type==='message_update'){if(e.assistantMessageEvent.type==='text_delta')event(run.id,'text',e.assistantMessageEvent.delta);else if(e.assistantMessageEvent.type==='thinking_delta'){streamedThinking+=e.assistantMessageEvent.delta;event(run.id,'thinking',e.assistantMessageEvent.delta);}else if(e.assistantMessageEvent.type==='thinking_end'){if(!streamedThinking&&e.assistantMessageEvent.content){streamedThinking=e.assistantMessageEvent.content;event(run.id,'thinking',e.assistantMessageEvent.content);}}}if(e.type==='tool_execution_start'){event(run.id,'tool',{toolCallId:e.toolCallId,name:e.toolName,args:e.args});if(++toolCount>30)void session.abort();}if(e.type==='tool_execution_update'){event(run.id,'tool_update',{toolCallId:e.toolCallId,name:e.toolName,args:e.args,partialResult:e.partialResult});}if(e.type==='tool_execution_end')event(run.id,'tool_result',{toolCallId:e.toolCallId,name:e.toolName,result:e.result,isError:e.isError,durationMs:e.durationMs});});
+ let toolCount=0,streamedThinking='';
+ if(c.provider==='agy'||model.api==='agy-runner'){
+  const extTools:AgyToolSpec[]=loader.getExtensions().extensions.flatMap(e=>[...e.tools.values()].map(rt=>({
+   name:rt.definition.name,
+   label:rt.definition.label,
+   description:rt.definition.description,
+   parameters:rt.definition.parameters,
+   execute:(callId,args,signal)=>rt.definition.execute(callId,args,signal,undefined,undefined as any)
+  })));
+  const bridgeTools:AgyToolSpec[]=[...customTools,...extTools];
+  agyBridge=await createAgyToolBridge({
+   tools:bridgeTools,
+   systemPrompt:prompt,
+   toolGuidance:[
+    '## Orchestra Admin MCP Tools',
+    `All Orchestra administrator tools (${bridgeTools.map(t=>`\`${t.name}\``).join(', ')}) are mounted on your \`orchestra_tools\` MCP server.`,
+    'Use these MCP tools directly for Orchestra operations:',
+    '- Deployment approval workflow: inspect `self_status` (and `workspace_state`), call `prepare_release(sha=...)` or `prepare_release(changeId=...)` if not built yet, use `watch_jobs(releaseIds=[...], resumeMessage=...)` or `wait_for_jobs(releaseIds=[...])` until `ready`, then call `request_admin_action(reason=..., action=JSON.stringify({ kind: "deploy", deploymentId: release.id, sha: release.sha }))`.',
+    '- Once `request_admin_action` returns `awaiting_approval`, the approval card appears immediately right in the chat and in the Approvals tab for the administrator to approve or reject.',
+    '- Never claim `prepare_release` or `request_admin_action` are unavailable, and never query or mutate `.data/relay.sqlite` directly.'
+   ].join('\n'),
+   onToolStart:({toolCallId,name,args})=>{
+    event(run.id,'tool',{toolCallId,name,args});
+    if(++toolCount>30)void session.abort();
+   },
+   onToolEnd:({toolCallId,name,result,isError,durationMs})=>{
+    event(run.id,'tool_result',{toolCallId,name,result,isError,durationMs});
+   }
+  });
+  attachAgyBridge(mr,agyBridge);
+ }
+ if(shuttingDown||get('adminRuns',run.id)?.status!=='running')return;
+ session.subscribe((e:any)=>{if(e.type==='message_end'&&e.message?.role==='user'){put('adminRuns',{id:run.id,promptPersisted:true});}else if(e.type==='message_update'){if(e.assistantMessageEvent.type==='text_delta')event(run.id,'text',e.assistantMessageEvent.delta);else if(e.assistantMessageEvent.type==='thinking_delta'){streamedThinking+=e.assistantMessageEvent.delta;event(run.id,'thinking',e.assistantMessageEvent.delta);}else if(e.assistantMessageEvent.type==='thinking_end'){if(!streamedThinking&&e.assistantMessageEvent.content){streamedThinking=e.assistantMessageEvent.content;event(run.id,'thinking',e.assistantMessageEvent.content);}}}if(e.type==='tool_execution_start'){event(run.id,'tool',{toolCallId:e.toolCallId,name:e.toolName,args:e.args});if(++toolCount>30)void session.abort();}if(e.type==='tool_execution_update'){event(run.id,'tool_update',{toolCallId:e.toolCallId,name:e.toolName,args:e.args,partialResult:e.partialResult});}if(e.type==='tool_execution_end')event(run.id,'tool_result',{toolCallId:e.toolCallId,name:e.toolName,result:e.result,isError:e.isError,durationMs:e.durationMs});});
  const lastCompletedRun=all('adminRuns').filter(r=>r.threadId===run.threadId&&r.id!==run.id&&r.status==='completed').sort((a,c)=>String(c.finished||c.created).localeCompare(String(a.finished||a.created)))[0];
  const sf=resolveAdminThreadSessionFile(thread);
  const lastCompactionAt=getThreadTokensAndCompactions(sf).compactions.at(-1)?.timestamp;
@@ -579,4 +647,4 @@ Environment & skills:
   });
  }
  put('adminRuns',{id:run.id,status:'completed',finished:new Date().toISOString()});
- }catch(e){if(get('adminRuns',run.id)?.status==='running')put('adminRuns',{id:run.id,status:'failed',error:redact(String(e)),finished:new Date().toISOString()});}finally{session?.dispose();active.delete(run.threadId);starting.delete(run.threadId);notifyWatchMonitor();}}
+ }catch(e){if(get('adminRuns',run.id)?.status==='running')put('adminRuns',{id:run.id,status:'failed',error:redact(String(e)),finished:new Date().toISOString()});}finally{await agyBridge?.close().catch(()=>{});session?.dispose();active.delete(run.threadId);starting.delete(run.threadId);notifyWatchMonitor();}}

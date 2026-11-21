@@ -734,7 +734,9 @@ export function SelfReleaseStatus({
   );
   const canRollback = Boolean(data.selection?.previous);
   const managedRelease = managedSha
-    ? sortedDeployments.find((d) => d.sha === managedSha && ['building', 'ready', 'active'].includes(d.status))
+    ? sortedDeployments.find(
+        (d) => d.sha === managedSha && !d.pruned && ['building', 'ready', 'active'].includes(d.status)
+      )
     : undefined;
   const anyBuilding = sortedDeployments.some((d) => d.status === 'building');
 

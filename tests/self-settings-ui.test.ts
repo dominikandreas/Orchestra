@@ -607,7 +607,13 @@ test('MaintenancePanel renders storage telemetry, policy controls, manual run, a
                     created: new Date().toISOString()
                   }
                 ],
-                sources: {}
+                sources: {
+                  managed: {
+                    sha: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                    path: '/tmp/managed',
+                    diverged: false
+                  }
+                }
               }
             })
           )
@@ -621,9 +627,10 @@ test('MaintenancePanel renders storage telemetry, policy controls, manual run, a
     assert.match(host.textContent!, /Worktree pruned/);
     assert.match(host.textContent!, /rebuild to activate/);
 
-    // Approve activation button must be omitted for pruned release
+    // Approve activation button must be omitted for pruned release in both ReleaseCard and SourceNodeCard
     const buttons = [...host.querySelectorAll('button')];
     assert.equal(buttons.some((b) => b.textContent?.includes('Approve activation')), false);
+    assert.equal(buttons.some((b) => b.textContent?.includes('Build & test managed main bbbbbbb')), true);
 
     // Future nextRunAt should render a future offset, never "now"
     assert.match(host.textContent!, /Next scheduled sweep in (1h|59m|60m)/);

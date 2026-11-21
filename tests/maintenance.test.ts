@@ -14,6 +14,7 @@ const git = await import('../src/server/git.js');
 const { createApp } = await import('../src/server/app.js');
 const jobsMod = await import('../src/server/jobs.js');
 const selfMod = await import('../src/server/self.js');
+const externalMod = await import('../src/server/external.js');
 const adminAgent = await import('../src/server/admin-agent.js');
 const { planProjectChange } = await import('../src/server/planned-change.js');
 const { adminDir } = await import('../src/server/admin-control.js');
@@ -79,6 +80,7 @@ before(async () => {
 });
 
 after(async () => {
+  externalMod.shutdownExternalOperations();
   await waitForMaintenance();
   await app.close();
   store.db.close();
@@ -806,4 +808,187 @@ test('maintenance REST endpoints enforce admin access, update policy, run sweeps
   const stop = startMaintenanceScheduler();
   stop();
   await waitForMaintenance();
+});
+
+test('pruned non-read-only job rejects resume and submitChangeForJob, forks from saved commit, while pruned read-only job recreates detached worktree', async () => {
+  const now = Date.now();
+  const oldIso = new Date(now - 20 * 86400_000).toISOString();
+
+  // Create standalone implement job with its own commit beyond repo.base
+  const implWt = await git.createWorktree(repo, 'impl-pruned-job', repo.base, 'Pruned implement task');
+  await writeFile(join(implWt, 'work.txt'), 'saved commit work\n');
+  await git.git(implWt, 'add', '.');
+  await git.git(implWt, 'commit', '-m', 'Task work commit');
+  const implSha = await git.git(implWt, 'rev-parse', 'HEAD');
+  const baseSha = await git.revision(repo, repo.base);
+  const implBranch = await git.git(implWt, 'branch', '--show-current');
+
+  const implJob = store.put('jobs', {
+    id: 'impl-pruned-job',
+    repoId: repo.id,
+    projectId: project.id,
+    authorId: owner.id,
+    kind: 'implement',
+    title: 'Pruned implement task',
+    prompt: 'Implement feature',
+    status: 'completed',
+    path: implWt,
+    sourceSha: implSha,
+    baseSha,
+    finished: oldIso
+  });
+  backdateRecord('jobs', implJob.id, oldIso);
+
+  // Also create a pruned read-only review job to verify read-only resume still recreates detached worktree
+  const revWt = await git.createWorktree(repo, 'rev-pruned-job', repo.base, 'Pruned review task', { detached: true });
+  const revJob = store.put('jobs', {
+    id: 'rev-pruned-job',
+    repoId: repo.id,
+    projectId: project.id,
+    authorId: owner.id,
+    kind: 'review',
+    title: 'Pruned review task',
+    prompt: 'Review repo',
+    status: 'completed',
+    path: revWt,
+    sourceSha: baseSha,
+    baseSha,
+    finished: oldIso
+  });
+  backdateRecord('jobs', revJob.id, oldIso);
+
+  let forkedImpl: any;
+  try {
+    // Keep closedBranchDays longer than standaloneWorktreeDays so branch may still exist when worktree is pruned
+    saveMaintenancePolicy({ standaloneWorktreeDays: 14, closedBranchDays: 30, readOnlyWorktreeHours: 24 }, owner.id);
+    const summary = await runMaintenance({ reason: 'test', nowMs: now });
+    assert.ok(summary.worktreesPruned >= 2);
+
+    const prunedImpl = store.get('jobs', implJob.id)!;
+    assert.equal(prunedImpl.path, null);
+    assert.equal(prunedImpl.worktreePruned, true);
+    assert.equal(prunedImpl.sourceSha, implSha);
+    assert.ok(!existsSync(implWt));
+
+    // 1. POST /api/jobs/:id/action resume must fail immediately without queueing or creating a worktree
+    const actionRes = await req('POST', `/api/jobs/${implJob.id}/action`, ownerToken, {
+      action: 'resume',
+      text: 'Continue'
+    });
+    assert.equal(actionRes.statusCode, 400);
+    assert.match(actionRes.json().error, /missing or was pruned\. Fork this task/i);
+    assert.equal(store.get('jobs', implJob.id)?.status, 'completed');
+
+    // 2. Direct runJob / executeJob must fail with the pruned error without resetting sourceSha or recreating worktree
+    await jobsMod.runJob(prunedImpl);
+    const afterRunImpl = store.get('jobs', implJob.id)!;
+    assert.equal(afterRunImpl.status, 'failed');
+    assert.match(afterRunImpl.error, /missing or was pruned\. Fork this task/i);
+    assert.equal(afterRunImpl.path, null);
+    assert.equal(afterRunImpl.sourceSha, implSha);
+    assert.equal(afterRunImpl.worktreePruned, true);
+    assert.ok(!existsSync(implWt));
+
+    // 3. submitChangeForJob must reject cleanly on pruned implement job
+    await assert.rejects(
+      () => jobsMod.submitChangeForJob(afterRunImpl, repo, owner),
+      /pruned.*Fork this task/i
+    );
+
+    // 4. forkJob must recreate worktree cleanly at saved sourceSha (preserving committed work!)
+    forkedImpl = await jobsMod.forkJob(afterRunImpl, owner, 'Forked pruned implement');
+    assert.ok(forkedImpl.path && existsSync(forkedImpl.path));
+    assert.equal(forkedImpl.sourceSha, implSha);
+    assert.equal(await git.git(forkedImpl.path, 'rev-parse', 'HEAD'), implSha);
+    assert.equal(existsSync(join(forkedImpl.path, 'work.txt')), true);
+
+    // 5. Pruned read-only review job CAN still resume and recreate a detached worktree
+    const prunedRev = store.get('jobs', revJob.id)!;
+    assert.equal(prunedRev.path, null);
+    assert.equal(prunedRev.worktreePruned, true);
+    const revActionRes = await req('POST', `/api/jobs/${revJob.id}/action`, ownerToken, { action: 'resume' });
+    assert.equal(revActionRes.statusCode, 200, revActionRes.body);
+    await jobsMod.runJob(store.get('jobs', revJob.id)!);
+    const resumedRev = store.get('jobs', revJob.id)!;
+    assert.ok(resumedRev.path && existsSync(resumedRev.path));
+    assert.equal(resumedRev.worktreePruned, false);
+    const revHead = await git.git(resumedRev.path, 'symbolic-ref', '-q', 'HEAD').catch(() => 'DETACHED');
+    assert.equal(revHead, 'DETACHED');
+  } finally {
+    saveMaintenancePolicy({ standaloneWorktreeDays: 14, closedBranchDays: 7, readOnlyWorktreeHours: 24 }, owner.id);
+    for (const id of [implJob.id, revJob.id, forkedImpl?.id].filter(Boolean)) {
+      const j = store.get('jobs', id);
+      if (j) await deleteJobCascade(j).catch(() => {});
+    }
+    if (implBranch) await git.git(repo.path, 'branch', '-D', implBranch).catch(() => {});
+  }
+});
+
+test('runExternalOperation cleans up external-runs/<opId> temporary directory in finally on success and failure', async () => {
+  const finishOp = async (id: string) => {
+    for (let i = 0; i < 400; i++) {
+      const o = store.get('externalOperations', id)!;
+      if (!['ready', 'running'].includes(o.status)) {
+        // Wait briefly for finally block rm() + finish audit after status write
+        if (
+          !existsSync(join(store.dataDir, 'external-runs', id)) &&
+          store.all('audit').some((a) => a.action === 'external.operation.finish' && String(a.target).startsWith(`${id}:`))
+        ) {
+          return o;
+        }
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    throw Error(`External operation ${id} did not finish and clean up in time`);
+  };
+
+  const extDep = store.put('externalDeployments', {
+    projectId: project.id,
+    repoId: repo.id,
+    name: 'ExtFinallyCleanup',
+    status: 'authoring',
+    policy: 'manual'
+  });
+
+  // 1. Succeeding operation creates external-runs/<opId> during run and removes it in finally
+  const okConn = externalMod.saveConnectionDraft(
+    extDep.id,
+    {
+      content: 'export default async (i) => { console.log("CWD=" + process.cwd()); return { ok: true, op: i.operation }; };',
+      notes: 'Logs cwd then succeeds.',
+      checkoutPaths: []
+    },
+    owner
+  );
+  externalMod.approveConnection(extDep.id, okConn.digest, owner);
+  const okOp = await externalMod.requestExternalOperation(extDep.id, { operation: 'status' }, owner);
+  const doneOk = await finishOp(okOp.id);
+  assert.equal(doneOk.status, 'succeeded', doneOk.error);
+  const okRunDir = join(store.dataDir, 'external-runs', okOp.id);
+  assert.ok(doneOk.log.includes(okRunDir), 'Verified external-runs/<opId> directory was created and used as cwd');
+  assert.equal(existsSync(okRunDir), false, 'external-runs/<opId> must be removed in finally on success');
+
+  // 2. Failing operation also removes external-runs/<opId> in finally
+  const failConn = externalMod.saveConnectionDraft(
+    extDep.id,
+    {
+      content: 'export default async () => { console.log("FAIL_CWD=" + process.cwd()); throw Error("boom"); };',
+      notes: 'Logs cwd then throws.',
+      checkoutPaths: []
+    },
+    owner
+  );
+  externalMod.approveConnection(extDep.id, failConn.digest, owner);
+  const failOp = await externalMod.requestExternalOperation(extDep.id, { operation: 'inspect' }, owner);
+  const doneFail = await finishOp(failOp.id);
+  assert.equal(doneFail.status, 'failed');
+  const failRunDir = join(store.dataDir, 'external-runs', failOp.id);
+  assert.ok(doneFail.log.includes(failRunDir), 'Verified external-runs/<opId> directory existed during failing run');
+  assert.equal(existsSync(failRunDir), false, 'external-runs/<opId> must be removed in finally on failure');
+
+  store.del('externalOperations', okOp.id);
+  store.del('externalOperations', failOp.id);
+  store.del('externalConnections', okConn.id);
+  store.del('externalConnections', failConn.id);
+  store.del('externalDeployments', extDep.id);
 });

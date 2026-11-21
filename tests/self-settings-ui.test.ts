@@ -8,6 +8,7 @@ function setupDom() {
   Object.assign(globalThis, {
     window: dom.window,
     document: dom.window.document,
+    CustomEvent: dom.window.CustomEvent,
     IS_REACT_ACT_ENVIRONMENT: true
   });
   return dom;
@@ -512,6 +513,7 @@ test('MaintenancePanel renders storage telemetry, policy controls, manual run, a
   const dom = setupDom();
   const { createRoot } = await import('react-dom/client');
   const { WorkspaceContext } = await import('../src/web/ui.js');
+  const { emitInvalidate } = await import('../src/web/lib.js');
   const { MaintenancePanel, SelfReleaseStatus } = await import('../src/web/self-workflow.js');
 
   const calls: Array<{ path: string; method: string; data: any }> = [];
@@ -541,6 +543,7 @@ test('MaintenancePanel renders storage telemetry, policy controls, manual run, a
           running: false,
           lastReason: 'manual',
           lastFinishedAt: new Date().toISOString(),
+          nextRunAt: new Date(Date.now() + 60 * 60_000).toISOString(),
           lastResult: { worktreesPruned: 2, orphanDirsPruned: 1, branchesPruned: 3, releasesWorktreesPruned: 0, releasesRecordsPruned: 0, deploymentsPruned: 1, eventRowsDeleted: 15, vacuumRan: true },
           totals: { runs: 1, bytesReclaimed: 1048576 }
         },
@@ -622,8 +625,62 @@ test('MaintenancePanel renders storage telemetry, policy controls, manual run, a
     const buttons = [...host.querySelectorAll('button')];
     assert.equal(buttons.some((b) => b.textContent?.includes('Approve activation')), false);
 
+    // Future nextRunAt should render a future offset, never "now"
+    assert.match(host.textContent!, /Next scheduled sweep in (1h|59m|60m)/);
+    assert.match(host.textContent!, /Enable periodic automated storage & database maintenance/);
+
+    // Edit policy number input & toggle switch -> draft edits must persist across renders and invalidations
+    const saveBtn = buttons.find((b) => b.textContent?.includes('Save retention policy')) as HTMLButtonElement;
+    assert.ok(saveBtn);
+    assert.equal(saveBtn.disabled, true);
+
+    const intervalInput = host.querySelector('.sys-maint-policy-grid input[type="number"]') as HTMLInputElement;
+    assert.equal(intervalInput.value, '60');
+    const nativeInputValueSetter = Object.getOwnPropertyDescriptor(
+      dom.window.HTMLInputElement.prototype,
+      'value'
+    )!.set!;
+    await act(async () => {
+      nativeInputValueSetter.call(intervalInput, '45');
+      intervalInput.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+      intervalInput.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    });
+    assert.equal(intervalInput.value, '45');
+    assert.equal(saveBtn.disabled, false);
+
+    const toggleSwitch = host.querySelector('.sys-maint-toggle-row [role="switch"]') as HTMLButtonElement;
+    assert.equal(toggleSwitch.getAttribute('aria-checked'), 'true');
+    await act(async () => {
+      toggleSwitch.click();
+    });
+    assert.equal(toggleSwitch.getAttribute('aria-checked'), 'false');
+    assert.equal(intervalInput.value, '45');
+    assert.equal(saveBtn.disabled, false);
+
+    // Trigger an invalidation refresh -> stats reload, unsaved draft edits stay intact
+    const getsBeforeInvalidate = calls.filter((c) => c.path === '/self/maintenance' && c.method === 'GET').length;
+    await act(async () => {
+      emitInvalidate({ kinds: ['system'] });
+    });
+    const getsAfterInvalidate = calls.filter((c) => c.path === '/self/maintenance' && c.method === 'GET').length;
+    assert.equal(getsAfterInvalidate, getsBeforeInvalidate + 1);
+    assert.equal(intervalInput.value, '45');
+    assert.equal(toggleSwitch.getAttribute('aria-checked'), 'false');
+
+    // Save retention policy -> PUT /self/maintenance receives edited fields
+    await act(async () => {
+      saveBtn.click();
+    });
+    const putCall = calls.find((c) => c.path === '/self/maintenance' && c.method === 'PUT');
+    assert.ok(putCall);
+    assert.equal(putCall!.data.intervalMinutes, 45);
+    assert.equal(putCall!.data.enabled, false);
+    assert.equal(saveBtn.disabled, true);
+
     // Click Run maintenance now
-    const runBtn = buttons.find((b) => b.textContent?.includes('Run maintenance now'))!;
+    const runBtn = [...host.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Run maintenance now')
+    )!;
     await act(async () => {
       runBtn.click();
     });

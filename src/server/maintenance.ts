@@ -27,7 +27,7 @@ import {
 import { gitOutput } from './git-process.js';
 import { isReadOnlyJob } from './jobs.js';
 import { deleteJobCascade } from './cleanup.js';
-import { DEFAULT_CHECK_LOG_TAIL, truncateText } from './agent-context.js';
+import { DEFAULT_CHECK_LOG_TAIL } from './agent-context.js';
 import { memoryRoot } from './workspace-data.js';
 
 export interface MaintenancePolicy {
@@ -197,7 +197,7 @@ const MAX_COMPACTED_TEST_OUTPUT_CHARS = 32_768;
 const SETTLED_PIPELINE_CHECK_LOG_CHARS = 2000;
 const DROPPED_COMPACTION_EVENT_TYPES = new Set(['tool_update', 'usage', 'final_text']);
 const TERMINAL_JOB_STATUSES = new Set(['completed', 'failed', 'cancelled', 'blocked', 'interrupted']);
-const RUNNING_JOB_STATUSES = new Set(['queued', 'running', 'awaiting_approval']);
+const RUNNING_JOB_STATUSES = new Set(['queued', 'running']);
 
 let activeRun: Promise<MaintenanceCounts> | null = null;
 let schedulerTimer: ReturnType<typeof setTimeout> | undefined;
@@ -281,16 +281,48 @@ function parseTimestampMs(val: unknown): number | null {
 
 function rowTimestampMs(row: Row | undefined, fallbackMs: number): number {
   if (!row) return fallbackMs;
-  const candidates = [
+  const explicitRetention = parseTimestampMs(row.retentionAt);
+  if (explicitRetention !== null) return explicitRetention;
+  const settled = [
     parseTimestampMs(row.finished),
     parseTimestampMs(row.closedAt),
     parseTimestampMs(row.cancelledAt),
     parseTimestampMs(row.triggeredAt),
-    parseTimestampMs(row.verifiedAt),
+    parseTimestampMs(row.verifiedAt)
+  ].filter((v): v is number => v !== null);
+  if (settled.length > 0 && !['open', 'idle', 'queued', 'running'].includes(row.status)) {
+    return Math.max(...settled);
+  }
+  const candidates = [
+    ...settled,
     parseTimestampMs(row.updated),
     parseTimestampMs(row.created)
   ].filter((v): v is number => v !== null);
   return candidates.length > 0 ? Math.max(...candidates) : fallbackMs;
+}
+
+function compactTailLog(text: string, maxTotalChars: number): string {
+  if (maxTotalChars <= 0) return '';
+  if (text.length <= maxTotalChars) return text;
+  const totalLength = text.length;
+  let keep = Math.max(0, maxTotalChars - `[... omitted ${totalLength} earlier chars of ${totalLength} ...]
+`.length);
+  for (let i = 0; i < 4; i++) {
+    const omitted = totalLength - keep;
+    const header = `[... omitted ${omitted} earlier chars of ${totalLength} ...]
+`;
+    const nextKeep = Math.max(0, maxTotalChars - header.length);
+    if (nextKeep === keep) {
+      const out = keep > 0 ? `${header}${text.slice(-keep)}` : header.slice(0, maxTotalChars);
+      return out.length <= maxTotalChars ? out : out.slice(-maxTotalChars);
+    }
+    keep = nextKeep;
+  }
+  const omitted = totalLength - keep;
+  const header = `[... omitted ${omitted} earlier chars of ${totalLength} ...]
+`;
+  const out = keep > 0 ? `${header}${text.slice(-keep)}` : header.slice(0, maxTotalChars);
+  return out.length <= maxTotalChars ? out : out.slice(-maxTotalChars);
 }
 
 function normalizePathSet(paths: Array<string | null | undefined>): Set<string> {
@@ -580,19 +612,21 @@ function compactOwnerEventRows(rawRows: Array<{ seq: number; job: string; type: 
     filtered.push({ ...row });
   }
 
+  const TEST_OUTPUT_COMPACT_PREFIX = '... (earlier test output compacted)\n';
   let totalTestChars = 0;
   let truncatedTestOutput = false;
   for (let i = filtered.length - 1; i >= 0; i--) {
     const ev = filtered[i];
     if (ev.type === 'test_output' && typeof ev.data === 'string') {
       const remaining = MAX_COMPACTED_TEST_OUTPUT_CHARS - totalTestChars;
-      if (remaining <= 0) {
+      if (remaining <= 0 || (ev.data.length > remaining && remaining <= TEST_OUTPUT_COMPACT_PREFIX.length)) {
         filtered.splice(i, 1);
         truncatedTestOutput = true;
         droppedFrames++;
       } else if (ev.data.length > remaining) {
-        ev.data = `... (earlier test output compacted)\n${ev.data.slice(-remaining)}`;
-        totalTestChars = MAX_COMPACTED_TEST_OUTPUT_CHARS;
+        const tailLen = remaining - TEST_OUTPUT_COMPACT_PREFIX.length;
+        ev.data = `${TEST_OUTPUT_COMPACT_PREFIX}${ev.data.slice(-tailLen)}`;
+        totalTestChars += ev.data.length;
         truncatedTestOutput = true;
       } else {
         totalTestChars += ev.data.length;
@@ -673,7 +707,13 @@ async function pruneJobWorktreesPass(
           await rm(fresh.path, { recursive: true, force: true }).catch(() => {});
         }
         await git(repo.path, 'worktree', 'prune').catch(() => {});
-        put('jobs', { id: fresh.id, path: null, worktreePruned: true });
+        const prevMs = rowTimestampMs(fresh, nowMs);
+        put('jobs', {
+          id: fresh.id,
+          path: null,
+          worktreePruned: true,
+          ...(!fresh.retentionAt ? { retentionAt: new Date(prevMs).toISOString() } : {})
+        });
         removed = true;
       }).catch((e) => {
         counts.errors.push(`worktree ${job.id}: ${String(e)}`);
@@ -687,7 +727,13 @@ async function pruneJobWorktreesPass(
       if (existsSync(job.path)) {
         await rm(job.path, { recursive: true, force: true }).catch(() => {});
       }
-      put('jobs', { id: job.id, path: null, worktreePruned: true });
+      const prevMs = rowTimestampMs(job, nowMs);
+      put('jobs', {
+        id: job.id,
+        path: null,
+        worktreePruned: true,
+        ...(!job.retentionAt ? { retentionAt: new Date(prevMs).toISOString() } : {})
+      });
       counts.worktreesPruned++;
       counts.fsBytesReclaimed += wtBytes;
     }
@@ -908,11 +954,13 @@ async function pruneReleasesPass(
           typeof rel.log === 'string' && rel.log.length > 4000
             ? { log: rel.log.slice(-4000), logTruncated: true }
             : {};
+        const prevMs = rowTimestampMs(rel, nowMs);
         put('releases', {
           id: rel.id,
           path: null,
           pruned: true,
           prunedAt: new Date(nowMs).toISOString(),
+          ...(!rel.retentionAt ? { retentionAt: new Date(prevMs).toISOString() } : {}),
           ...trimmedLog
         });
       }
@@ -952,16 +1000,13 @@ async function pruneGitReposPass(
 
   for (const repo of all('repos')) {
     if (!repo.path || !existsSync(repo.path)) continue;
-    const repoActive =
-      all('jobs').some((j) => j.repoId === repo.id && RUNNING_JOB_STATUSES.has(j.status)) ||
+    const isRepoBusy = () =>
+      all('jobs').some((j) => j.repoId === repo.id && (RUNNING_JOB_STATUSES.has(j.status) || Boolean(j.restartPending))) ||
       all('releases').some((r) => r.repoId === repo.id && r.status === 'building');
-    if (repoActive) continue;
+    if (isRepoBusy()) continue;
 
     await locked(repo.id, async () => {
-      const nowActive =
-        all('jobs').some((j) => j.repoId === repo.id && RUNNING_JOB_STATUSES.has(j.status)) ||
-        all('releases').some((r) => r.repoId === repo.id && r.status === 'building');
-      if (nowActive) return;
+      if (isRepoBusy()) return;
 
       if (!dryRun) {
         await git(repo.path, 'worktree', 'prune').catch(() => {});
@@ -1296,11 +1341,12 @@ async function pruneDbRecordsPass(
       let evChanged = false;
       const nextChecks = ev.checks.map((ck: any) => {
         if (!ck || typeof ck.log !== 'string' || ck.log.length <= cap) return ck;
+        if (ck.logTruncated === true && ck.log.length <= cap + 160) return ck;
         evChanged = true;
-        const truncated = truncateText(ck.log, cap, { fromTail: true });
+        const compacted = compactTailLog(ck.log, cap);
         return {
           ...ck,
-          log: truncated.text,
+          log: compacted,
           logTruncated: true,
           logLength: ck.logLength ?? ck.log.length
         };
@@ -1318,6 +1364,7 @@ async function pruneDbRecordsPass(
 
   for (const ck of all('checks')) {
     if (typeof ck.log !== 'string' || ck.log.length <= SETTLED_PIPELINE_CHECK_LOG_CHARS) continue;
+    if (ck.logTruncated === true && ck.log.length <= SETTLED_PIPELINE_CHECK_LOG_CHARS + 160) continue;
     const change = ck.changeId ? get('changes', ck.changeId) : undefined;
     if (change && change.status === 'open') continue;
     const ageMs = change
@@ -1325,12 +1372,14 @@ async function pruneDbRecordsPass(
       : nowMs - rowTimestampMs(ck, nowMs);
     if (ageMs < closedChangeMs) continue;
     if (!dryRun) {
-      const truncated = truncateText(ck.log, SETTLED_PIPELINE_CHECK_LOG_CHARS, { fromTail: true });
+      const prevMs = rowTimestampMs(ck, nowMs);
+      const compacted = compactTailLog(ck.log, SETTLED_PIPELINE_CHECK_LOG_CHARS);
       put('checks', {
         id: ck.id,
-        log: truncated.text,
+        log: compacted,
         logTruncated: true,
-        logLength: ck.logLength ?? ck.log.length
+        logLength: ck.logLength ?? ck.log.length,
+        ...(!ck.retentionAt ? { retentionAt: new Date(prevMs).toISOString() } : {})
       });
     }
     counts.checkLogsCompacted++;
@@ -1346,8 +1395,10 @@ async function pruneDbRecordsPass(
   for (const job of all('jobs')) {
     if (!isTerminalJob(job)) continue;
     if (protectedJobIds.has(job.id)) continue;
-    if (job.changeId) {
-      const change = get('changes', job.changeId);
+    const effectiveChangeId =
+      job.changeId || (job.pipelineId ? get('changePipelines', job.pipelineId)?.changeId : undefined);
+    if (effectiveChangeId) {
+      const change = get('changes', effectiveChangeId);
       if (change && change.status === 'open') continue;
     }
     if (nowMs - rowTimestampMs(job, nowMs) < jobRetentionMs) continue;
@@ -1445,7 +1496,8 @@ function compactEventsPass(
 
   for (const ownerId of compactTargets) {
     const rawDbRows = selectStmt.all(ownerId) as Array<{ seq: number; job: string; type: string; data: string; created: string }>;
-    if (rawDbRows.length <= 1) continue;
+    if (rawDbRows.length === 0) continue;
+    if (rawDbRows.length === 1 && !DROPPED_COMPACTION_EVENT_TYPES.has(rawDbRows[0].type) && rawDbRows[0].type !== 'test_output') continue;
     const parsed = rawDbRows.map((r) => ({ ...r, data: JSON.parse(r.data) }));
     const { rows, deletedCount, changed } = compactOwnerEventRows(parsed);
     if (!changed) continue;

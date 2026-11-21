@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import {
   Server, GitBranch, Layers, RotateCw, RotateCcw, RefreshCw, Play, Rocket,
   CheckCircle2, AlertTriangle, AlertCircle, Terminal, ArrowRight, Compass,
@@ -1301,11 +1301,29 @@ function formatBytes(value?: number | null): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
+function formatNextSweep(ts?: string | number | null): string {
+  if (!ts) return 'soon';
+  const diffMs = new Date(ts).getTime() - Date.now();
+  if (!Number.isFinite(diffMs) || diffMs <= 0) return 'now';
+  const mins = Math.ceil(diffMs / 60_000);
+  if (mins <= 1) return 'in <1m';
+  if (mins < 60) return `in ${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  if (hrs < 24) return remMins > 0 ? `in ${hrs}h ${remMins}m` : `in ${hrs}h`;
+  return `in ${Math.floor(hrs / 24)}d`;
+}
+
 export function MaintenancePanel({ apiFn = defaultApi }: { apiFn?: ApiFn }) {
   const { notify } = useWorkspace();
   const [state, setState] = useState<Item>({});
   const [draft, setDraft] = useState<Record<string, any>>({ ...DEFAULT_MAINTENANCE_POLICY_UI });
   const [dirty, setDirty] = useState(false);
+  const dirtyRef = useRef(false);
+  const setDirtyState = useCallback((next: boolean) => {
+    dirtyRef.current = next;
+    setDirty(next);
+  }, []);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [runningNow, setRunningNow] = useState(false);
@@ -1315,9 +1333,9 @@ export function MaintenancePanel({ apiFn = defaultApi }: { apiFn?: ApiFn }) {
     try {
       const res = (await apiFn('/self/maintenance')) || {};
       setState(res);
-      if (!preserveDirty || !dirty) {
+      if (!preserveDirty || !dirtyRef.current) {
         setDraft({ ...DEFAULT_MAINTENANCE_POLICY_UI, ...(res.policy || {}) });
-        if (!preserveDirty) setDirty(false);
+        if (!preserveDirty) setDirtyState(false);
       }
       setError('');
     } catch (e) {
@@ -1325,7 +1343,7 @@ export function MaintenancePanel({ apiFn = defaultApi }: { apiFn?: ApiFn }) {
     } finally {
       setLoading(false);
     }
-  }, [apiFn, dirty]);
+  }, [apiFn, setDirtyState]);
 
   useEffect(() => {
     void load(false);
@@ -1353,7 +1371,7 @@ export function MaintenancePanel({ apiFn = defaultApi }: { apiFn?: ApiFn }) {
 
   const updateField = (key: string, value: any) => {
     setDraft((prev) => ({ ...prev, [key]: value }));
-    setDirty(true);
+    setDirtyState(true);
   };
 
   const handleSave = async () => {
@@ -1363,7 +1381,7 @@ export function MaintenancePanel({ apiFn = defaultApi }: { apiFn?: ApiFn }) {
       const res = (await apiFn('/self/maintenance', 'PUT', draft)) || {};
       setState(res);
       setDraft({ ...DEFAULT_MAINTENANCE_POLICY_UI, ...(res.policy || draft) });
-      setDirty(false);
+      setDirtyState(false);
       notify?.('Storage maintenance policy saved');
     } catch (e) {
       setError((e as Error).message);
@@ -1478,15 +1496,18 @@ export function MaintenancePanel({ apiFn = defaultApi }: { apiFn?: ApiFn }) {
       )}
 
       <div className="sys-maint-toggle-row">
-        <Switch
-          checked={Boolean(draft.enabled)}
-          disabled={busy}
-          label="Enable periodic automated storage & database maintenance"
-          onChange={(checked) => updateField('enabled', checked)}
-        />
+        <div className="sys-maint-toggle-label">
+          <Switch
+            checked={Boolean(draft.enabled)}
+            disabled={busy}
+            label="Enable periodic automated storage & database maintenance"
+            onChange={(checked) => updateField('enabled', checked)}
+          />
+          <span>Enable periodic automated storage & database maintenance</span>
+        </div>
         {status.nextRunAt && policy.enabled && (
           <span className="muted-meta" style={{ fontSize: 11.5 }}>
-            Next scheduled sweep {ago(status.nextRunAt) || 'soon'}
+            Next scheduled sweep {formatNextSweep(status.nextRunAt)}
           </span>
         )}
       </div>
@@ -1525,7 +1546,7 @@ export function MaintenancePanel({ apiFn = defaultApi }: { apiFn?: ApiFn }) {
               disabled={busy}
               onClick={() => {
                 setDraft({ ...DEFAULT_MAINTENANCE_POLICY_UI, ...(state.policy || {}) });
-                setDirty(false);
+                setDirtyState(false);
               }}
             >
               Reset

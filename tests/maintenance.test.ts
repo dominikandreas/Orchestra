@@ -635,7 +635,9 @@ test('SQLite DB compaction: events coalescing (string + object), orphan events, 
   assert.ok(busyRes.pipelineEvidenceCompacted >= 1);
   assert.equal(busyRes.checkLogsCompacted, 1);
   assert.equal(store.get('checks', ckRecent.id)?.log?.length, 50000, 'Recent closed-change check log preserved inside closedChangeWorktreeDays');
-  assert.ok((store.get('checks', ckRow.id)?.log?.length || 0) <= 2100 && store.get('checks', ckRow.id)?.logTruncated);
+  assert.ok((store.get('checks', ckRow.id)?.log?.length || 0) <= 2000 && store.get('checks', ckRow.id)?.logTruncated);
+  const compactedPipeLog = store.get('changePipelines', chgForPipe.id)?.evidence?.[0]?.checks?.[0]?.log || '';
+  assert.ok(compactedPipeLog.length > 0 && compactedPipeLog.length <= 2000);
 
   // Check coalesced job events
   const jobEv = store.allEvents(finJob.id);
@@ -643,7 +645,7 @@ test('SQLite DB compaction: events coalescing (string + object), orphan events, 
   assert.equal(jobEv.find((e: any) => e.type === 'text')?.data, 'part-1 part-2');
   assert.ok(!jobEv.some((e: any) => ['tool_update', 'usage', 'final_text'].includes(e.type)));
   const testEv = jobEv.find((e: any) => e.type === 'test_output');
-  assert.ok(testEv && typeof testEv.data === 'string' && testEv.data.length <= 33000 && testEv.data.endsWith('B'.repeat(100)));
+  assert.ok(testEv && typeof testEv.data === 'string' && testEv.data.length <= 32768 && testEv.data.endsWith('B'.repeat(100)));
   assert.ok(jobEv.some((e: any) => e.type === 'tool_result'));
   assert.ok(jobEv.some((e: any) => e.type === 'result'));
 
@@ -657,14 +659,121 @@ test('SQLite DB compaction: events coalescing (string + object), orphan events, 
   // Recent job untouched inside grace window
   assert.equal(store.allEvents(recentJob.id).length, 3);
 
-  // Second run without active job runs VACUUM and shrinks SQLite size (and compacted events are idempotent)
+  // Second run without active job runs VACUUM and shrinks SQLite size (all compactions must be strictly idempotent)
   store.del('jobs', activeJob.id);
+  const finJobSeqsBefore = store.allEvents(finJob.id).map((e: any) => e.seq);
+  const ckRowUpdatedBefore = store.get('checks', ckRow.id)?.updated;
   const sizeBeforeVac = statSync(join(store.dataDir, 'relay.sqlite')).size;
   const cleanRes = await runMaintenance({ reason: 'test', nowMs: now, forceVacuum: true });
   assert.equal(cleanRes.vacuumRan, true);
   assert.equal(cleanRes.eventRowsCoalesced, 0, 'Event compaction is idempotent on second run');
+  assert.equal(cleanRes.eventRowsDeleted, 0, 'Repeated sweep deletes zero event rows');
+  assert.equal(cleanRes.checkLogsCompacted, 0, 'Check log compaction is idempotent on second run');
+  assert.equal(cleanRes.pipelineEvidenceCompacted, 0, 'Pipeline evidence compaction is idempotent on second run');
+  assert.deepEqual(store.allEvents(finJob.id).map((e: any) => e.seq), finJobSeqsBefore, 'Compacted event rows are not rewritten');
+  assert.equal(store.get('checks', ckRow.id)?.updated, ckRowUpdatedBefore, 'Compacted check record is not rewritten');
   const sizeAfterVac = statSync(join(store.dataDir, 'relay.sqlite')).size;
   assert.ok(sizeAfterVac <= sizeBeforeVac);
+});
+
+test('awaiting_approval does not stall repo/VACUUM, pipelineId protects open planning jobs, and retentionAt preserves release age', async () => {
+  const now = Date.now();
+  const oldIso = new Date(now - 40 * 86400_000).toISOString();
+  const fourDaysAgoIso = new Date(now - 4 * 86400_000).toISOString();
+
+  // 1. awaiting_approval job protects its own branch/worktree while NOT blocking unrelated branch pruning or VACUUM
+  const awaitWt = await git.createWorktree(repo, 'await-keep', repo.base, 'Await Approval');
+  const awaitJob = store.put('jobs', {
+    id: 'await-keep',
+    repoId: repo.id,
+    projectId: project.id,
+    authorId: owner.id,
+    kind: 'implement',
+    title: 'Await Approval',
+    status: 'awaiting_approval',
+    path: awaitWt,
+    sourceSha: await git.revision(repo, repo.base)
+  });
+  backdateRecord('jobs', awaitJob.id, oldIso);
+
+  const staleWt = await git.createWorktree(repo, 'stale-while-awaiting', repo.base);
+  await git.git(repo.path, 'worktree', 'remove', '--force', staleWt);
+  // Ensure the branch has an old commit date via git branch + commit or closedBranchDays=0
+  const openChg = store.put('changes', {
+    repoId: repo.id,
+    projectId: project.id,
+    title: 'Long-lived open change',
+    source: 'relay/long-open',
+    target: 'main',
+    status: 'open',
+    authorId: owner.id
+  });
+  const openPipe = store.put('changePipelines', {
+    id: openChg.id,
+    changeId: openChg.id,
+    repoId: repo.id,
+    projectId: project.id,
+    status: 'paused',
+    evidence: []
+  });
+  // Read-only design job has changeId: undefined and pipelineId: openPipe.id
+  const designJob = store.put('jobs', {
+    repoId: repo.id,
+    projectId: project.id,
+    authorId: owner.id,
+    kind: 'review',
+    title: 'design: Long-lived open change',
+    status: 'completed',
+    pipelineId: openPipe.id,
+    pipelineStage: 'design',
+    finished: oldIso
+  });
+  backdateRecord('jobs', designJob.id, oldIso);
+
+  // Failed release without verifiedAt/finished backdated 4 days ago; worktree pruned at now, record purged at now + 26.5d
+  const failWt = join(store.dataDir, 'worktrees', 'release-rel-ret-anchor');
+  await mkdir(failWt, { recursive: true });
+  await writeFile(join(failWt, 'bin.dat'), 'z'.repeat(1024));
+  const failRel = store.put('releases', {
+    id: 'rel-ret-anchor',
+    repoId: repo.id,
+    sha: await git.revision(repo, repo.base),
+    status: 'failed',
+    path: failWt
+  });
+  backdateRecord('releases', failRel.id, fourDaysAgoIso);
+
+  try {
+    saveMaintenancePolicy({ closedBranchDays: 0 }, owner.id);
+    const res1 = await runMaintenance({ reason: 'test', nowMs: now, forceVacuum: true });
+    assert.equal(res1.vacuumRan, true, 'awaiting_approval job must not block VACUUM');
+    const branchesAfter1 = await git.branches(repo);
+    assert.ok(!branchesAfter1.includes('relay/stale-while-awaiting'), 'Unrelated branch pruned despite awaiting_approval job');
+    assert.ok(branchesAfter1.includes(git.worktreeBranchName(awaitJob.id, awaitJob.title)), 'awaiting_approval branch protected');
+    assert.ok(existsSync(awaitWt), 'awaiting_approval worktree protected');
+    assert.ok(store.get('jobs', designJob.id), 'Open-change planning job (pipelineId only) must NOT be purged');
+
+    const prunedRel = store.get('releases', failRel.id)!;
+    assert.equal(prunedRel.pruned, true);
+    assert.ok(!existsSync(failWt));
+    assert.ok(prunedRel.retentionAt, 'retentionAt anchor preserved before worktree prune');
+
+    // 26.5 days later = 30.5 days after original failure -> record is purged on schedule
+    const res2 = await runMaintenance({ reason: 'test', nowMs: now + 26.5 * 86400_000 });
+    assert.equal(store.get('releases', failRel.id), undefined, 'Failed release record purged 30d after original failure, not delayed by worktree prune');
+    assert.ok(res2.releasesRecordsPruned >= 1);
+  } finally {
+    saveMaintenancePolicy({ closedBranchDays: 7 }, owner.id);
+    const aj = store.get('jobs', awaitJob.id);
+    if (aj) await deleteJobCascade(aj).catch(() => {});
+    const dj = store.get('jobs', designJob.id);
+    if (dj) await deleteJobCascade(dj).catch(() => {});
+    store.del('changePipelines', openPipe.id);
+    store.del('changes', openChg.id);
+    await git.git(repo.path, 'branch', '-D', 'relay/stale-while-awaiting').catch(() => {});
+    if (store.get('releases', failRel.id)) store.del('releases', failRel.id);
+    await rm(failWt, { recursive: true, force: true }).catch(() => {});
+  }
 });
 
 test('maintenance REST endpoints enforce admin access, update policy, run sweeps, and scheduler stops cleanly', async () => {

@@ -52,6 +52,8 @@ export function events(job:string,after=0){return (db.prepare('SELECT * FROM eve
 export function allEvents(job:string,after=0){return (db.prepare('SELECT * FROM events WHERE job=? AND seq>? ORDER BY seq').all(job,after) as any[]).map(r=>({...r,data:JSON.parse(r.data)}));}
 export function maxEventSeq(job:string):number{const row=db.prepare('SELECT COALESCE(MAX(seq),0) AS maxSeq FROM events WHERE job=?').get(job) as any;return Number(row?.maxSeq||0);}
 export function copyEvents(fromJob:string,toJob:string){db.prepare('INSERT INTO events(job,type,data,created) SELECT ?,type,data,created FROM events WHERE job=? ORDER BY seq').run(toJob,fromJob);}
+export function deleteEventsForJob(jobId:string):number{if(!jobId)return 0;const info=db.prepare('DELETE FROM events WHERE job=?').run(jobId);return Number(info.changes||0);}
+export function countEvents():number{const row=db.prepare('SELECT COUNT(*) AS cnt FROM events').get() as any;return Number(row?.cnt||0);}
 // Match against the JSON-encoded form so quotes and newlines in the query line up with stored text.
 export function searchEvents(q:string,types:string[],limit=2000,jobs?:string[]){
  if(jobs&&jobs.length===0)return [];

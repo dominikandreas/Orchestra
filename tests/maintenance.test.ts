@@ -1,0 +1,700 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+process.env.NODE_ENV = 'test';
+const rootDir = await mkdtemp(join(tmpdir(), 'orchestra-maint-test-'));
+process.env.RELAY_DATA_DIR = join(rootDir, 'data');
+
+const store = await import('../src/server/store.js');
+const git = await import('../src/server/git.js');
+const { createApp } = await import('../src/server/app.js');
+const jobsMod = await import('../src/server/jobs.js');
+const selfMod = await import('../src/server/self.js');
+const adminAgent = await import('../src/server/admin-agent.js');
+const { planProjectChange } = await import('../src/server/planned-change.js');
+const { adminDir } = await import('../src/server/admin-control.js');
+const { memoryRoot } = await import('../src/server/workspace-data.js');
+const { projectMetadataPath } = await import('../src/server/project-metadata.js');
+const { sanitizeCacheKey } = await import('../src/server/docker.js');
+const { deleteJobCascade } = await import('../src/server/cleanup.js');
+const {
+  runMaintenance,
+  getMaintenancePolicy,
+  saveMaintenancePolicy,
+  startMaintenanceScheduler,
+  waitForMaintenance
+} = await import('../src/server/maintenance.js');
+
+let app: any;
+let owner: any;
+let viewer: any;
+let ownerToken: string;
+let viewerToken: string;
+let project: any;
+let repo: any;
+let originDir: string;
+
+const req = (method: string, url: string, token?: string, payload?: any) =>
+  app.inject({
+    method,
+    url,
+    headers: token ? { authorization: `Bearer ${token}` } : {},
+    payload
+  });
+
+function backdateRecord(kind: string, id: string, iso: string) {
+  const row = store.get(kind, id);
+  assert.ok(row, `Expected ${kind}:${id} to exist`);
+  const updated = { ...row, created: iso, updated: iso, ...(row.finished ? { finished: iso } : {}) };
+  store.db.prepare('INSERT OR REPLACE INTO records(kind, id, data) VALUES(?, ?, ?)').run(kind, id, JSON.stringify(updated));
+}
+
+before(async () => {
+  app = await createApp();
+  const invOwner = store.issueInvite(undefined, 'owner');
+  const resOwner = store.redeemInvite(invOwner.token, 'MaintOwner');
+  owner = resOwner.user;
+  ownerToken = resOwner.token;
+
+  const invViewer = store.issueInvite(undefined, 'viewer');
+  const resViewer = store.redeemInvite(invViewer.token, 'MaintViewer');
+  viewer = resViewer.user;
+  viewerToken = resViewer.token;
+
+  project = store.put('projects', { name: 'MaintProject', description: 'Maintenance tests' });
+
+  originDir = join(rootDir, 'origin-repo');
+  await git.command('git', ['init', '-b', 'main', originDir]);
+  await git.git(originDir, 'config', 'user.name', 'Tester');
+  await git.git(originDir, 'config', 'user.email', 'tester@example.com');
+  await writeFile(join(originDir, 'README.md'), 'hello\n');
+  await git.git(originDir, 'add', '.');
+  await git.git(originDir, 'commit', '-m', 'init');
+
+  repo = await git.importRepository(originDir, 'MaintRepo', project.id);
+});
+
+after(async () => {
+  await waitForMaintenance();
+  await app.close();
+  store.db.close();
+  await rm(rootDir, { recursive: true, force: true }).catch(() => {});
+});
+
+test('branch & worktree creation prevention, mergeChange source deletion, and syncRepository --prune', async () => {
+  // 1. Detached worktree does NOT create a branch in refs/heads/relay/*
+  const detPath = await git.createWorktree(repo, 'det-test-1', repo.base, 'Detached review', { detached: true });
+  const headSym = await git.git(detPath, 'symbolic-ref', '-q', 'HEAD').catch(() => 'DETACHED');
+  assert.equal(headSym, 'DETACHED');
+  const branchListBefore = await git.branches(repo);
+  assert.ok(!branchListBefore.some((b) => b.includes('det-test-1')));
+  await git.git(repo.path, 'worktree', 'remove', '--force', detPath);
+
+  // 2. mergeChange cleanly deletes c.source when no other open change shares it and detaches worktrees on it
+  const wt1 = await git.createWorktree(repo, 'merge-src-1', repo.base);
+  await writeFile(join(wt1, 'feat1.txt'), 'feature one\n');
+  await git.git(wt1, 'add', '.');
+  await git.git(wt1, 'commit', '-m', 'feat 1');
+  const sharedBranch = 'relay/merge-src-1';
+
+  const ch1 = await git.createChange(repo, sharedBranch, 'main', 'Change 1', owner.id);
+  store.put('repos', { id: repo.id, testCommand: '', requireReview: false });
+  store.put('reviews', { changeId: ch1.id, sourceSha: ch1.sourceSha, targetSha: ch1.targetSha, verdict: 'approved' });
+
+  // Open a second change on same source branch -> should keep sharedBranch after ch1 merges
+  const ch2 = store.put('changes', {
+    repoId: repo.id,
+    projectId: project.id,
+    title: 'Second open change sharing branch',
+    source: sharedBranch,
+    target: 'main',
+    sourceSha: ch1.sourceSha,
+    targetSha: ch1.targetSha,
+    status: 'open',
+    authorId: owner.id
+  });
+  await git.mergeChange(ch1.id);
+  let curBranches = await git.branches(repo);
+  assert.ok(curBranches.includes(sharedBranch), 'Source branch preserved when another open change uses it');
+
+  // Close ch2 and create another branch on ch3 with checked-out wt3 -> mergeChange detaches wt3 and deletes source branch!
+  store.put('changes', { id: ch2.id, status: 'closed' });
+  const wt3 = await git.createWorktree(repo, 'merge-src-3', repo.base);
+  await writeFile(join(wt3, 'feat3.txt'), 'feature three\n');
+  await git.git(wt3, 'add', '.');
+  await git.git(wt3, 'commit', '-m', 'feat 3');
+  const ch3 = await git.createChange(repo, 'relay/merge-src-3', 'main', 'Change 3', owner.id);
+  store.put('reviews', { changeId: ch3.id, sourceSha: ch3.sourceSha, targetSha: ch3.targetSha, verdict: 'approved' });
+  await git.mergeChange(ch3.id);
+
+  curBranches = await git.branches(repo);
+  assert.ok(!curBranches.includes('relay/merge-src-3'), 'Merged source branch deleted automatically');
+  const wt3Head = await git.git(wt3, 'symbolic-ref', '-q', 'HEAD').catch(() => 'DETACHED');
+  assert.equal(wt3Head, 'DETACHED', 'Worktree on deleted source branch was safely detached');
+  assert.ok(!existsSync(join(store.dataDir, 'worktrees', `merge-${ch3.id}`)));
+  await git.git(repo.path, 'worktree', 'remove', '--force', wt3);
+  await git.git(repo.path, 'branch', '-D', sharedBranch).catch(() => {});
+
+  // 3. syncRepository --prune removes deleted upstream branches from refs/remotes/source/*
+  await git.git(originDir, 'checkout', '-b', 'ephemeral-upstream');
+  await writeFile(join(originDir, 'up.txt'), 'temp\n');
+  await git.git(originDir, 'add', '.');
+  await git.git(originDir, 'commit', '-m', 'temp upstream');
+  await git.git(originDir, 'checkout', 'main');
+  await git.syncRepository(repo);
+  const syncedRef = await git.git(repo.path, 'show-ref', 'refs/remotes/source/ephemeral-upstream').catch(() => '');
+  assert.ok(syncedRef.length > 0);
+  await git.git(originDir, 'branch', '-D', 'ephemeral-upstream');
+  await git.syncRepository(repo);
+  const prunedRef = await git.git(repo.path, 'show-ref', 'refs/remotes/source/ephemeral-upstream').catch(() => '');
+  assert.equal(prunedRef, '');
+});
+
+test('cascading delete fixes clean pipelines, triggers, project/admin threads, events, checkouts, npm-cache, and metadata', async () => {
+  // Change cascade
+  const wt = await git.createWorktree(repo, 'cascade-chg', repo.base);
+  await writeFile(join(wt, 'c.txt'), 'chg\n');
+  await git.git(wt, 'add', '.');
+  await git.git(wt, 'commit', '-m', 'chg commit');
+  const chg = await git.createChange(repo, 'relay/cascade-chg', 'main', 'Cascade change', owner.id);
+  const wf = store.put('workflows', { projectId: project.id, repoId: repo.id, name: 'WF', trigger: 'change_created', enabled: false });
+  const trigKey = `${wf.id}:${chg.id}:${chg.sourceSha}:${chg.targetSha}:ev1`;
+  store.put('triggers', { id: trigKey });
+  store.put('changePipelines', { id: chg.id, changeId: chg.id, projectId: project.id, status: 'paused', evidence: [] });
+  const pThread = store.put('projectThreads', { id: `change-${chg.id}`, projectId: project.id, changeId: chg.id });
+  const pMsg = store.put('projectMessages', { threadId: pThread.id, projectId: project.id, role: 'user', text: 'hi' });
+  const pRun = store.put('projectRuns', { threadId: pThread.id, projectId: project.id, changeId: chg.id, status: 'completed' });
+  store.event(pRun.id, 'text', 'assistant reply');
+  const pSessDir = join(store.dataDir, 'project-agent', 'sessions', pThread.id);
+  await mkdir(pSessDir, { recursive: true });
+  await writeFile(join(pSessDir, 'sess.jsonl'), '{}');
+
+  const delChgRes = await req('DELETE', `/api/changes/${chg.id}`, ownerToken);
+  assert.equal(delChgRes.statusCode, 200);
+  assert.equal(store.get('changePipelines', chg.id), undefined);
+  assert.equal(store.get('triggers', trigKey), undefined);
+  assert.equal(store.get('projectThreads', pThread.id), undefined);
+  assert.equal(store.get('projectMessages', pMsg.id), undefined);
+  assert.equal(store.get('projectRuns', pRun.id), undefined);
+  assert.equal(store.allEvents(pRun.id).length, 0);
+  assert.ok(!existsSync(pSessDir));
+  await git.git(repo.path, 'worktree', 'remove', '--force', wt);
+  await git.git(repo.path, 'branch', '-D', 'relay/cascade-chg').catch(() => {});
+
+  // Admin thread & message cascade
+  const admThread = adminAgent.createAdminThread(owner.id);
+  const sfDir = join(adminDir, 'sessions', admThread.id);
+  await mkdir(sfDir, { recursive: true });
+  const sf = join(sfDir, 'session.jsonl');
+  writeFileSync(
+    sf,
+    [
+      JSON.stringify({ id: 'm1', parentId: null, type: 'message', message: { role: 'user', content: 'first prompt' } }),
+      JSON.stringify({ id: 'm2', parentId: 'm1', type: 'message', message: { role: 'assistant', content: 'first answer' } })
+    ].join('\n') + '\n'
+  );
+  store.put('adminThreads', { id: admThread.id, sessionFile: sf });
+  const admRun1 = store.put('adminRuns', { threadId: admThread.id, authorId: owner.id, status: 'completed' });
+  store.event(admRun1.id, 'text', 'chunk1');
+  const admMsg1 = store.put('adminMessages', { threadId: admThread.id, role: 'assistant', text: 'first answer', runId: admRun1.id });
+  const admRun2 = store.put('adminRuns', { threadId: admThread.id, authorId: owner.id, status: 'completed' });
+  store.event(admRun2.id, 'text', 'chunk2');
+  store.put('adminActions', { threadId: admThread.id, status: 'completed', reason: 'test' });
+
+  adminAgent.deleteAdminMessage(admThread.id, admMsg1.id, owner.id);
+  assert.equal(store.get('adminRuns', admRun1.id), undefined);
+  assert.equal(store.allEvents(admRun1.id).length, 0);
+
+  adminAgent.deleteAdminThread(admThread.id, owner.id);
+  assert.equal(store.get('adminThreads', admThread.id), undefined);
+  assert.equal(store.get('adminRuns', admRun2.id), undefined);
+  assert.equal(store.allEvents(admRun2.id).length, 0);
+  assert.ok(!existsSync(sfDir));
+
+  // Project + Repo cascade
+  const p2 = store.put('projects', { name: 'TempProjCascade', description: 'temp' });
+  const tempSrc = join(rootDir, 'temp-proj-src');
+  await git.command('git', ['init', '-b', 'main', tempSrc]);
+  await git.git(tempSrc, 'config', 'user.name', 'Tester');
+  await git.git(tempSrc, 'config', 'user.email', 'tester@example.com');
+  await writeFile(join(tempSrc, 'a.txt'), 'a\n');
+  await git.git(tempSrc, 'add', '.');
+  await git.git(tempSrc, 'commit', '-m', 'init');
+  const tempRepo = await git.importRepository(tempSrc, 'TempRepo', p2.id);
+
+  // Create job, session dir, checkout dir, npm cache, workspace session, metadata & memory
+  const jWt = await git.createWorktree(tempRepo, 'job-cascade-1', tempRepo.base);
+  const jRow = store.put('jobs', {
+    id: 'job-cascade-1',
+    repoId: tempRepo.id,
+    projectId: p2.id,
+    authorId: owner.id,
+    title: 'Job cascade',
+    status: 'completed',
+    path: jWt
+  });
+  store.event(jRow.id, 'text', 'job event');
+  await mkdir(join(store.dataDir, 'sessions', jRow.id), { recursive: true });
+  await mkdir(join(store.dataDir, 'workspace-checkouts', encodeURIComponent(tempRepo.id)), { recursive: true });
+  await mkdir(join(store.dataDir, 'npm-cache', sanitizeCacheKey(tempRepo.id)), { recursive: true });
+  const wsSess = store.put('workspaceSessions', { projectId: p2.id, authorId: owner.id, status: 'idle', title: 'ws' });
+  store.event(wsSess.id, 'text', { turnId: 't1', agentName: 'Orchestra', text: 'ws msg' });
+  await mkdir(join(store.dataDir, 'workspace-sessions', wsSess.id), { recursive: true });
+  await mkdir(projectMetadataPath(p2.id), { recursive: true });
+  await mkdir(memoryRoot(p2.id), { recursive: true });
+
+  // Deleting project while repo exists must still fail
+  const rejectProj = await req('DELETE', `/api/projects/${p2.id}`, ownerToken);
+  assert.equal(rejectProj.statusCode, 400);
+
+  // Delete repo first, then project
+  const delRepoRes = await req('DELETE', `/api/repos/${tempRepo.id}`, ownerToken);
+  assert.equal(delRepoRes.statusCode, 200);
+  assert.ok(!existsSync(tempRepo.path));
+  assert.ok(!existsSync(jWt));
+  assert.ok(!existsSync(join(store.dataDir, 'sessions', jRow.id)));
+  assert.ok(!existsSync(join(store.dataDir, 'workspace-checkouts', encodeURIComponent(tempRepo.id))));
+  assert.ok(!existsSync(join(store.dataDir, 'npm-cache', sanitizeCacheKey(tempRepo.id))));
+  assert.equal(store.allEvents(jRow.id).length, 0);
+
+  const delProjRes = await req('DELETE', `/api/projects/${p2.id}`, ownerToken);
+  assert.equal(delProjRes.statusCode, 200);
+  assert.equal(store.get('workspaceSessions', wsSess.id), undefined);
+  assert.equal(store.allEvents(wsSess.id).length, 0);
+  assert.ok(!existsSync(join(store.dataDir, 'workspace-sessions', wsSess.id)));
+  assert.ok(!existsSync(projectMetadataPath(p2.id)));
+  assert.ok(!existsSync(memoryRoot(p2.id)));
+});
+
+test('retention prunes stale worktrees, orphans, branches, releases & deployments while preserving invariants', async () => {
+  const now = Date.now();
+  const oldIso = new Date(now - 40 * 86400_000).toISOString();
+  const mediumOldIso = new Date(now - 5 * 86400_000).toISOString();
+  const freshIso = new Date(now - 10 * 60_000).toISOString();
+
+  // 1. Read-only terminal job worktree (detached) past readOnlyWorktreeHours -> pruned, while diff/fork gracefully handle it
+  const roWt = await git.createWorktree(repo, 'ro-old', repo.base, 'Old Review', { detached: true });
+  const roJob = store.put('jobs', {
+    id: 'ro-old',
+    repoId: repo.id,
+    projectId: project.id,
+    authorId: owner.id,
+    kind: 'review',
+    title: 'Old Review',
+    status: 'completed',
+    path: roWt,
+    sourceSha: await git.revision(repo, repo.base)
+  });
+  backdateRecord('jobs', roJob.id, mediumOldIso);
+
+  // 2. Idle forked job & active running job -> NEVER pruned
+  const idleWt = await git.createWorktree(repo, 'idle-keep', repo.base);
+  const idleJob = store.put('jobs', {
+    id: 'idle-keep',
+    repoId: repo.id,
+    projectId: project.id,
+    authorId: owner.id,
+    kind: 'implement',
+    title: 'Idle fork session',
+    status: 'idle',
+    path: idleWt,
+    sourceSha: await git.revision(repo, repo.base)
+  });
+  backdateRecord('jobs', idleJob.id, oldIso);
+
+  // 3. Open planned-change branch right at repo.base -> EXCLUDED from --merged pruning!
+  const planned = await planProjectChange(
+    project.id,
+    {
+      repoId: repo.id,
+      title: 'Future planned feature',
+      startPipeline: false
+    },
+    owner
+  );
+  const plannedBranch = planned.source;
+
+  // 4. Stale merged branch + closed-change branch -> pruned
+  const staleWt = await git.createWorktree(repo, 'stale-closed', repo.base);
+  await writeFile(join(staleWt, 'stale.txt'), 'stale\n');
+  await git.git(staleWt, 'add', '.');
+  await git.git(staleWt, 'commit', '-m', 'stale commit');
+  await git.git(repo.path, 'worktree', 'remove', '--force', staleWt);
+  const closedChg = await git.createChange(repo, 'relay/stale-closed', 'main', 'Closed old change', owner.id);
+  store.put('changes', { id: closedChg.id, status: 'closed', closedAt: oldIso });
+  backdateRecord('changes', closedChg.id, oldIso);
+
+  // 5. Orphan directories in .data/worktrees & external-runs backdated past orphanWorktreeHours
+  const orphanTestWt = join(store.dataDir, 'worktrees', 'test-dead-job-1');
+  const orphanMergeWt = join(store.dataDir, 'worktrees', 'merge-dead-chg-1');
+  const orphanExtRun = join(store.dataDir, 'external-runs', 'dead-ext-op');
+  await mkdir(orphanTestWt, { recursive: true });
+  await mkdir(orphanMergeWt, { recursive: true });
+  await mkdir(orphanExtRun, { recursive: true });
+  const pastMtime = new Date(now - 48 * 3600_000);
+  utimesSync(orphanTestWt, pastMtime, pastMtime);
+  utimesSync(orphanMergeWt, pastMtime, pastMtime);
+  utimesSync(orphanExtRun, pastMtime, pastMtime);
+
+  // Separate repo for self-releases so an active building release protects its own repo without blocking main repo branch pruning
+  const selfSrcDir = join(rootDir, 'self-origin');
+  await git.command('git', ['init', '-b', 'main', selfSrcDir]);
+  await git.git(selfSrcDir, 'config', 'user.name', 'Tester');
+  await git.git(selfSrcDir, 'config', 'user.email', 'tester@example.com');
+  await writeFile(join(selfSrcDir, 'package.json'), '{"name":"self-test"}');
+  await git.git(selfSrcDir, 'add', '.');
+  await git.git(selfSrcDir, 'commit', '-m', 'self init');
+  const selfRepo = await git.importRepository(selfSrcDir, 'SelfRepo', project.id);
+  store.put('repos', { id: selfRepo.id, self: true });
+
+  // 6. Self-releases: protect active-release.json (path + previous + deploymentId), building, newest 2 ready; prune old ready & old failed
+  const sha = await git.revision(selfRepo, selfRepo.base);
+  const repoSha = await git.revision(repo, repo.base);
+  const mkRel = async (id: string, status: string, tsIso: string, withGitWorktree = true) => {
+    const wtPath = withGitWorktree
+      ? await git.createWorktree(selfRepo, `release-${id}`, sha, undefined, { detached: true })
+      : join(store.dataDir, 'worktrees', `release-${id}`);
+    if (!withGitWorktree) await mkdir(wtPath, { recursive: true });
+    await writeFile(join(wtPath, 'artifact.bin'), 'x'.repeat(2048));
+    const digest = await selfMod.releaseFingerprint(wtPath);
+    const rel = store.put('releases', {
+      id,
+      repoId: selfRepo.id,
+      sha,
+      status,
+      path: wtPath,
+      evidenceSha: sha,
+      artifactDigest: digest,
+      verifiedAt: tsIso,
+      log: 'L'.repeat(12000)
+    });
+    backdateRecord('releases', id, tsIso);
+    return rel;
+  };
+
+  const relPrev = await mkRel('rel-prev', 'active', oldIso);
+  const relFailed = await mkRel('rel-failed', 'failed', oldIso);
+  const relOldReady = await mkRel('rel-old-ready', 'ready', new Date(now - 10 * 86400_000).toISOString());
+  const relNewReady1 = await mkRel('rel-new-1', 'ready', new Date(now - 2 * 3600_000).toISOString());
+  const relNewActive = await mkRel('rel-active', 'active', freshIso);
+  const relBuilding = await mkRel('rel-building', 'building', oldIso);
+
+  writeFileSync(
+    join(store.dataDir, 'active-release.json'),
+    JSON.stringify({
+      path: relNewActive.path,
+      sha,
+      artifactDigest: relNewActive.artifactDigest,
+      previous: relPrev.path,
+      previousSha: sha,
+      previousDigest: relPrev.artifactDigest,
+      deploymentId: relNewActive.id
+    })
+  );
+
+  // 7. Stopped deployment past retention vs running deployment
+  const depStoppedPath = await git.createWorktree(repo, 'deploy-dep-stop', repoSha);
+  const depStopped = store.put('deployments', {
+    id: 'dep-stop',
+    repoId: repo.id,
+    projectId: project.id,
+    status: 'stopped',
+    path: depStoppedPath,
+    name: 'relay-deploy-dep-stop'
+  });
+  backdateRecord('deployments', depStopped.id, mediumOldIso);
+
+  const depRunPath = await git.createWorktree(repo, 'deploy-dep-run', repoSha);
+  const depRunning = store.put('deployments', {
+    id: 'dep-run',
+    repoId: repo.id,
+    projectId: project.id,
+    status: 'running',
+    path: depRunPath,
+    name: 'relay-deploy-dep-run'
+  });
+  const expGrant = store.put('previewGrants', { hash: 'expired-g', deploymentId: depRunning.id, expires: now - 5000 });
+  const keepGrant = store.put('previewGrants', { hash: 'valid-g', deploymentId: depRunning.id, expires: now + 3600_000 });
+
+  try {
+  // Run maintenance
+  const summary = await runMaintenance({ reason: 'test', nowMs: now, forceVacuum: true });
+  assert.ok(summary.worktreesPruned >= 1);
+  assert.ok(summary.orphanDirsPruned >= 3);
+  assert.ok(summary.branchesPruned >= 1);
+  assert.ok(summary.releasesWorktreesPruned >= 1);
+  assert.ok(summary.deploymentsPruned >= 1);
+  assert.ok(summary.previewGrantsPurged >= 1);
+  assert.equal(store.get('previewGrants', expGrant.id), undefined);
+  assert.ok(store.get('previewGrants', keepGrant.id));
+
+  // Read-only job pruned -> missing worktree guards work!
+  const updatedRoJob = store.get('jobs', roJob.id)!;
+  assert.equal(updatedRoJob.path, null);
+  assert.equal(updatedRoJob.worktreePruned, true);
+  assert.ok(!existsSync(roWt));
+  const diff = await jobsMod.jobDiff(updatedRoJob);
+  assert.equal(diff.pruned, true);
+  assert.equal(diff.files.length, 0);
+  const sDiff = await jobsMod.structuredJobDiff(updatedRoJob);
+  assert.equal(sDiff.pruned, true);
+  // forkJob on pruned job recreates cleanly from saved sourceSha!
+  const forked = await jobsMod.forkJob(updatedRoJob, owner, 'Forked pruned');
+  assert.ok(forked.path && existsSync(forked.path));
+  await deleteJobCascade(forked);
+
+  // Idle forked job & active planned-change branch preserved!
+  assert.ok(existsSync(idleWt));
+  const branchesAfter = await git.branches(repo);
+  assert.ok(branchesAfter.includes(plannedBranch), 'Open planned-change branch at repo.base must NOT be pruned');
+  assert.ok(branchesAfter.includes('main'), 'repo.base must NEVER be pruned');
+  assert.ok(!branchesAfter.includes('relay/stale-closed'), 'Closed stale change branch pruned');
+
+  // Self-release invariants checked
+  assert.ok(existsSync(relPrev.path), 'Rollback previous release in active-release.json preserved');
+  assert.ok(existsSync(relNewActive.path), 'Active release preserved');
+  assert.ok(existsSync(relNewReady1.path), 'Newest ready release within keepReadyReleases preserved');
+  assert.ok(existsSync(relBuilding.path), 'Building release preserved');
+  assert.ok(!existsSync(relOldReady.path), 'Old non-kept ready release worktree pruned');
+  assert.ok(!existsSync(relFailed.path), 'Old failed release worktree pruned');
+  const prunedOldReady = store.get('releases', relOldReady.id)!;
+  assert.equal(prunedOldReady.pruned, true);
+  assert.equal(prunedOldReady.path, null);
+  assert.ok((prunedOldReady.log || '').length <= 4000);
+  assert.equal(store.get('releases', relFailed.id), undefined, 'Very old failed release record purged past 30d');
+  // Activating pruned release rejects cleanly; rollback to preserved previous succeeds
+  await assert.rejects(() => selfMod.activateDeployment(relOldReady.id, owner.id), /pruned/i);
+  const rollbackRes = await selfMod.rollbackDeployment(owner.id);
+  assert.equal(rollbackRes.ok, true);
+
+  // Stopped deployment removed, running deployment preserved
+  assert.equal(store.get('deployments', depStopped.id), undefined);
+  assert.ok(!existsSync(depStoppedPath));
+  assert.ok(store.get('deployments', depRunning.id));
+  assert.ok(existsSync(depRunPath));
+
+  } finally {
+    // Cleanup active/idle fixtures so next tests see no active work
+    const j = store.get('jobs', idleJob.id);
+    if (j) await deleteJobCascade(j).catch(() => {});
+    for (const p of [relPrev.path, relNewActive.path, relNewReady1.path, relBuilding.path]) {
+      await git.git(selfRepo.path, 'worktree', 'remove', '--force', p).catch(() => {});
+    }
+    await git.git(repo.path, 'worktree', 'remove', '--force', depRunPath).catch(() => {});
+    for (const id of [relBuilding.id, relPrev.id, relNewReady1.id, relNewActive.id]) store.del('releases', id);
+    store.del('previewGrants', keepGrant.id);
+    store.del('deployments', depRunning.id);
+    store.del('changes', planned.id);
+    store.del('repos', selfRepo.id);
+    await rm(selfRepo.path, { recursive: true, force: true }).catch(() => {});
+    await rm(join(store.dataDir, 'active-release.json'), { force: true });
+  }
+});
+
+test('SQLite DB compaction: events coalescing (string + object), orphan events, log caps, VACUUM guard & reclamation', async () => {
+  const now = Date.now();
+  const oldIso = new Date(now - 24 * 3600_000).toISOString();
+
+  // 1. Orphan events for nonexistent job
+  store.event('deleted-job-orphan', 'text', 'orphan-1');
+  store.event('deleted-job-orphan', 'text', 'orphan-2');
+
+  // 2. Finished standard job with string chunks + tool_update/usage/final_text + verbose test_output
+  const finJob = store.put('jobs', {
+    repoId: repo.id,
+    projectId: project.id,
+    authorId: owner.id,
+    title: 'Finished string events job',
+    status: 'completed',
+    finished: oldIso
+  });
+  backdateRecord('jobs', finJob.id, oldIso);
+  store.event(finJob.id, 'user', 'go');
+  store.event(finJob.id, 'thinking', 'think-1 ');
+  store.event(finJob.id, 'thinking', 'think-2');
+  store.event(finJob.id, 'text', 'part-1 ');
+  store.event(finJob.id, 'usage', { tokens: 10 });
+  store.event(finJob.id, 'text', 'part-2');
+  store.event(finJob.id, 'tool', { toolCallId: 'c1', name: 'read' });
+  store.event(finJob.id, 'tool_update', { toolCallId: 'c1', partialResult: '...' });
+  store.event(finJob.id, 'tool_result', { toolCallId: 'c1', result: 'ok' });
+  store.event(finJob.id, 'test_output', 'A'.repeat(25000));
+  store.event(finJob.id, 'test_output', 'B'.repeat(25000));
+  store.event(finJob.id, 'final_text', 'redundant');
+  store.event(finJob.id, 'result', 'done');
+
+  // 3. Finished workspace session with object chunks { turnId, agentName, text }
+  const ws = store.put('workspaceSessions', {
+    projectId: project.id,
+    authorId: owner.id,
+    status: 'idle',
+    title: 'Compacted ws'
+  });
+  backdateRecord('workspaceSessions', ws.id, oldIso);
+  store.event(ws.id, 'text', { turnId: 't1', agentName: 'Orchestra', text: 'hello ' });
+  store.event(ws.id, 'usage', { total: 1 });
+  store.event(ws.id, 'text', { turnId: 't1', agentName: 'Orchestra', text: 'world' });
+  // Different agent/turn should NOT merge
+  store.event(ws.id, 'text', { turnId: 't1', agentName: 'Worker', text: 'subagent' });
+  store.event(ws.id, 'text', { turnId: 't2', agentName: 'Orchestra', text: 'next turn' });
+
+  // 4. Recent job inside grace window should NOT be compacted
+  const recentJob = store.put('jobs', {
+    repoId: repo.id,
+    projectId: project.id,
+    authorId: owner.id,
+    title: 'Fresh completed job',
+    status: 'completed'
+  });
+  store.event(recentJob.id, 'text', 'a');
+  store.event(recentJob.id, 'text', 'b');
+  store.event(recentJob.id, 'usage', { n: 1 });
+
+  // 5. Large bloat in expired invites, approvals, deliveries, watches, stale triggers, externalOperations cap (50), old pipeline evidence & audit
+  for (let i = 0; i < 60; i++) {
+    store.put('invites', { hash: `exp-${i}`, expires: now - 1000, padding: 'P'.repeat(2000) });
+  }
+  const veryOldIso = new Date(now - 5 * 86400_000).toISOString();
+  const appExp = store.put('workspaceApprovals', { sessionId: ws.id, status: 'consumed', expires: now - 1000 });
+  backdateRecord('workspaceApprovals', appExp.id, veryOldIso);
+  const delvDone = store.put('workspaceDeliveries', { toSessionId: ws.id, status: 'delivered', text: 'done' });
+  backdateRecord('workspaceDeliveries', delvDone.id, veryOldIso);
+  const wSettled = store.put('agentWatches', { kind: 'job', status: 'completed', targetIds: [finJob.id] });
+  backdateRecord('agentWatches', wSettled.id, veryOldIso);
+  const wWatching = store.put('agentWatches', { kind: 'job', status: 'watching', targetIds: [finJob.id] });
+  backdateRecord('agentWatches', wWatching.id, veryOldIso);
+  const staleTrig = store.put('triggers', { id: 'missing-wf:missing-chg:a:b:ev' });
+
+  const extDep = store.put('externalDeployments', { repoId: repo.id, projectId: project.id, name: 'ext', status: 'linked' });
+  let oldestPinnedId = '';
+  for (let i = 0; i < 60; i++) {
+    const op = store.put('externalOperations', { deploymentId: extDep.id, repoId: repo.id, projectId: project.id, operation: 'deploy', status: 'succeeded' });
+    backdateRecord('externalOperations', op.id, new Date(now - (60 - i) * 60_000).toISOString());
+    if (i === 0) oldestPinnedId = op.id;
+  }
+  store.put('externalDeployments', { id: extDep.id, lastOperationId: oldestPinnedId });
+  const chgForPipe = store.put('changes', {
+    repoId: repo.id,
+    projectId: project.id,
+    title: 'Closed pipe change',
+    source: 'relay/p',
+    target: 'main',
+    status: 'merged'
+  });
+  store.put('changePipelines', {
+    id: chgForPipe.id,
+    changeId: chgForPipe.id,
+    status: 'completed',
+    evidence: [{ stage: 'test', checks: [{ id: 'ck1', log: 'X'.repeat(50000) }] }]
+  });
+  const ckRecent = store.put('checks', { changeId: chgForPipe.id, status: 'passed', log: 'R'.repeat(50000) });
+  backdateRecord('checks', ckRecent.id, oldIso);
+  const olderThanClosedIso = new Date(now - 5 * 86400_000).toISOString();
+  const chgForOldCheck = store.put('changes', {
+    repoId: repo.id,
+    projectId: project.id,
+    title: 'Old closed check change',
+    source: 'relay/old-ck',
+    target: 'main',
+    status: 'closed'
+  });
+  const ckRow = store.put('checks', { changeId: chgForOldCheck.id, status: 'passed', log: 'Y'.repeat(50000) });
+  backdateRecord('checks', ckRow.id, olderThanClosedIso);
+  backdateRecord('changes', chgForOldCheck.id, olderThanClosedIso);
+  backdateRecord('changes', chgForPipe.id, oldIso);
+
+  // 6. While an active job is 'running', VACUUM must safely skip!
+  const activeJob = store.put('jobs', {
+    repoId: repo.id,
+    projectId: project.id,
+    authorId: owner.id,
+    title: 'Running job blocks vacuum',
+    status: 'running'
+  });
+
+  const busyRes = await runMaintenance({ reason: 'test', nowMs: now, forceVacuum: true });
+  assert.equal(busyRes.vacuumRan, false);
+  assert.equal(busyRes.vacuumSkippedReason, 'active_work_in_progress');
+  assert.equal(store.allEvents('deleted-job-orphan').length, 0);
+  assert.equal(busyRes.invitesPurged, 60);
+  assert.ok(busyRes.approvalsPurged >= 1);
+  assert.ok(busyRes.deliveriesPurged >= 1);
+  assert.ok(busyRes.watchesPurged >= 1);
+  assert.ok(busyRes.triggersPurged >= 1);
+  assert.equal(store.get('workspaceApprovals', appExp.id), undefined);
+  assert.equal(store.get('workspaceDeliveries', delvDone.id), undefined);
+  assert.equal(store.get('agentWatches', wSettled.id), undefined);
+  assert.ok(store.get('agentWatches', wWatching.id), 'Active watching watch preserved');
+  assert.equal(store.get('triggers', staleTrig.id), undefined);
+  assert.ok(store.get('externalOperations', oldestPinnedId), 'lastOperationId preserved even past cap');
+  assert.equal(store.all('externalOperations').filter((o) => o.deploymentId === extDep.id).length, 51, 'Kept 50 latest + 1 pinned lastOperationId');
+  assert.ok(busyRes.pipelineEvidenceCompacted >= 1);
+  assert.equal(busyRes.checkLogsCompacted, 1);
+  assert.equal(store.get('checks', ckRecent.id)?.log?.length, 50000, 'Recent closed-change check log preserved inside closedChangeWorktreeDays');
+  assert.ok((store.get('checks', ckRow.id)?.log?.length || 0) <= 2100 && store.get('checks', ckRow.id)?.logTruncated);
+
+  // Check coalesced job events
+  const jobEv = store.allEvents(finJob.id);
+  assert.equal(jobEv.find((e: any) => e.type === 'thinking')?.data, 'think-1 think-2');
+  assert.equal(jobEv.find((e: any) => e.type === 'text')?.data, 'part-1 part-2');
+  assert.ok(!jobEv.some((e: any) => ['tool_update', 'usage', 'final_text'].includes(e.type)));
+  const testEv = jobEv.find((e: any) => e.type === 'test_output');
+  assert.ok(testEv && typeof testEv.data === 'string' && testEv.data.length <= 33000 && testEv.data.endsWith('B'.repeat(100)));
+  assert.ok(jobEv.some((e: any) => e.type === 'tool_result'));
+  assert.ok(jobEv.some((e: any) => e.type === 'result'));
+
+  // Check workspace session object coalescing
+  const wsEv = store.allEvents(ws.id);
+  assert.equal(wsEv.length, 3);
+  assert.deepEqual(wsEv[0].data, { turnId: 't1', agentName: 'Orchestra', text: 'hello world' });
+  assert.deepEqual(wsEv[1].data, { turnId: 't1', agentName: 'Worker', text: 'subagent' });
+  assert.deepEqual(wsEv[2].data, { turnId: 't2', agentName: 'Orchestra', text: 'next turn' });
+
+  // Recent job untouched inside grace window
+  assert.equal(store.allEvents(recentJob.id).length, 3);
+
+  // Second run without active job runs VACUUM and shrinks SQLite size (and compacted events are idempotent)
+  store.del('jobs', activeJob.id);
+  const sizeBeforeVac = statSync(join(store.dataDir, 'relay.sqlite')).size;
+  const cleanRes = await runMaintenance({ reason: 'test', nowMs: now, forceVacuum: true });
+  assert.equal(cleanRes.vacuumRan, true);
+  assert.equal(cleanRes.eventRowsCoalesced, 0, 'Event compaction is idempotent on second run');
+  const sizeAfterVac = statSync(join(store.dataDir, 'relay.sqlite')).size;
+  assert.ok(sizeAfterVac <= sizeBeforeVac);
+});
+
+test('maintenance REST endpoints enforce admin access, update policy, run sweeps, and scheduler stops cleanly', async () => {
+  assert.equal((await req('GET', '/api/self/maintenance')).statusCode, 401);
+  assert.equal((await req('GET', '/api/self/maintenance', viewerToken)).statusCode, 400);
+  assert.equal((await req('PUT', '/api/self/maintenance', viewerToken, { enabled: false })).statusCode, 400);
+  assert.equal((await req('POST', '/api/self/maintenance/run', viewerToken, {})).statusCode, 400);
+
+  const getRes = await req('GET', '/api/self/maintenance', ownerToken);
+  assert.equal(getRes.statusCode, 200);
+  const body = getRes.json();
+  assert.equal(body.policy.enabled, true);
+  assert.equal(typeof body.storage.db.totalBytes, 'number');
+  assert.equal(typeof body.storage.directories.totalDataBytes, 'number');
+
+  const putRes = await req('PUT', '/api/self/maintenance', ownerToken, {
+    keepReadyReleases: 3,
+    auditRetentionDays: 60
+  });
+  assert.equal(putRes.statusCode, 200);
+  assert.equal(getMaintenancePolicy().keepReadyReleases, 3);
+  assert.equal(getMaintenancePolicy().auditRetentionDays, 60);
+
+  const runRes = await req('POST', '/api/self/maintenance/run', ownerToken, { dryRun: true });
+  assert.equal(runRes.statusCode, 200);
+  assert.equal(runRes.json().lastRun.vacuumSkippedReason, 'dry_run');
+
+  saveMaintenancePolicy({ keepReadyReleases: 2, auditRetentionDays: 90 }, owner.id);
+
+  const stop = startMaintenanceScheduler();
+  stop();
+  await waitForMaintenance();
+});

@@ -1153,6 +1153,12 @@ export function SessionView({id}:{id:string}){
       </div>
      </div>
 
+     {(item.worktreePruned||diffData?.pruned)&&(
+      <div className="trace-notice" style={{marginBottom:12}}>
+       <span>Task worktree was pruned by storage retention. Fork this task to recreate a workspace from its saved commit and transcript.</span>
+      </div>
+     )}
+
      {(diffData?.files?.length||diffData?.counts?.hidden)?(
       <>
        <div className="toolbar" style={{padding:'0 0 8px'}}>

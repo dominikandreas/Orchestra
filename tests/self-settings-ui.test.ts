@@ -507,3 +507,130 @@ test('SettingsPage opens System tab via query param and renders SystemSettingsPa
     dom.window.close();
   }
 });
+
+test('MaintenancePanel renders storage telemetry, policy controls, manual run, and ReleaseCard marks pruned releases', async () => {
+  const dom = setupDom();
+  const { createRoot } = await import('react-dom/client');
+  const { WorkspaceContext } = await import('../src/web/ui.js');
+  const { MaintenancePanel, SelfReleaseStatus } = await import('../src/web/self-workflow.js');
+
+  const calls: Array<{ path: string; method: string; data: any }> = [];
+  let savedPolicy = {
+    enabled: true,
+    intervalMinutes: 60,
+    readOnlyWorktreeHours: 24,
+    closedChangeWorktreeDays: 3,
+    standaloneWorktreeDays: 14,
+    orphanWorktreeHours: 24,
+    closedBranchDays: 7,
+    keepReadyReleases: 2,
+    releaseWorktreeDays: 3,
+    stoppedDeploymentHours: 24,
+    jobRecordRetentionDays: 30,
+    auditRetentionDays: 90,
+    eventCompactionGraceHours: 6
+  };
+  let runCount = 0;
+
+  const apiFn = async (path: string, method = 'GET', data?: any) => {
+    calls.push({ path, method, data });
+    if (path === '/self/maintenance' && method === 'GET') {
+      return {
+        policy: savedPolicy,
+        status: {
+          running: false,
+          lastReason: 'manual',
+          lastFinishedAt: new Date().toISOString(),
+          lastResult: { worktreesPruned: 2, orphanDirsPruned: 1, branchesPruned: 3, releasesWorktreesPruned: 0, releasesRecordsPruned: 0, deploymentsPruned: 1, eventRowsDeleted: 15, vacuumRan: true },
+          totals: { runs: 1, bytesReclaimed: 1048576 }
+        },
+        storage: {
+          db: { totalBytes: 262144, recordsCount: 42, eventsCount: 120 },
+          directories: { totalDataBytes: 5242880, worktreesBytes: 2097152, worktreesCount: 4, reposBytes: 1048576, reposCount: 1, sessionsBytes: 512000, npmCacheBytes: 102400 }
+        }
+      };
+    }
+    if (path === '/self/maintenance' && method === 'PUT') {
+      savedPolicy = { ...savedPolicy, ...data };
+      return {
+        policy: savedPolicy,
+        status: { running: false, totals: { runs: 1, bytesReclaimed: 1048576 } },
+        storage: { db: { totalBytes: 262144, recordsCount: 42, eventsCount: 120 }, directories: { totalDataBytes: 5242880 } }
+      };
+    }
+    if (path === '/self/maintenance/run' && method === 'POST') {
+      runCount++;
+      return {
+        policy: savedPolicy,
+        status: {
+          running: false,
+          lastReason: 'manual',
+          lastFinishedAt: new Date().toISOString(),
+          lastResult: { worktreesPruned: 4, vacuumRan: true },
+          totals: { runs: 2, bytesReclaimed: 2097152 }
+        },
+        storage: { db: { totalBytes: 131072, recordsCount: 30, eventsCount: 80 }, directories: { totalDataBytes: 3145728 } }
+      };
+    }
+    return {};
+  };
+
+  const host = document.getElementById('root')!;
+  const root = createRoot(host);
+  try {
+    await act(async () => {
+      root.render(
+        React.createElement(
+          WorkspaceContext.Provider,
+          { value: makeWorkspaceValue() },
+          React.createElement(
+            React.Fragment,
+            null,
+            React.createElement(MaintenancePanel, { apiFn }),
+            React.createElement(SelfReleaseStatus, {
+              apiFn,
+              onReload: async () => {},
+              automation: { settings: { enabled: false }, runs: [] },
+              data: {
+                repo: { id: 'r1', base: 'main', self: true },
+                runningSha: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                deployments: [
+                  {
+                    id: 'rel-pruned-1',
+                    sha: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                    status: 'ready',
+                    pruned: true,
+                    path: null,
+                    created: new Date().toISOString()
+                  }
+                ],
+                sources: {}
+              }
+            })
+          )
+        )
+      );
+    });
+
+    assert.match(host.textContent!, /Storage & Database Maintenance/);
+    assert.match(host.textContent!, /5\.0 MB/);
+    assert.match(host.textContent!, /42 records/);
+    assert.match(host.textContent!, /Worktree pruned/);
+    assert.match(host.textContent!, /rebuild to activate/);
+
+    // Approve activation button must be omitted for pruned release
+    const buttons = [...host.querySelectorAll('button')];
+    assert.equal(buttons.some((b) => b.textContent?.includes('Approve activation')), false);
+
+    // Click Run maintenance now
+    const runBtn = buttons.find((b) => b.textContent?.includes('Run maintenance now'))!;
+    await act(async () => {
+      runBtn.click();
+    });
+    assert.equal(runCount, 1);
+    assert.match(host.textContent!, /2\.0 MB/);
+  } finally {
+    await act(async () => root.unmount());
+    dom.window.close();
+  }
+});

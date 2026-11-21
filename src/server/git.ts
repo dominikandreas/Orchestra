@@ -362,17 +362,33 @@ export function worktreeBranchName(id:string,title?:string){
  const slug=title?.normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,60).replace(/-$/,'');
  return `relay/${slug?`${slug}-${id}`:id}`;
 }
-export async function createWorktree(repo:Row,id:string,base:string,title?:string){
- const branch=worktreeBranchName(id,title);
+export async function createWorktree(repo:Row,id:string,base:string,title?:string,options?:{detached?:boolean}){
+ const detached=options?.detached===true;
+ const branch=detached?(void worktreeBranchName(id),undefined):worktreeBranchName(id,title);
  const path=join(dataDir,'worktrees',id);
  if(existsSync(path)){
   await rm(path,{recursive:true,force:true}).catch(()=>{});
   await git(repo.path,'worktree','prune').catch(()=>{});
-  await git(repo.path,'branch','-D',branch).catch(()=>{});
+  if(branch)await git(repo.path,'branch','-D',branch).catch(()=>{});
  }
  await mkdir(join(dataDir,'worktrees'),{recursive:true});
- await git(repo.path,'worktree','add','-b',branch,path,base);
+ if(detached)await git(repo.path,'worktree','add','--detach',path,base);
+ else await git(repo.path,'worktree','add','-b',branch!,path,base);
  return path;
+}
+export async function detachWorktreesOnBranch(repoPath:string,branch:string){
+ if(!repoPath||!existsSync(repoPath))return;
+ await git(repoPath,'worktree','prune').catch(()=>{});
+ const raw=await gitOutput(repoPath,['worktree','list','--porcelain','-z']).catch(()=>'');
+ for(const block of raw.split('\0\0')){
+  const fields=block.split('\0');
+  if(!fields.includes(`branch refs/heads/${branch}`))continue;
+  const wtPath=fields.find(f=>f.startsWith('worktree '))?.slice(9);
+  const head=fields.find(f=>f.startsWith('HEAD '))?.slice(5);
+  if(!wtPath||!existsSync(wtPath))continue;
+  if(head)await git(wtPath,'update-ref','--no-deref','HEAD',head).catch(()=>{});
+  else await git(wtPath,'checkout','--detach').catch(()=>{});
+ }
 }
 export async function createChange(repo:Row,source:string,target:string,title:string,authorId:string){if(source===target)throw Error('Choose different source and target branches');return put('changes',{repoId:repo.id,projectId:repo.projectId,title,source,target,sourceSha:await revision(repo,source),targetSha:await revision(repo,target),status:'open',authorId});}
 export async function diffChange(c:Row,options:{includeGenerated?:boolean}={}){return rawChangeDiff(c,options);}
@@ -407,16 +423,24 @@ export async function mergeChange(id:string,options?:MergeOptions){
   const attempt=options?.force?put('audit',{actor:options.force.actorId,action:'change.force_merge',target:id,reason:options.force.reason,sourceSha:source,targetSha:target,bypassed,status:'started'}):undefined;
   let p:string|undefined;
   try{
-   p=await createWorktree(r,`merge-${id}-${Date.now()}`,target);
+   p=await createWorktree(r,`merge-${id}-${Date.now()}`,target,undefined,{detached:true});
    await git(p,'merge','--no-ff','--no-edit',source);
    const merged=await git(p,'rev-parse','HEAD');authorize();
    if(await revision(r,c.source)!==source)throw Error('Source changed during merge');
    await git(r.path,'update-ref',`refs/heads/${c.target}`,merged,target);
    const result=put('changes',{...c,status:'merged',mergedSha:merged});
    emitBranchUpdated(r.id,c.target);
+   if(c.source&&c.source!==r.base&&c.source.startsWith('relay/')){
+    const otherOpen=all('changes').some(x=>x.id!==c.id&&x.repoId===r.id&&x.status==='open'&&(x.source===c.source||x.target===c.source));
+    if(!otherOpen){
+     await detachWorktreesOnBranch(r.path,c.source);
+     await git(r.path,'branch','-D',c.source).catch(()=>{});
+     emitBranchUpdated(r.id,c.source);
+    }
+   }
    if(attempt)put('audit',{id:attempt.id,status:'completed',mergedSha:merged});return result;
   }catch(e){if(attempt)put('audit',{id:attempt.id,status:'failed',error:String(e)});throw e;}
-  finally{if(p)await git(r.path,'worktree','remove','--force',p).catch(()=>{});}
+  finally{if(p){await git(r.path,'worktree','remove','--force',p).catch(()=>{});await rm(p,{recursive:true,force:true}).catch(()=>{});await git(r.path,'worktree','prune').catch(()=>{});}}
  });
 }
-export async function syncRepository(repo:Row){return locked(repo.id,async()=>{await git(repo.path,'fetch','--no-tags','origin','+refs/heads/*:refs/remotes/source/*');const refs=(await git(repo.path,'for-each-ref','--format=%(refname:strip=3) %(objectname)','refs/remotes/source')).split('\n').filter(Boolean);const diverged:string[]=[];for(const ref of refs){const [name,sha]=ref.split(' ');if(name.startsWith('relay/'))continue;let old:string|undefined;try{old=await revision(repo,name)}catch{}if(old===sha)continue;if(old){try{await git(repo.path,'merge-base','--is-ancestor',old,sha)}catch{try{await git(repo.path,'merge-base','--is-ancestor',sha,old);continue;}catch{diverged.push(name);continue;}}}await git(repo.path,'update-ref',`refs/heads/${name}`,sha,old||'0'.repeat(40));emitBranchUpdated(repo.id,name);}put('repos',{id:repo.id,lastSync:new Date().toISOString(),diverged,error:null});return {diverged};});}
+export async function syncRepository(repo:Row){return locked(repo.id,async()=>{await git(repo.path,'fetch','--no-tags','--prune','origin','+refs/heads/*:refs/remotes/source/*');const refs=(await git(repo.path,'for-each-ref','--format=%(refname:strip=3) %(objectname)','refs/remotes/source')).split('\n').filter(Boolean);const diverged:string[]=[];for(const ref of refs){const [name,sha]=ref.split(' ');if(name.startsWith('relay/'))continue;let old:string|undefined;try{old=await revision(repo,name)}catch{}if(old===sha)continue;if(old){try{await git(repo.path,'merge-base','--is-ancestor',old,sha)}catch{try{await git(repo.path,'merge-base','--is-ancestor',sha,old);continue;}catch{diverged.push(name);continue;}}}await git(repo.path,'update-ref',`refs/heads/${name}`,sha,old||'0'.repeat(40));emitBranchUpdated(repo.id,name);}put('repos',{id:repo.id,lastSync:new Date().toISOString(),diverged,error:null});return {diverged};});}

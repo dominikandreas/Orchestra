@@ -380,14 +380,14 @@ function App(){
  const primaryNav=[
   {id:'home',name:'Workspace',icon:MessageSquare,active:isStudioView&&!adminOpen},
   {id:'repositories',name:'Repositories',icon:FolderGit2,active:page==='repositories'&&!entityId&&!adminOpen},
+  {id:'deployments',name:'Deployments',icon:Rocket,active:page==='deployments'&&!adminOpen},
   {id:'agents',name:'Identities',icon:Bot,active:page==='agents'&&!entityId&&!adminOpen},
   {id:'settings',name:'Settings',icon:Settings2,active:page==='settings'&&!entityId&&!adminOpen}
  ];
  const legacyNav=[
   {id:'sessions',name:'Legacy Sessions',icon:Sparkles},
   {id:'changes',name:'Change Requests',icon:GitPullRequest},
-  {id:'automations',name:'Automations',icon:Zap},
-  {id:'deployments',name:'Deployments',icon:Rocket}
+  {id:'automations',name:'Automations',icon:Zap}
  ];
 
  return (
@@ -418,12 +418,13 @@ function App(){
          key={n.id}
          type="button"
          className={cx('rail-btn',n.active&&'active')}
-         title={n.name}
+         title={n.id==='deployments'&&runningDeploymentsCount>0?`Deployments (${runningDeploymentsCount} running)`:n.name}
          aria-label={n.name}
          aria-current={n.active?'page':undefined}
          onClick={()=>{go(n.id);setAdminOpen(false);}}
         >
          <n.icon size={17}/>
+         {n.id==='deployments'&&runningDeploymentsCount>0&&<span className="rail-dot" aria-hidden="true"/>}
         </button>
        ))}
        {isAdmin&&(
@@ -565,10 +566,12 @@ function App(){
          key={n.id}
          type="button"
          className={cx('nav-item',n.active&&'active')}
+         title={n.id==='deployments'&&runningDeploymentsCount>0?`Deployments (${runningDeploymentsCount} running)`:n.name}
          onClick={()=>{go(n.id);setAdminOpen(false);}}
         >
          <n.icon size={15}/>
          <span>{n.name}</span>
+         {n.id==='deployments'&&runningDeploymentsCount>0&&<span className="nav-badge">{runningDeploymentsCount}</span>}
         </button>
        ))}
        {isAdmin&&(

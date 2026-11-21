@@ -359,3 +359,144 @@ test('cleanupStoppedDeployments removes stopped/failed deployments and preserves
   assert.equal(store.get('deployments', d2.id), undefined);
   assert.ok(store.get('deployments', d3.id)); // running preserved
 });
+
+
+test('POST /api/deployments validates previewCommand, invalid branch, persists starting record, and restarts in place', async () => {
+  const noCmdRepo = store.put('repos', {
+    name: 'no-cmd-repo',
+    projectId: project.id,
+    path: repo.path,
+    base: 'main',
+    status: 'ready'
+  });
+
+  // 1. Missing previewCommand returns 400
+  const noCmdRes = await app.inject({
+    method: 'POST',
+    url: '/api/deployments',
+    headers: { authorization: `Bearer ${ownerToken}` },
+    payload: { repoId: noCmdRepo.id }
+  });
+  assert.equal(noCmdRes.statusCode, 400);
+  assert.match(noCmdRes.json().error, /deployment\/preview command/i);
+
+  // 2. Explicit non-existent branch returns 400 instead of silently falling back to main
+  const badBranchRes = await app.inject({
+    method: 'POST',
+    url: '/api/deployments',
+    headers: { authorization: `Bearer ${ownerToken}` },
+    payload: { repoId: repo.id, branch: 'does-not-exist' }
+  });
+  assert.equal(badBranchRes.statusCode, 400);
+  assert.match(badBranchRes.json().error, /does-not-exist/);
+
+  // 3. Valid start returns 200 with starting record persisted
+  const expectedSha = await git.revision(repo, 'feature-v2');
+  const startRes = await app.inject({
+    method: 'POST',
+    url: '/api/deployments',
+    headers: { authorization: `Bearer ${ownerToken}` },
+    payload: {
+      repoId: repo.id,
+      branch: 'feature-v2',
+      customName: 'Feature Preview',
+      lifetimeMinutes: 60
+    }
+  });
+  assert.equal(startRes.statusCode, 200);
+  const startBody = startRes.json();
+  assert.equal(startBody.ok, true);
+  assert.ok(startBody.deployment?.id);
+  assert.equal(startBody.deployment.status, 'starting');
+  assert.equal(startBody.deployment.branch, 'feature-v2');
+  assert.equal(startBody.deployment.sha, expectedSha);
+  assert.equal(startBody.deployment.customName, 'Feature Preview');
+  assert.equal(startBody.deployment.lifetimeMinutes, 60);
+  assert.equal(startBody.deployment.error, null);
+
+  const persisted = store.get('deployments', startBody.deployment.id);
+  assert.ok(persisted);
+  assert.equal(persisted.branch, 'feature-v2');
+
+  // Wait for async container launch attempt to settle before restarting/cleaning up
+  for (let i = 0; i < 40; i++) {
+    const cur = store.get('deployments', startBody.deployment.id);
+    if (cur && cur.status !== 'starting') break;
+    await new Promise(r => setTimeout(r, 50));
+  }
+
+  // 4. Restart preserves existing deployment ID in place
+  const restartRes = await app.inject({
+    method: 'POST',
+    url: `/api/deployments/${startBody.deployment.id}/restart`,
+    headers: { authorization: `Bearer ${ownerToken}` }
+  });
+  assert.equal(restartRes.statusCode, 200);
+  const restartBody = restartRes.json();
+  assert.equal(restartBody.ok, true);
+  assert.equal(restartBody.deployment.id, startBody.deployment.id);
+  assert.equal(restartBody.deployment.status, 'starting');
+  assert.equal(restartBody.deployment.error, null);
+  assert.equal(restartBody.deployment.customName, 'Feature Preview');
+
+  for (let i = 0; i < 40; i++) {
+    const cur = store.get('deployments', startBody.deployment.id);
+    if (cur && cur.status !== 'starting') break;
+    await new Promise(r => setTimeout(r, 50));
+  }
+  await removeDeployment(startBody.deployment.id);
+});
+
+test('GET /api/deployments/:id/logs falls back when container has not started', async () => {
+  const unstarted = store.put('deployments', {
+    repoId: repo.id,
+    projectId: project.id,
+    userId: user.id,
+    branch: 'main',
+    status: 'starting'
+  });
+  const res1 = await app.inject({
+    method: 'GET',
+    url: `/api/deployments/${unstarted.id}/logs`,
+    headers: { authorization: `Bearer ${ownerToken}` }
+  });
+  assert.equal(res1.statusCode, 200);
+  assert.equal(res1.json().log, 'Container has not started yet.');
+
+  const failedNoContainer = store.put('deployments', {
+    repoId: repo.id,
+    projectId: project.id,
+    userId: user.id,
+    branch: 'main',
+    status: 'failed',
+    error: 'Docker daemon unavailable'
+  });
+  const res2 = await app.inject({
+    method: 'GET',
+    url: `/api/deployments/${failedNoContainer.id}/logs`,
+    headers: { authorization: `Bearer ${ownerToken}` }
+  });
+  assert.equal(res2.statusCode, 200);
+  assert.equal(res2.json().log, 'Docker daemon unavailable');
+});
+
+test('PATCH /api/deployments/:id accepts customName: null to clear label', async () => {
+  const dep = store.put('deployments', {
+    repoId: repo.id,
+    projectId: project.id,
+    userId: user.id,
+    branch: 'main',
+    status: 'stopped',
+    customName: 'Temporary Label'
+  });
+
+  const res = await app.inject({
+    method: 'PATCH',
+    url: `/api/deployments/${dep.id}`,
+    headers: { authorization: `Bearer ${ownerToken}` },
+    payload: { customName: null }
+  });
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.json().customName, null);
+  assert.equal(store.get('deployments', dep.id)?.customName, null);
+});

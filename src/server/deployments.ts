@@ -6,29 +6,83 @@ import httpProxy from 'http-proxy';
 import { all, get, put, del, token, hash, type Row } from './store.js';
 import { command, createWorktree, revision, locked, branches, git, onBranchUpdated } from './git.js';
 
+export const IMAGE_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._/:@-]+$/;
+
 export type DeploymentOptions = {
   branch?: string;
   lifetimeMinutes?: number;
-  customName?: string;
+  customName?: string | null;
 };
 
-function putDeployment(record: { id: string } & Partial<Row>) {
-  if (get('deployments', record.id)) {
+function putDeployment(record: { id?: string } & Partial<Row>) {
+  if (record.id && get('deployments', record.id)) {
     return put('deployments', record);
   }
-  if (get('previews', record.id)) {
+  if (record.id && get('previews', record.id)) {
     return put('previews', record);
   }
   return put('deployments', record);
 }
 
-export async function startDeployment(
+async function runAndWaitForDeploymentContainer(params: {
+  deploymentId: string;
+  name: string;
+  repoId: string;
+  branch: string;
+  path: string;
+  containerPort: number;
+  image: string;
+  previewCommand: string;
+  timeoutMessage: string;
+}): Promise<number> {
+  await command('docker', [
+    'run', '-d',
+    '--name', params.name,
+    '--label', 'relay.managed=true',
+    '--label', `relay.deployment=${params.deploymentId}`,
+    '--label', `relay.repo=${params.repoId}`,
+    '--label', `relay.branch=${params.branch}`,
+    '--cap-drop=ALL',
+    '--security-opt=no-new-privileges',
+    '--pids-limit=256',
+    '--memory=2g',
+    '--cpus=2',
+    '--user', `${process.getuid?.() || 1000}:${process.getgid?.() || 1000}`,
+    '-p', `127.0.0.1::${params.containerPort}`,
+    '--mount', `type=bind,source=${params.path},target=/workspace`,
+    '--mount', `type=bind,source=${params.path}/.git,target=/workspace/.git,readonly`,
+    '-w', '/workspace',
+    '-e', 'HOME=/tmp',
+    params.image,
+    'bash', '-lc', params.previewCommand
+  ], undefined, 180000);
+
+  const port = Number((await command('docker', ['port', params.name, `${params.containerPort}/tcp`])).split(':').at(-1));
+  let ready = false;
+  for (let i = 0; i < 60; i++) {
+    try {
+      const r = await fetch(`http://127.0.0.1:${port}`, { signal: AbortSignal.timeout(1000) });
+      ready = r.status < 500;
+      if (ready) break;
+    } catch {}
+    await new Promise(r => setTimeout(r, 1000));
+  }
+  if (!ready) throw Error(params.timeoutMessage);
+  return port;
+}
+
+export async function prepareDeploymentStart(
   repo: Row,
   job: Row | undefined,
   userId: string,
-  branchOrOpts?: string | DeploymentOptions
+  branchOrOpts?: string | DeploymentOptions,
+  existingId?: string
 ) {
   if (!repo.previewCommand) throw Error('Set a deployment/preview command in repository settings first.');
+  const image = repo.image || 'node:24-bookworm';
+  if (!IMAGE_REGEX.test(image)) throw Error('Invalid container image in repository settings.');
+  const containerPort = Number(repo.port) || 5173;
+
   let branch: string | undefined;
   let lifetimeMinutes = 30;
   let customName: string | undefined;
@@ -38,7 +92,7 @@ export async function startDeployment(
   } else if (branchOrOpts) {
     branch = branchOrOpts.branch;
     if (branchOrOpts.lifetimeMinutes !== undefined) lifetimeMinutes = branchOrOpts.lifetimeMinutes;
-    customName = branchOrOpts.customName;
+    customName = branchOrOpts.customName?.trim() || undefined;
   }
 
   let targetBranch = branch || (job?.sourceBranch && job.sourceBranch !== 'auto' ? job.sourceBranch : undefined) || repo.base || 'main';
@@ -46,15 +100,18 @@ export async function startDeployment(
   try {
     targetSha = await revision(repo, targetBranch);
   } catch {
-    const allB: string[] = await branches(repo).catch(() => []);
-    if (allB.length > 0) {
-      targetBranch = allB.includes(targetBranch) ? targetBranch : (allB.includes(repo.base) ? repo.base : allB[0]);
-      targetSha = await revision(repo, targetBranch).catch(() => undefined);
+    if (!branch) {
+      const allB: string[] = await branches(repo).catch(() => []);
+      if (allB.length > 0) {
+        targetBranch = allB.includes(targetBranch) ? targetBranch : (allB.includes(repo.base) ? repo.base : allB[0]);
+        targetSha = await revision(repo, targetBranch).catch(() => undefined);
+      }
     }
   }
   if (!targetSha) throw Error(`Branch "${targetBranch}" not found in repository`);
 
-  const p = put('deployments', {
+  const p = putDeployment({
+    ...(existingId ? { id: existingId } : {}),
     repoId: repo.id,
     projectId: repo.projectId,
     jobId: job?.id,
@@ -63,50 +120,66 @@ export async function startDeployment(
     userId,
     status: 'starting',
     lifetimeMinutes,
-    customName,
+    customName: customName ?? (existingId ? null : undefined),
+    error: null,
     lastUsed: Date.now()
   });
-  const name = `relay-deploy-${p.id}`;
-  try {
-    const path = job?.path || await locked(repo.id, () => createWorktree(repo, `deploy-${p.id}`, targetBranch));
-    await command('docker', [
-      'run', '-d',
-      '--name', name,
-      '--label', 'relay.managed=true',
-      '--label', `relay.deployment=${p.id}`,
-      '--label', `relay.repo=${repo.id}`,
-      '--label', `relay.branch=${targetBranch}`,
-      '--cap-drop=ALL',
-      '--security-opt=no-new-privileges',
-      '--pids-limit=256',
-      '--memory=2g',
-      '--cpus=2',
-      '--user', `${process.getuid?.() || 1000}:${process.getgid?.() || 1000}`,
-      '-p', `127.0.0.1::${repo.port}`,
-      '--mount', `type=bind,source=${path},target=/workspace`,
-      '--mount', `type=bind,source=${path}/.git,target=/workspace/.git,readonly`,
-      '-w', '/workspace',
-      '-e', 'HOME=/tmp',
-      repo.image,
-      'bash', '-lc', repo.previewCommand
-    ], undefined, 180000);
 
-    const port = Number((await command('docker', ['port', name, `${repo.port}/tcp`])).split(':').at(-1));
-    let ready = false;
-    for (let i = 0; i < 60; i++) {
-      try {
-        const r = await fetch(`http://127.0.0.1:${port}`, { signal: AbortSignal.timeout(1000) });
-        ready = r.status < 500;
-        if (ready) break;
-      } catch {}
-      await new Promise(r => setTimeout(r, 1000));
-    }
-    if (!ready) throw Error('Deployment did not become ready within 60 seconds. Check container logs.');
-    return put('deployments', { id: p.id, status: 'running', port, name, path, branch: targetBranch, sha: targetSha, error: null });
+  return { deployment: p, image, containerPort };
+}
+
+export async function launchDeploymentContainer(
+  deployment: Row,
+  repo: Row,
+  job?: Row,
+  image = repo.image || 'node:24-bookworm',
+  containerPort = Number(repo.port) || 5173
+) {
+  const name = `relay-deploy-${deployment.id}`;
+  try {
+    const path = job?.path || await locked(repo.id, () => createWorktree(repo, `deploy-${deployment.id}`, deployment.branch));
+    await command('docker', ['rm', '-f', name]).catch(() => {});
+    const port = await runAndWaitForDeploymentContainer({
+      deploymentId: deployment.id,
+      name,
+      repoId: repo.id,
+      branch: deployment.branch,
+      path,
+      containerPort,
+      image,
+      previewCommand: repo.previewCommand,
+      timeoutMessage: 'Deployment did not become ready within 60 seconds. Check container logs.'
+    });
+    return putDeployment({
+      id: deployment.id,
+      status: 'running',
+      port,
+      name,
+      path,
+      branch: deployment.branch,
+      sha: deployment.sha,
+      error: null
+    });
   } catch (e) {
-    put('deployments', { id: p.id, status: 'failed', name, error: String(e) });
+    putDeployment({ id: deployment.id, status: 'failed', name, error: String(e) });
     throw e;
   }
+}
+
+export async function startDeployment(
+  repo: Row,
+  job: Row | undefined,
+  userId: string,
+  branchOrOpts?: string | DeploymentOptions
+) {
+  const prepared = await prepareDeploymentStart(repo, job, userId, branchOrOpts);
+  return launchDeploymentContainer(
+    prepared.deployment,
+    repo,
+    job,
+    prepared.image,
+    prepared.containerPort
+  );
 }
 export const startPreview = startDeployment;
 
@@ -120,56 +193,40 @@ export async function updateDeployment(deploymentId: string, newSha?: string) {
   const currentSha = newSha || await revision(repo, d.branch).catch(() => undefined);
   if (!currentSha || currentSha === d.sha) return;
 
-  putDeployment({ id: d.id, status: 'starting', sha: currentSha, error: null });
+  putDeployment({ id: d.id, status: 'starting', error: null });
   try {
+    if (!repo.previewCommand) throw Error('Set a deployment/preview command in repository settings first.');
+    const image = repo.image || 'node:24-bookworm';
+    if (!IMAGE_REGEX.test(image)) throw Error('Invalid container image in repository settings.');
+    const containerPort = Number(repo.port) || 5173;
+
+    let wtPath = d.path;
     await locked(repo.id, async () => {
-      let wtPath = d.path;
       if (!existsSync(wtPath)) {
         wtPath = await createWorktree(repo, `deploy-${d.id}`, d.branch);
         putDeployment({ id: d.id, path: wtPath });
       }
       await git(wtPath, 'reset', '--hard', currentSha);
       await git(wtPath, 'clean', '-fd');
+      putDeployment({ id: d.id, sha: currentSha });
     });
 
     if (d.name) {
       await command('docker', ['rm', '-f', d.name]).catch(() => {});
     }
     const name = d.name || `relay-deploy-${d.id}`;
-    await command('docker', [
-      'run', '-d',
-      '--name', name,
-      '--label', 'relay.managed=true',
-      '--label', `relay.deployment=${d.id}`,
-      '--label', `relay.repo=${repo.id}`,
-      '--label', `relay.branch=${d.branch}`,
-      '--cap-drop=ALL',
-      '--security-opt=no-new-privileges',
-      '--pids-limit=256',
-      '--memory=2g',
-      '--cpus=2',
-      '--user', `${process.getuid?.() || 1000}:${process.getgid?.() || 1000}`,
-      '-p', `127.0.0.1::${repo.port}`,
-      '--mount', `type=bind,source=${d.path},target=/workspace`,
-      '--mount', `type=bind,source=${d.path}/.git,target=/workspace/.git,readonly`,
-      '-w', '/workspace',
-      '-e', 'HOME=/tmp',
-      repo.image,
-      'bash', '-lc', repo.previewCommand
-    ], undefined, 180000);
-
-    const port = Number((await command('docker', ['port', name, `${repo.port}/tcp`])).split(':').at(-1));
-    let ready = false;
-    for (let i = 0; i < 60; i++) {
-      try {
-        const r = await fetch(`http://127.0.0.1:${port}`, { signal: AbortSignal.timeout(1000) });
-        ready = r.status < 500;
-        if (ready) break;
-      } catch {}
-      await new Promise(r => setTimeout(r, 1000));
-    }
-    if (!ready) throw Error('Deployment did not become ready within 60 seconds after branch update.');
-    return putDeployment({ id: d.id, status: 'running', port, name, path: d.path, branch: d.branch, sha: currentSha, error: null, lastUsed: Date.now() });
+    const port = await runAndWaitForDeploymentContainer({
+      deploymentId: d.id,
+      name,
+      repoId: repo.id,
+      branch: d.branch,
+      path: wtPath,
+      containerPort,
+      image,
+      previewCommand: repo.previewCommand,
+      timeoutMessage: 'Deployment did not become ready within 60 seconds after branch update.'
+    });
+    return putDeployment({ id: d.id, status: 'running', port, name, path: wtPath, branch: d.branch, sha: currentSha, error: null, lastUsed: Date.now() });
   } catch (e) {
     putDeployment({ id: d.id, status: 'failed', error: String(e) });
   }
@@ -209,20 +266,39 @@ export async function stopDeployment(id: string) {
 }
 export const stopPreview = stopDeployment;
 
-export async function restartDeployment(id: string) {
+export async function prepareDeploymentRestart(id: string) {
   const p = get('deployments', id) || get('previews', id);
   if (!p) throw Error('Deployment not found');
   const repo = get('repos', p.repoId);
   if (!repo) throw Error('Repository not found');
+  const job = p.jobId ? get('jobs', p.jobId) : undefined;
   if (p.name) await command('docker', ['rm', '-f', p.name]).catch(() => {});
-  return startDeployment(repo, p.jobId ? get('jobs', p.jobId) : undefined, p.userId, {
-    branch: p.branch,
-    lifetimeMinutes: p.lifetimeMinutes,
-    customName: p.customName
-  });
+  const prepared = await prepareDeploymentStart(
+    repo,
+    job,
+    p.userId,
+    {
+      branch: p.branch,
+      lifetimeMinutes: p.lifetimeMinutes,
+      customName: p.customName ?? undefined
+    },
+    p.id
+  );
+  return { ...prepared, repo, job };
 }
 
-export async function configureDeployment(id: string, config: { branch?: string; lifetimeMinutes?: number; customName?: string }) {
+export async function restartDeployment(id: string) {
+  const prepared = await prepareDeploymentRestart(id);
+  return launchDeploymentContainer(
+    prepared.deployment,
+    prepared.repo,
+    prepared.job,
+    prepared.image,
+    prepared.containerPort
+  );
+}
+
+export async function configureDeployment(id: string, config: { branch?: string; lifetimeMinutes?: number; customName?: string | null }) {
   const d = get('deployments', id) || get('previews', id);
   if (!d) throw Error('Deployment not found');
   const repo = get('repos', d.repoId);
@@ -233,7 +309,7 @@ export async function configureDeployment(id: string, config: { branch?: string;
     patch.lifetimeMinutes = config.lifetimeMinutes;
   }
   if (config.customName !== undefined) {
-    patch.customName = config.customName.trim() || null;
+    patch.customName = config.customName ? config.customName.trim() || null : null;
   }
 
   let branchChanged = false;

@@ -337,10 +337,20 @@ export async function removeDeployment(id: string) {
     await command('docker', ['rm', '-f', p.name]).catch(() => {});
   }
   const repo = get('repos', p.repoId);
-  if (repo && p.path && existsSync(p.path)) {
-    await rm(p.path, { recursive: true, force: true }).catch(() => {});
-    await git(repo.path, 'worktree', 'prune').catch(() => {});
-    await git(repo.path, 'branch', '-D', `relay/deploy-${p.id}`).catch(() => {});
+  const owningJob = p.jobId ? get('jobs', p.jobId) : undefined;
+  const isSharedJobWorktree = Boolean(owningJob?.path && p.path && owningJob.path === p.path);
+  const worktreePath = !isSharedJobWorktree ? p.path : undefined;
+  if (repo?.path && existsSync(repo.path)) {
+    await locked(repo.id, async () => {
+      if (worktreePath && existsSync(worktreePath)) {
+        await git(repo.path, 'worktree', 'remove', '--force', worktreePath).catch(() => {});
+        await rm(worktreePath, { recursive: true, force: true }).catch(() => {});
+      }
+      await git(repo.path, 'worktree', 'prune').catch(() => {});
+      await git(repo.path, 'branch', '-D', `relay/deploy-${p.id}`).catch(() => {});
+    });
+  } else if (worktreePath && existsSync(worktreePath)) {
+    await rm(worktreePath, { recursive: true, force: true }).catch(() => {});
   }
   del('deployments', id);
   del('previews', id);

@@ -2,9 +2,9 @@ import { createAgentSession,DefaultResourceLoader,SessionManager,SettingsManager
 import { Type } from 'typebox';
 import { z } from 'zod';
 import { mkdir,readFile } from 'node:fs/promises';
-import { existsSync,readFileSync,writeFileSync,readdirSync,statSync } from 'node:fs';
+import { existsSync,readFileSync,writeFileSync,readdirSync,statSync,rmSync } from 'node:fs';
 import { join,resolve,isAbsolute } from 'node:path';
-import { all,get,put,del,audit,event,events,allEvents,maxEventSeq,copyEvents,dataDir,redact,hash,type Row } from './store.js';
+import { all,get,put,del,audit,event,events,allEvents,maxEventSeq,copyEvents,deleteEventsForJob,dataDir,redact,hash,type Row } from './store.js';
 import { coalesceEvents,summarizeAction,summarizeJob,summarizeMessage,summarizePlugin,summarizeRelease,summarizeResource } from './protocol.js';
 import {
  DEFAULT_TERMINAL_OUTPUT_LIMIT,
@@ -33,6 +33,7 @@ import { adminDir,requireAdministrator,proposeAction,draftPlugin,pluginPaths,pac
 import { projectAccess } from './project-access.js';
 import { saveProjectKnowledge,ensureProjectKnowledge,projectMetadataHistory,readProjectMetadata } from './project-metadata.js';
 import { createAgentJobTools,registerWatchHandler,setWatchKindActive,cleanupThreadWatches,notifyWatchMonitor } from './agent-jobs.js';
+import { deleteChangeCascade } from './cleanup.js';
 
 const active=new Map<string,any>();
 const starting=new Set<string>();
@@ -153,7 +154,7 @@ export function adminThread(id:string,userId:string,options:{summary?:boolean;co
  return {...t,tokens,compactions,messages:rawMessages,runs:rawRuns.map(r=>({...r,events:events(r.id)})),actions:threadActions};
 }
 export function createAdminThread(userId:string){requireAdministrator(userId);return put('adminThreads',{authorId:userId,title:'New conversation',permissionMode:'manual'});}
-export function deleteAdminThread(id:string,userId:string){requireAdministrator(userId);const t=get('adminThreads',id);if(!t||t.authorId!==userId)throw Error('Conversation access denied');del('adminThreads',id);cleanupThreadWatches(id);for(const child of all('adminThreads').filter(c=>c.parentThreadId===id))put('adminThreads',{id:child.id,parentThreadId:null});for(const m of all('adminMessages').filter(m=>m.threadId===id))del('adminMessages',m.id);for(const r of all('adminRuns').filter(r=>r.threadId===id))del('adminRuns',r.id);for(const a of all('adminActions').filter(a=>a.threadId===id))del('adminActions',a.id);return {ok:true,id};}
+export function deleteAdminThread(id:string,userId:string){requireAdministrator(userId);const t=get('adminThreads',id);if(!t||t.authorId!==userId)throw Error('Conversation access denied');const liveSession=active.get(id);if(liveSession){try{void liveSession.abort();}catch{}}del('adminThreads',id);cleanupThreadWatches(id);for(const child of all('adminThreads').filter(c=>c.parentThreadId===id))put('adminThreads',{id:child.id,parentThreadId:null});for(const m of all('adminMessages').filter(m=>m.threadId===id))del('adminMessages',m.id);for(const r of all('adminRuns').filter(r=>r.threadId===id)){deleteEventsForJob(r.id);del('adminRuns',r.id);}for(const a of all('adminActions').filter(a=>a.threadId===id))del('adminActions',a.id);const sessionDir=join(adminDir,'sessions',id);if(t.sessionFile)tokenCache.delete(t.sessionFile);for(const key of [...tokenCache.keys()])if(key===sessionDir||key.startsWith(sessionDir+'/'))tokenCache.delete(key);if(existsSync(sessionDir)){try{rmSync(sessionDir,{recursive:true,force:true});}catch{}}if(t.sessionFile&&existsSync(t.sessionFile)){try{rmSync(t.sessionFile,{force:true});}catch{}}return {ok:true,id};}
 export function editAdminMessage(threadId:string,messageId:string,userId:string,text:string){
  requireAdministrator(userId);const t=get('adminThreads',threadId);if(!t||t.authorId!==userId)throw Error('Conversation access denied');const m=get('adminMessages',messageId);if(!m||m.threadId!==threadId)throw Error('Message not found');
  const updated=put('adminMessages',{id:messageId,text});
@@ -162,8 +163,9 @@ export function editAdminMessage(threadId:string,messageId:string,userId:string,
 }
 export function deleteAdminMessage(threadId:string,messageId:string,userId:string){
  requireAdministrator(userId);const t=get('adminThreads',threadId);if(!t||t.authorId!==userId)throw Error('Conversation access denied');const m=get('adminMessages',messageId);if(!m||m.threadId!==threadId)throw Error('Message not found');
- del('adminMessages',messageId);if(m.runId)del('adminRuns',m.runId);
- if(t.sessionFile&&existsSync(t.sessionFile)){try{const raw=readFileSync(t.sessionFile,'utf8');const lines=raw.trim().split('\n').filter(Boolean).map(l=>JSON.parse(l));let targetId:string|null=null,targetParentId:string|null=null;for(const entry of lines){if(entry.type==='message'&&entry.message?.role===m.role){const entryText=typeof entry.message.content==='string'?entry.message.content:Array.isArray(entry.message.content)?entry.message.content.find((c:any)=>c.type==='text')?.text:'';if(entryText===m.text){targetId=entry.id;targetParentId=entry.parentId??null;break;}}}if(targetId){const newLines=[];for(const entry of lines){if(entry.id===targetId)continue;if(entry.parentId===targetId)entry.parentId=targetParentId;newLines.push(entry);}writeFileSync(t.sessionFile,newLines.map(l=>JSON.stringify(l)).join('\n')+'\n');}}catch{}}
+ del('adminMessages',messageId);if(m.runId){deleteEventsForJob(m.runId);del('adminRuns',m.runId);}
+ const sf=resolveAdminThreadSessionFile(t);
+ if(sf&&existsSync(sf)){tokenCache.delete(sf);try{const raw=readFileSync(sf,'utf8');const lines=raw.trim().split('\n').filter(Boolean).map(l=>JSON.parse(l));let targetId:string|null=null,targetParentId:string|null=null;for(const entry of lines){if(entry.type==='message'&&entry.message?.role===m.role){const entryText=typeof entry.message.content==='string'?entry.message.content:Array.isArray(entry.message.content)?entry.message.content.find((c:any)=>c.type==='text')?.text:'';if(entryText===m.text){targetId=entry.id;targetParentId=entry.parentId??null;break;}}}if(targetId){const newLines=[];for(const entry of lines){if(entry.id===targetId)continue;if(entry.parentId===targetId)entry.parentId=targetParentId;newLines.push(entry);}writeFileSync(sf,newLines.map(l=>JSON.stringify(l)).join('\n')+'\n');}}catch{}}
  return {ok:true,id:messageId};
 }
 export async function forkAdminThread(id:string,userId:string,options:{title?:string,messageId?:string}={}){
@@ -533,7 +535,7 @@ export function adminTools(run:Row,selection:{connectionId:string,model:string,t
   return formatFinishedAction(finished);
  }),
  tool('close_change','Decline / close an open change request without merging.',Type.Object({changeId:Type.String(),reason:Type.Optional(Type.String())}),a=>{const c=get('changes',a.changeId);if(!c)throw Error('Change not found');if(c.status!=='open')throw Error('Only open change requests can be closed');const updated=put('changes',{id:c.id,status:'closed',closedBy:run.authorId,closedAt:new Date().toISOString()});audit(run.authorId,'change.close',c.id);return updated;}),
- tool('delete_change','Permanently delete a change request and its associated comments, reviews, and test checks.',Type.Object({changeId:Type.String()}),a=>{const c=get('changes',a.changeId);if(!c)throw Error('Change not found');del('changes',c.id);for(const item of all('comments').filter(x=>x.changeId===c.id))del('comments',item.id);for(const item of all('reviews').filter(x=>x.changeId===c.id))del('reviews',item.id);for(const item of all('checks').filter(x=>x.changeId===c.id))del('checks',item.id);audit(run.authorId,'change.delete',c.id);return {ok:true,id:c.id};}),
+ tool('delete_change','Permanently delete a change request and its associated comments, reviews, test checks, pipelines, and conversation threads.',Type.Object({changeId:Type.String()}),async a=>{const c=get('changes',a.changeId);if(!c)throw Error('Change not found');await deleteChangeCascade(c);audit(run.authorId,'change.delete',c.id);return {ok:true,id:c.id};}),
  tool('request_rollback','Request approval to roll back the current Orchestra deployment.',Type.Object({reason:Type.String()}),async a=>{const act=proposeAction(run.authorId,a.reason,{kind:'rollback',selection:hash(await readFile(join(dataDir,'active-release.json'),'utf8'))},run.threadId,run.id);onActionObserved?.(act);return summarizeAdminAction(act);})
  ];
 }

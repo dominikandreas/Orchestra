@@ -6,7 +6,7 @@ import { command, git } from './git.js';
 export type SandboxOptions = {
  cacheKey?: string;
 };
-function sanitizeCacheKey(raw?: string): string {
+export function sanitizeCacheKey(raw?: string): string {
  const clean = (raw || 'default').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
  return clean || 'default';
 }

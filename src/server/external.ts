@@ -1,5 +1,5 @@
 import { spawn,type ChildProcess } from 'node:child_process';
-import { mkdir,writeFile } from 'node:fs/promises';
+import { mkdir,rm,writeFile } from 'node:fs/promises';
 import { join,isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
@@ -104,13 +104,14 @@ export async function runExternalOperation(id:string):Promise<void> {
  let op=get('externalOperations',id);if(!op||op.status!=='ready'||stopping)return;
  if(busy.has(op.deploymentId)||op.operation==='deploy'&&mutating){put('externalOperations',{id,status:'failed',error:'Another operation is running; request again'});return}
  busy.add(op.deploymentId);if(op.operation==='deploy')mutating=true;
+ const directory=join(dataDir,'external-runs',id);
  let outputTail=Buffer.alloc(0),total=0,truncated=false;
  const boundedLog=()=>{const bytes=Buffer.from(redact(outputTail.toString('utf8')));let start=Math.max(0,bytes.length-65536);while(start<bytes.length&&(bytes[start]&0xc0)===0x80)start++;return bytes.subarray(start).toString('utf8')};
  try {
   const {d,c}=authorizeRun(op);
   op=put('externalOperations',{id,status:'running',started:new Date().toISOString()});
   audit(op.actorId,'external.operation.start',`${id}:${op.operation}:${op.revision||''}:${c.digest}`);
-  const directory=join(dataDir,'external-runs',id);await mkdir(directory,{recursive:true,mode:0o700});
+  await mkdir(directory,{recursive:true,mode:0o700});
   const path=join(directory,'connection.mjs');await writeFile(path,c.content,{mode:0o400,flag:'wx'});
   // Only these host fields are provided. No provider credentials or API authorization tokens.
   const repo=get('repos',d.repoId)!;
@@ -135,7 +136,7 @@ export async function runExternalOperation(id:string):Promise<void> {
   put('externalOperations',{id,status:stopping?'interrupted':'succeeded',log:boundedLog(),truncated,finished:new Date().toISOString()});
   put('externalDeployments',{id:d.id,lastOperationId:id,...(op.operation==='deploy'?{lastDeployedRevision:op.revision}:{})});
  }catch(e){put('externalOperations',{id,status:stopping?'interrupted':'failed',error:redact(String(e)),log:boundedLog(),truncated,finished:new Date().toISOString()})}
- finally{busy.delete(op.deploymentId);if(op.operation==='deploy')mutating=false;active.delete(id);audit(op.actorId,'external.operation.finish',`${id}:${get('externalOperations',id)?.status}`)}
+ finally{busy.delete(op.deploymentId);if(op.operation==='deploy')mutating=false;active.delete(id);await rm(directory,{recursive:true,force:true}).catch(()=>{});audit(op.actorId,'external.operation.finish',`${id}:${get('externalOperations',id)?.status}`)}
 }
 function killGroup(child:ChildProcess){if(child.pid)try{process.kill(-child.pid,'SIGKILL')}catch{child.kill('SIGKILL')}}
 export function recoverExternalOperations():void {

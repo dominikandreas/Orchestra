@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import { enqueue, signalJob } from './jobs.js';
-import { formatPipelineContext } from './agent-context.js';
+import { DEFAULT_CHECK_LOG_TAIL, formatPipelineContext, truncateText } from './agent-context.js';
 import { all, get, put, hash, admin, transaction, canOperate, canProject, type Row } from './store.js';
 
 import { PIPELINE_STAGES,PIPELINE_DECISIONS,adaptiveStagePrompt,type PipelineStage,type PipelineDecision } from './pipeline-stages.js';
@@ -188,7 +188,19 @@ function step(id: string, dependencies: PipelineDependencies) {
     status: job.status, result: job.result, error: job.error, connectionId:job.connectionId, model:job.model, thinkingLevel:job.thinkingLevel,
     sourceSha: job.sourceSha, targetSha: job.targetSha,
     reviews: reviews.map(r => ({ id: r.id, verdict: r.verdict, body: r.body })),
-    checks: checks.map(c => ({ id: c.id, status: c.status, log: c.log, exitCode: c.exitCode })),
+    checks: checks.map(c => {
+      const rawLog = typeof c.log === 'string' ? c.log : '';
+      const bounded = rawLog.length > DEFAULT_CHECK_LOG_TAIL
+        ? truncateText(rawLog, DEFAULT_CHECK_LOG_TAIL, { fromTail: true, hint: `inspect check ${c.id} for full log` }).text
+        : rawLog;
+      return {
+        id: c.id,
+        status: c.status,
+        exitCode: c.exitCode,
+        ...(bounded ? { log: bounded } : {}),
+        ...(rawLog.length > DEFAULT_CHECK_LOG_TAIL ? { logTruncated: true, logLength: rawLog.length } : {}),
+      };
+    }),
     decision: job.pipelineDecision || undefined,
   };
   // Record a terminal task once, even when subsequent polls remain paused.

@@ -8,6 +8,7 @@ function setupDom() {
   Object.assign(globalThis, {
     window: dom.window,
     document: dom.window.document,
+    CustomEvent: dom.window.CustomEvent,
     IS_REACT_ACT_ENVIRONMENT: true
   });
   return dom;
@@ -503,6 +504,196 @@ test('SettingsPage opens System tab via query param and renders SystemSettingsPa
     assert.match(host.textContent!, /System & Self-Hosting/);
   } finally {
     globalThis.fetch = origFetch;
+    await act(async () => root.unmount());
+    dom.window.close();
+  }
+});
+
+test('MaintenancePanel renders storage telemetry, policy controls, manual run, and ReleaseCard marks pruned releases', async () => {
+  const dom = setupDom();
+  const { createRoot } = await import('react-dom/client');
+  const { WorkspaceContext } = await import('../src/web/ui.js');
+  const { emitInvalidate } = await import('../src/web/lib.js');
+  const { MaintenancePanel, SelfReleaseStatus } = await import('../src/web/self-workflow.js');
+
+  const calls: Array<{ path: string; method: string; data: any }> = [];
+  let savedPolicy = {
+    enabled: true,
+    intervalMinutes: 60,
+    readOnlyWorktreeHours: 24,
+    closedChangeWorktreeDays: 3,
+    standaloneWorktreeDays: 14,
+    orphanWorktreeHours: 24,
+    closedBranchDays: 7,
+    keepReadyReleases: 2,
+    releaseWorktreeDays: 3,
+    stoppedDeploymentHours: 24,
+    jobRecordRetentionDays: 30,
+    auditRetentionDays: 90,
+    eventCompactionGraceHours: 6
+  };
+  let runCount = 0;
+
+  const apiFn = async (path: string, method = 'GET', data?: any) => {
+    calls.push({ path, method, data });
+    if (path === '/self/maintenance' && method === 'GET') {
+      return {
+        policy: savedPolicy,
+        status: {
+          running: false,
+          lastReason: 'manual',
+          lastFinishedAt: new Date().toISOString(),
+          nextRunAt: new Date(Date.now() + 60 * 60_000).toISOString(),
+          lastResult: { worktreesPruned: 2, orphanDirsPruned: 1, branchesPruned: 3, releasesWorktreesPruned: 0, releasesRecordsPruned: 0, deploymentsPruned: 1, eventRowsDeleted: 15, vacuumRan: true },
+          totals: { runs: 1, bytesReclaimed: 1048576 }
+        },
+        storage: {
+          db: { totalBytes: 262144, recordsCount: 42, eventsCount: 120 },
+          directories: { totalDataBytes: 5242880, worktreesBytes: 2097152, worktreesCount: 4, reposBytes: 1048576, reposCount: 1, sessionsBytes: 512000, npmCacheBytes: 102400 }
+        }
+      };
+    }
+    if (path === '/self/maintenance' && method === 'PUT') {
+      savedPolicy = { ...savedPolicy, ...data };
+      return {
+        policy: savedPolicy,
+        status: { running: false, totals: { runs: 1, bytesReclaimed: 1048576 } },
+        storage: { db: { totalBytes: 262144, recordsCount: 42, eventsCount: 120 }, directories: { totalDataBytes: 5242880 } }
+      };
+    }
+    if (path === '/self/maintenance/run' && method === 'POST') {
+      runCount++;
+      return {
+        policy: savedPolicy,
+        status: {
+          running: false,
+          lastReason: 'manual',
+          lastFinishedAt: new Date().toISOString(),
+          lastResult: { worktreesPruned: 4, vacuumRan: true },
+          totals: { runs: 2, bytesReclaimed: 2097152 }
+        },
+        storage: { db: { totalBytes: 131072, recordsCount: 30, eventsCount: 80 }, directories: { totalDataBytes: 3145728 } }
+      };
+    }
+    return {};
+  };
+
+  const host = document.getElementById('root')!;
+  const root = createRoot(host);
+  try {
+    await act(async () => {
+      root.render(
+        React.createElement(
+          WorkspaceContext.Provider,
+          { value: makeWorkspaceValue() },
+          React.createElement(
+            React.Fragment,
+            null,
+            React.createElement(MaintenancePanel, { apiFn }),
+            React.createElement(SelfReleaseStatus, {
+              apiFn,
+              onReload: async () => {},
+              automation: { settings: { enabled: false }, runs: [] },
+              data: {
+                repo: { id: 'r1', base: 'main', self: true },
+                runningSha: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                deployments: [
+                  {
+                    id: 'rel-pruned-1',
+                    sha: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                    status: 'ready',
+                    pruned: true,
+                    path: null,
+                    created: new Date().toISOString()
+                  }
+                ],
+                sources: {
+                  managed: {
+                    sha: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                    path: '/tmp/managed',
+                    diverged: false
+                  }
+                }
+              }
+            })
+          )
+        )
+      );
+    });
+
+    assert.match(host.textContent!, /Storage & Database Maintenance/);
+    assert.match(host.textContent!, /5\.0 MB/);
+    assert.match(host.textContent!, /42 records/);
+    assert.match(host.textContent!, /Worktree pruned/);
+    assert.match(host.textContent!, /rebuild to activate/);
+
+    // Approve activation button must be omitted for pruned release in both ReleaseCard and SourceNodeCard
+    const buttons = [...host.querySelectorAll('button')];
+    assert.equal(buttons.some((b) => b.textContent?.includes('Approve activation')), false);
+    assert.equal(buttons.some((b) => b.textContent?.includes('Build & test managed main bbbbbbb')), true);
+
+    // Future nextRunAt should render a future offset, never "now"
+    assert.match(host.textContent!, /Next scheduled sweep in (1h|59m|60m)/);
+    assert.match(host.textContent!, /Enable periodic automated storage & database maintenance/);
+
+    // Edit policy number input & toggle switch -> draft edits must persist across renders and invalidations
+    const saveBtn = buttons.find((b) => b.textContent?.includes('Save retention policy')) as HTMLButtonElement;
+    assert.ok(saveBtn);
+    assert.equal(saveBtn.disabled, true);
+
+    const intervalInput = host.querySelector('.sys-maint-policy-grid input[type="number"]') as HTMLInputElement;
+    assert.equal(intervalInput.value, '60');
+    const nativeInputValueSetter = Object.getOwnPropertyDescriptor(
+      dom.window.HTMLInputElement.prototype,
+      'value'
+    )!.set!;
+    await act(async () => {
+      nativeInputValueSetter.call(intervalInput, '45');
+      intervalInput.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+      intervalInput.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    });
+    assert.equal(intervalInput.value, '45');
+    assert.equal(saveBtn.disabled, false);
+
+    const toggleSwitch = host.querySelector('.sys-maint-toggle-row [role="switch"]') as HTMLButtonElement;
+    assert.equal(toggleSwitch.getAttribute('aria-checked'), 'true');
+    await act(async () => {
+      toggleSwitch.click();
+    });
+    assert.equal(toggleSwitch.getAttribute('aria-checked'), 'false');
+    assert.equal(intervalInput.value, '45');
+    assert.equal(saveBtn.disabled, false);
+
+    // Trigger an invalidation refresh -> stats reload, unsaved draft edits stay intact
+    const getsBeforeInvalidate = calls.filter((c) => c.path === '/self/maintenance' && c.method === 'GET').length;
+    await act(async () => {
+      emitInvalidate({ kinds: ['system'] });
+    });
+    const getsAfterInvalidate = calls.filter((c) => c.path === '/self/maintenance' && c.method === 'GET').length;
+    assert.equal(getsAfterInvalidate, getsBeforeInvalidate + 1);
+    assert.equal(intervalInput.value, '45');
+    assert.equal(toggleSwitch.getAttribute('aria-checked'), 'false');
+
+    // Save retention policy -> PUT /self/maintenance receives edited fields
+    await act(async () => {
+      saveBtn.click();
+    });
+    const putCall = calls.find((c) => c.path === '/self/maintenance' && c.method === 'PUT');
+    assert.ok(putCall);
+    assert.equal(putCall!.data.intervalMinutes, 45);
+    assert.equal(putCall!.data.enabled, false);
+    assert.equal(saveBtn.disabled, true);
+
+    // Click Run maintenance now
+    const runBtn = [...host.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Run maintenance now')
+    )!;
+    await act(async () => {
+      runBtn.click();
+    });
+    assert.equal(runCount, 1);
+    assert.match(host.textContent!, /2\.0 MB/);
+  } finally {
     await act(async () => root.unmount());
     dom.window.close();
   }

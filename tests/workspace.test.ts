@@ -22,6 +22,12 @@ const server=http.createServer(async(req,res)=>{
  const chunk=(delta:any,finish:any=null)=>res.write(`data: ${JSON.stringify({id:'workspace',object:'chat.completion.chunk',created:1,model:'fixture',choices:[{index:0,delta,finish_reason:finish}]})}\n\n`);
  const last=parsed.messages.at(-1),text=JSON.stringify(last.content);
  if(last.role==='user'&&text.includes('EDIT-FIXTURE')){chunk({role:'assistant',tool_calls:[{index:0,id:'edit',type:'function',function:{name:'write_file',arguments:JSON.stringify({path:'direct.txt',content:'direct edit',revision:s.hash('')})}}]});chunk({},'tool_calls');}
+ else if(last.role==='user'&&text.includes('MANY-TOOLS-FIXTURE')){chunk({role:'assistant',tool_calls:[{index:0,id:'mt-1',type:'function',function:{name:'list_files',arguments:'{}'}}]});chunk({},'tool_calls');}
+ else if(last.role==='tool'&&parsed.messages.some((m:any)=>m.role==='user'&&JSON.stringify(m.content).includes('MANY-TOOLS-FIXTURE'))){
+  const toolCount=parsed.messages.filter((m:any)=>m.role==='tool').length;
+  if(toolCount<55){chunk({role:'assistant',tool_calls:[{index:0,id:`mt-${toolCount+1}`,type:'function',function:{name:'list_files',arguments:'{}'}}]});chunk({},'tool_calls');}
+  else {chunk({role:'assistant',content:'Completed 55 tool calls without hitting a limit.'});chunk({},'stop');}
+ }
  else if(last.role==='user'&&text.includes('SPAWN-FIXTURE')){chunk({role:'assistant',tool_calls:[{index:0,id:'spawn',type:'function',function:{name:'spawn_agent',arguments:JSON.stringify({title:'Child output',message:'Child remembers identity'})}}]});chunk({},'tool_calls');}
  else if(last.role==='user'&&text.includes('COMMAND-FIXTURE')){chunk({role:'assistant',tool_calls:[{index:0,id:'cmd',type:'function',function:{name:'bash',arguments:JSON.stringify({command:text.includes('HOLD-COMMAND-FIXTURE')?'sleep 30; printf forbidden > demoted.txt':'printf approved > approved.txt',timeoutSeconds:10})}}]});chunk({},'tool_calls');}
  else if(last.role==='user'&&text.includes('REASONING-FIXTURE')){chunk({role:'assistant',reasoning_content:'Deliberating carefully. '});chunk({reasoning_content:'Done thinking.'});chunk({content:'Reasoned answer.'});chunk({},'stop');}
@@ -1128,4 +1134,48 @@ export default function(pi) {
   s.del('connections',badAgyConn.id);
   invalidateExtensionProvidersCache();
  }
+});
+
+test('host YOLO mode executes commands without approval for admins, rejects operators, removes 50-tool limit, and persists turn error dismissal',async()=>{
+ // Non-admin operator cannot create or switch to YOLO mode
+ assert.equal((await request('POST',`/projects/${p.id}/sessions`,{scopeId:scope.id,mode:'host',permissionMode:'yolo'},operator,operatorDevice)).statusCode,400);
+ const opSession=(await request('POST',`/projects/${p.id}/sessions`,{scopeId:scope.id,mode:'host'},operator,operatorDevice)).json();
+ assert.equal((await request('PATCH',`/sessions/${opSession.id}`,{permissionMode:'yolo'},operator,operatorDevice)).statusCode,403);
+
+ // Admin can switch a session to YOLO mode and run host bash commands without approval gates
+ const adminSession=(await request('POST',`/projects/${p.id}/sessions`,{scopeId:scope.id,mode:'host'})).json();
+ assert.equal(adminSession.permissionMode,'manual');
+ const patched=await request('PATCH',`/sessions/${adminSession.id}`,{permissionMode:'yolo'});
+ assert.equal(patched.statusCode,200,patched.body);
+ assert.equal(patched.json().permissionMode,'yolo');
+
+ const yoloTurn=await request('POST',`/sessions/${adminSession.id}/messages`,input('COMMAND-FIXTURE',true,true));
+ assert.equal(yoloTurn.statusCode,200,yoloTurn.body);
+ const yoloDone=await wait(yoloTurn.json().id);
+ assert.equal(yoloDone.status,'completed',yoloDone.error);
+ assert.equal(s.all('workspaceApprovals').filter(a=>a.turnId===yoloDone.id).length,0);
+ assert.equal(await readFile(join(d.checkoutPath(repo.id),'approved.txt'),'utf8'),'approved');
+
+ // Switching back to manual restores approval gates
+ await request('PATCH',`/sessions/${adminSession.id}`,{permissionMode:'manual'});
+ const manualTurn=await request('POST',`/sessions/${adminSession.id}/messages`,input('COMMAND-FIXTURE',true,true));
+ let approval:any;for(let n=0;n<300;n++){approval=s.all('workspaceApprovals').find(a=>a.turnId===manualTurn.json().id);if(approval)break;await new Promise(r=>setTimeout(r,20));}
+ assert.ok(approval,'manual mode should require approval again');
+ w.decideWorkspaceApproval(owner.id,device.id,approval.id,false);
+ const manualDone=await wait(manualTurn.json().id);
+ assert.equal(manualDone.status,'completed');
+
+ // Turns can exceed 50 tool calls without hitting an execution limit
+ const manySession=(await request('POST',`/projects/${p.id}/sessions`,{scopeId:scope.id,mode:'host'})).json();
+ const manyTurn=await request('POST',`/sessions/${manySession.id}/messages`,input('MANY-TOOLS-FIXTURE',false,false));
+ const manyDone=await wait(manyTurn.json().id);
+ assert.equal(manyDone.status,'completed',manyDone.error);
+ assert.equal(w.allEvents(manySession.id).filter(e=>e.type==='tool'&&e.data?.turnId===manyDone.id).length,55);
+
+ // Turn error dismissal persists on the turn and denies unauthorized viewers
+ const errTurn=s.put('workspaceTurns',{sessionId:adminSession.id,projectId:p.id,status:'failed',error:'Transient failure'});
+ assert.equal((await request('PATCH',`/turns/${errTurn.id}`,{errorDismissed:true},viewer,viewerDevice)).statusCode,400);
+ const dismissRes=await request('PATCH',`/turns/${errTurn.id}`,{errorDismissed:true});
+ assert.equal(dismissRes.statusCode,200,dismissRes.body);
+ assert.equal(dismissRes.json().errorDismissed,true);
 });

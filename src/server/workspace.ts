@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { all, get, put, db, events, eventBus, redact, type Row } from './store.js';
+import { all, get, put, db, events, eventBus, redact, admin, audit, type Row } from './store.js';
 import { openSseStream } from './protocol.js';
 import { isAllowedWorkspaceModel, usable, workspaceModelRuntime } from './providers.js';
 import {
@@ -203,6 +203,7 @@ export function registerWorkspaceRoutes(
     scopeId: id.optional(),
     agentId: id.optional(),
     mode: z.enum(['host', 'sandbox']).default('host'),
+    permissionMode: z.enum(['manual', 'yolo']).optional(),
     parentSessionId: id.optional(),
     connectionId: id.optional(),
     model: text.optional(),
@@ -233,6 +234,7 @@ export function registerWorkspaceRoutes(
     title: z.string().trim().min(1).max(200).optional(),
     pinned: z.boolean().optional(),
     archived: z.boolean().optional(),
+    permissionMode: z.enum(['manual', 'yolo']).optional(),
     connectionId: id.optional(),
     model: text.optional(),
     thinkingLevel: thinkingLevelSchema.optional()
@@ -245,6 +247,14 @@ export function registerWorkspaceRoutes(
   }
   if (b.pinned !== undefined) patch.pinned = b.pinned;
   if (b.archived !== undefined) patch.archived = b.archived;
+  if (b.permissionMode !== undefined) {
+   const u = get('users', userId);
+   if (b.permissionMode === 'yolo' && (!u || !admin(u))) {
+    throw Object.assign(Error('Only administrators can enable YOLO mode'), { statusCode: 403 });
+   }
+   patch.permissionMode = b.permissionMode;
+   audit(userId, `workspace.mode.${b.permissionMode}`, s.id);
+  }
   if (b.connectionId !== undefined) {
    if (!usable(b.connectionId, userId, s.projectId)) {
     throw Error('Choose a connected provider available to this project');
@@ -443,6 +453,14 @@ export function registerWorkspaceRoutes(
    })
    .parse(req.body);
   return startTurn(userId, deviceId, s.id, b);
+ });
+
+ app.patch('/api/workspace/turns/:turnId', (req: any) => {
+  const t = get('workspaceTurns', req.params.turnId);
+  if (!t) throw Object.assign(Error('Turn not found'), { statusCode: 404 });
+  actor(req, t.projectId, true);
+  const b = z.object({ errorDismissed: z.boolean() }).parse(req.body || {});
+  return redact(put('workspaceTurns', { id: t.id, errorDismissed: b.errorDismissed }));
  });
 
  app.post('/api/workspace/sessions/:id/cancel', (req: any) => {

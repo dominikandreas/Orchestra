@@ -241,7 +241,7 @@ export function projectTools(run:Row,selection:{connectionId:string,model:string
 }
 
 async function runProjectTurn(run:Row,b:Selection){
- let session:any,timer:ReturnType<typeof setTimeout>|undefined,agyBridge:AgyTurnBridge|undefined;
+ let session:any,agyBridge:AgyTurnBridge|undefined;
  try{
   if(shuttingDown||get('projectRuns',run.id)?.status!=='running')return;
   const dir=join(coordinatorDir,'sessions',run.threadId);await mkdir(dir,{recursive:true,mode:0o700});if(shuttingDown||get('projectRuns',run.id)?.status!=='running')return;
@@ -264,14 +264,12 @@ async function runProjectTurn(run:Row,b:Selection){
   put('projectThreads',{id:thread.id,sessionFile:manager.getSessionFile()});
   active.set(thread.id,session);starting.delete(thread.id);
   if(shuttingDown||get('projectRuns',run.id)?.status!=='running')return;
-  let tools=0;
   if(connection.provider==='agy'||model.api==='agy-runner'){
    agyBridge=await createAgyToolBridge({
     tools:customTools,
     systemPrompt:prompt,
     onToolStart:({toolCallId,name,args})=>{
      event(run.id,'tool',{toolCallId,name,args});
-     if(++tools>30)void session.abort();
     },
     onToolEnd:({toolCallId,name,result,isError})=>{
      event(run.id,'tool_result',{toolCallId,name,result,isError});
@@ -280,14 +278,13 @@ async function runProjectTurn(run:Row,b:Selection){
    attachAgyBridge(mr,agyBridge);
   }
   if(shuttingDown||get('projectRuns',run.id)?.status!=='running')return;
-  timer=setTimeout(()=>void session.abort(),10*60*1000);
   session.subscribe((e:any)=>{
    if(e.type==='message_end'&&e.message?.role==='user'){
     put('projectRuns',{id:run.id,promptPersisted:true});
    }else if(e.type==='message_update'){
     const d=e.assistantMessageEvent;if(d.type==='text_delta')event(run.id,'text',d.delta);else if(d.type==='thinking_delta')event(run.id,'thinking',d.delta);
    }else if(e.type==='tool_execution_start'){
-    event(run.id,'tool',{toolCallId:e.toolCallId,name:e.toolName,args:e.args});if(++tools>30)void session.abort();
+    event(run.id,'tool',{toolCallId:e.toolCallId,name:e.toolName,args:e.args});
    }else if(e.type==='tool_execution_update')event(run.id,'tool_update',{toolCallId:e.toolCallId,name:e.toolName,partialResult:e.partialResult});
    else if(e.type==='tool_execution_end')event(run.id,'tool_result',{toolCallId:e.toolCallId,name:e.toolName,result:e.result,isError:e.isError});
   });
@@ -295,13 +292,13 @@ async function runProjectTurn(run:Row,b:Selection){
   if(shuttingDown||get('projectRuns',run.id)?.status!=='running')return;
   projectAgentAccess(run.authorId,run.projectId,true);
   const last=session.messages.filter((m:any)=>m.role==='assistant').at(-1);
-  if(last?.stopReason==='error'||last?.stopReason==='aborted')throw Error(last.errorMessage||'Coordinator turn stopped or reached its limit');
+  if(last?.stopReason==='error'||last?.stopReason==='aborted')throw Error(last.errorMessage||'Coordinator turn stopped');
   const text=redact(session.getLastAssistantText()||'The requested tools have completed.');
   event(run.id,'result',text);put('projectMessages',{threadId:run.threadId,projectId:run.projectId,role:'assistant',text,runId:run.id});
   put('projectRuns',{id:run.id,status:'completed',finished:new Date().toISOString()});
  }catch(error){
   if(get('projectRuns',run.id)?.status==='running')put('projectRuns',{id:run.id,status:'failed',error:redact(String(error)),finished:new Date().toISOString()});
- }finally{clearTimeout(timer);await agyBridge?.close().catch(()=>{});session?.dispose();active.delete(run.threadId);starting.delete(run.threadId);notifyWatchMonitor();}
+ }finally{await agyBridge?.close().catch(()=>{});session?.dispose();active.delete(run.threadId);starting.delete(run.threadId);notifyWatchMonitor();}
 }
 
 /** Register after the app's authentication hook, which supplies req.user. */

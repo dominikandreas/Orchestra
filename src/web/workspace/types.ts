@@ -33,6 +33,7 @@ export interface WorkspaceSession {
   scopeId?: string;
   scopeRevision?: string;
   mode: ExecutionMode | string;
+  permissionMode?: 'manual' | 'yolo' | string;
   status: string;
   connectionId?: string;
   model?: string;
@@ -56,6 +57,7 @@ export interface WorkspaceTurn {
   allowEdits?: boolean;
   allowCommands?: boolean;
   error?: string;
+  errorDismissed?: boolean;
   created?: string;
   updated?: string;
 }
@@ -257,6 +259,7 @@ export type TranscriptItem =
       kind: 'status';
       id: string;
       seq: number;
+      turnId?: string;
       status: string;
       detail?: string;
       created?: string;

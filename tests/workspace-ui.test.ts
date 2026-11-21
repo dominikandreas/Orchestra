@@ -748,3 +748,74 @@ test('launchpad and sidebar select provider, model and thinking effort on start;
   assert.match(host.textContent!,/Thinking: Low/);
  }finally{await act(async()=>root.unmount());dom.window.close();}
 });
+
+test('permissions persist across sends and reloads, YOLO toggle patches session, and warnings can be dismissed',async()=>{
+ const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});
+ Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+ const {createRoot}=await import('react-dom/client');
+ const host=document.getElementById('root')!,root=createRoot(host);
+ const calls:any[]=[];
+ let session:any={id:'s1',projectId:'p',title:'Persistent chat',agentName:'Ada',status:'idle',mode:'host',permissionMode:'manual',scopeId:'sc1'};
+ let turns:any[]=[{id:'t-err',sessionId:'s1',projectId:'p',status:'failed',error:'Old limit error'}];
+ const api=async(path:string,method='GET',data?:any)=>{
+  calls.push({path,method,data});
+  if(path==='/workspace/projects/p/connections')return [{id:'c1',name:'OpenAI'}];
+  if(path.endsWith('/models'))return {models:[{id:'gpt-5'}]};
+  if(path==='/workspace/projects/p')return {sessions:[session],scopes:[{id:'sc1',name:'App',directory:'app'}],agents:[],sandbox:{available:false}};
+  if(method==='PATCH'&&path==='/workspace/sessions/s1'){session={...session,...data};return session;}
+  if(method==='PATCH'&&path==='/workspace/turns/t-err'){turns=turns.map(t=>t.id==='t-err'?{...t,...data}:t);return turns[0];}
+  if(method==='POST'&&path.endsWith('/messages'))return {id:'t-new'};
+  return {
+   session,
+   turns,
+   events:[{seq:1,type:'status',data:{turnId:'t-err',status:'failed',error:'Old limit error'}}],
+   next:1,
+   hasMore:false,
+   approvals:[]
+  };
+ };
+ try{
+  await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'Studio'}],repos:[],connections:[],projectId:'p',sessionId:'s1',canEdit:true,isAdmin:true,onProject:()=>{},onSession:()=>{}})));
+
+  // 1. Host notice and turn error banner are visible initially and can be dismissed persistently
+  assert.match(host.textContent!,/Host mode is not an OS sandbox/);
+  assert.match(host.textContent!,/Old limit error/);
+  await act(async()=>{(host.querySelector('[aria-label="Dismiss host mode notice"]') as HTMLButtonElement).click();});
+  assert.doesNotMatch(host.textContent!,/Host mode is not an OS sandbox/);
+  await act(async()=>{(host.querySelector('[aria-label="Dismiss warning"]') as HTMLButtonElement).click();});
+  assert.doesNotMatch(host.textContent!,/Old limit error/);
+  assert.ok(calls.some(c=>c.method==='PATCH'&&c.path==='/workspace/turns/t-err'&&c.data?.errorDismissed===true));
+
+  // 2. Checkboxes persist across sending messages
+  const checks=()=>[...host.querySelectorAll<HTMLInputElement>('.chat-permissions input')];
+  assert.deepEqual(checks().map(c=>c.checked),[false,false]);
+  await act(async()=>{checks()[0].click();});
+  await act(async()=>{checks()[1].click();});
+  assert.deepEqual(checks().map(c=>c.checked),[true,true]);
+
+  const msg=host.querySelector('[aria-label="Message"]') as HTMLTextAreaElement;
+  await act(async()=>{Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype,'value')!.set!.call(msg,'Run command');msg.dispatchEvent(new dom.window.Event('input',{bubbles:true}));});
+  await act(async()=>{host.querySelector('form.chat-composer')!.dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true}));});
+  const msgPost=calls.find(c=>c.method==='POST'&&c.path==='/workspace/sessions/s1/messages');
+  assert.equal(msgPost.data.allowEdits,true);
+  assert.equal(msgPost.data.allowCommands,true);
+  assert.deepEqual(checks().map(c=>c.checked),[true,true],'permissions MUST NOT reset after send');
+
+  // 3. Admin YOLO toggle patches session permissionMode
+  const yoloBtn=host.querySelector('.ws-yolo-pill') as HTMLButtonElement;
+  assert.ok(yoloBtn);
+  assert.match(yoloBtn.textContent!,/Manual/);
+  await act(async()=>{yoloBtn.click();});
+  assert.ok(calls.some(c=>c.method==='PATCH'&&c.path==='/workspace/sessions/s1'&&c.data?.permissionMode==='yolo'));
+  assert.match((host.querySelector('.ws-yolo-pill') as HTMLElement).textContent!,/YOLO/);
+
+  // 4. Remounting preserves dismissed host notice, dismissed turn error, and permission checkboxes
+  await act(async()=>root.unmount());
+  const root2=createRoot(host);
+  await act(async()=>root2.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'Studio'}],repos:[],connections:[],projectId:'p',sessionId:'s1',canEdit:true,isAdmin:true,onProject:()=>{},onSession:()=>{}})));
+  assert.doesNotMatch(host.textContent!,/Host mode is not an OS sandbox/);
+  assert.doesNotMatch(host.textContent!,/Old limit error/);
+  assert.deepEqual([...host.querySelectorAll<HTMLInputElement>('.chat-permissions input')].map(c=>c.checked),[true,true]);
+  await act(async()=>root2.unmount());
+ }finally{dom.window.close();}
+});

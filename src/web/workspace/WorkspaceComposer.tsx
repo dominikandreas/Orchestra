@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { ArrowUp, FileEdit, Square, Terminal } from 'lucide-react';
+import { ArrowUp, FileEdit, Square, Terminal, Zap } from 'lucide-react';
 import { cx } from '../lib';
 import { VoiceButton } from '../voice';
 import type { WorkspaceSession } from './types';
@@ -16,6 +16,7 @@ interface WorkspaceComposerProps extends ModelSelectionProps {
   onEditsChange: (checked: boolean) => void;
   commands: boolean;
   onCommandsChange: (checked: boolean) => void;
+  onPermissionModeChange?: (nextMode: 'manual' | 'yolo') => void;
   onSend: () => void;
   onCancel: () => void;
 }
@@ -50,6 +51,7 @@ export function WorkspaceComposer({
   onEditsChange,
   commands,
   onCommandsChange,
+  onPermissionModeChange,
   onSend,
   onCancel
 }: WorkspaceComposerProps) {
@@ -70,11 +72,13 @@ export function WorkspaceComposer({
   const commandsDisabledReason = !session.scopeId
     ? 'Commands require a conversation scoped to a subproject.'
     : !edits
-      ? 'Enable file & memory edits first to opt into commands.'
+      ? 'Enable file edits first to allow commands.'
       : session.mode === 'host' && !isAdmin
         ? 'Host mode commands require administrator authority.'
-        : 'Allow command execution for this turn only (resets after send).';
+        : 'Allow command execution (persists across turns).';
 
+  const effectiveCommands = commands && !commandsDisabled;
+  const isYolo = session.permissionMode === 'yolo';
   const canSubmit = !busy && !active && Boolean(message.trim()) && Boolean(connection) && validModel;
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -96,7 +100,7 @@ export function WorkspaceComposer({
         <div className="ws-composer-active-bar">
           <span className="ws-live-dot" aria-hidden="true" />
           <p className="chat-composer-hint">
-            A turn is in progress. You can send another message when it finishes.
+            Working… Send another message when this turn finishes.
           </p>
           <button
             type="button"
@@ -110,24 +114,6 @@ export function WorkspaceComposer({
         </div>
       )}
 
-      <ModelThinkingPickers
-        variant="composer"
-        project={project}
-        providerChoices={providerChoices}
-        connectionState={connectionState}
-        connection={connection}
-        onConnectionChange={onConnectionChange}
-        validModels={validModels}
-        modelState={modelState}
-        modelError={modelError}
-        model={model}
-        onModelChange={onModelChange}
-        validModel={validModel}
-        thinkingLevel={thinkingLevel}
-        onThinkingLevelChange={onThinkingLevelChange}
-        onRetryDiscovery={onRetryDiscovery}
-      />
-
       <textarea
         ref={textareaRef}
         aria-label="Message"
@@ -140,63 +126,101 @@ export function WorkspaceComposer({
         rows={1}
       />
 
-      <div className="chat-controls chat-permissions ws-composer-bottom">
-        <div className="ws-perm-group">
-          <label
-            className={cx('ws-perm-pill', edits && 'active')}
-            title="Opt-in for this single turn only; automatically resets after sending."
-          >
-            <input
-              type="checkbox"
-              checked={edits}
-              onChange={(e) => {
-                const checked = e.target.checked;
-                onEditsChange(checked);
-                if (!checked) onCommandsChange(false);
-              }}
-            />
-            <FileEdit size={12} aria-hidden="true" />
-            <span>Allow file & memory edits this turn</span>
-          </label>
+      <div className="ws-composer-footer">
+        <ModelThinkingPickers
+          variant="composer"
+          project={project}
+          providerChoices={providerChoices}
+          connectionState={connectionState}
+          connection={connection}
+          onConnectionChange={onConnectionChange}
+          validModels={validModels}
+          modelState={modelState}
+          modelError={modelError}
+          model={model}
+          onModelChange={onModelChange}
+          validModel={validModel}
+          thinkingLevel={thinkingLevel}
+          onThinkingLevelChange={onThinkingLevelChange}
+          onRetryDiscovery={onRetryDiscovery}
+        />
 
-          <label
-            className={cx(
-              'ws-perm-pill',
-              commands && 'active',
-              commandsDisabled && 'disabled'
+        <div className="chat-controls chat-permissions ws-composer-bottom">
+          <div className="ws-perm-group">
+            <label
+              className={cx('ws-perm-pill', edits && 'active')}
+              title="Allow file & memory edits (persists across turns)."
+            >
+              <input
+                type="checkbox"
+                checked={edits}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  onEditsChange(checked);
+                  if (!checked) onCommandsChange(false);
+                }}
+              />
+              <FileEdit size={12} aria-hidden="true" />
+              <span>File edits</span>
+            </label>
+
+            <label
+              className={cx(
+                'ws-perm-pill',
+                effectiveCommands && 'active',
+                commandsDisabled && 'disabled'
+              )}
+              title={commandsDisabledReason}
+            >
+              <input
+                type="checkbox"
+                checked={effectiveCommands}
+                onChange={(e) => onCommandsChange(e.target.checked)}
+                disabled={commandsDisabled}
+              />
+              <Terminal size={12} aria-hidden="true" />
+              <span>Commands</span>
+            </label>
+
+            {isAdmin && session.mode === 'host' && onPermissionModeChange && (
+              <button
+                type="button"
+                className={cx('ws-yolo-pill', isYolo && 'active')}
+                aria-pressed={isYolo}
+                disabled={busy}
+                title={
+                  isYolo
+                    ? 'YOLO mode active: host commands run immediately without approval prompts. Click to switch to Manual.'
+                    : 'Manual mode: host commands pause for approval. Click to enable YOLO auto-execution.'
+                }
+                onClick={() => onPermissionModeChange(isYolo ? 'manual' : 'yolo')}
+              >
+                <Zap size={12} aria-hidden="true" />
+                <span>{isYolo ? 'YOLO' : 'Manual'}</span>
+              </button>
             )}
-            title={commandsDisabledReason}
-          >
-            <input
-              type="checkbox"
-              checked={commands}
-              onChange={(e) => onCommandsChange(e.target.checked)}
-              disabled={commandsDisabled}
-            />
-            <Terminal size={12} aria-hidden="true" />
-            <span>Allow commands this turn</span>
-          </label>
-        </div>
+          </div>
 
-        <div className="ws-composer-actions">
-          {voiceAvailable && (
-            <VoiceButton
-              disabled={active}
-              onTranscript={(chunk) =>
-                onMessageChange(message ? `${message.trimEnd()} ${chunk}` : chunk)
-              }
-            />
-          )}
-          <span className="ws-shortcut-hint" aria-hidden="true">
-            ⌘↵
-          </span>
-          <button
-            type="submit"
-            className="btn btn-primary ws-send-btn"
-            disabled={!canSubmit}
-          >
-            <ArrowUp size={14} aria-hidden="true" />Send
-          </button>
+          <div className="ws-composer-actions">
+            {voiceAvailable && (
+              <VoiceButton
+                disabled={active}
+                onTranscript={(chunk) =>
+                  onMessageChange(message ? `${message.trimEnd()} ${chunk}` : chunk)
+                }
+              />
+            )}
+            <span className="ws-shortcut-hint" aria-hidden="true">
+              ⌘↵
+            </span>
+            <button
+              type="submit"
+              className="btn btn-primary ws-send-btn"
+              disabled={!canSubmit}
+            >
+              <ArrowUp size={14} aria-hidden="true" />Send
+            </button>
+          </div>
         </div>
       </div>
     </form>

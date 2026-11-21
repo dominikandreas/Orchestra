@@ -15,7 +15,8 @@ import {
   ShieldCheck,
   Square,
   Terminal,
-  X
+  X,
+  Zap
 } from 'lucide-react';
 import { cx, onInvalidate, subscribeSse, type Item } from './lib';
 import type {
@@ -33,9 +34,15 @@ import {
   agentTone,
   groupTranscriptEvents,
   isValidThinkingLevel,
+  readDismissedHostNotice,
+  readDismissedTurnErrors,
   readStoredModelPref,
+  readStoredPermissions,
   scheduleFrame,
-  writeStoredModelPref
+  writeDismissedHostNotice,
+  writeDismissedTurnErrors,
+  writeStoredModelPref,
+  writeStoredPermissions
 } from './workspace/utils';
 import { SessionSidebar } from './workspace/SessionSidebar';
 import { TranscriptTimeline } from './workspace/TranscriptTimeline';
@@ -97,8 +104,12 @@ export function ChatWorkspace({
     return isValidThinkingLevel(stored?.thinkingLevel) ? stored.thinkingLevel : 'off';
   });
   const [message, setMessage] = useState('');
-  const [edits, setEdits] = useState(false);
-  const [commands, setCommands] = useState(false);
+  const [edits, setEdits] = useState(() => readStoredPermissions(project).allowEdits);
+  const [commands, setCommands] = useState(() => readStoredPermissions(project).allowCommands);
+  const [hostNoticeDismissed, setHostNoticeDismissed] = useState(() => readDismissedHostNotice());
+  const [dismissedErrorIds, setDismissedErrorIds] = useState<Set<string>>(() =>
+    new Set(sessionId ? readDismissedTurnErrors(sessionId) : [])
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -402,6 +413,9 @@ export function ChatWorkspace({
     setDirectory('');
     setScopeName('');
     setError('');
+    const storedPerms = readStoredPermissions(project);
+    setEdits(storedPerms.allowEdits);
+    setCommands(storedPerms.allowCommands);
 
     if (!project) {
       setProjectState('ready');
@@ -525,8 +539,7 @@ export function ChatWorkspace({
     setMemoryError('');
     setHeaderRenaming(false);
     setTarget('');
-    setEdits(false);
-    setCommands(false);
+    setDismissedErrorIds(new Set(sessionId ? readDismissedTurnErrors(sessionId) : []));
 
     if (pendingSessionError.current && pendingSessionError.current.sessionId === sessionId) {
       setError(pendingSessionError.current.message);
@@ -864,8 +877,8 @@ export function ChatWorkspace({
             connectionId: connection,
             model,
             thinkingLevel,
-            allowEdits: false,
-            allowCommands: false
+            allowEdits: edits,
+            allowCommands: commands && Boolean(scope) && (mode !== 'host' || isAdmin)
           });
         } catch (e) {
           if (epoch !== generation.current) return false;
@@ -893,6 +906,26 @@ export function ChatWorkspace({
     }
   };
 
+  const handleEditsChange = useCallback(
+    (checked: boolean) => {
+      setEdits(checked);
+      setCommands((prev) => {
+        const nextCommands = checked ? prev : false;
+        writeStoredPermissions(project, { allowEdits: checked, allowCommands: nextCommands });
+        return nextCommands;
+      });
+    },
+    [project]
+  );
+
+  const handleCommandsChange = useCallback(
+    (checked: boolean) => {
+      setCommands(checked);
+      writeStoredPermissions(project, { allowEdits: edits, allowCommands: checked });
+    },
+    [project, edits]
+  );
+
   const send = async () => {
     if (!session || !validModel) return;
     const epoch = generation.current;
@@ -900,18 +933,18 @@ export function ChatWorkspace({
     resumeAfterSendRef.current = true;
     setFollowing(true);
     scrollToLatest();
+    const effectiveCommands =
+      commands && Boolean(session.scopeId) && (session.mode !== 'host' || isAdmin);
     await api(`/workspace/sessions/${encodeURIComponent(session.id)}/messages`, 'POST', {
       message,
       connectionId: connection,
       model,
       thinkingLevel,
       allowEdits: edits,
-      allowCommands: commands
+      allowCommands: effectiveCommands
     });
     if (epoch === generation.current) {
       setMessage('');
-      setEdits(false);
-      setCommands(false);
     }
   };
 
@@ -991,7 +1024,7 @@ export function ChatWorkspace({
 
   const patchSessionMeta = async (
     targetId: string,
-    patch: { title?: string; pinned?: boolean; archived?: boolean }
+    patch: { title?: string; pinned?: boolean; archived?: boolean; permissionMode?: 'manual' | 'yolo' }
   ) => {
     const updated = (await api(
       `/workspace/sessions/${encodeURIComponent(targetId)}`,
@@ -1007,6 +1040,43 @@ export function ChatWorkspace({
         ? { ...prev, session: { ...prev.session, ...updated } }
         : prev
     );
+  };
+
+  const handlePermissionModeChange = (nextMode: 'manual' | 'yolo') => {
+    if (!session) return;
+    void action(async () => {
+      await patchSessionMeta(session.id, { permissionMode: nextMode });
+      if (nextMode === 'yolo') {
+        const nextCommands = Boolean(session.scopeId);
+        setEdits(true);
+        setCommands(nextCommands);
+        writeStoredPermissions(project, { allowEdits: true, allowCommands: nextCommands });
+      }
+    });
+  };
+
+  const handleDismissTurnError = (turnId: string, itemId?: string) => {
+    if (!session) return;
+    const idsToAdd = itemId && itemId !== turnId ? [turnId, itemId] : [turnId];
+    setDismissedErrorIds((prev) => {
+      const next = new Set(prev);
+      for (const id of idsToAdd) next.add(id);
+      writeDismissedTurnErrors(session.id, [...next]);
+      return next;
+    });
+    setSnapshot((prev) =>
+      prev
+        ? {
+            ...prev,
+            turns: prev.turns.map((t) => (t.id === turnId ? { ...t, errorDismissed: true } : t))
+          }
+        : prev
+    );
+    if (canEdit && !itemId) {
+      void api(`/workspace/turns/${encodeURIComponent(turnId)}`, 'PATCH', {
+        errorDismissed: true
+      }).catch(() => {});
+    }
   };
 
   const active = Boolean(snapshot?.turns?.some((t) => ['running', 'queued'].includes(t.status)));
@@ -1175,7 +1245,16 @@ export function ChatWorkspace({
         {error && (
           <div role="alert" className="chat-warning ws-error-banner">
             <AlertTriangle size={15} aria-hidden="true" />
-            <span>{error}</span>
+            <span className="ws-banner-text">{error}</span>
+            <button
+              type="button"
+              className="ws-dismiss-btn"
+              aria-label="Dismiss error"
+              title="Dismiss"
+              onClick={() => setError('')}
+            >
+              <X size={13} aria-hidden="true" />
+            </button>
           </div>
         )}
 
@@ -1277,17 +1356,24 @@ export function ChatWorkspace({
                   </div>
 
                   <small className="ws-session-meta">
-                    <span className={cx('ws-status-chip', active && 'live')}>{session.status}</span>
-                    <span className={cx('ws-meta-chip', session.mode === 'sandbox' ? 'ok' : 'warn')}>
-                      {session.mode === 'sandbox' ? (
+                    {active && <span className="ws-status-chip live">{session.status}</span>}
+                    {session.mode === 'sandbox' ? (
+                      <span className="ws-meta-chip ok">
                         <ShieldCheck size={11} aria-hidden="true" />
-                      ) : (
-                        <Terminal size={11} aria-hidden="true" />
-                      )}
-                      {session.mode}
-                    </span>
+                        sandbox
+                      </span>
+                    ) : (
+                      <span className={cx('ws-meta-chip', session.permissionMode === 'yolo' ? 'yolo' : 'muted')}>
+                        {session.permissionMode === 'yolo' ? (
+                          <Zap size={11} aria-hidden="true" />
+                        ) : (
+                          <Terminal size={11} aria-hidden="true" />
+                        )}
+                        {session.permissionMode === 'yolo' ? 'host · YOLO' : 'host'}
+                      </span>
+                    )}
                     <span className="ws-meta-chip">
-                      {currentScope ? `${currentScope.name} (${currentScope.directory})` : 'Project conversation'}
+                      {currentScope ? currentScope.name : 'Project chat'}
                     </span>
                   </small>
                 </div>
@@ -1409,13 +1495,27 @@ export function ChatWorkspace({
               </div>
             </header>
 
-            {session.mode === 'host' && (
+            {session.mode === 'host' && !hostNoticeDismissed && (
               <div className="chat-warning ws-host-notice">
-                <AlertTriangle size={14} aria-hidden="true" />
-                <span>
-                  Host mode is not an OS sandbox. Scoped file tools check paths; host commands have
-                  service-account authority and need separate exact administrator approval.
+                <AlertTriangle size={13} aria-hidden="true" />
+                <span className="ws-banner-text">
+                  Host mode is not an OS sandbox.{' '}
+                  {session.permissionMode === 'yolo'
+                    ? 'YOLO mode is active: host commands run automatically.'
+                    : 'Scoped file tools check paths; host commands need approval (or enable YOLO).'}
                 </span>
+                <button
+                  type="button"
+                  className="ws-dismiss-btn"
+                  aria-label="Dismiss host mode notice"
+                  title="Dismiss"
+                  onClick={() => {
+                    setHostNoticeDismissed(true);
+                    writeDismissedHostNotice(true);
+                  }}
+                >
+                  <X size={13} aria-hidden="true" />
+                </button>
               </div>
             )}
 
@@ -1428,6 +1528,8 @@ export function ChatWorkspace({
                 turns={snapshot?.turns || []}
                 active={active}
                 canEdit={canEdit}
+                dismissedErrorIds={dismissedErrorIds}
+                onDismissTurnError={handleDismissTurnError}
                 transcriptRef={transcriptRef}
                 transcriptEndRef={transcriptEndRef}
                 onTranscriptScroll={onTranscriptScroll}
@@ -1483,9 +1585,10 @@ export function ChatWorkspace({
                     setMessage(next);
                   }}
                   edits={edits}
-                  onEditsChange={setEdits}
+                  onEditsChange={handleEditsChange}
                   commands={commands}
-                  onCommandsChange={setCommands}
+                  onCommandsChange={handleCommandsChange}
+                  onPermissionModeChange={handlePermissionModeChange}
                   onSend={() => void action(send)}
                   onCancel={() =>
                     void action(async () => {

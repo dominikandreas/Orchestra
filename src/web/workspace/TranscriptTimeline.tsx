@@ -19,6 +19,7 @@ import {
   Sparkles,
   Terminal,
   Wrench,
+  X,
   XCircle
 } from 'lucide-react';
 import { cx, thinkingLabel } from '../lib';
@@ -40,6 +41,8 @@ interface TranscriptTimelineProps {
   turns: WorkspaceTurn[];
   active: boolean;
   canEdit: boolean;
+  dismissedErrorIds?: Set<string>;
+  onDismissTurnError?: (turnId: string, itemId?: string) => void;
   transcriptRef: React.RefObject<HTMLDivElement | null>;
   transcriptEndRef: React.RefObject<HTMLDivElement | null>;
   onTranscriptScroll: () => void;
@@ -262,6 +265,8 @@ export function TranscriptTimeline({
   turns,
   active,
   canEdit,
+  dismissedErrorIds,
+  onDismissTurnError,
   transcriptRef,
   transcriptEndRef,
   onTranscriptScroll,
@@ -284,7 +289,15 @@ export function TranscriptTimeline({
     return map;
   }, [sessions]);
 
-  const turnErrors = useMemo(() => turns.filter((t) => Boolean(t.error)), [turns]);
+  const turnIdsWithError = useMemo(
+    () => new Set(turns.filter((t) => Boolean(t.error)).map((t) => t.id)),
+    [turns]
+  );
+
+  const turnErrors = useMemo(
+    () => turns.filter((t) => Boolean(t.error) && !t.errorDismissed && !dismissedErrorIds?.has(t.id)),
+    [turns, dismissedErrorIds]
+  );
 
   const starterPrompts = scope
     ? [
@@ -494,13 +507,32 @@ export function TranscriptTimeline({
             );
           }
 
+          if (
+            (item.turnId && turnIdsWithError.has(item.turnId)) ||
+            dismissedErrorIds?.has(item.id) ||
+            (item.turnId && (dismissedErrorIds?.has(item.turnId) || turnMap.get(item.turnId)?.errorDismissed))
+          ) {
+            return null;
+          }
+
           return (
             <article key={item.id} className="chat-event chat-event-status ws-status-card">
               <AlertCircle size={14} aria-hidden="true" />
-              <div>
+              <div className="ws-status-card-body">
                 <strong>Session status: {item.status}</strong>
                 {item.detail && <p>{item.detail}</p>}
               </div>
+              {onDismissTurnError && (
+                <button
+                  type="button"
+                  className="ws-dismiss-btn"
+                  aria-label="Dismiss status notice"
+                  title="Dismiss"
+                  onClick={() => onDismissTurnError(item.turnId || item.id, item.id)}
+                >
+                  <X size={13} aria-hidden="true" />
+                </button>
+              )}
             </article>
           );
         })}
@@ -508,9 +540,20 @@ export function TranscriptTimeline({
         {turnErrors.map((t) => (
           <div key={t.id} role="alert" className="ws-turn-error">
             <AlertTriangle size={15} aria-hidden="true" />
-            <span>
+            <span className="ws-turn-error-text">
               <strong>{t.status}:</strong> {t.error}
             </span>
+            {onDismissTurnError && (
+              <button
+                type="button"
+                className="ws-dismiss-btn"
+                aria-label="Dismiss warning"
+                title="Dismiss warning"
+                onClick={() => onDismissTurnError(t.id)}
+              >
+                <X size={13} aria-hidden="true" />
+              </button>
+            )}
           </div>
         ))}
 

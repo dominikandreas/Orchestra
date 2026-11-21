@@ -462,6 +462,7 @@ export function groupTranscriptEvents(
           kind: 'status',
           id: `status-${ev.seq}`,
           seq: ev.seq,
+          turnId,
           status: st || 'status',
           detail: typeof data.error === 'string' ? data.error : undefined,
           created: ev.created,
@@ -654,5 +655,86 @@ export function scheduleFrame(fn: () => void): void {
     requestAnimationFrame(fn);
   } else {
     setTimeout(fn, 0);
+  }
+}
+
+export function readStoredPermissions(projectId: string): { allowEdits: boolean; allowCommands: boolean } {
+  try {
+    if (!projectId || typeof window === 'undefined' || !window.localStorage) {
+      return { allowEdits: false, allowCommands: false };
+    }
+    const raw = window.localStorage.getItem(`orchestra.workspace.permissions.${projectId}`);
+    if (!raw) return { allowEdits: false, allowCommands: false };
+    const parsed = JSON.parse(raw);
+    return {
+      allowEdits: parsed?.allowEdits === true,
+      allowCommands: parsed?.allowEdits === true && parsed?.allowCommands === true
+    };
+  } catch {
+    return { allowEdits: false, allowCommands: false };
+  }
+}
+
+export function writeStoredPermissions(
+  projectId: string,
+  perms: { allowEdits: boolean; allowCommands: boolean }
+): void {
+  try {
+    if (!projectId || typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(
+      `orchestra.workspace.permissions.${projectId}`,
+      JSON.stringify({
+        allowEdits: Boolean(perms.allowEdits),
+        allowCommands: Boolean(perms.allowEdits && perms.allowCommands)
+      })
+    );
+  } catch {
+    // Ignore storage quota / security errors
+  }
+}
+
+export function readDismissedHostNotice(): boolean {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return false;
+    return window.localStorage.getItem('orchestra.workspace.dismissedHostNotice') === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function writeDismissedHostNotice(dismissed: boolean): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    if (dismissed) {
+      window.localStorage.setItem('orchestra.workspace.dismissedHostNotice', '1');
+    } else {
+      window.localStorage.removeItem('orchestra.workspace.dismissedHostNotice');
+    }
+  } catch {
+    // Ignore storage quota / security errors
+  }
+}
+
+export function readDismissedTurnErrors(sessionId: string): string[] {
+  try {
+    if (!sessionId || typeof window === 'undefined' || !window.localStorage) return [];
+    const raw = window.localStorage.getItem(`orchestra.workspace.dismissedErrors.${sessionId}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export function writeDismissedTurnErrors(sessionId: string, ids: string[]): void {
+  try {
+    if (!sessionId || typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(
+      `orchestra.workspace.dismissedErrors.${sessionId}`,
+      JSON.stringify(ids.slice(-100))
+    );
+  } catch {
+    // Ignore storage quota / security errors
   }
 }

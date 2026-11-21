@@ -103,6 +103,8 @@ export function enqueue(input:any,user:Row){
     workflowId:input.workflowId,
     adminThreadId:input.adminThreadId,
     adminRunId:input.adminRunId,
+    workspaceSessionId:input.workspaceSessionId,
+    workspaceTurnId:input.workspaceTurnId,
     parentJobId:input.parentJobId,
     projectThreadId:input.projectThreadId,
     parentProjectThreadId:input.parentProjectThreadId,

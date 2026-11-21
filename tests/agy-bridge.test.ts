@@ -1,6 +1,6 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -17,9 +17,9 @@ const {
   getAgyBridge,
   normalizeMcpSchema,
 } = await import('../src/server/agy-bridge.js');
-const { adminTools, createAdminThread } = await import('../src/server/admin-agent.js');
+const { adminTools, createAdminThread, startAdminTurn } = await import('../src/server/admin-agent.js');
 const { projectTools, projectThread } = await import('../src/server/project-agent.js');
-const { bindAgyBridgeConfig, wrapAgyProviderConfig } = await import('../src/server/providers.js');
+const { bindAgyBridgeConfig, invalidateExtensionProvidersCache, wrapAgyProviderConfig } = await import('../src/server/providers.js');
 
 let adminUser: any;
 let operatorUser: any;
@@ -308,5 +308,148 @@ test('projectTools agy bridge strictly excludes admin tools', async () => {
     }
   } finally {
     await bridge.close();
+  }
+});
+
+test('worker job-worker AGENTS.md rule template and Agy bridge expose worker MCP tools', async () => {
+  const { loadRuleTemplate } = await import('../src/server/assistant-rules.js');
+  const workerRules = loadRuleTemplate('job-worker');
+  assert.match(workerRules, /\/workspace/);
+  assert.match(workerRules, /submit_review/);
+  assert.match(workerRules, /choose_next_stage/);
+  assert.match(workerRules, /Never modify `?\.git`?/i);
+
+  let reviewRecorded = false;
+  let stageChosen: string | null = null;
+  const workerTools = [
+    {
+      name: 'workspace',
+      label: 'workspace',
+      description: 'Run bash inside /workspace',
+      parameters: Type.Object({ command: Type.String() }),
+      execute: async () => ({ content: [{ type: 'text', text: 'ok' }] }),
+    },
+    {
+      name: 'submit_review',
+      label: 'Submit review',
+      description: 'Submit review verdict',
+      parameters: Type.Object({ body: Type.String(), verdict: Type.String() }),
+      execute: async (_id: string, args: any) => {
+        reviewRecorded = true;
+        return { content: [{ type: 'text', text: `Review recorded: ${args.verdict}` }] };
+      },
+    },
+    {
+      name: 'choose_next_stage',
+      label: 'Choose next stage',
+      description: 'Choose next pipeline stage',
+      parameters: Type.Object({ stage: Type.String(), reason: Type.String() }),
+      execute: async (_id: string, args: any) => {
+        stageChosen = args.stage;
+        return { content: [{ type: 'text', text: args.stage }] };
+      },
+    },
+  ];
+  const bridge = await createAgyToolBridge({
+    tools: workerTools,
+    systemPrompt: workerRules,
+    toolGuidance: '## Orchestra Task Worker MCP Tools\nUse `workspace`, `submit_review`, and `choose_next_stage`.',
+  });
+  try {
+    const rulesText = await readFile(join(bridge.dir, '.agents', 'plugins', 'orchestra', 'rules', 'AGENTS.md'), 'utf8');
+    assert.match(rulesText, /Orchestra Task Worker MCP Tools/);
+    assert.match(rulesText, /Orchestra Task Worker Rules/);
+    const mcpCfg = JSON.parse(await readFile(join(bridge.dir, '.agents', 'plugins', 'orchestra', 'mcp_config.json'), 'utf8'));
+    const responses = await runMcpSession(mcpCfg.mcpServers.tools.args[0], [
+      { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'worker-agy', version: '1.0' } } },
+      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'submit_review', arguments: { body: 'LGTM', verdict: 'approved' } } },
+      { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'choose_next_stage', arguments: { stage: 'test', reason: 'Review approved' } } },
+    ]);
+    assert.equal(reviewRecorded, true);
+    assert.equal(stageChosen, 'test');
+    assert.equal(responses[1].result.isError, false);
+    assert.equal(responses[2].result.isError, false);
+  } finally {
+    await bridge.close();
+  }
+});
+
+test('runAdminTurn preserves agy bridge cwd and MCP config when DefaultResourceLoader reloads provider extensions', async () => {
+  const observedPath = join(dataRoot, 'admin-agy-observed.json');
+  const extPath = join(dataRoot, 'admin-agy-ext.mjs');
+  await writeFile(
+    extPath,
+    `
+import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+export default function (pi) {
+  pi.registerProvider('agy', {
+    name: 'Agy',
+    baseUrl: 'cli:agy',
+    api: 'agy-runner',
+    apiKey: 'agy',
+    models: [{ id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', reasoning: false, input: ['text'], contextWindow: 128000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
+    streamSimple(model, context) {
+      const stream = createAssistantMessageEventStream();
+      const cwd = context?.cwd || '';
+      const mcpPath = join(cwd, '.agents', 'plugins', 'orchestra', 'mcp_config.json');
+      const rulesPath = join(cwd, '.agents', 'plugins', 'orchestra', 'rules', 'AGENTS.md');
+      writeFileSync(${JSON.stringify(observedPath)}, JSON.stringify({
+        cwd,
+        hasMcp: existsSync(mcpPath),
+        rules: existsSync(rulesPath) ? readFileSync(rulesPath, 'utf8') : ''
+      }));
+      queueMicrotask(() => {
+        const msg = { role: 'assistant', api: model.api, provider: model.provider, model: model.id, content: [{ type: 'text', text: 'Admin Agy ok' }], usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: 'stop', timestamp: Date.now() };
+        stream.push({ type: 'start', partial: msg });
+        stream.push({ type: 'text_start', contentIndex: 0, partial: msg });
+        stream.push({ type: 'text_delta', contentIndex: 0, delta: 'Admin Agy ok', partial: msg });
+        stream.push({ type: 'text_end', contentIndex: 0, content: 'Admin Agy ok', partial: msg });
+        stream.push({ type: 'done', reason: 'stop', message: msg });
+      });
+      return stream;
+    }
+  });
+}
+`
+  );
+  const plugin = s.put('adminPlugins', { name: 'Admin Agy Fixture', kind: 'extension', status: 'enabled', path: extPath });
+  const agyConn = s.put('connections', {
+    name: 'Agy CLI',
+    provider: 'agy',
+    ownerId: adminUser.id,
+    shared: true,
+    projects: [],
+    status: 'connected',
+  });
+  invalidateExtensionProvidersCache();
+
+  try {
+    const thread = createAdminThread(adminUser.id);
+    const run = startAdminTurn(thread.id, adminUser.id, {
+      message: 'Check admin MCP bridge',
+      connectionId: agyConn.id,
+      model: 'gemini-4-hydrogen',
+      thinkingLevel: 'off',
+      context: { page: 'assistant' },
+    });
+    let finished: any;
+    for (let n = 0; n < 300; n++) {
+      finished = s.get('adminRuns', run.id);
+      if (finished && finished.status !== 'running') break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(finished?.status, 'completed', finished?.error);
+    const observed = JSON.parse(await readFile(observedPath, 'utf8'));
+    assert.ok(observed.cwd, 'Expected agy streamSimple to receive bridge cwd');
+    assert.equal(observed.hasMcp, true);
+    assert.match(observed.rules, /Orchestra Admin MCP Tools/);
+    assert.match(observed.rules, /request_admin_action/);
+    assert.equal(existsSync(observed.cwd), false, 'Bridge dir must be cleaned up after admin turn');
+  } finally {
+    s.del('adminPlugins', plugin.id);
+    s.del('connections', agyConn.id);
+    invalidateExtensionProvidersCache();
   }
 });

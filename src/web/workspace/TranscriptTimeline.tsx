@@ -61,7 +61,12 @@ function ToolIcon({ name }: { name: string }) {
     return <Terminal size={13} aria-hidden="true" />;
   }
   if (lower.includes('memory')) return <BookOpen size={13} aria-hidden="true" />;
-  if (lower.includes('spawn')) return <GitBranch size={13} aria-hidden="true" />;
+  if (lower.includes('spawn') || lower.includes('change') || lower.includes('merge') || lower.includes('pipeline')) {
+    return <GitBranch size={13} aria-hidden="true" />;
+  }
+  if (lower.includes('deploy') || lower.includes('release')) {
+    return <Sparkles size={13} aria-hidden="true" />;
+  }
   if (lower.includes('message') || lower.includes('communicate')) {
     return <Mail size={13} aria-hidden="true" />;
   }

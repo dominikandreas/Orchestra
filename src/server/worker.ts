@@ -5,7 +5,9 @@ import { join,resolve } from 'node:path';
 import { Type } from 'typebox';
 import { mkdir } from 'node:fs/promises';
 import { get,all,put,dataDir,event,canOperate } from './store.js';
-import { runtime } from './providers.js';
+import { protectExtensionProviderRegistrations,runtime } from './providers.js';
+import { attachAgyBridge,createAgyToolBridge,type AgyToolSpec,type AgyTurnBridge } from './agy-bridge.js';
+import { loadRuleTemplate } from './assistant-rules.js';
 import { startSandbox,stopSandbox,dockerExec } from './docker.js';
 import { proposeAction } from './admin-control.js';
 import { connectMcpServers,selectMcpServers,type ActiveMcpSession } from './mcp.js';
@@ -13,7 +15,7 @@ import { PIPELINE_DECISIONS,adaptiveStagePrompt } from './pipeline-stages.js';
 import { formatPromptsAndSkills } from './agent-context.js';
 const id=process.argv[2],job=get('jobs',id)!,repo=get('repos',job.repoId)!;
 if(job?.path){try{process.chdir(job.path);}catch{}}
-let session:any;let mcpSession:ActiveMcpSession|undefined;const container=`relay-job-${id}`;
+let session:any;let mcpSession:ActiveMcpSession|undefined;let agyBridge:AgyTurnBridge|undefined;const container=`relay-job-${id}`;
 process.on('disconnect',()=>{void stopSandbox(container).finally(()=>process.exit(0))});
 process.on('SIGTERM',()=>{void Promise.resolve(session?.abort()).catch(()=>{}).finally(()=>stopSandbox(container)).finally(()=>process.exit(0));});
 const send=(type:string,data:any)=>process.send?.({type,data});
@@ -44,7 +46,7 @@ try {
  const prompt=`You are Orchestra, an autonomous software engineering collaborator. ${enableWorkspace?'Work only in /workspace using the workspace tool. Describe evidence, remaining issues and tests honestly.':''} You cannot merge, change app permissions, or activate extensions. Do not modify .git. ${job.kind==='review'?'Review without edits. Report findings with file paths, lines, severity and rationale.':'Implement the requested work carefully and run relevant tests.'}${job.deploymentId?`\n${connectionContract}`:''}${resourceBlock?`\n${resourceBlock}`:''}${agent&&agentInstructions?`\n\nAgent "${agent.name}" instructions:\n${agentInstructions}`:''}${systemModeText}${mcpText}`;
  let loader:ResourceLoader={getExtensions:()=>({extensions:[],errors:[],runtime:createExtensionRuntime()}),getSkills:()=>({skills:[],diagnostics:[]}),getPrompts:()=>({prompts:[],diagnostics:[]}),getThemes:()=>({themes:[],diagnostics:[]}),getAgentsFiles:()=>({agentsFiles:[]}),getSystemPrompt:()=>prompt,getSystemPromptSource:()=>undefined,getAppendSystemPrompt:()=>[],getAppendSystemPromptSources:()=>[],extendResources:()=>{},reload:async()=>{}};
  const ext=resources.filter(x=>x.kind==='extension').map(x=>x.path).filter(Boolean);
- if(ext.length){const l=new DefaultResourceLoader({cwd:job.path,agentDir:join(dataDir,'pi'),noExtensions:true,noSkills:true,noPromptTemplates:true,noThemes:true,additionalExtensionPaths:ext,systemPromptOverride:()=>prompt});await l.reload();loader=l;}
+ if(ext.length){const l=new DefaultResourceLoader({cwd:job.path,agentDir:join(dataDir,'pi'),noExtensions:true,noSkills:true,noPromptTemplates:true,noThemes:true,additionalExtensionPaths:ext,systemPromptOverride:()=>prompt});await l.reload();protectExtensionProviderRegistrations(l.getExtensions().runtime.pendingProviderRegistrations,mr);loader=l;}
  await mkdir(join(dataDir,'sessions',id),{recursive:true});
  const manager=job.sessionFile?SessionManager.open(job.sessionFile):SessionManager.create(job.path,join(dataDir,'sessions',id));
  const additionalTools:any[]=[];
@@ -112,6 +114,39 @@ try {
  const activeCustomTools=[...(enableWorkspace?[shell as any]:[]),...additionalTools];
  ({session}=await createAgentSession({cwd:job.path,agentDir:join(dataDir,'pi'),modelRuntime:mr,model,resourceLoader:loader,tools:activeToolNames,customTools:activeCustomTools,sessionManager:manager,settingsManager:SettingsManager.inMemory({retry:{enabled:true,maxRetries:2}})}));
  send('session',manager.getSessionFile());
+ const connection=job.connectionId?get('connections',job.connectionId):undefined;
+ if(connection?.provider==='agy'||(model as any).api==='agy-runner'){
+  const extTools:AgyToolSpec[]=loader.getExtensions().extensions.flatMap(e=>[...e.tools.values()].map(rt=>({
+   name:rt.definition.name,
+   label:rt.definition.label,
+   description:rt.definition.description,
+   parameters:rt.definition.parameters,
+   execute:(callId,args,sig)=>rt.definition.execute(callId,args,sig,undefined,undefined as any)
+  })));
+  const rawBridgeTools:AgyToolSpec[]=[...activeCustomTools,...extTools];
+  const bridgeTools:AgyToolSpec[]=rawBridgeTools.map(t=>adaptiveStage?{
+   ...t,
+   execute:async(callId:string,args:any,sig?:AbortSignal)=>{
+    if(choosingNext&&t.name!=='choose_next_stage')throw Error('Stage work is complete. Call choose_next_stage now; do not invoke other tools.');
+    return t.execute(callId,args,sig);
+   }
+  }:t);
+  const workerRules=loadRuleTemplate('job-worker');
+  agyBridge=await createAgyToolBridge({
+   tools:bridgeTools,
+   systemPrompt:`${workerRules}\n\n${prompt}`,
+   toolGuidance:[
+    '## Orchestra Task Worker MCP Tools',
+    `All Orchestra task tools (${bridgeTools.map(t=>`\`${t.name}\``).join(', ')}) are mounted on your \`orchestra_tools\` MCP server.`,
+    'Use the `workspace` MCP tool for all repository reads, edits, builds, and tests in `/workspace` instead of touching the host filesystem.',
+    ...(adaptiveStage?['Call `choose_next_stage` when prompted by Orchestra after finishing this stage.']:[]),
+    ...(job.kind==='review'&&!planningStage?['End your review by calling `submit_review`.']:[])
+   ].join('\n'),
+   onToolStart:({toolCallId,name,args})=>send('tool',{toolCallId,name,args}),
+   onToolEnd:({toolCallId,name,result,isError,durationMs})=>send('tool_result',{toolCallId,name,result,isError,durationMs})
+  });
+  attachAgyBridge(mr,agyBridge);
+ }
  let streamedThinking = '';
  session.subscribe((e:any)=>{
   if(e.type==='message_end'&&e.message?.role==='user'){
@@ -167,4 +202,4 @@ try {
    await session.prompt(`Orchestra: the ${job.pipelineStage} stage has finished. ${adaptiveStagePrompt(job.pipelineStage)} Call choose_next_stage now; do not do further work.`);
    const l=session.messages.filter((m:any)=>m.role==='assistant').at(-1);if(l?.stopReason==='error'||l?.stopReason==='aborted')break;
   }
-}catch(e){send('failure',String(e));process.exitCode=1;}finally{await mcpSession?.close().catch(()=>{});session?.dispose();await stopSandbox(container);process.disconnect?.();}
+}catch(e){send('failure',String(e));process.exitCode=1;}finally{await agyBridge?.close().catch(()=>{});await mcpSession?.close().catch(()=>{});session?.dispose();await stopSandbox(container);process.disconnect?.();}

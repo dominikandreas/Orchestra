@@ -154,7 +154,7 @@ function dispatch(p: Row, change: Row, user: Row, dependencies: PipelineDependen
   }, user);
   const threadId=hash(JSON.stringify(['project-conversation',p.projectId,change.id]));
   if(!get('projectThreads',threadId))put('projectThreads',{id:threadId,projectId:p.projectId,changeId:change.id,title:'Change conversation'});
-  put('jobs', { id: job.id, projectThreadId:threadId,parentProjectThreadId:p.parentProjectThreadId||threadId,parentRunId:p.parentRunId,...(p.adminThreadId?{adminThreadId:p.adminThreadId}:{}),...(p.adminRunId?{adminRunId:p.adminRunId}:{}), pipelineId: p.id, pipelineRunId: p.runId, pipelineStage: stage, pipelineRepairCycle: p.repairCycles, pipelineMode: p.mode || 'fixed' });
+  put('jobs', { id: job.id, projectThreadId:threadId,parentProjectThreadId:p.parentProjectThreadId||threadId,parentRunId:p.parentRunId,...(p.adminThreadId?{adminThreadId:p.adminThreadId}:{}),...(p.adminRunId?{adminRunId:p.adminRunId}:{}),...(p.workspaceSessionId?{workspaceSessionId:p.workspaceSessionId}:{}),...(p.workspaceTurnId?{workspaceTurnId:p.workspaceTurnId}:{}), pipelineId: p.id, pipelineRunId: p.runId, pipelineStage: stage, pipelineRepairCycle: p.repairCycles, pipelineMode: p.mode || 'fixed' });
   return put('changePipelines', { id: p.id, currentJobId: job.id, reason: null, nextPrompt: null, stageCount: (p.stageCount || 0) + 1 });
 }
 function currentEvidence(kind: string, job: Row, change: Row) {

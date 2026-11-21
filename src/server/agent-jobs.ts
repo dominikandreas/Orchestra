@@ -5,6 +5,7 @@ import { summarizeJob, summarizePipeline, summarizeRelease } from './protocol.js
 import { compactActionRow, sortActiveFirstNewest, summarizeJobForAgent as summarizeJobContextForAgent } from './agent-context.js';
 import { usable } from './providers.js';
 import { projectAccess } from './project-access.js';
+import { access as workspaceAccess } from './workspace-data.js';
 import { resumeChangePipeline } from './change-pipeline.js';
 
 export const ACTIVE_JOB_STATUSES = new Set(['queued', 'running', 'awaiting_approval']);
@@ -22,7 +23,8 @@ const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'] as 
 
 export type AgentScope =
   | { kind: 'admin'; threadId: string; runId: string; userId: string }
-  | { kind: 'project'; projectId: string; threadId: string; runId: string; userId: string; changeId?: string };
+  | { kind: 'project'; projectId: string; threadId: string; runId: string; userId: string; changeId?: string }
+  | { kind: 'workspace'; projectId: string; threadId: string; runId: string; userId: string; deviceId: string; isAdmin?: boolean };
 
 export type WatchHandler = {
   isThreadBusy: (threadId: string) => boolean;
@@ -36,6 +38,18 @@ type ToolWrapper = (
   fn: (args: any, signal?: AbortSignal) => Promise<any> | any
 ) => any;
 
+function isProjectScopedKind(kind: string): kind is 'project' | 'workspace' {
+  return kind === 'project' || kind === 'workspace';
+}
+
+function scopedProjectIdOf(scope: AgentScope): string | undefined {
+  return scope.kind === 'admin' ? undefined : scope.projectId;
+}
+
+function canUseAdminTargets(scope: AgentScope): boolean {
+  return scope.kind === 'admin' || (scope.kind === 'workspace' && Boolean(scope.isAdmin));
+}
+
 function assertInProject(kind: string, id: string, projectId: string): Row {
   const row = get(kind, id);
   if (!row || row.projectId !== projectId) throw Error('Project resource access denied');
@@ -43,7 +57,8 @@ function assertInProject(kind: string, id: string, projectId: string): Row {
 }
 
 function getScopedRecord(kind: string, id: string, scope: AgentScope, missingMessage: string): Row {
-  if (scope.kind === 'project') return assertInProject(kind, id, scope.projectId);
+  const projectId = scopedProjectIdOf(scope);
+  if (projectId) return assertInProject(kind, id, projectId);
   const row = get(kind, id);
   if (!row) throw Error(missingMessage);
   return row;
@@ -74,20 +89,25 @@ type Lineage = {
 };
 
 function collectLineage(scope: AgentScope, includeChildren = true, includeWorkflows = true): Lineage {
-  const jobs = scope.kind === 'project' ? all('jobs').filter(j => j.projectId === scope.projectId) : all('jobs');
-  const pipelines = scope.kind === 'project' ? all('changePipelines').filter(p => p.projectId === scope.projectId) : all('changePipelines');
-  const workflows = scope.kind === 'project' ? all('workflows').filter(w => w.projectId === scope.projectId) : all('workflows');
-  const sessions = scope.kind === 'project' ? all('workspaceSessions').filter(s => s.projectId === scope.projectId) : all('workspaceSessions');
+  const scopedProjectId = scopedProjectIdOf(scope);
+  const jobs = scopedProjectId ? all('jobs').filter(j => j.projectId === scopedProjectId) : all('jobs');
+  const pipelines = scopedProjectId ? all('changePipelines').filter(p => p.projectId === scopedProjectId) : all('changePipelines');
+  const workflows = scopedProjectId ? all('workflows').filter(w => w.projectId === scopedProjectId) : all('workflows');
+  const sessions = scopedProjectId ? all('workspaceSessions').filter(s => s.projectId === scopedProjectId) : all('workspaceSessions');
 
   const threadPipelineIds = new Set<string>();
   const runPipelineIds = new Set<string>();
   for (const p of pipelines) {
     const matchesThread = scope.kind === 'admin'
       ? p.adminThreadId === scope.threadId
-      : p.parentProjectThreadId === scope.threadId;
+      : scope.kind === 'workspace'
+        ? p.workspaceSessionId === scope.threadId
+        : p.parentProjectThreadId === scope.threadId;
     const matchesRun = scope.kind === 'admin'
       ? p.adminRunId === scope.runId
-      : p.parentRunId === scope.runId;
+      : scope.kind === 'workspace'
+        ? p.workspaceTurnId === scope.runId
+        : p.parentRunId === scope.runId;
     if (matchesThread) threadPipelineIds.add(p.id);
     if (matchesRun) runPipelineIds.add(p.id);
   }
@@ -97,10 +117,14 @@ function collectLineage(scope: AgentScope, includeChildren = true, includeWorkfl
   for (const j of jobs) {
     const matchesThread = scope.kind === 'admin'
       ? j.adminThreadId === scope.threadId
-      : (j.projectThreadId === scope.threadId || j.parentProjectThreadId === scope.threadId || j.parentThreadId === scope.threadId);
+      : scope.kind === 'workspace'
+        ? j.workspaceSessionId === scope.threadId
+        : (j.projectThreadId === scope.threadId || j.parentProjectThreadId === scope.threadId || j.parentThreadId === scope.threadId);
     const matchesRun = scope.kind === 'admin'
       ? j.adminRunId === scope.runId
-      : (j.parentRunId === scope.runId || j.projectRunId === scope.runId);
+      : scope.kind === 'workspace'
+        ? j.workspaceTurnId === scope.runId
+        : (j.parentRunId === scope.runId || j.projectRunId === scope.runId);
     if (matchesThread || (j.pipelineId && threadPipelineIds.has(j.pipelineId))) threadJobIds.add(j.id);
     if (matchesRun || (j.pipelineId && runPipelineIds.has(j.pipelineId))) runJobIds.add(j.id);
   }
@@ -109,7 +133,9 @@ function collectLineage(scope: AgentScope, includeChildren = true, includeWorkfl
   for (const w of workflows) {
     const matchesThread = scope.kind === 'admin'
       ? w.adminThreadId === scope.threadId
-      : (w.projectThreadId === scope.threadId || w.parentProjectThreadId === scope.threadId || w.parentThreadId === scope.threadId);
+      : scope.kind === 'workspace'
+        ? w.workspaceSessionId === scope.threadId
+        : (w.projectThreadId === scope.threadId || w.parentProjectThreadId === scope.threadId || w.parentThreadId === scope.threadId);
     if (matchesThread) threadWorkflowIds.add(w.id);
   }
 
@@ -204,7 +230,7 @@ function expandDescendantSessions(seedIds: string[], scopeProjectId?: string): R
   return [...selected].map(id => byId.get(id)!).filter(Boolean);
 }
 
-function resumeEligibility(job: Row, scopeKind: 'admin' | 'project'): { canResume: boolean; resumeHint: string } {
+function resumeEligibility(job: Row, scopeKind: 'admin' | 'project' | 'workspace'): { canResume: boolean; resumeHint: string } {
   if (ACTIVE_JOB_STATUSES.has(job.status)) {
     if (job.status === 'awaiting_approval') {
       return { canResume: false, resumeHint: 'Awaiting human approval in the dashboard; resume cannot bypass approval.' };
@@ -234,7 +260,7 @@ function resumeEligibility(job: Row, scopeKind: 'admin' | 'project'): { canResum
 function summarizeJobBriefForAgent(
   job: Row,
   options: {
-    scopeKind: 'admin' | 'project';
+    scopeKind: 'admin' | 'project' | 'workspace';
     threadJobIds?: Set<string>;
     runJobIds?: Set<string>;
     childJobs?: Row[];
@@ -439,10 +465,12 @@ export function checkAgentJobs(scope: AgentScope, rawArgs: unknown) {
   const args = checkJobsSchema.parse(rawArgs || {});
   const limit = Math.min(Math.max(1, Number(args.limit) || 40), 200);
   const actionWatchLimit = Math.min(limit, 25);
-  const defaultScope = 'thread';
+  const scopeProjectId = scopedProjectIdOf(scope);
+  const allowAdminTargets = canUseAdminTargets(scope);
+  const defaultScope = scope.kind === 'workspace' ? 'project' : 'thread';
   let effectiveScope = args.scope || defaultScope;
-  if (scope.kind === 'project' && effectiveScope === 'all') effectiveScope = 'project';
-  if (scope.kind === 'project' && args.projectId && args.projectId !== scope.projectId) {
+  if (scopeProjectId && effectiveScope === 'all') effectiveScope = 'project';
+  if (scopeProjectId && args.projectId && args.projectId !== scopeProjectId) {
     throw Error('Project resource access denied');
   }
 
@@ -454,7 +482,7 @@ export function checkAgentJobs(scope: AgentScope, rawArgs: unknown) {
       const j = getScopedRecord('jobs', id, scope, `Job "${id}" not found`);
       expanded.push(j.id);
     }
-    const items = args.includeChildren ? expandDescendantJobs(expanded, scope.kind === 'project' ? scope.projectId : undefined) : expanded.map(id => get('jobs', id)!);
+    const items = args.includeChildren ? expandDescendantJobs(expanded, scopeProjectId) : expanded.map(id => get('jobs', id)!);
     for (const j of items) explicitJobSet.add(j.id);
   }
 
@@ -494,7 +522,7 @@ export function checkAgentJobs(scope: AgentScope, rawArgs: unknown) {
     ? lineage.workflows.filter(w => {
         if (args.projectId && scope.kind === 'admin' && w.projectId !== args.projectId) return false;
         if (effectiveScope === 'thread' || effectiveScope === 'run') {
-          return lineage.threadWorkflowIds.has(w.id) || (scope.kind === 'project' && w.projectId === scope.projectId);
+          return lineage.threadWorkflowIds.has(w.id) || Boolean(scopeProjectId && w.projectId === scopeProjectId);
         }
         return true;
       })
@@ -503,20 +531,38 @@ export function checkAgentJobs(scope: AgentScope, rawArgs: unknown) {
 
   const allTurns = args.includeSubagents ? all('workspaceTurns') : [];
   const allDeliveries = args.includeSubagents ? all('workspaceDeliveries') : [];
-  let selectedSubagents = args.includeSubagents && (effectiveScope === 'project' || effectiveScope === 'all' || (scope.kind === 'admin' && Boolean(args.projectId)))
+  const workspaceChildIds = scope.kind === 'workspace' && effectiveScope === 'thread'
+    ? new Set(expandDescendantSessions([scope.threadId], scope.projectId).filter(s => s.id !== scope.threadId).map(s => s.id))
+    : undefined;
+  let selectedSubagents = args.includeSubagents && (effectiveScope === 'project' || effectiveScope === 'all' || (scope.kind === 'admin' && Boolean(args.projectId)) || (scope.kind === 'workspace' && effectiveScope === 'thread'))
     ? lineage.sessions
-        .filter(s => !args.projectId || scope.kind !== 'admin' || s.projectId === args.projectId)
+        .filter(s => {
+          if (args.projectId && scope.kind === 'admin' && s.projectId !== args.projectId) return false;
+          if (scope.kind === 'workspace') {
+            if (s.id === scope.threadId) return false;
+            if (workspaceChildIds) return workspaceChildIds.has(s.id);
+          }
+          return true;
+        })
         .map(s => summarizeSubagentSession(s, allTurns, allDeliveries))
         .sort((a, b) => (b.isActive ? 1 : 0) - (a.isActive ? 1 : 0) || String(b.updated || b.created || '').localeCompare(String(a.updated || a.created || '')))
     : [];
 
-  const rawThreadActions = scope.kind === 'admin'
-    ? sortActiveFirstNewest(all('adminActions').filter(a => a.threadId === scope.threadId), ['awaiting_approval', 'running'])
+  const rawThreadActions = allowAdminTargets
+    ? sortActiveFirstNewest(
+        all('adminActions').filter(a => scope.kind === 'admin' ? a.threadId === scope.threadId : a.workspaceSessionId === scope.threadId),
+        ['awaiting_approval', 'running']
+      )
     : [];
 
-  const scopedReleases = scope.kind === 'admin'
+  const scopedReleases = allowAdminTargets
     ? all('releases')
-        .filter(r => effectiveScope === 'all' ? true : effectiveScope === 'run' ? r.adminRunId === scope.runId : r.adminThreadId === scope.threadId)
+        .filter(r => {
+          if (scope.kind === 'admin') {
+            return effectiveScope === 'all' ? true : effectiveScope === 'run' ? r.adminRunId === scope.runId : r.adminThreadId === scope.threadId;
+          }
+          return effectiveScope === 'project' ? true : effectiveScope === 'run' ? r.workspaceTurnId === scope.runId : r.workspaceSessionId === scope.threadId;
+        })
         .sort((a, b) => String(b.created || '').localeCompare(String(a.created || '')))
         .slice(0, Math.min(limit, 20))
         .map(summarizeRelease)
@@ -548,7 +594,7 @@ export function checkAgentJobs(scope: AgentScope, rawArgs: unknown) {
     scope: effectiveScope,
     threadId: scope.threadId,
     runId: scope.runId,
-    ...(scope.kind === 'project' ? { projectId: scope.projectId } : {}),
+    ...(scopeProjectId ? { projectId: scopeProjectId } : {}),
     summary,
     jobs: boundedJobs.map(j =>
       summarizeJobBriefForAgent(j, {
@@ -556,13 +602,13 @@ export function checkAgentJobs(scope: AgentScope, rawArgs: unknown) {
         threadJobIds: lineage.threadJobIds,
         runJobIds: lineage.runJobIds,
         childJobs: lineage.childJobMap.get(j.id) || [],
-        includeActions: scope.kind === 'admin'
+        includeActions: allowAdminTargets
       })
     ),
     pipelines: boundedPipelines.map(p => summarizePipeline(p)),
     workflows: boundedWorkflows.map(w => summarizeWorkflowForAgent(w, lineage.jobs, lineage.threadWorkflowIds)),
     subagents: boundedSubagents,
-    ...(scope.kind === 'admin' ? { actions: boundedActions, releases: scopedReleases } : {}),
+    ...(allowAdminTargets ? { actions: boundedActions, releases: scopedReleases } : {}),
     watches: boundedWatches,
     ...(truncated ? {
       truncated: true,
@@ -571,7 +617,7 @@ export function checkAgentJobs(scope: AgentScope, rawArgs: unknown) {
         pipelines: selectedPipelines.length,
         workflows: selectedWorkflows.length,
         subagents: selectedSubagents.length,
-        ...(scope.kind === 'admin' ? { actions: rawThreadActions.length } : {}),
+        ...(allowAdminTargets ? { actions: rawThreadActions.length } : {}),
         watches: rawWatches.length
       }
     } : {})
@@ -589,6 +635,8 @@ const inspectJobSchema = z.object({
 
 export function inspectAgentJob(scope: AgentScope, rawArgs: unknown) {
   const args = inspectJobSchema.parse(rawArgs || {});
+  const scopeProjectId = scopedProjectIdOf(scope);
+  const allowAdminTargets = canUseAdminTargets(scope);
   const job = getScopedRecord('jobs', args.jobId, scope, 'Job not found');
   const base = summarizeJobContextForAgent(job, allEvents(job.id), all('checks').filter(c => c.jobId === job.id), {
     includeThinking: args.includeThinking,
@@ -601,15 +649,15 @@ export function inspectAgentJob(scope: AgentScope, rawArgs: unknown) {
   const reviews = all('reviews').filter(r => r.jobId === job.id);
   const childRows = all('jobs').filter(j =>
     (j.parentJobId === job.id || j.forkedFrom === job.id) &&
-    (scope.kind !== 'project' || j.projectId === scope.projectId)
+    (!scopeProjectId || j.projectId === scopeProjectId)
   );
-  const childJobs = childRows.map(c => summarizeJobBriefForAgent(c, { scopeKind: scope.kind, includeActions: scope.kind === 'admin' }));
+  const childJobs = childRows.map(c => summarizeJobBriefForAgent(c, { scopeKind: scope.kind, includeActions: allowAdminTargets }));
 
   const pipelineRow = job.pipelineId ? get('changePipelines', job.pipelineId) : undefined;
   const pipeline = pipelineRow ? summarizePipeline(pipelineRow) : null;
   const resolvedChangeId = job.changeId || pipelineRow?.changeId;
   const changeRow = resolvedChangeId ? get('changes', resolvedChangeId) : undefined;
-  const change = changeRow && (scope.kind !== 'project' || changeRow.projectId === scope.projectId)
+  const change = changeRow && (!scopeProjectId || changeRow.projectId === scopeProjectId)
     ? {
         id: changeRow.id,
         title: changeRow.title,
@@ -622,10 +670,10 @@ export function inspectAgentJob(scope: AgentScope, rawArgs: unknown) {
       }
     : null;
   const wfRow = job.workflowId ? get('workflows', job.workflowId) : undefined;
-  const workflow = wfRow && (scope.kind !== 'project' || wfRow.projectId === scope.projectId)
+  const workflow = wfRow && (!scopeProjectId || wfRow.projectId === scopeProjectId)
     ? { id: wfRow.id, name: wfRow.name, trigger: wfRow.trigger, enabled: wfRow.enabled, intervalMinutes: wfRow.intervalMinutes, nextRun: wfRow.nextRun, error: wfRow.error }
     : null;
-  const actions = scope.kind === 'admin'
+  const actions = allowAdminTargets
     ? all('adminActions').filter(a => a.jobId === job.id).map(compactActionRow)
     : undefined;
   const { canResume, resumeHint } = resumeEligibility(job, scope.kind);
@@ -653,7 +701,7 @@ export function resumeAgentJob(scope: AgentScope, rawArgs: unknown, guardFn: () 
   const actor = guardFn();
   const args = resumeJobSchema.parse(rawArgs || {});
   const j = getScopedRecord('jobs', args.jobId, scope, 'Job not found');
-  if (j.deploymentId && scope.kind !== 'admin') {
+  if (j.deploymentId && !(scope.kind === 'admin' || (scope.kind === 'workspace' && admin(actor)))) {
     throw Error('Administrator access required for deployment connection jobs');
   }
   if (['running', 'queued'].includes(j.status)) throw Error('Job is already active');
@@ -746,7 +794,8 @@ function evaluateTargets(
   targets: WatchTargets,
   options: {
     scopeProjectId?: string;
-    scopeKind: 'admin' | 'project';
+    scopeKind: 'admin' | 'project' | 'workspace';
+    allowAdminTargets?: boolean;
     baselineJobIds?: string[];
     includeChildren?: boolean;
     waitMode?: 'all' | 'any';
@@ -756,6 +805,7 @@ function evaluateTargets(
   const includeChildren = options.includeChildren !== false;
   const waitMode = options.waitMode || 'all';
   const waitOnApproval = options.waitOnApproval === true;
+  const allowAdminTargets = options.scopeKind === 'admin' || Boolean(options.allowAdminTargets);
   const baseline = new Set(options.baselineJobIds || []);
 
   const items: EvaluationResult['items'] = [];
@@ -892,9 +942,9 @@ function evaluateTargets(
 
   // 5. Admin actions
   for (const aid of targets.actionIds) {
-    if (options.scopeKind !== 'admin') continue;
+    if (!allowAdminTargets) continue;
     const a = get('adminActions', aid);
-    if (!a) {
+    if (!a || (options.scopeProjectId && a.projectId && a.projectId !== options.scopeProjectId)) {
       items.push({ targetType: 'action', id: aid, title: aid, status: 'missing', settled: true, error: 'Admin action missing' });
       continue;
     }
@@ -914,7 +964,7 @@ function evaluateTargets(
 
   // 6. Orchestra releases
   for (const rid of targets.releaseIds) {
-    if (options.scopeKind !== 'admin') continue;
+    if (!allowAdminTargets) continue;
     const r = get('releases', rid);
     if (!r) {
       items.push({ targetType: 'release', id: rid, title: rid, status: 'missing', settled: true, error: 'Release was deleted or missing' });
@@ -958,7 +1008,7 @@ function evaluateTargets(
     pendingCount,
     awaitingApprovalJobIds: uniqueAwaiting,
     items,
-    jobs: [...jobMap.values()].map(j => summarizeJobBriefForAgent(j, { scopeKind: options.scopeKind, includeActions: options.scopeKind === 'admin' })),
+    jobs: [...jobMap.values()].map(j => summarizeJobBriefForAgent(j, { scopeKind: options.scopeKind, includeActions: allowAdminTargets })),
     pipelines: pipelineRows.map(p => summarizePipeline(p)),
     workflows: workflowRows.map(w => summarizeWorkflowForAgent(w, allJobs)),
     subagents: subagentRows,
@@ -984,6 +1034,7 @@ function resolveWatchTargets(
   const subagentSessionIds: string[] = [];
   const actionIds: string[] = [];
   const releaseIds: string[] = [];
+  const allowAdminTargets = canUseAdminTargets(scope);
 
   for (const id of input.jobIds || []) {
     jobIds.push(getScopedRecord('jobs', id, scope, `Job "${id}" not found`).id);
@@ -1001,13 +1052,18 @@ function resolveWatchTargets(
     subagentSessionIds.push(getScopedRecord('workspaceSessions', id, scope, `Subagent session "${id}" not found`).id);
   }
   for (const id of input.actionIds || []) {
-    if (scope.kind !== 'admin') throw Error('Admin actions are not available to project agents');
+    if (!allowAdminTargets) throw Error('Admin actions are not available to project agents');
     const a = get('adminActions', id);
-    if (!a) throw Error(`Admin action "${id}" not found`);
+    if (!a || (scope.kind === 'workspace' && a.workspaceSessionId !== scope.threadId && a.projectId !== scope.projectId)) {
+      throw Error(`Admin action "${id}" not found`);
+    }
     actionIds.push(a.id);
   }
   for (const id of input.releaseIds || []) {
-    if (scope.kind !== 'admin') throw Error('Releases are not available to project agents');
+    if (!allowAdminTargets) throw Error('Releases are not available to project agents');
+    if (scope.kind === 'workspace' && !all('repos').some(r => r.projectId === scope.projectId && r.self)) {
+      throw Error('Releases are only available inside the self-repository project');
+    }
     const r = get('releases', id);
     if (!r) throw Error(`Release "${id}" not found`);
     releaseIds.push(r.id);
@@ -1028,12 +1084,22 @@ function resolveWatchTargets(
         jobIds.push(j.id);
       }
     }
-    if (scope.kind === 'admin') {
+    if (scope.kind === 'workspace') {
+      const turns = all('workspaceTurns');
+      for (const s of lineage.sessions) {
+        if (s.parentSessionId !== scope.threadId) continue;
+        const isActive = SUBAGENT_ACTIVE_STATUSES.has(s.status) || turns.some(t => t.sessionId === s.id && SUBAGENT_ACTIVE_STATUSES.has(t.status));
+        if (isActive) subagentSessionIds.push(s.id);
+      }
+    }
+    if (allowAdminTargets) {
       for (const a of all('adminActions')) {
-        if (a.threadId === scope.threadId && !ACTION_SETTLED_STATUSES.has(a.status)) actionIds.push(a.id);
+        const owned = scope.kind === 'admin' ? a.threadId === scope.threadId : a.workspaceSessionId === scope.threadId;
+        if (owned && !ACTION_SETTLED_STATUSES.has(a.status)) actionIds.push(a.id);
       }
       for (const r of all('releases')) {
-        if (r.adminThreadId === scope.threadId && !RELEASE_SETTLED_STATUSES.has(r.status)) releaseIds.push(r.id);
+        const owned = scope.kind === 'admin' ? r.adminThreadId === scope.threadId : r.workspaceSessionId === scope.threadId;
+        if (owned && !RELEASE_SETTLED_STATUSES.has(r.status)) releaseIds.push(r.id);
       }
     }
   }
@@ -1107,7 +1173,8 @@ export async function waitForAgentWork(scope: AgentScope, rawArgs: unknown, guar
     };
   }
 
-  const scopeProjectId = scope.kind === 'project' ? scope.projectId : undefined;
+  const scopeProjectId = scopedProjectIdOf(scope);
+  const allowAdminTargets = canUseAdminTargets(scope);
   const baselineJobIds = computeBaselineWorkflowJobs(targets.workflowIds, scopeProjectId);
   const start = Date.now();
   const deadline = start + args.timeoutSeconds * 1000;
@@ -1118,6 +1185,7 @@ export async function waitForAgentWork(scope: AgentScope, rawArgs: unknown, guar
     const evalResult = evaluateTargets(targets, {
       scopeProjectId,
       scopeKind: scope.kind,
+      allowAdminTargets,
       baselineJobIds,
       includeChildren: args.includeChildren,
       waitMode: args.waitFor,
@@ -1159,19 +1227,20 @@ const watchJobsSchema = z.object({
 });
 
 // Watch monitor state
-const handlers = new Map<'admin' | 'project', WatchHandler>();
-const activeKinds = new Set<'admin' | 'project'>();
+type WatchKind = 'admin' | 'project' | 'workspace';
+const handlers = new Map<WatchKind, WatchHandler>();
+const activeKinds = new Set<WatchKind>();
 let watchListenerAttached = false;
 let watchTimer: ReturnType<typeof setTimeout> | undefined;
 let processingWatches = false;
 
-export function registerWatchHandler(kind: 'admin' | 'project', handler: WatchHandler) {
+export function registerWatchHandler(kind: WatchKind, handler: WatchHandler) {
   handlers.set(kind, handler);
   activeKinds.add(kind);
   ensureWatchListener();
 }
 
-export function setWatchKindActive(kind: 'admin' | 'project', isActive: boolean) {
+export function setWatchKindActive(kind: WatchKind, isActive: boolean) {
   if (isActive) {
     activeKinds.add(kind);
     ensureWatchListener();
@@ -1264,6 +1333,12 @@ export async function processWatches() {
           put('agentWatches', { id: w.id, status: 'cancelled', error: 'Conversation no longer exists' });
           continue;
         }
+      } else if (w.kind === 'workspace') {
+        const session = get('workspaceSessions', w.threadId);
+        if (!session || session.projectId !== w.projectId || session.status === 'cancelled') {
+          put('agentWatches', { id: w.id, status: 'cancelled', error: 'Workspace conversation no longer exists' });
+          continue;
+        }
       } else {
         const thread = get('projectThreads', w.threadId);
         if (!thread || thread.projectId !== w.projectId) {
@@ -1274,6 +1349,8 @@ export async function processWatches() {
 
       if (handler.isThreadBusy(w.threadId)) continue;
 
+      const watchUser = get('users', w.authorId);
+      const allowAdminTargets = w.kind === 'admin' || (w.kind === 'workspace' && Boolean(watchUser && !watchUser.disabled && admin(watchUser)));
       const evalResult = evaluateTargets(
         {
           jobIds: w.jobIds || [],
@@ -1284,8 +1361,9 @@ export async function processWatches() {
           releaseIds: w.releaseIds || []
         },
         {
-          scopeProjectId: w.kind === 'project' ? w.projectId : undefined,
+          scopeProjectId: isProjectScopedKind(w.kind) ? w.projectId : undefined,
           scopeKind: w.kind,
+          allowAdminTargets,
           baselineJobIds: w.baselineJobIds || [],
           includeChildren: w.includeChildren !== false,
           waitMode: w.mode || 'all',
@@ -1312,6 +1390,17 @@ export async function processWatches() {
           const c = get('connections', current.connectionId);
           if (!c || c.status !== 'connected' || (c.ownerId !== current.authorId && !c.shared)) {
             put('agentWatches', { id: current.id, status: 'failed', error: 'Model provider connection unavailable' });
+            return { ok: false as const, reason: 'revoked' };
+          }
+        } else if (current.kind === 'workspace') {
+          try {
+            workspaceAccess(current.authorId, current.deviceId, current.projectId, true);
+          } catch (e: any) {
+            put('agentWatches', { id: current.id, status: 'failed', error: e?.message || 'Workspace access revoked' });
+            return { ok: false as const, reason: 'revoked' };
+          }
+          if (!usable(current.connectionId, current.authorId, current.projectId)) {
+            put('agentWatches', { id: current.id, status: 'failed', error: 'Project model provider access revoked' });
             return { ok: false as const, reason: 'revoked' };
           }
         } else {
@@ -1345,7 +1434,7 @@ export async function processWatches() {
         handler.startResumedTurn(claimed.watch, promptText);
       } catch (err: any) {
         const msg = err?.message || String(err);
-        if (msg.includes('Wait for this turn to finish')) {
+        if (msg.includes('Wait for this turn to finish') || msg.includes('already has an active turn') || msg.includes('executing or stopping')) {
           put('agentWatches', { id: claimed.watch.id, status: 'watching', triggeredAt: null, summary: null });
         } else {
           put('agentWatches', { id: claimed.watch.id, status: 'failed', error: redact(msg) });
@@ -1386,7 +1475,7 @@ export function watchAgentJobs(
     throw Error('resumeMessage is required when creating a watch');
   }
 
-  const runKind = scope.kind === 'admin' ? 'adminRuns' : 'projectRuns';
+  const runKind = scope.kind === 'admin' ? 'adminRuns' : scope.kind === 'workspace' ? 'workspaceTurns' : 'projectRuns';
   const currentRun = get(runKind, scope.runId);
   const watchDepth = Number(currentRun?.watchDepth || 0);
   if (watchDepth >= MAX_WATCH_DEPTH) {
@@ -1409,7 +1498,8 @@ export function watchAgentJobs(
 
   const { targets, hasExplicit } = resolveWatchTargets(scope, args);
   const totalTargets = targets.jobIds.length + targets.pipelineIds.length + targets.workflowIds.length + targets.subagentSessionIds.length + targets.actionIds.length + targets.releaseIds.length;
-  const scopeProjectId = scope.kind === 'project' ? scope.projectId : undefined;
+  const scopeProjectId = scopedProjectIdOf(scope);
+  const allowAdminTargets = canUseAdminTargets(scope);
 
   if (totalTargets === 0) {
     const current = checkAgentJobs(scope, { scope: 'thread' });
@@ -1423,6 +1513,7 @@ export function watchAgentJobs(
   const immediate = evaluateTargets(targets, {
     scopeProjectId,
     scopeKind: scope.kind,
+    allowAdminTargets,
     baselineJobIds,
     includeChildren: args.includeChildren,
     waitMode: args.mode,
@@ -1451,6 +1542,12 @@ export function watchAgentJobs(
     runId: scope.runId,
     authorId: actor.id,
     ...(scope.kind === 'project' ? { projectId: scope.projectId, changeId: scope.changeId } : {}),
+    ...(scope.kind === 'workspace' ? {
+      projectId: scope.projectId,
+      deviceId: scope.deviceId,
+      allowEdits: currentRun?.allowEdits === true,
+      allowCommands: currentRun?.allowCommands === true
+    } : {}),
     connectionId: selection.connectionId,
     model: selection.model,
     thinkingLevel: selection.thinkingLevel || 'off',
@@ -1487,10 +1584,17 @@ export function createAgentJobTools(
   guardFn: () => Row,
   wrapTool: ToolWrapper
 ) {
-  const scopeLabel = scope.kind === 'admin' ? 'this assistant (or across the workspace)' : 'this project/change conversation (or across this project)';
-  const scopeEnum = scope.kind === 'admin'
-    ? Type.Union([Type.Literal('thread'), Type.Literal('run'), Type.Literal('all')])
-    : Type.Union([Type.Literal('thread'), Type.Literal('run'), Type.Literal('project')]);
+  const scopeLabel =
+    scope.kind === 'admin'
+      ? 'this assistant (or across the workspace)'
+      : scope.kind === 'workspace'
+        ? 'this project assistant session (or across this project)'
+        : 'this project/change conversation (or across this project)';
+  const scopeEnum =
+    scope.kind === 'admin'
+      ? Type.Union([Type.Literal('thread'), Type.Literal('run'), Type.Literal('all')])
+      : Type.Union([Type.Literal('thread'), Type.Literal('run'), Type.Literal('project')]);
+  const allowAdminTargets = canUseAdminTargets(scope);
 
   return [
     wrapTool(
@@ -1526,7 +1630,7 @@ export function createAgentJobTools(
     ),
     wrapTool(
       'wait_for_jobs',
-      scope.kind === 'admin'
+      allowAdminTargets
         ? 'Wait synchronously (up to timeoutSeconds, default 30, max 300) for specified jobs, pipelines, scheduled workflows, subagents, admin actions, or releases (or active work created by this conversation) to finish or need attention, so work can resume immediately in this turn.'
         : 'Wait synchronously (up to timeoutSeconds, default 30, max 300) for specified jobs, pipelines, scheduled workflows, or subagents (or active work created by this conversation) to finish or need attention, so work can resume immediately in this turn.',
       Type.Object({
@@ -1534,7 +1638,7 @@ export function createAgentJobTools(
         pipelineIds: Type.Optional(Type.Array(Type.String())),
         workflowIds: Type.Optional(Type.Array(Type.String())),
         subagentSessionIds: Type.Optional(Type.Array(Type.String())),
-        ...(scope.kind === 'admin' ? { actionIds: Type.Optional(Type.Array(Type.String())), releaseIds: Type.Optional(Type.Array(Type.String())) } : {}),
+        ...(allowAdminTargets ? { actionIds: Type.Optional(Type.Array(Type.String())), releaseIds: Type.Optional(Type.Array(Type.String())) } : {}),
         includeChildren: Type.Optional(Type.Boolean()),
         waitFor: Type.Optional(Type.Union([Type.Literal('all'), Type.Literal('any')])),
         waitOnApproval: Type.Optional(Type.Boolean()),
@@ -1544,7 +1648,7 @@ export function createAgentJobTools(
     ),
     wrapTool(
       'watch_jobs',
-      scope.kind === 'admin'
+      allowAdminTargets
         ? 'Register, list, or cancel an automatic continuation watch that resumes this conversation when watched jobs, child jobs, pipelines, scheduled workflows, subagents, admin actions, or release builds finish. Use when background work takes longer than the current turn.'
         : 'Register, list, or cancel an automatic continuation watch that resumes this conversation when watched jobs, child jobs, pipelines, scheduled workflows, or subagents finish. Use when background work takes longer than the current turn.',
       Type.Object({
@@ -1554,7 +1658,7 @@ export function createAgentJobTools(
         pipelineIds: Type.Optional(Type.Array(Type.String())),
         workflowIds: Type.Optional(Type.Array(Type.String())),
         subagentSessionIds: Type.Optional(Type.Array(Type.String())),
-        ...(scope.kind === 'admin' ? { actionIds: Type.Optional(Type.Array(Type.String())), releaseIds: Type.Optional(Type.Array(Type.String())) } : {}),
+        ...(allowAdminTargets ? { actionIds: Type.Optional(Type.Array(Type.String())), releaseIds: Type.Optional(Type.Array(Type.String())) } : {}),
         includeChildren: Type.Optional(Type.Boolean()),
         mode: Type.Optional(Type.Union([Type.Literal('all'), Type.Literal('any')])),
         resumeMessage: Type.Optional(Type.String())
@@ -1584,39 +1688,43 @@ export function createAgentJobTools(
   ];
 }
 
-export function createWorkspaceJobTools(session: Row, wrapTool: (name: string, description: string, parameters: any, fn: (a: any) => any) => any) {
+export function createCheckSubagentsTool(session: Row, wrapTool: ToolWrapper) {
+  return wrapTool(
+    'check_subagents',
+    'Inspect child subagent sessions spawned by this session (or a specific session in this project), including their turns, deliverables, errors, and recent output. Non-blocking; child writers start only after your turn yields.',
+    Type.Object({
+      sessionId: Type.Optional(Type.String()),
+      includeDescendants: Type.Optional(Type.Boolean())
+    }),
+    raw => {
+      const a = z.object({ sessionId: z.string().min(1).optional(), includeDescendants: z.boolean().default(true) }).parse(raw || {});
+      const seedIds = a.sessionId
+        ? [assertInProject('workspaceSessions', a.sessionId, session.projectId).id]
+        : all('workspaceSessions').filter(s => s.projectId === session.projectId && s.parentSessionId === session.id).map(s => s.id);
+      const sessions = a.includeDescendants
+        ? expandDescendantSessions(seedIds, session.projectId)
+        : seedIds.map(id => get('workspaceSessions', id)!).filter(Boolean);
+      const turns = all('workspaceTurns');
+      const deliveries = all('workspaceDeliveries');
+      const subagents = sessions.map(s => summarizeSubagentSession(s, turns, deliveries));
+      const activeCount = subagents.filter(s => s.isActive).length;
+      return {
+        parentSessionId: session.id,
+        summary: {
+          total: subagents.length,
+          active: activeCount,
+          done: subagents.length - activeCount,
+          allDone: subagents.length > 0 && activeCount === 0
+        },
+        subagents
+      };
+    }
+  );
+}
+
+export function createWorkspaceJobTools(session: Row, wrapTool: ToolWrapper) {
   return [
-    wrapTool(
-      'check_subagents',
-      'Inspect child subagent sessions spawned by this session (or a specific session in this project), including their turns, deliverables, errors, and recent output. Non-blocking; child writers start only after your turn yields.',
-      Type.Object({
-        sessionId: Type.Optional(Type.String()),
-        includeDescendants: Type.Optional(Type.Boolean())
-      }),
-      raw => {
-        const a = z.object({ sessionId: z.string().min(1).optional(), includeDescendants: z.boolean().default(true) }).parse(raw || {});
-        const seedIds = a.sessionId
-          ? [assertInProject('workspaceSessions', a.sessionId, session.projectId).id]
-          : all('workspaceSessions').filter(s => s.projectId === session.projectId && s.parentSessionId === session.id).map(s => s.id);
-        const sessions = a.includeDescendants
-          ? expandDescendantSessions(seedIds, session.projectId)
-          : seedIds.map(id => get('workspaceSessions', id)!).filter(Boolean);
-        const turns = all('workspaceTurns');
-        const deliveries = all('workspaceDeliveries');
-        const subagents = sessions.map(s => summarizeSubagentSession(s, turns, deliveries));
-        const activeCount = subagents.filter(s => s.isActive).length;
-        return {
-          parentSessionId: session.id,
-          summary: {
-            total: subagents.length,
-            active: activeCount,
-            done: subagents.length - activeCount,
-            allDone: subagents.length > 0 && activeCount === 0
-          },
-          subagents
-        };
-      }
-    ),
+    createCheckSubagentsTool(session, wrapTool),
     wrapTool(
       'check_jobs',
       'Read-only check on project jobs, pipelines, and scheduled workflows in this project, plus subagents spawned by this session.',

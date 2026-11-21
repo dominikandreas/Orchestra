@@ -117,7 +117,7 @@ export function extractToolTarget(name: string, args?: Record<string, any>): str
     const sid = args.toSessionId || args.sessionId;
     if (typeof sid === 'string' && sid.trim()) return truncateLine(sid, 40);
   }
-  for (const key of ['path', 'command', 'title', 'query', 'pattern', 'sessionId', 'url']) {
+  for (const key of ['path', 'command', 'title', 'query', 'pattern', 'changeId', 'deploymentId', 'jobId', 'branch', 'operation', 'nameOrId', 'sessionId', 'url']) {
     if (typeof args[key] === 'string' && args[key].trim()) {
       return truncateLine(args[key], 64);
     }

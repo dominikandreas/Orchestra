@@ -573,7 +573,7 @@ Environment & skills:
  const enabled=new Set(all('adminPlugins').filter(p=>p.kind==='package'&&p.status==='enabled').map(p=>p.source));const allowed=(r:any)=>r.enabled&&enabled.has(r.metadata.source);
  const loader=new DefaultResourceLoader({cwd:adminDir,agentDir:join(adminDir,'isolated-loader'),settingsManager:SettingsManager.inMemory(),noExtensions:true,noSkills:true,noPromptTemplates:true,noThemes:true,noContextFiles:true,additionalExtensionPaths:[...pluginPaths(),...paths.extensions.filter(allowed).map(r=>r.path)],additionalSkillPaths:paths.skills.filter(allowed).map(r=>r.path),additionalPromptTemplatePaths:paths.prompts.filter(allowed).map(r=>r.path),systemPromptOverride:()=>prompt});await loader.reload();if(shuttingDown||get('adminRuns',run.id)?.status!=='running')return;
  if(loader.getExtensions().errors.length)throw Error('Pi plugin load failed: '+JSON.stringify(loader.getExtensions().errors));
- protectExtensionProviderRegistrations(loader.getExtensions().runtime.pendingProviderRegistrations);
+ protectExtensionProviderRegistrations(loader.getExtensions().runtime.pendingProviderRegistrations,mr);
  const thread=get('adminThreads',run.threadId)!;
  const manager=thread.sessionFile?SessionManager.open(thread.sessionFile):SessionManager.create(adminDir,join(adminDir,'sessions',run.threadId));
  const observedApprovals:Record<string,string>={};
@@ -636,6 +636,7 @@ Environment & skills:
  });
  const promptImages=b.images?.map(img=>({type:'image' as const,data:img.data,mimeType:img.mimeType||'image/png'}));
  await session.prompt(adminPrompt,promptImages?.length?{images:promptImages}:undefined);
+ await agyBridge?.close().catch(()=>{});agyBridge=undefined;
  if(shuttingDown||get('adminRuns',run.id)?.status!=='running')return;const last=session.messages.filter((m:any)=>m.role==='assistant').at(-1);if(last?.stopReason==='error'||last?.stopReason==='aborted')throw Error(last.errorMessage||'Admin turn stopped or reached its limit');
  const answer=redact(session.getLastAssistantText()||'The requested tools have completed.');event(run.id,'result',answer);put('adminMessages',{threadId:run.threadId,role:'assistant',text:answer,runId:run.id});
  const freshThread=get('adminThreads',run.threadId);

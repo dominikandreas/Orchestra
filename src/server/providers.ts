@@ -313,10 +313,17 @@ export function wrapAgyProviderConfig<T extends Record<string, any>>(name: strin
  return wrapped as T;
 }
 
-export function protectExtensionProviderRegistrations(registrations: Array<{ name: string; config: any }> | undefined): Array<{ name: string; config: any }> {
+export function protectExtensionProviderRegistrations(
+ registrations: Array<{ name: string; config: any }> | undefined,
+ modelRuntime?: object
+): Array<{ name: string; config: any }> {
  if (!Array.isArray(registrations)) return [];
  for (const reg of registrations) {
-  if (reg && reg.config) reg.config = wrapAgyProviderConfig(reg.name, reg.config);
+  if (reg && reg.config) {
+   reg.config = modelRuntime
+    ? bindAgyBridgeConfig(reg.name, reg.config, () => getAgyBridge(modelRuntime))
+    : wrapAgyProviderConfig(reg.name, reg.config);
+  }
  }
  return registrations;
 }

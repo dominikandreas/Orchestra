@@ -498,7 +498,7 @@ export function WorkflowModal({workflow,onClose}:{workflow?:Item,onClose:()=>voi
 }
 
 export function NewDeploymentModal({defaultRepoId,defaultBranch,onClose}:{defaultRepoId?:string,defaultBranch?:string,onClose:()=>void}){
- const {state,project,refresh,notify}=useWorkspace();
+ const {state,project,refresh,notify,modal,close,isAdmin}=useWorkspace();
  const readyRepos=state.repos.filter((r:Item)=>r.status==='ready'&&(project==='all'||r.projectId===project));
  const allReady=readyRepos.length?readyRepos:state.repos.filter((r:Item)=>r.status==='ready');
  const [repoId,setRepoId]=useState(defaultRepoId||allReady[0]?.id||'');
@@ -536,7 +536,7 @@ export function NewDeploymentModal({defaultRepoId,defaultBranch,onClose}:{defaul
      <button
       type="button"
       className="btn btn-primary"
-      disabled={busy||!repoId}
+      disabled={busy||!repoId||!repo?.previewCommand}
       onClick={()=>void submit(async()=>{
        await api('/deployments','POST',{
         repoId,
@@ -556,11 +556,27 @@ export function NewDeploymentModal({defaultRepoId,defaultBranch,onClose}:{defaul
    }
   >
    <ErrorNote>{error}</ErrorNote>
+   {!allReady.length&&<ErrorNote>No ready repositories available. Connect a repository first.</ErrorNote>}
    <Field label="Repository">
-    <select value={repoId} onChange={e=>setRepoId(e.target.value)}>
+    <select value={repoId} onChange={e=>setRepoId(e.target.value)} disabled={!allReady.length}>
      {allReady.map((r:Item)=><option key={r.id} value={r.id}>{r.name}</option>)}
     </select>
    </Field>
+   {repo&&!repo.previewCommand&&(
+    <div className="note note-warn" style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:8,marginBottom:12}}>
+     <span>Set a deployment command in repository settings before starting a deployment.</span>
+     {isAdmin&&(
+      <button type="button" className="btn btn-sm" onClick={()=>modal(<ConfigureRepoModal repo={repo} onClose={close}/>)}>
+       Configure repository
+      </button>
+     )}
+    </div>
+   )}
+   {repo?.previewCommand&&(
+    <small className="field-hint" style={{display:'block',marginBottom:12}}>
+     Runs <code>{repo.previewCommand}</code> on container port <code>:{repo.port||5173}</code>.
+    </small>
+   )}
    <Field label="Custom label (optional)" hint="Give this deployment a recognizable name.">
     <input
      value={customName}
@@ -1984,7 +2000,7 @@ export function DeploymentsPage({initialCategory}:{initialCategory?:'containers'
       {d.error?(
        <span style={{color:'var(--bad)'}}>{d.error}</span>
       ):active?(
-       `Started ${ago(d.created)} · Last activity ${ago(d.lastActivity||d.created)}`
+       `Started ${ago(d.created)} · Last activity ${ago(d.lastUsed||d.lastActivity||d.created)}`
       ):(
        `Stopped · Created ${ago(d.created)}`
       )}
@@ -2158,7 +2174,14 @@ export function DeploymentsPage({initialCategory}:{initialCategory?:'containers'
      {!deployments.length?(
       <section className="card">
        <Empty icon={Rocket} title="No deployments">
-        Configure a deployment command in repository settings, then launch a branch deployment here or from any session.
+        <p>Configure a deployment command in repository settings, then launch a branch deployment here or from any session.</p>
+        {canEdit&&state.repos.some((r:Item)=>r.status==='ready')&&(
+         <div style={{marginTop:'0.75rem'}}>
+          <button type="button" className="btn btn-primary btn-sm" onClick={()=>modal(<NewDeploymentModal onClose={close}/>)}>
+           <Plus size={14}/><span>New deployment</span>
+          </button>
+         </div>
+        )}
        </Empty>
       </section>
      ):!filtered.length?(
@@ -2267,6 +2290,11 @@ export function RepositoriesPage({
          {canEdit&&(
           <button type="button" className="btn btn-sm btn-primary" onClick={()=>onStartJob(r.id)}>
            <Play size={12}/><span>New session</span>
+          </button>
+         )}
+         {canEdit&&r.status==='ready'&&(
+          <button type="button" className="btn btn-sm" onClick={()=>modal(<NewDeploymentModal defaultRepoId={r.id} onClose={close}/>)}>
+           <Rocket size={12}/><span>Deploy</span>
           </button>
          )}
          {isAdmin&&(

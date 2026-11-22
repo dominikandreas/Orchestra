@@ -2,25 +2,26 @@
 name: import-pi-session
 description: >-
   Import or move an external Pi coding agent session (.jsonl file) into Orchestra's
-  System Assistant past chats so that the conversation can be viewed and resumed
-  seamlessly in the web UI. Use when the user asks to move, import, migrate, or transfer
-  a Pi session (e.g., from ~/.pi/agent/sessions/...) into Orchestra or System Assistant.
+  Project Assistant workspace (Global Admin Workspace by default, or a specific project)
+  so that the conversation can be viewed and resumed seamlessly in the web UI. Use when
+  the user asks to move, import, migrate, or transfer a Pi session (e.g., from
+  ~/.pi/agent/sessions/...) into Orchestra.
 ---
 
-# Import Pi Session into Orchestra System Assistant
+# Import Pi Session into Orchestra Workspace
 
-This skill guides you through migrating or importing external Pi coding agent conversation sessions (`.jsonl`) into Orchestra's System Assistant so they appear in past chats and can be seamlessly resumed from the web interface.
+This skill guides you through migrating or importing external Pi coding agent conversation sessions (`.jsonl`) into Orchestra's unified Workspace (`workspaceSessions`, `workspaceTurns`, `events`) so they appear in Conversations and can be seamlessly resumed from the web interface.
 
 ## Quick Start (Automated Script)
 
 Run the bundled migration script:
 
 ```bash
-# Move session (default)
+# Move session into Global Admin Workspace (__global__) (default)
 node .agents/skills/import-pi-session/scripts/import-pi-session.mjs <session-file-path>
 
-# Copy session (leave source file untouched)
-node .agents/skills/import-pi-session/scripts/import-pi-session.mjs <session-file-path> --copy
+# Copy session into a specific project (leave source file untouched)
+node .agents/skills/import-pi-session/scripts/import-pi-session.mjs <session-file-path> --copy --project=<projectId>
 
 # Dry-run validation
 node .agents/skills/import-pi-session/scripts/import-pi-session.mjs <session-file-path> --dry-run
@@ -30,8 +31,8 @@ Optional CLI flags:
 - `--copy`: Keep original file (default is `--move`).
 - `--dry-run`: Test parse and output plan without making disk or database changes.
 - `--data-dir=<dir>`: Target Orchestra data directory (defaults to `.data` or `$ORCHESTRA_DATA_DIR`).
-- `--project=<projectId>`: Associate imported turns with a specific project context.
-- `--title=<title>`: Custom thread title (defaults to the first user prompt truncated to 80 chars).
+- `--project=<projectId>`: Target project ID (`__global__` Global Admin Workspace by default).
+- `--title=<title>`: Custom session title (defaults to the first user prompt truncated to 80 chars).
 
 ---
 
@@ -39,16 +40,15 @@ Optional CLI flags:
 
 1. **Session Parsing & Integrity Check**:
    - Parses the Pi session JSONL to extract the session ID, model, provider, thinking level, and conversational turns.
-   - Extracts all user messages, assistant responses, thinking traces, and tool results.
+   - Extracts all user messages, assistant responses, and thinking traces.
 2. **File Migration**:
-   - Places the `.jsonl` file in Orchestra's admin Pi sessions directory:
-     `<dataDir>/admin-pi/sessions/<threadId>/<filename>.jsonl`
+   - Places the `.jsonl` file in Orchestra's workspace sessions directory:
+     `<dataDir>/workspace-sessions/<sessionId>/<filename>.jsonl`
    - Verifies byte size and SHA-256 checksum match before unlinking the source file.
 3. **Database Records Synchronization (`relay.sqlite`)**:
-   - **`adminThreads`**: Stores thread metadata and binds the `sessionFile` pointer.
-   - **`adminMessages`**: Populates chronological user and assistant chat messages.
-   - **`adminRuns`**: Creates run entries for assistant executions with timestamps and thinking levels.
-   - **`events`**: Inserts thinking traces and final output events linked to the run.
+   - **`workspaceSessions`**: Stores session metadata (`projectId`, `agentId`, `agentName`, `mode`, `permissionMode`, `sessionFile`).
+   - **`workspaceTurns`**: Creates chronological completed turn records (`promptPersisted: true`) linked to `sessionId`.
+   - **`events`**: Inserts `user`, `thinking`, and `result` events under `job = <sessionId>` with `turnId`.
 4. **Resumability Verification**:
    - Verifies the migrated file can be opened by `SessionManager.open(destFile)`.
 
@@ -65,8 +65,8 @@ After running the script, verify the conversation is accessible:
    node -e '
    const { DatabaseSync } = require("node:sqlite");
    const db = new DatabaseSync(".data/relay.sqlite");
-   const thread = db.prepare("SELECT data FROM records WHERE kind=? AND id=?").get("adminThreads", "<THREAD_ID>");
-   console.log("Thread in DB:", JSON.parse(thread?.data || "null"));
+   const session = db.prepare("SELECT data FROM records WHERE kind=? AND id=?").get("workspaceSessions", "<SESSION_ID>");
+   console.log("Session in DB:", JSON.parse(session?.data || "null"));
    '
    ```
 2. **Verify Session File Resumability**:
@@ -78,5 +78,5 @@ After running the script, verify the conversation is accessible:
    '
    ```
 3. **Inform the User**:
-   - Provide the **Thread ID**, **Title**, and **Session File Location**.
-   - Direct the user to open **System Assistant** in the Orchestra web UI (`/assistant`), where the thread can be continued directly from the composer.
+   - Provide the **Session ID**, **Project ID**, **Title**, and **Session File Location**.
+   - Direct the user to open **Workspace** (`/chat/<SESSION_ID>?project=<PROJECT_ID>`) in the Orchestra web UI, where the conversation can be continued directly from the composer.

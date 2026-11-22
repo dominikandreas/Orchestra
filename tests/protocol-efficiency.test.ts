@@ -409,42 +409,45 @@ test('knowledge lazy loading, change summary, admin summary/thread SSE, and proj
  assert.equal(evFull.json().result, bigArtifact);
  assert.equal((await req('GET', `/api/changes/${changeA.id}?view=summary&includeDiff=false`, inviteAdmin.token, { 'if-none-match': chRes.headers.etag as string })).statusCode, 304);
 
- // 3. Admin snapshot summary + resource lazy fetch + admin thread coalescing & SSE
+ // 3. Admin state/plugins summary + resource lazy fetch + global workspace session ETag & SSE
  const plugin = store.put('adminPlugins', { name: 'ext-1', kind: 'extension', status: 'enabled', content: 'export default () => {};' + ' '.repeat(2000) });
  const skill = store.put('resources', { name: 'admin-skill', kind: 'skill', content: 'Rule '.repeat(200), active: true, version: 1 });
- const adminSnapRes = await req('GET', '/api/admin?view=summary');
- assert.equal(adminSnapRes.statusCode, 200);
- const adminSnap = adminSnapRes.json();
- assert.deepEqual(adminSnap.runs, []);
- assert.deepEqual(adminSnap.deployments, []);
- assert.equal(adminSnap.plugins.find((p: any) => p.id === plugin.id).content, undefined);
- assert.equal(adminSnap.skills.find((s: any) => s.id === skill.id).contentTruncated, true);
+ const stateRes = await req('GET', '/api/state?view=summary');
+ assert.equal(stateRes.statusCode, 200);
+ const stateSnap = stateRes.json();
+ assert.equal(stateSnap.admin.threads, undefined);
+ assert.equal(stateSnap.admin.runs, undefined);
+ assert.equal(stateSnap.admin.plugins.find((p: any) => p.id === plugin.id).content, undefined);
+ const pluginsRes = await req('GET', '/api/workspace/plugins');
+ assert.equal(pluginsRes.statusCode, 200);
+ assert.equal(pluginsRes.json().plugins.find((p: any) => p.id === plugin.id).content, undefined);
+ const resList = await req('GET', '/api/resources');
+ assert.equal(resList.statusCode, 200);
+ assert.equal(resList.json().find((r: any) => r.id === skill.id).contentTruncated, true);
  const fullSkillRes = await req('GET', `/api/resources/${skill.id}`);
  assert.equal(fullSkillRes.statusCode, 200);
  assert.equal(fullSkillRes.json().content, skill.content);
 
- const thread = store.put('adminThreads', { authorId: owner.id, title: 'Proto Thread', permissionMode: 'manual' });
- const run = store.put('adminRuns', { threadId: thread.id, authorId: owner.id, status: 'running' });
- store.event(run.id, 'thinking', 'part1 ');
- store.event(run.id, 'thinking', 'part2');
- const tRes = await req('GET', `/api/admin/threads/${thread.id}?view=summary&coalesce=1`);
+ const wsSess = store.put('workspaceSessions', { projectId: store.GLOBAL_WORKSPACE_PROJECT_ID, authorId: owner.id, title: 'Proto Global Session', permissionMode: 'manual' });
+ const wsTurn = store.put('workspaceTurns', { sessionId: wsSess.id, projectId: store.GLOBAL_WORKSPACE_PROJECT_ID, authorId: owner.id, status: 'running' });
+ store.event(wsSess.id, 'thinking', { turnId: wsTurn.id, text: 'part1 ' });
+ store.event(wsSess.id, 'thinking', { turnId: wsTurn.id, text: 'part2' });
+ const tRes = await req('GET', `/api/workspace/sessions/${wsSess.id}?after=0`);
  assert.equal(tRes.statusCode, 200);
- assert.equal(tRes.json().runs[0].events.length, 1);
- assert.equal(tRes.json().runs[0].events[0].data, 'part1 part2');
- assert.equal((await req('GET', `/api/admin/threads/${thread.id}?view=summary&coalesce=1`, inviteAdmin.token, { 'if-none-match': tRes.headers.etag as string })).statusCode, 304);
+ assert.equal(tRes.json().events.length, 2);
+ assert.equal((await req('GET', `/api/workspace/sessions/${wsSess.id}?after=0`, inviteAdmin.token, { 'if-none-match': tRes.headers.etag as string })).statusCode, 304);
 
- const adminSsePromise = readSseUntil(
-  `/api/admin/threads/${thread.id}/events`,
+ const wsSsePromise = readSseUntil(
+  `/api/workspace/sessions/${wsSess.id}/stream?after=${tRes.json().next}`,
   inviteAdmin.token,
-  (evs) => evs.some((e) => e.event === 'run_event' && e.data.data === 'streamed-delta') && evs.some((e) => e.event === 'thread_update')
+  (evs) => evs.some((e) => e.event === 'event' && e.data?.data?.text === 'streamed-delta') && evs.some((e) => e.event === 'session_update')
  );
  await new Promise((r) => setTimeout(r, 80));
- store.event(run.id, 'text', 'streamed-delta');
- store.put('adminMessages', { threadId: thread.id, role: 'assistant', text: 'streamed-delta', runId: run.id });
- store.put('adminRuns', { id: run.id, threadId: thread.id, authorId: owner.id, status: 'completed' });
- const adminSse = await adminSsePromise;
- assert.ok(adminSse.some((e) => e.event === 'run_event' && e.data.runId === run.id));
- assert.ok(adminSse.some((e) => e.event === 'thread_update'));
+ store.event(wsSess.id, 'text', { turnId: wsTurn.id, text: 'streamed-delta' });
+ store.put('workspaceTurns', { id: wsTurn.id, sessionId: wsSess.id, projectId: store.GLOBAL_WORKSPACE_PROJECT_ID, authorId: owner.id, status: 'completed' });
+ const wsSse = await wsSsePromise;
+ assert.ok(wsSse.some((e) => e.event === 'event' && e.data?.data?.turnId === wsTurn.id));
+ assert.ok(wsSse.some((e) => e.event === 'session_update'));
 
  // 4. Project conversation summary + ETag + SSE
  const convInit = await req('GET', `/api/projects/${projectA.id}/conversation?view=summary`, operatorA.token);
@@ -469,8 +472,8 @@ test('knowledge lazy loading, change summary, admin summary/thread SSE, and proj
  store.del('changePipelines', pipe.id);
  store.del('adminPlugins', plugin.id);
  store.del('resources', skill.id);
- store.del('adminThreads', thread.id);
- store.del('adminRuns', run.id);
+ store.del('workspaceSessions', wsSess.id);
+ store.del('workspaceTurns', wsTurn.id);
 
  // 5. External deployment summary + lazy version content & operation log + /api/self summary
  const ext = store.put('externalDeployments', {

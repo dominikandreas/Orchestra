@@ -23,28 +23,23 @@ export const actionSchema=z.discriminatedUnion('kind',[
 ]);
 export function packageManager(){return new DefaultPackageManager({cwd:adminDir,agentDir:adminDir,settingsManager:SettingsManager.create(adminDir,adminDir)});}
 export const ALWAYS_APPROVAL_KINDS=new Set(['deploy','rollback','plugin_install','plugin_update','plugin_remove','extension_enable','extension_disable','repo_policy']);
-export type ActionOrigin=string|{threadId?:string;runId?:string;workspaceSessionId?:string;workspaceTurnId?:string;projectId?:string};
-function normalizeOrigin(originOrThreadId?:ActionOrigin,runId?:string){
- if(typeof originOrThreadId==='string')return {threadId:originOrThreadId,runId};
- return {...(originOrThreadId||{}),...(runId&&!originOrThreadId?.runId?{runId}:{})};
+export type ActionOrigin={workspaceSessionId?:string;workspaceTurnId?:string;projectId?:string};
+function normalizeOrigin(origin?:ActionOrigin){
+ return origin||{};
 }
-export function proposeAction(userId:string,reason:string,input:unknown,threadIdOrOrigin?:ActionOrigin,runId?:string){
+export function proposeAction(userId:string,reason:string,input:unknown,originInput?:ActionOrigin){
  requireAdministrator(userId);
  const action=actionSchema.parse(input);
- const origin=normalizeOrigin(threadIdOrOrigin,runId);
- const thread=origin.threadId?get('adminThreads',origin.threadId):undefined;
- if(origin.threadId&&(!thread||thread.authorId!==userId))throw Error('Conversation access denied');
+ const origin=normalizeOrigin(originInput);
  const ws=origin.workspaceSessionId?get('workspaceSessions',origin.workspaceSessionId):undefined;
  if(origin.workspaceSessionId&&!ws)throw Error('Session not found');
  if(ws&&origin.projectId&&ws.projectId!==origin.projectId)throw Error('Workspace session belongs to another project');
  if(!ws&&origin.projectId&&origin.projectId!==GLOBAL_WORKSPACE_PROJECT_ID&&!get('projects',origin.projectId))throw Error('Project not found');
  const projectId=ws?.projectId||origin.projectId;
- const isYoloOrigin=origin.workspaceSessionId?ws?.permissionMode==='yolo':Boolean(origin.threadId&&thread?.permissionMode==='yolo');
+ const isYoloOrigin=Boolean(origin.workspaceSessionId&&ws?.permissionMode==='yolo');
  const yolo=isYoloOrigin&&!ALWAYS_APPROVAL_KINDS.has(action.kind);
  const row=put('adminActions',{
   authorId:userId,
-  ...(origin.threadId?{threadId:origin.threadId}:{}),
-  ...(origin.runId?{runId:origin.runId}:{}),
   ...(origin.workspaceSessionId?{workspaceSessionId:origin.workspaceSessionId}:{}),
   ...(origin.workspaceTurnId?{workspaceTurnId:origin.workspaceTurnId}:{}),
   ...(projectId?{projectId}:{}),
@@ -58,16 +53,15 @@ export function proposeAction(userId:string,reason:string,input:unknown,threadId
  if(yolo)void executeAction(row).catch(()=>{});
  return row;
 }
-export function draftPlugin(userId:string,input:{name:string,content:string},threadIdOrOrigin?:ActionOrigin){
+export function draftPlugin(userId:string,input:{name:string,content:string},originInput?:ActionOrigin){
  requireAdministrator(userId);
- const origin=normalizeOrigin(threadIdOrOrigin);
+ const origin=normalizeOrigin(originInput);
  const b=z.object({name:text.max(100),content:text.max(200000)}).parse(input);
  const parsed=ts.transpileModule(b.content,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext},reportDiagnostics:true});
  if(parsed.diagnostics?.some(d=>d.category===ts.DiagnosticCategory.Error))throw Error('Fix TypeScript syntax errors before saving this extension');
  return put('adminPlugins',{
   ...b,
   authorId:userId,
-  ...(origin.threadId?{threadId:origin.threadId}:{}),
   ...(origin.workspaceSessionId?{workspaceSessionId:origin.workspaceSessionId}:{}),
   ...(origin.workspaceTurnId?{workspaceTurnId:origin.workspaceTurnId}:{}),
   ...(origin.projectId?{projectId:origin.projectId}:{}),
@@ -82,9 +76,7 @@ const executing=new Set<Promise<void>>();
 export async function waitForAdminActions(){await Promise.allSettled([...executing]);}
 async function executeAction(row:Row){const work=locked('admin-actions',()=>performAction(row));executing.add(work);try{await work}finally{executing.delete(work)}}
 async function performAction(row:Row){try{requireAdministrator(row.authorId);requireAdministrator(row.approvedBy);if(row.jobId&&get('jobs',row.jobId)?.status!=='running')throw Error('Owning task is no longer running');if(row.approvalMode==='yolo'){
- const yoloActive=row.workspaceSessionId
-  ?get('workspaceSessions',row.workspaceSessionId)?.permissionMode==='yolo'
-  :(row.threadId?get('adminThreads',row.threadId)?.permissionMode==='yolo':false);
+ const yoloActive=row.workspaceSessionId?get('workspaceSessions',row.workspaceSessionId)?.permissionMode==='yolo':false;
  if(!yoloActive)throw Error('YOLO mode was disabled before execution');
 }const a=actionSchema.parse(row.action);let result:any;
  if(a.kind==='host')result=await hostCommand(row.id,a);

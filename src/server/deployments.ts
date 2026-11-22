@@ -515,7 +515,6 @@ const ORCHESTRA_DASHBOARD_PAGES = new Set([
   '/deployments',
   '/repositories',
   '/settings',
-  '/assistant',
   '/onboarding'
 ]);
 

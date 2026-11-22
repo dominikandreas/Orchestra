@@ -243,7 +243,7 @@ test('Area 1: __global__ virtual workspace enforces strict admin access, prevent
       403
     );
     assert.equal((await api('GET', '/api/workspace/actions', tok)).statusCode, 403);
-    assert.equal((await api('GET', '/api/admin/actions', tok)).statusCode, 400);
+    assert.equal((await api('GET', '/api/admin/actions', tok)).statusCode, 404);
   }
 
   // Disabled admin rejected on __global__
@@ -1077,7 +1077,7 @@ test('Area 4: adminActions YOLO vs manual enforcement, agent-jobs includeActions
     const opSessDetail = (await api('GET', `/api/workspace/sessions/${opSessView.id}`, opToken)).json();
     assert.equal(opSessDetail.actions, undefined);
 
-    // Admin GET /api/workspace/actions & GET /api/admin/actions with filters & redaction
+    // Admin GET /api/workspace/actions & /api/workspace/plugins (legacy /api/admin/actions returns 404)
     const secretAct = control.proposeAction(
       adminUser.id,
       'Secret redact test',
@@ -1087,9 +1087,17 @@ test('Area 4: adminActions YOLO vs manual enforcement, agent-jobs includeActions
     const wsActs = await api('GET', `/api/workspace/actions?workspaceSessionId=${manualSess.id}`, adminToken);
     assert.equal(wsActs.statusCode, 200);
     assert.ok(!wsActs.body.includes('fixture-unification-secret-99999'));
-    const adminActs = await api('GET', `/api/admin/actions?projectId=${projectA.id}`, adminToken);
-    assert.equal(adminActs.statusCode, 200);
-    assert.ok(adminActs.json().actions.some((a: any) => a.id === secretAct.id));
+    const projActs = await api('GET', `/api/workspace/actions?projectId=${projectA.id}`, adminToken);
+    assert.equal(projActs.statusCode, 200);
+    assert.ok(projActs.json().actions.some((a: any) => a.id === secretAct.id));
+    assert.equal((await api('GET', `/api/admin/actions?projectId=${projectA.id}`, adminToken)).statusCode, 404);
+    assert.equal((await api('GET', '/api/workspace/plugins', opToken)).statusCode, 403);
+    const draftRes = await api('POST', '/api/workspace/plugins', adminToken, { name: 'ws-ext', content: 'export default function() {}' });
+    assert.equal(draftRes.statusCode, 200);
+    assert.equal(draftRes.json().status, 'draft');
+    const pluginsRes = await api('GET', '/api/workspace/plugins', adminToken);
+    assert.equal(pluginsRes.statusCode, 200);
+    assert.ok(pluginsRes.json().plugins.some((p: any) => p.id === draftRes.json().id));
     const logRes = await api('GET', `/api/workspace/actions/${secretAct.id}/log`, adminToken);
     assert.equal(logRes.statusCode, 200);
     assert.equal((await api('GET', `/api/workspace/actions/${secretAct.id}/log`, opToken)).statusCode, 403);

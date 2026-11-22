@@ -12,7 +12,6 @@ process.env.ORCHESTRA_DATA_DIR = process.env.RELAY_DATA_DIR;
 const s = await import('../src/server/store.js');
 const g = await import('../src/server/git.js');
 const control = await import('../src/server/admin-control.js');
-const adminAgent = await import('../src/server/admin-agent.js');
 const projectAgent = await import('../src/server/project-agent.js');
 const planner = await import('../src/server/planned-change.js');
 const pipeline = await import('../src/server/change-pipeline.js');
@@ -52,15 +51,6 @@ function wireText(m: any): string {
    .join('\n');
  }
  return String(m.content ?? '');
-}
-
-async function waitAdminRun(runId: string) {
- for (let i = 0; i < 400; i++) {
-  const run = s.get('adminRuns', runId)!;
-  if (run.status !== 'running') return run;
-  await new Promise((r) => setTimeout(r, 20));
- }
- throw Error('Admin run timed out');
 }
 
 async function waitProjectRun(runId: string) {
@@ -117,7 +107,6 @@ before(async () => {
 });
 
 after(async () => {
- await adminAgent.shutdownAdmin();
  await projectAgent.shutdownProjectAgent();
  await workspaceRuntime.shutdownWorkspace();
  await control.waitForAdminActions();
@@ -126,7 +115,7 @@ after(async () => {
  await rm(root, { recursive: true, force: true });
 });
 
-test('admin assistant sends delta UI context, omits empty/already-reported approvals, and indexes active skills', async () => {
+test('global admin workspace indexes active skills/prompts without dumping body, and buildAdminTurnPrompt deduplicates delta context & bounds approval previews', async () => {
  const promptRes = s.put('resources', {
   name: 'concise-prompt',
   kind: 'prompt',
@@ -145,115 +134,90 @@ test('admin assistant sends delta UI context, omits empty/already-reported appro
  });
 
  try {
-  // Thread A with empty context {} and no actions: zero boilerplate prefix.
-  const emptyThread = adminAgent.createAdminThread(owner.id);
-  const emptyRun = adminAgent.startAdminTurn(emptyThread.id, owner.id, {
+  // Global admin workspace session sends clean user prompt & indexes active prompt + skill without dumping skill body
+  const wsSess = workspaceRuntime.createSession(owner.id, device.id, s.GLOBAL_WORKSPACE_PROJECT_ID, {
+   title: 'Global skill check',
+   mode: 'host',
+   permissionMode: 'manual'
+  });
+  const wsTurn = workspaceRuntime.startTurn(owner.id, device.id, wsSess.id, {
    message: 'Just answer directly',
    connectionId: connection.id,
    model: 'fixture',
-   context: {}
+   allowEdits: false,
+   allowCommands: false
   });
-  assert.equal((await waitAdminRun(emptyRun.id)).status, 'completed');
-  const emptyWire = wireRequests.at(-1);
-  const emptyLastUser = emptyWire.messages.filter((m: any) => m.role === 'user').at(-1);
-  assert.equal(wireText(emptyLastUser), 'Just answer directly');
-
-  // Thread B: multi-turn UI context delta + compaction reset + approval delta/bounding.
-  const thread = adminAgent.createAdminThread(owner.id);
-
-  // Turn 1: initial context
-  const r1 = adminAgent.startAdminTurn(thread.id, owner.id, {
-   message: 'Turn 1 check',
-   connectionId: connection.id,
-   model: 'fixture',
-   context: { page: 'assistant' }
-  });
-  assert.equal((await waitAdminRun(r1.id)).status, 'completed');
-  const w1 = wireRequests.at(-1);
-  const sys1 = JSON.stringify(w1.messages.filter((m: any) => m.role === 'system' || m.role === 'developer'));
+  assert.equal((await waitWorkspaceTurn(wsTurn.id)).status, 'completed');
+  const wsWire = wireRequests.at(-1);
+  const sys1 = JSON.stringify(wsWire.messages.filter((m: any) => m.role === 'system' || m.role === 'developer'));
   assert.ok(sys1.includes('PROMPT_DIRECTIVE: Be concise.'));
   assert.ok(sys1.includes('heavy-checklist'));
   assert.ok(!sys1.includes('HEAVY_SKILL_BODY'), 'Active skill body must be indexed, not dumped into system prompt');
-  const u1 = wireText(w1.messages.filter((m: any) => m.role === 'user').at(-1));
-  assert.ok(u1.includes('UI context: {"page":"assistant"}'));
-  assert.ok(!u1.includes('Approval results'));
+  assert.equal(wireText(wsWire.messages.filter((m: any) => m.role === 'user').at(-1)), 'Just answer directly');
 
-  // Turn 2: unchanged context -> omitted
-  const r2 = adminAgent.startAdminTurn(thread.id, owner.id, {
-   message: 'Turn 2 unchanged',
-   connectionId: connection.id,
-   model: 'fixture',
-   context: { page: 'assistant' }
+  // Unit verify delta context & bounded approval updates helper
+  const emptyPrompt = ctx.buildAdminTurnPrompt({ message: 'Direct ask', context: {}, actions: [] });
+  assert.equal(emptyPrompt.prompt, 'Direct ask');
+
+  const p1 = ctx.buildAdminTurnPrompt({ message: 'Turn 1', context: { page: 'workspace' }, actions: [] });
+  assert.ok(p1.prompt.includes('UI context: {"page":"workspace"}'));
+  assert.ok(!p1.prompt.includes('Approval updates'));
+
+  const p2 = ctx.buildAdminTurnPrompt({ message: 'Turn 2', context: { page: 'workspace' }, lastDeliveredContext: { page: 'workspace' }, actions: [] });
+  assert.equal(p2.prompt, 'Turn 2');
+
+  const p3 = ctx.buildAdminTurnPrompt({
+   message: 'Turn 3',
+   context: { page: 'changes', projectId: project.id, changeId: 'chg-1' },
+   lastDeliveredContext: { page: 'workspace' },
+   actions: []
   });
-  assert.equal((await waitAdminRun(r2.id)).status, 'completed');
-  const u2 = wireText(wireRequests.at(-1).messages.filter((m: any) => m.role === 'user').at(-1));
-  assert.equal(u2, 'Turn 2 unchanged');
+  assert.ok(p3.prompt.includes('"changeId":"chg-1"'));
 
-  // Turn 3: changed context -> sent
-  const r3 = adminAgent.startAdminTurn(thread.id, owner.id, {
-   message: 'Turn 3 navigated',
-   connectionId: connection.id,
-   model: 'fixture',
-   context: { page: 'changes', projectId: project.id, changeId: 'chg-1' }
-  });
-  assert.equal((await waitAdminRun(r3.id)).status, 'completed');
-  const u3 = wireText(wireRequests.at(-1).messages.filter((m: any) => m.role === 'user').at(-1));
-  assert.ok(u3.includes('"changeId":"chg-1"'));
-
-  // Compaction resets UI context delivery so Turn 4 re-includes it.
-  await new Promise((r) => setTimeout(r, 10));
-  const sf = s.get('adminThreads', thread.id)!.sessionFile;
-  const compactIso = new Date().toISOString();
-  await appendFile(sf, JSON.stringify({ type: 'compaction', id: 'cmp-1', summary: 'Compacted', tokensBefore: 5000, timestamp: compactIso, firstKeptEntryId: 'x' }) + '\n');
-  await new Promise((r) => setTimeout(r, 10));
-  const r4 = adminAgent.startAdminTurn(thread.id, owner.id, {
+  const p4 = ctx.buildAdminTurnPrompt({
    message: 'Turn 4 post-compaction',
-   connectionId: connection.id,
-   model: 'fixture',
-   context: { page: 'changes', projectId: project.id, changeId: 'chg-1' }
+   context: { page: 'changes', projectId: project.id, changeId: 'chg-1' },
+   lastDeliveredContext: { page: 'changes', projectId: project.id, changeId: 'chg-1' },
+   compactedSinceLastRun: true,
+   actions: []
   });
-  assert.equal((await waitAdminRun(r4.id)).status, 'completed');
-  const u4 = wireText(wireRequests.at(-1).messages.filter((m: any) => m.role === 'user').at(-1));
-  assert.ok(u4.includes('"changeId":"chg-1"'));
+  assert.ok(p4.prompt.includes('"changeId":"chg-1"'));
 
-  // New completed approval with large 8KB output -> Turn 5 sees bounded preview once; Turn 6 omits it.
   const bigOutput = 'OUT_LINE_'.repeat(1000);
   const act = s.put('adminActions', {
    authorId: owner.id,
-   threadId: thread.id,
+   workspaceSessionId: wsSess.id,
    action: { kind: 'host', command: 'echo big', cwd: root, timeout: 10 },
    status: 'completed',
    result: bigOutput
   });
-  const r5 = adminAgent.startAdminTurn(thread.id, owner.id, {
+  const p5 = ctx.buildAdminTurnPrompt({
    message: 'Turn 5 check approval',
-   connectionId: connection.id,
-   model: 'fixture',
-   context: { page: 'changes', projectId: project.id, changeId: 'chg-1' }
+   context: { page: 'changes', projectId: project.id, changeId: 'chg-1' },
+   lastDeliveredContext: { page: 'changes', projectId: project.id, changeId: 'chg-1' },
+   actions: [act]
   });
-  assert.equal((await waitAdminRun(r5.id)).status, 'completed');
-  const u5 = wireText(wireRequests.at(-1).messages.filter((m: any) => m.role === 'user').at(-1));
-  assert.ok(u5.includes('Approval updates'));
-  assert.ok(u5.includes(act.id));
-  assert.ok(u5.includes('"resultTruncated":true'));
-  assert.ok(u5.length < 4000);
+  assert.ok(p5.prompt.includes('Approval updates'));
+  assert.ok(p5.prompt.includes(act.id));
+  assert.ok(p5.prompt.includes('"resultTruncated":true'));
+  assert.ok(p5.prompt.length < 4000);
 
-  const r6 = adminAgent.startAdminTurn(thread.id, owner.id, {
-   message: 'Turn 6 after approval already reported',
-   connectionId: connection.id,
-   model: 'fixture',
-   context: { page: 'changes', projectId: project.id, changeId: 'chg-1' }
+  const p6 = ctx.buildAdminTurnPrompt({
+   message: 'Turn 6',
+   context: { page: 'changes', projectId: project.id, changeId: 'chg-1' },
+   lastDeliveredContext: { page: 'changes', projectId: project.id, changeId: 'chg-1' },
+   actions: [act],
+   reportedApprovals: p5.deliveredApprovalSignatures
   });
-  assert.equal((await waitAdminRun(r6.id)).status, 'completed');
-  const u6 = wireText(wireRequests.at(-1).messages.filter((m: any) => m.role === 'user').at(-1));
-  assert.equal(u6, 'Turn 6 after approval already reported');
+  assert.equal(p6.prompt, 'Turn 6');
+  s.del('adminActions', act.id);
  } finally {
   s.del('resources', promptRes.id);
   s.del('resources', skillRes.id);
  }
 });
 
-test('workspace_state, inspect_job, inspect_record, terminal, and project_knowledge strip heavy blobs and support lazy drilldown', async () => {
+test('workspace_state, inspect_job, inspect_record, request_admin_action, and project_knowledge strip heavy blobs and support lazy drilldown', async () => {
  const imgBlob = 'BASE64_IMAGE_DATA_'.repeat(300);
  const attBlob = 'ATTACHMENT_TEXT_'.repeat(300);
  const bigLog = 'BUILD_LOG_LINE\n'.repeat(1500);
@@ -291,10 +255,19 @@ test('workspace_state, inspect_job, inspect_record, terminal, and project_knowle
  const kInit = await metadata.projectKnowledge(project);
  await metadata.saveProjectKnowledge(project, 'archive/large.md', 'LARGE_DOC '.repeat(4500), owner, kInit.revision);
 
- const thread = adminAgent.createAdminThread(owner.id);
- s.put('adminThreads', { id: thread.id, permissionMode: 'yolo' });
- const run = s.put('adminRuns', { threadId: thread.id, authorId: owner.id, status: 'running' });
- const tools = adminAgent.adminTools(run, { connectionId: connection.id, model: 'fixture' });
+ const sess = workspaceRuntime.createSession(owner.id, device.id, s.GLOBAL_WORKSPACE_PROJECT_ID, { mode: 'host', permissionMode: 'yolo' });
+ const run = s.put('workspaceTurns', {
+  sessionId: sess.id,
+  projectId: s.GLOBAL_WORKSPACE_PROJECT_ID,
+  authorId: owner.id,
+  deviceId: device.id,
+  connectionId: connection.id,
+  model: 'fixture',
+  allowEdits: true,
+  allowCommands: true,
+  status: 'running'
+ });
+ const tools = workspaceRuntime.workspaceTools(run, undefined, new AbortController().signal);
  const callTool = async (name: string, args: any = {}) => JSON.parse((await tools.find((t) => t.name === name)!.execute('c', args)).content[0].text);
 
  const ws = await callTool('workspace_state', { projectId: project.id });
@@ -335,14 +308,12 @@ test('workspace_state, inspect_job, inspect_record, terminal, and project_knowle
  const knSingle = await callTool('project_knowledge', { projectId: project.id, path: 'archive/large.md' });
  assert.ok(knSingle.content.includes('LARGE_DOC'));
 
- // Terminal tool in YOLO mode avoids log/result duplication and bounds >16KB output
- const termRes = await callTool('terminal', { command: `node -e "process.stdout.write('T'.repeat(20000))"`, reason: 'Test bounded output' });
- assert.equal(termRes.log, undefined);
- assert.equal(termRes.resultTruncated, true);
- assert.equal(termRes.resultLength, 20000);
- assert.ok(termRes.result.includes('inspect_record'));
+ // inspect_record paginates large action results without duplicating log/result
+ const recAction = await callTool('inspect_record', { kind: 'action', id: action.id, offset: 0, limit: 500 });
+ assert.ok(recAction.log.text.includes('BUILD_LOG_LINE'));
+ assert.equal(recAction.log.hasMoreAfter, true);
 
- s.put('adminRuns', { id: run.id, status: 'completed' });
+ s.put('workspaceTurns', { id: run.id, status: 'completed' });
  s.del('jobs', job.id);
  s.del('checks', check.id);
  s.del('adminPlugins', plugin.id);

@@ -1058,7 +1058,7 @@ export function SelfReleaseStatus({
               </div>
             ) : (
               <p className="muted-meta">
-                No merged Orchestra change requests yet. Use the System Assistant or Changes page to land an improvement first.
+                No merged Orchestra change requests yet. Use the Global Admin Workspace or Changes page to land an improvement first.
               </p>
             )}
           </section>

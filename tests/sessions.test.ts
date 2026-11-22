@@ -119,19 +119,22 @@ test('agent CRUD, permissions, audit logs, and /api/state visibility including a
   projectId:project.id
  })).statusCode,400);
 
- // Create an admin thread for owner and verify /api/state threads + agents visibility
- const thread=store.put('adminThreads',{authorId:owner.id,title:'Ops thread',permissionMode:'manual'});
- store.put('adminRuns',{threadId:thread.id,status:'running'});
+ // Verify /api/state exposes admin actions, plugins & adminPendingCount only to admins and omits legacy threads
+ const act=store.put('adminActions',{authorId:owner.id,status:'awaiting_approval',reason:'Approve check',action:{kind:'host',command:'true',cwd:'/tmp'}});
+ const plugin=store.put('adminPlugins',{name:'ext-state',kind:'extension',status:'draft',content:'export default () => {};'});
 
  const ownerState=(await request('GET','/api/state',ownerToken)).json();
  assert.equal(ownerState.agents.length,2);
- assert.equal(ownerState.threads.length,1);
- assert.equal(ownerState.threads[0].id,thread.id);
- assert.equal(ownerState.threads[0].running,true);
+ assert.equal(ownerState.threads,undefined);
+ assert.equal(ownerState.adminPendingCount,1);
+ assert.ok(ownerState.admin.actions.some((a:any)=>a.id===act.id));
+ assert.ok(ownerState.admin.plugins.some((p:any)=>p.id===plugin.id&&p.content===undefined));
 
  const otherState=(await request('GET','/api/state',otherToken)).json();
  assert.deepEqual(otherState.agents.map((a:any)=>a.id),[globalAgent.id]);
- assert.deepEqual(otherState.threads,[]);
+ assert.equal(otherState.threads,undefined);
+ assert.equal(otherState.adminPendingCount,undefined);
+ assert.equal(otherState.admin,undefined);
 
  // Patch project agent as operator
  const patchRes=await request('PATCH',`/api/agents/${projAgent.id}`,operatorToken,{

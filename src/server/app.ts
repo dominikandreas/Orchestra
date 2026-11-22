@@ -1,21 +1,19 @@
 import {selfAutomationState,configureSelfAutomation,retrySelfAutomation} from './self-automation.js';
 import {deleteChangeCascade,deleteRepoCascade,deleteProjectCascade} from './cleanup.js';
 import {getMaintenanceState,saveMaintenancePolicy,runMaintenance,maintenancePolicySchema} from './maintenance.js';
-import {adminSnapshot,adminThread,createAdminThread,startAdminTurn,stopAdminTurn,deleteAdminThread,editAdminMessage,deleteAdminMessage,forkAdminThread,compactAdminThread,resolveAdminThreadSessionFile} from './admin-agent.js';
 import {registerWorkspaceRoutes} from './workspace.js';
 import {registerProjectAgentRoutes} from './project-agent.js';
 import {registerPlannedChangeRoutes} from './planned-change.js';
 import {registerChangePipelineRoutes,getChangePipeline} from './change-pipeline.js';
 import {ensureProjectKnowledge,projectKnowledge,saveProjectKnowledge,projectMetadataHistory,readProjectMetadata,updateProjectMetadata} from './project-metadata.js';
 import {structuredChangeDiff,structuredChangeFileDiff} from './structured-diff.js';
-import {proposeAction,decideAction,draftPlugin} from './admin-control.js';
 import Fastify from 'fastify';
 import ts from 'typescript';
 import {selfStatus,selfReleaseLog,registerSelf,prepareMainRelease,prepareDeployment,activateDeployment,rollbackDeployment,restartApp} from './self.js';
 import fastifyStatic from '@fastify/static';
 import { z } from 'zod';
 import { resolve,join } from 'node:path';
-import { existsSync,readFileSync,statSync } from 'node:fs';
+import { existsSync,readFileSync } from 'node:fs';
 import { readFile,writeFile,mkdir,rm } from 'node:fs/promises';
 import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
@@ -27,7 +25,7 @@ import { prepareDeploymentStart,launchDeploymentContainer,prepareDeploymentResta
 import { connectionContract } from './external-contract.js';
 import { externalAccess,externalDetail,externalVersionDetail,externalOperationLog,saveConnectionDraft,approveConnection,requestExternalOperation,approveExternalOperation,setExternalPolicy } from './external.js';
 import { syncMcpServerTools,safeMcpServer } from './mcp.js';
-import { coalesceEvents,isChangeVisibleToUser,makeEtag,openSseStream,sendNotModifiedIfMatch,summarizeAdminAction,summarizeCheck,summarizeComment,summarizeJob,summarizeJobDetail,summarizeMcpServer,summarizePipeline,summarizeResource } from './protocol.js';
+import { coalesceEvents,isChangeVisibleToUser,makeEtag,openSseStream,sendNotModifiedIfMatch,summarizeAdminAction,summarizeCheck,summarizeComment,summarizeJob,summarizeJobDetail,summarizeMcpServer,summarizePipeline,summarizePlugin,summarizeResource } from './protocol.js';
 const gzipAsync=promisify(gzip);
 const str=z.string().trim().min(1).max(20000),id=z.string().uuid();
 const mode=z.enum(['approve','prepare','auto']);
@@ -94,8 +92,13 @@ export async function createApp(){const app=Fastify({logger:false,forceCloseConn
    jobs:summary?rawJobs.map(summarizeJob):rawJobs,
    workflows:all('workflows').filter(visible),
    agents:all('agents').filter(a=>!a.projectId||canProject(u,a.projectId)),
-   threads:admin(u)?all('adminThreads').filter(t=>t.authorId===u.id).map(t=>({id:t.id,title:t.title,updated:t.updated,created:t.created,permissionMode:t.permissionMode,parentThreadId:t.parentThreadId,running:all('adminRuns').some(row=>row.threadId===t.id&&row.status==='running')})):[],
-   ...(admin(u)?{adminPendingCount:all('adminActions').filter(a=>a.status==='awaiting_approval').length}:{}),
+   ...(admin(u)?{
+    adminPendingCount:all('adminActions').filter(a=>a.status==='awaiting_approval').length,
+    admin:{
+     actions:redact(all('adminActions').sort((a,b)=>String(b.updated||b.created||'').localeCompare(String(a.updated||a.created||''))).slice(0,200).map(summarizeAdminAction)),
+     plugins:all('adminPlugins').map(summarizePlugin)
+    }
+   }:{}),
    previews:summary?[]:rawDeployments,
    deployments:rawDeployments,
    externalDeployments:all('externalDeployments').filter(visible),
@@ -544,128 +547,6 @@ export async function createApp(){const app=Fastify({logger:false,forceCloseConn
  app.get('/api/self/maintenance',async req=>{needAdmin(req);return getMaintenanceState();});
  app.put('/api/self/maintenance',async req=>{needAdmin(req);const b=body(req,maintenancePolicySchema);saveMaintenancePolicy(b,user(req).id);return getMaintenanceState();});
  app.post('/api/self/maintenance/run',async req=>{needAdmin(req);const b=req.body?body(req,z.object({dryRun:z.boolean().optional(),forceVacuum:z.boolean().optional()})):{};const lastRun=await runMaintenance({reason:'manual',dryRun:b.dryRun,forceVacuum:b.forceVacuum});const state=await getMaintenanceState();audit(user(req).id,'maintenance.run',b.dryRun?'dry-run':'manual');return {...state,lastRun};});
- app.get('/api/admin',(req:any,reply)=>{
-  needAdmin(req);
-  const summary=req.query?.view==='summary';
-  const u=user(req);
-  const etag=makeEtag('admin',u.id,summary?'summary':'full',storeRevision());
-  if(sendNotModifiedIfMatch(req,reply,etag))return;
-  return adminSnapshot(u.id,{summary});
- });
- app.post('/api/admin/threads',req=>{needAdmin(req);return createAdminThread(user(req).id)});
- app.patch('/api/admin/threads/:id',async(req:any)=>{needAdmin(req);adminThread(req.params.id,user(req).id);const b=z.object({permissionMode:z.enum(['manual','yolo'])}).parse(req.body);audit(user(req).id,'admin.mode.'+b.permissionMode,req.params.id);return put('adminThreads',{id:req.params.id,...b});});
- app.get('/api/admin/threads/:id',(req:any,reply)=>{
-  needAdmin(req);
-  const u=user(req),id=req.params.id;
-  const summary=req.query?.view==='summary';
-  const coalesce=req.query?.coalesce==='1'||req.query?.coalesce==='true';
-  const t=get('adminThreads',id);
-  if(!t||t.authorId!==u.id)throw Error('Conversation access denied');
-  const sf=resolveAdminThreadSessionFile(t);
-  let sfStamp='';
-  if(sf&&existsSync(sf)){try{const st=statSync(sf);sfStamp=`${st.mtimeMs}:${st.size}`;}catch{}}
-  const runs=all('adminRuns').filter(r=>r.threadId===id);
-  const messages=all('adminMessages').filter(m=>m.threadId===id);
-  const actions=all('adminActions').filter(a=>a.threadId===id);
-  const runMaxSeq=runs.reduce((m,r)=>Math.max(m,maxEventSeq(r.id)),0);
-  const etag=makeEtag('admin-thread',id,summary?'s1':'s0',coalesce?'c1':'c0',t.updated,sfStamp,messages.map(m=>`${m.id}:${m.updated}`),runs.map(r=>`${r.id}:${r.status}:${r.updated}`),actions.map(a=>{const rel=a.action?.deploymentId?get('releases',a.action.deploymentId):undefined;return `${a.id}:${a.status}:${a.updated}:${rel?`${rel.status}:${rel.health||''}:${rel.updated}`:''}`;}),runMaxSeq);
-  if(sendNotModifiedIfMatch(req,reply,etag))return;
-  return adminThread(id,u.id,{summary,coalesce});
- });
- app.get('/api/admin/threads/:id/events',(req:any,reply)=>{
-  needAdmin(req);
-  const u=user(req),id=req.params.id;
-  const t=get('adminThreads',id);
-  if(!t||t.authorId!==u.id)throw Error('Conversation access denied');
-  const activeListeners=new Map<string,(e:any)=>void>();
-  const isAuthorized=()=>{
-   const current=get('users',u.id);
-   const thread=get('adminThreads',id);
-   return Boolean(current&&!current.disabled&&admin(current)&&thread&&thread.authorId===u.id);
-  };
-  const attachRun=(runId:string)=>{
-   if(activeListeners.has(runId))return;
-   const fn=(e:any)=>{
-    if(e.type==='usage'||e.type==='status'||e.type==='session')return;
-    if(!isAuthorized()){sse.close();return;}
-    sse.send({runId,...e},'run_event',e.seq);
-   };
-   activeListeners.set(runId,fn);
-   eventBus.on(`event:${runId}`,fn);
-  };
-  const detachRun=(runId:string)=>{
-   const fn=activeListeners.get(runId);
-   if(!fn)return;
-   eventBus.off(`event:${runId}`,fn);
-   activeListeners.delete(runId);
-  };
-  const onChange=(ev:any)=>{
-   if((ev.kind==='adminMessages'||ev.kind==='adminRuns')&&ev.threadId===id){
-    if(!isAuthorized()){sse.close();return;}
-    if(ev.kind==='adminRuns'){
-     const r=get('adminRuns',ev.id);
-     if(r?.status==='running')attachRun(ev.id);else detachRun(ev.id);
-    }
-    sse.send({revision:ev.revision,kind:ev.kind,id:ev.id},'thread_update',ev.revision);
-   }else if(ev.kind==='adminThreads'&&ev.id===id){
-    if(!isAuthorized()){sse.close();return;}
-    sse.send({revision:ev.revision,kind:ev.kind,id:ev.id},'thread_update',ev.revision);
-   }else if(ev.kind==='adminActions'){
-    const actionThreadId=ev.threadId||get('adminActions',ev.id)?.threadId;
-    if(actionThreadId===id){
-     if(!isAuthorized()){sse.close();return;}
-     sse.send({revision:ev.revision,kind:ev.kind,id:ev.id},'thread_update',ev.revision);
-    }
-   }else if(ev.kind==='releases'){
-    const hasLinkedAction=all('adminActions').some(a=>a.threadId===id&&a.action?.deploymentId===ev.id);
-    if(hasLinkedAction){
-     if(!isAuthorized()){sse.close();return;}
-     sse.send({revision:ev.revision,kind:ev.kind,id:ev.id},'thread_update',ev.revision);
-    }
-   }
-  };
-  const sse=openSseStream(reply,20000,()=>{
-   eventBus.off('change',onChange);
-   for(const runId of [...activeListeners.keys()])detachRun(runId);
-  },isAuthorized);
-  eventBus.on('change',onChange);
-  for(const r of all('adminRuns').filter(r=>r.threadId===id&&r.status==='running')){
-   attachRun(r.id);
-  }
-  sse.send({threadId:id},'ready');
- });
- app.get('/api/admin/actions/:id/log',(req:any,reply)=>{
-  needAdmin(req);
-  const a=get('adminActions',req.params.id);
-  if(!a)throw Error('Action not found');
-  if(sendNotModifiedIfMatch(req,reply,makeEtag('action-log',a.id,a.updated,a.status)))return;
-  return {id:a.id,log:a.log||'',error:a.error||''};
- });
- app.post('/api/admin/threads/:id/messages',(req:any)=>{needAdmin(req);return startAdminTurn(req.params.id,user(req).id,req.body)});
- app.patch('/api/admin/threads/:id/messages/:messageId',async(req:any)=>{needAdmin(req);const b=body(req,z.object({text:z.string().min(1).max(50000)}));return editAdminMessage(req.params.id,req.params.messageId,user(req).id,b.text);});
- app.delete('/api/admin/threads/:id/messages/:messageId',(req:any)=>{needAdmin(req);return deleteAdminMessage(req.params.id,req.params.messageId,user(req).id);});
- app.post('/api/admin/threads/:id/fork',async(req:any)=>{needAdmin(req);const b=body(req,z.object({title:z.string().optional(),messageId:z.string().optional()}).default({}));return forkAdminThread(req.params.id,user(req).id,b);});
- app.post('/api/admin/threads/:id/compact',async(req:any)=>{needAdmin(req);const b=body(req,z.object({instructions:z.string().optional(),connectionId:z.string().optional(),model:z.string().optional()}).default({}));return compactAdminThread(req.params.id,user(req).id,b);});
- app.post('/api/admin/threads/:id/stop',(req:any)=>{needAdmin(req);return stopAdminTurn(req.params.id,user(req).id)});
- app.delete('/api/admin/threads/:id',(req:any)=>{needAdmin(req);return deleteAdminThread(req.params.id,user(req).id);});
- app.get('/api/admin/actions',(req:any,reply)=>{
-  needAdmin(req);
-  const scopeStr=z.string().min(1).max(160);
-  const q=z.object({projectId:scopeStr.optional(),workspaceSessionId:scopeStr.optional(),threadId:scopeStr.optional(),status:z.string().max(40).optional(),limit:z.coerce.number().int().min(1).max(500).default(200)}).parse(req.query||{});
-  const etag=makeEtag('admin-actions',storeRevision(),q.projectId||'',q.workspaceSessionId||'',q.threadId||'',q.status||'',q.limit);
-  if(sendNotModifiedIfMatch(req,reply,etag))return;
-  let list=all('adminActions');
-  if(q.projectId)list=list.filter(a=>a.projectId===q.projectId);
-  if(q.workspaceSessionId)list=list.filter(a=>a.workspaceSessionId===q.workspaceSessionId);
-  if(q.threadId)list=list.filter(a=>a.threadId===q.threadId);
-  if(q.status)list=list.filter(a=>a.status===q.status);
-  list=list.sort((a,b)=>String(b.updated||b.created||'').localeCompare(String(a.updated||a.created||''))).slice(0,q.limit);
-  return redact({actions:list.map(summarizeAdminAction)});
- });
- app.post('/api/admin/actions',req=>{needAdmin(req);const scopeStr=z.string().min(1).max(160);const b=body(req,z.object({reason:str,action:z.unknown(),threadId:scopeStr.optional(),workspaceSessionId:scopeStr.optional(),workspaceTurnId:scopeStr.optional(),projectId:scopeStr.optional()}));return redact(summarizeAdminAction(proposeAction(user(req).id,b.reason,b.action,{threadId:b.threadId,workspaceSessionId:b.workspaceSessionId,workspaceTurnId:b.workspaceTurnId,projectId:b.projectId})))});
- app.post('/api/admin/actions/:id/decision',(req:any)=>{needAdmin(req);const b=body(req,z.object({decision:z.enum(['approve','reject'])}));return decideAction(req.params.id,b.decision,user(req).id)});
- app.delete('/api/admin/actions/:id',(req:any)=>{needAdmin(req);del('adminActions',req.params.id);return {ok:true,id:req.params.id};});
- app.post('/api/admin/plugins',req=>{needAdmin(req);return draftPlugin(user(req).id,body(req,z.object({name:str,content:z.string().min(1).max(200000)})))});
  if(existsSync(resolve('dist')))await app.register(fastifyStatic,{root:resolve('dist')});
  app.setNotFoundHandler((req,reply)=>req.url.startsWith('/api/')?reply.code(404).send({error:'Not found'}):reply.sendFile('index.html'));
  return app;}

@@ -1015,13 +1015,11 @@ export function claimRestartCandidates(options: {
 }
 
 export function buildRestartContinuationPrompt(options: {
- kind: 'admin' | 'project' | 'job' | 'workspace';
+ kind: 'project' | 'job' | 'workspace';
  pendingApprovalIds?: string[];
  interruptedActionIds?: string[];
 }): string {
  const base: Record<typeof options.kind, string> = {
-  admin:
-   '[Automatic continuation after service restart]\nThe Orchestra service restarted while your previous turn was in progress. Running host/admin actions were marked interrupted and not replayed. Inspect current state (approval updates above, workspace_state, releases, or check_jobs) before repeating side-effecting operations, then continue and finish the request.',
   project:
    '[Automatic continuation after service restart]\nThe Orchestra service restarted while your previous turn was in progress. Inspect current project state (project_state, check_jobs, inspect_change, or project_knowledge) before repeating side-effecting tool calls (such as start_job, plan_change, or save_project_knowledge), then continue and finish the request.',
   job:
@@ -1030,10 +1028,10 @@ export function buildRestartContinuationPrompt(options: {
    '[Automatic continuation after service restart]\nThe Orchestra service restarted while the previous turn was in progress. Tools and pending host command approvals were not replayed. Inspect current files and state before repeating actions, then continue completing the previous request.'
  };
  const extras: string[] = [];
- if ((options.kind === 'admin' || options.kind === 'workspace') && options.pendingApprovalIds?.length) {
+ if (options.kind === 'workspace' && options.pendingApprovalIds?.length) {
   extras.push(`Pending approval action(s) still awaiting human decision: ${options.pendingApprovalIds.join(', ')}. Do not re-propose duplicates.`);
  }
- if ((options.kind === 'admin' || options.kind === 'workspace') && options.interruptedActionIds?.length) {
+ if (options.kind === 'workspace' && options.interruptedActionIds?.length) {
   extras.push(`Interrupted action(s) from the previous turn: ${options.interruptedActionIds.join(', ')}. Inspect with inspect_record before retrying.`);
  }
  return extras.length ? `${base[options.kind]}\n${extras.join('\n')}` : base[options.kind];

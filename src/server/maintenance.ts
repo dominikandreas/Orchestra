@@ -406,7 +406,6 @@ function isTerminalJob(job: Row): boolean {
 
 function hasActiveExecution(): boolean {
   if (all('jobs').some((j) => RUNNING_JOB_STATUSES.has(j.status) || Boolean(j.restartPending))) return true;
-  if (all('adminRuns').some((r) => ['queued', 'running'].includes(r.status))) return true;
   if (all('projectRuns').some((r) => ['queued', 'running'].includes(r.status))) return true;
   if (all('workspaceTurns').some((t) => ['queued', 'running'].includes(t.status))) return true;
   if (all('releases').some((r) => r.status === 'building')) return true;
@@ -828,7 +827,6 @@ async function pruneOrphanDirsPass(
     }
   };
   await checkOrphanSet(join(dataDir, 'sessions'), referencedJobIds);
-  await checkOrphanSet(join(dataDir, 'admin-pi', 'sessions'), new Set(all('adminThreads').map((t) => t.id)));
   await checkOrphanSet(join(dataDir, 'project-agent', 'sessions'), new Set(all('projectThreads').map((t) => t.id)));
   await checkOrphanSet(join(dataDir, 'workspace-sessions'), new Set(all('workspaceSessions').map((s) => s.id)));
 
@@ -1427,14 +1425,12 @@ function compactEventsPass(
   const graceMs = policy.eventCompactionGraceHours * HOUR_MS;
 
   const jobs = all('jobs');
-  const adminRuns = all('adminRuns');
   const projectRuns = all('projectRuns');
   const workspaceSessions = all('workspaceSessions');
   const workspaceTurns = all('workspaceTurns');
 
   const liveOwners = new Set<string>([
     ...jobs.map((j) => j.id),
-    ...adminRuns.map((r) => r.id),
     ...projectRuns.map((r) => r.id),
     ...workspaceSessions.map((s) => s.id)
   ]);
@@ -1462,11 +1458,6 @@ function compactEventsPass(
   for (const j of jobs) {
     if (isTerminalJob(j) && nowMs - rowTimestampMs(j, nowMs) >= graceMs) {
       compactTargets.push(j.id);
-    }
-  }
-  for (const r of adminRuns) {
-    if (!['queued', 'running'].includes(r.status) && nowMs - rowTimestampMs(r, nowMs) >= graceMs) {
-      compactTargets.push(r.id);
     }
   }
   for (const r of projectRuns) {

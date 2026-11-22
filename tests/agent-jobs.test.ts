@@ -13,7 +13,6 @@ const s = await import('../src/server/store.js');
 const g = await import('../src/server/git.js');
 const jobs = await import('../src/server/jobs.js');
 const control = await import('../src/server/admin-control.js');
-const adminAgent = await import('../src/server/admin-agent.js');
 const projectAgent = await import('../src/server/project-agent.js');
 const pipeline = await import('../src/server/change-pipeline.js');
 const workspaceRuntime = await import('../src/server/workspace-runtime.js');
@@ -192,7 +191,6 @@ before(async () => {
 });
 
 after(async () => {
- await adminAgent.shutdownAdmin();
  await projectAgent.shutdownProjectAgent();
  await workspaceRuntime.shutdownWorkspace();
  await control.waitForAdminActions();
@@ -201,21 +199,22 @@ after(async () => {
  await rm(root, { recursive: true, force: true });
 });
 
-test('system assistant check_jobs and inspect_job track created jobs, child reviews, pipelines, and scheduled workflows', async () => {
- const t1 = adminAgent.createAdminThread(owner.id);
- const t2 = adminAgent.createAdminThread(owner.id);
- const run1 = s.put('adminRuns', { threadId: t1.id, authorId: owner.id, status: 'running' });
- const run1b = s.put('adminRuns', { threadId: t1.id, authorId: owner.id, status: 'completed' });
- const run2 = s.put('adminRuns', { threadId: t2.id, authorId: owner.id, status: 'running' });
+test('global admin workspace check_jobs and inspect_job track created jobs, child reviews, pipelines, scheduled workflows, and deployment resume eligibility', async () => {
+ const t1 = workspaceRuntime.createSession(owner.id, ownerDevice.id, s.GLOBAL_WORKSPACE_PROJECT_ID, { title: 'Admin Session 1' });
+ const t2 = workspaceRuntime.createSession(owner.id, ownerDevice.id, s.GLOBAL_WORKSPACE_PROJECT_ID, { title: 'Admin Session 2' });
+ const turnOpts = { projectId: s.GLOBAL_WORKSPACE_PROJECT_ID, authorId: owner.id, deviceId: ownerDevice.id, connectionId: connection.id, model: 'fixture', allowEdits: false, allowCommands: false };
+ const run1 = s.put('workspaceTurns', { sessionId: t1.id, ...turnOpts, status: 'running' });
+ const run1b = s.put('workspaceTurns', { sessionId: t1.id, ...turnOpts, status: 'completed' });
+ const run2 = s.put('workspaceTurns', { sessionId: t2.id, ...turnOpts, status: 'running' });
 
- const tools1 = adminAgent.adminTools(run1, { connectionId: connection.id, model: 'fixture' });
+ const tools1 = workspaceRuntime.workspaceTools(run1, undefined, new AbortController().signal);
  const call1 = async (name: string, args: any = {}) => JSON.parse((await tools1.find(t => t.name === name)!.execute('c', args)).content[0].text);
 
  const j1 = await call1('start_job', { repoId: repo.id, title: 'Admin Job 1', prompt: 'Work 1', kind: 'implement', reviewAfter: true });
- assert.equal(s.get('jobs', j1.id)?.adminThreadId, t1.id);
- assert.equal(s.get('jobs', j1.id)?.adminRunId, run1.id);
+ assert.equal(s.get('jobs', j1.id)?.workspaceSessionId, t1.id);
+ assert.equal(s.get('jobs', j1.id)?.workspaceTurnId, run1.id);
 
- // Job created in an earlier run of the same thread + child review job + job-proposed scheduled workflow
+ // Job created in an earlier turn of the same session + child review job + job-proposed scheduled workflow
  const j1Earlier = s.put('jobs', {
   repoId: repo.id,
   projectId: project.id,
@@ -224,8 +223,8 @@ test('system assistant check_jobs and inspect_job track created jobs, child revi
   title: 'Earlier Thread Job',
   status: 'completed',
   result: 'Earlier finished',
-  adminThreadId: t1.id,
-  adminRunId: run1b.id,
+  workspaceSessionId: t1.id,
+  workspaceTurnId: run1b.id,
   sessionFile: '/secret/path/session.jsonl',
   context: 'SECRET_CONTEXT_DATA',
   resumePrompt: 'SECRET_RESUME_PROMPT'
@@ -262,15 +261,30 @@ test('system assistant check_jobs and inspect_job track created jobs, child revi
   result: 'Tests passed'
  });
 
- // Unrelated job in another thread
- const tools2 = adminAgent.adminTools(run2, { connectionId: connection.id, model: 'fixture' });
+ // Deployment connection job is resume-eligible for admin workspace sessions
+ const depJob = s.put('jobs', {
+  repoId: repo.id,
+  projectId: project.id,
+  authorId: owner.id,
+  deploymentId: 'dep-ext-1',
+  kind: 'test',
+  title: 'Deploy connection check',
+  status: 'completed',
+  workspaceSessionId: t1.id
+ });
+ const inspectedDep = await call1('inspect_job', { jobId: depJob.id });
+ assert.equal(inspectedDep.canResume, true);
+ s.del('jobs', depJob.id);
+
+ // Unrelated job in another session
+ const tools2 = workspaceRuntime.workspaceTools(run2, undefined, new AbortController().signal);
  const jOther = JSON.parse((await tools2.find(t => t.name === 'start_job')!.execute('c', { repoId: otherRepo.id, title: 'Other Thread Job', prompt: 'Other', kind: 'implement' })).content[0].text);
 
- // Self-improvement pipeline propagates adminThreadId / adminRunId to pipeline and stage jobs
+ // Self-improvement pipeline propagates workspaceSessionId / workspaceTurnId to pipeline and stage jobs
  const selfStart = await call1('start_job', { self: true, title: 'Self check test', prompt: 'Improve something', kind: 'adapt' });
  const selfPipe = s.get('changePipelines', selfStart.id)!;
- assert.equal(selfPipe.adminThreadId, t1.id);
- assert.equal(selfPipe.adminRunId, run1.id);
+ assert.equal(selfPipe.workspaceSessionId, t1.id);
+ assert.equal(selfPipe.workspaceTurnId, run1.id);
  const dispatchedIds: string[] = [];
  pipeline.advanceChangePipelines({
   enqueue(input: any, actor: any) {
@@ -281,8 +295,8 @@ test('system assistant check_jobs and inspect_job track created jobs, child revi
  });
  assert.equal(dispatchedIds.length, 1);
  const stageJob = s.get('jobs', dispatchedIds[0])!;
- assert.equal(stageJob.adminThreadId, t1.id);
- assert.equal(stageJob.adminRunId, run1.id);
+ assert.equal(stageJob.workspaceSessionId, t1.id);
+ assert.equal(stageJob.workspaceTurnId, run1.id);
 
  // check_jobs default scope='thread' sees all t1 jobs (including child review, earlier run, scheduled job, self stage job) and excludes t2
  const threadCheck = await call1('check_jobs', {});
@@ -339,8 +353,8 @@ test('system assistant check_jobs and inspect_job track created jobs, child revi
  assert.equal(doneCheck.summary.hasActiveWork, false);
  assert.equal(doneCheck.summary.allDone, true);
 
- s.put('adminRuns', { id: run1.id, status: 'completed' });
- s.put('adminRuns', { id: run2.id, status: 'completed' });
+ s.put('workspaceTurns', { id: run1.id, status: 'completed' });
+ s.put('workspaceTurns', { id: run2.id, status: 'completed' });
 });
 
 test('project coordinator tools enforce strict project scoping, wait_for_jobs, resume_job, and resume_pipeline', async () => {
@@ -425,19 +439,21 @@ test('project coordinator tools enforce strict project scoping, wait_for_jobs, r
  s.put('projectRuns', { id: run.id, status: 'completed' });
 });
 
-test('watch_jobs automatically resumes System Assistant when watched job and child review finish (and handles fast-completion race)', async () => {
+test('watch_jobs automatically resumes Global Admin Workspace when watched job and child review finish (and handles fast-completion race)', async () => {
  // 1. End-to-end real Pi turn starts a job with reviewAfter and watches it
- const thread = adminAgent.createAdminThread(owner.id);
- const initialRun = adminAgent.startAdminTurn(thread.id, owner.id, {
+ const session = workspaceRuntime.createSession(owner.id, ownerDevice.id, s.GLOBAL_WORKSPACE_PROJECT_ID, { title: 'Watch Resume Test' });
+ const initialRun = workspaceRuntime.startTurn(owner.id, ownerDevice.id, session.id, {
   message: 'AUTO_RESUME_ADMIN_FIXTURE',
   connectionId: connection.id,
-  model: 'fixture'
+  model: 'fixture',
+  allowEdits: false,
+  allowCommands: false
  });
- await until(() => s.get('adminRuns', initialRun.id)?.status === 'completed');
+ await until(() => s.get('workspaceTurns', initialRun.id)?.status === 'completed');
 
- const mainJob = s.all('jobs').find(j => j.adminThreadId === thread.id && j.title === 'Watched admin job')!;
+ const mainJob = s.all('jobs').find(j => j.workspaceSessionId === session.id && j.title === 'Watched admin job')!;
  assert.ok(mainJob);
- const watch = s.all('agentWatches').find(w => w.threadId === thread.id && w.status === 'watching')!;
+ const watch = s.all('agentWatches').find(w => w.threadId === session.id && w.status === 'watching')!;
  assert.ok(watch, 'watch_jobs should persist an active watch');
 
  // Completing mainJob while queueing its reviewAfter child must NOT trigger watch early!
@@ -448,38 +464,38 @@ test('watch_jobs automatically resumes System Assistant when watched job and chi
   kind: 'review',
   title: 'Review: Watched admin job',
   parentJobId: mainJob.id,
-  adminThreadId: thread.id,
-  adminRunId: initialRun.id,
+  workspaceSessionId: session.id,
+  workspaceTurnId: initialRun.id,
   status: 'queued'
  });
  s.put('jobs', { id: mainJob.id, status: 'completed', result: 'Feature implemented' });
  await new Promise(r => setTimeout(r, 80));
  assert.equal(s.get('agentWatches', watch.id)?.status, 'watching', 'Must still wait for child review job');
 
- // Completing the review child triggers automatic continuation turn on the same adminThread!
+ // Completing the review child triggers automatic continuation turn on the same session!
  s.put('jobs', { id: reviewChild.id, status: 'completed', result: 'Review approved' });
  const resumedRun = await until(() =>
-  s.all('adminRuns').find(r => r.threadId === thread.id && r.id !== initialRun.id && r.status === 'completed')
+  s.all('workspaceTurns').find(r => r.sessionId === session.id && r.id !== initialRun.id && r.status === 'completed')
  );
  assert.equal(s.get('agentWatches', watch.id)?.status, 'triggered');
  assert.equal(resumedRun.watchId, watch.id);
  assert.equal(resumedRun.watchDepth, 1);
- const snapshot = adminAgent.adminThread(thread.id, owner.id);
- assert.ok(snapshot.messages.some((m: any) => m.role === 'assistant' && m.text.includes('Resumed with allDone=true')));
+ assert.ok(s.allEvents(session.id).some((e: any) => e.type === 'result' && String(e.data?.text || '').includes('Resumed with allDone=true')));
 
  // 2. Fast-completion race: watched job finishes BEFORE the turn that created the watch ends
- const raceThread = adminAgent.createAdminThread(owner.id);
+ const raceSession = workspaceRuntime.createSession(owner.id, ownerDevice.id, s.GLOBAL_WORKSPACE_PROJECT_ID, { title: 'Fast Race Test' });
  s.put('jobs', { repoId: repo.id, projectId: project.id, authorId: owner.id, kind: 'implement', title: 'Fast race job', status: 'running' });
- const raceRun = adminAgent.startAdminTurn(raceThread.id, owner.id, {
+ const raceRun = workspaceRuntime.startTurn(owner.id, ownerDevice.id, raceSession.id, {
   message: 'FAST_COMPLETE_WATCH_RACE',
   connectionId: connection.id,
-  model: 'fixture'
+  model: 'fixture',
+  allowEdits: false,
+  allowCommands: false
  });
  const raceFollowup = await until(() =>
-  s.all('adminRuns').find(r => r.threadId === raceThread.id && r.id !== raceRun.id && r.status === 'completed')
+  s.all('workspaceTurns').find(r => r.sessionId === raceSession.id && r.id !== raceRun.id && r.status === 'completed')
  );
- const raceSnap = adminAgent.adminThread(raceThread.id, owner.id);
- assert.ok(raceSnap.messages.some((m: any) => m.role === 'assistant' && m.text.includes('Fast race continuation executed cleanly')));
+ assert.ok(s.allEvents(raceSession.id).some((e: any) => e.type === 'result' && String(e.data?.text || '').includes('Fast race continuation executed cleanly')));
  assert.equal(raceFollowup.watchDepth, 1);
 });
 
@@ -602,12 +618,22 @@ test('workspace project agent tools check_subagents and check_jobs inspect subag
 });
 
 test('check_jobs bounds large admin action results, watches, and total list sizes while preserving summary counts', async () => {
- const thread = adminAgent.createAdminThread(owner.id);
- const run = s.put('adminRuns', { threadId: thread.id, authorId: owner.id, status: 'running' });
+ const thread = workspaceRuntime.createSession(owner.id, ownerDevice.id, s.GLOBAL_WORKSPACE_PROJECT_ID, { title: 'Bounded actions' });
+ const run = s.put('workspaceTurns', {
+  sessionId: thread.id,
+  projectId: s.GLOBAL_WORKSPACE_PROJECT_ID,
+  authorId: owner.id,
+  deviceId: ownerDevice.id,
+  connectionId: connection.id,
+  model: 'fixture',
+  allowEdits: false,
+  allowCommands: false,
+  status: 'running'
+ });
  const hugeResult = 'HOST_STDOUT_LINE_'.repeat(3500); // ~59 KB
  for (let i = 0; i < 30; i++) {
   s.put('adminActions', {
-   threadId: thread.id,
+   workspaceSessionId: thread.id,
    authorId: owner.id,
    reason: `Action ${i}`,
    action: { kind: 'host', command: `echo ${i}`, cwd: root },
@@ -615,7 +641,7 @@ test('check_jobs bounds large admin action results, watches, and total list size
    result: i === 0 ? undefined : hugeResult
   });
  }
- const tools = adminAgent.adminTools(run, { connectionId: connection.id, model: 'fixture' });
+ const tools = workspaceRuntime.workspaceTools(run, undefined, new AbortController().signal);
  const checkJobsTool = tools.find(t => t.name === 'check_jobs')!;
  const res = JSON.parse((await checkJobsTool.execute('call_bounded', {})).content[0].text);
 
@@ -628,5 +654,5 @@ test('check_jobs bounds large admin action results, watches, and total list size
  assert.ok(completedAction.resultTruncated, 'large action.result must be truncated');
  assert.ok(completedAction.result.length <= 305);
 
- s.put('adminRuns', { id: run.id, status: 'completed' });
+ s.put('workspaceTurns', { id: run.id, status: 'completed' });
 });

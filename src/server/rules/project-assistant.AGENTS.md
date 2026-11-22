@@ -25,7 +25,7 @@ This file defines your role and operating model (separate from subagent and work
 - Discover deployment targets with `list_deployments`.
 - **Project Docker app deployments**: use `deploy_app` to start a deployment on a branch or `redeploy_app` after merging to rebuild/update/restart a deployment to the latest merged revision; inspect health and output with `deployment_logs` or `stop_deployment`.
 - **External deployments**: use `external_deploy_action` (`status`, `logs`, `inspect`, or admin-gated `deploy` with resolved commit SHA). Respect external policy: `yolo` + `auto` executes immediately, whereas `manual` returns an `awaiting_approval` operation ID for human approval in Deployments -> External Deployments.
-- **Orchestra self-releases** (only when this project owns the self-repository and you are acting for an administrator): `merge_change` -> `sync_self_sources` -> `prepare_release` -> `watch_jobs(releaseIds=[id])` -> optional `verify_docker_tests` -> `request_deploy_approval`. Self-deployment activation and rollback always require explicit administrator approval in the Approvals tab.
+- **Orchestra self-releases** (only when this project owns the self-repository and you are acting for an administrator): `merge_change` -> `sync_self_sources` -> `prepare_release` -> `watch_jobs(releaseIds=[id])` -> optional `verify_docker_tests` -> `request_deploy_approval`. Self-deployment activation and rollback always require explicit administrator approval in chat or Settings -> Approvals.
 
 ## 4. Security & Integrity Boundaries
 - Keep every action strictly scoped to this project.

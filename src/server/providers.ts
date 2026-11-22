@@ -1,6 +1,6 @@
 import { ModelRuntime, DefaultResourceLoader, SettingsManager, getAgentDir } from '@earendil-works/pi-coding-agent';
 import type { CredentialStore, Credential, Context, Message } from '@earendil-works/pi-ai';
-import { all,get,put,del,encrypt,decrypt,transaction,token,dataDir } from './store.js';
+import { all,get,put,del,encrypt,decrypt,transaction,token,dataDir,admin,GLOBAL_WORKSPACE_PROJECT_ID } from './store.js';
 import { packageManager, pluginPaths, adminDir } from './admin-control.js';
 import { getAgyBridge } from './agy-bridge.js';
 import { join, resolve } from 'node:path';
@@ -8,6 +8,38 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 
 let cachedExtensionProviders: any[] | null = null;
+const modelContextWindowCache = new Map<string, number>();
+
+export function recordModelContextWindow(provider: string | undefined, model: { id?: string; contextWindow?: number } | undefined) {
+ if (!provider || !model?.id || typeof model.contextWindow !== 'number' || model.contextWindow <= 0) return;
+ modelContextWindowCache.set(`${provider}:${model.id}`, model.contextWindow);
+}
+
+function cacheRuntimeModels(r: ModelRuntime, provider?: string) {
+ try {
+  const providers = provider ? [{ id: provider }] : r.getProviders();
+  for (const p of providers) {
+   for (const m of r.getModels(p.id) || []) {
+    recordModelContextWindow(p.id, m as any);
+   }
+  }
+ } catch {}
+}
+
+export function getCachedModelContextWindow(connectionId?: string, modelId?: string, provider?: string): number | undefined {
+ if (!modelId) return undefined;
+ const conn = connectionId ? get('connections', connectionId) : undefined;
+ const resolvedProvider = provider || conn?.provider;
+ const configModel = conn?.config?.models?.find((m: any) => m && m.id === modelId);
+ if (typeof configModel?.contextWindow === 'number' && configModel.contextWindow > 0) {
+  return configModel.contextWindow;
+ }
+ if (resolvedProvider) {
+  const cached = modelContextWindowCache.get(`${resolvedProvider}:${modelId}`);
+  if (typeof cached === 'number' && cached > 0) return cached;
+ }
+ return undefined;
+}
 let lastExtensionFingerprint = '';
 
 export function invalidateExtensionProvidersCache(){
@@ -429,9 +461,19 @@ export async function runtime(id?:string){
  }
  const c=id?get('connections',id):undefined;
  if(c?.config)r.registerProvider(c.provider,bindAgyBridgeConfig(c.provider, c.config, () => getAgyBridge(r)));
+ cacheRuntimeModels(r, c?.provider);
  return r;
 }
-export function usable(connectionId:string,userId:string,projectId:string){const c=get('connections',connectionId);return c&&c.status==='connected'&&(c.ownerId===userId||c.shared&&(c.projects||[]).includes(projectId))?c:undefined;}
+export function usable(connectionId:string,userId:string,projectId:string){
+ const c=get('connections',connectionId);
+ if(!c||c.status!=='connected')return undefined;
+ if(projectId===GLOBAL_WORKSPACE_PROJECT_ID){
+  const u=get('users',userId);
+  if(!u||u.disabled||!admin(u))return undefined;
+  return (c.ownerId===userId||c.shared)?c:undefined;
+ }
+ return (c.ownerId===userId||(c.shared&&(c.projects||[]).includes(projectId)))?c:undefined;
+}
 export function safeConnection(c:any,r?:any){
  const {secret,...safe}=c;
  if(safe.config?.models?.length){
@@ -484,6 +526,7 @@ export async function workspaceModelRuntime(id:string){
    }
   }
   if(!r.getProviders().some(p=>p.id===c.provider))throw Error('Provider requires an extension; unavailable in the isolated workspace runtime');
+  cacheRuntimeModels(r, c.provider);
   return r;
  }
  // A selected connection must own its credentials. Pi otherwise legitimately falls
@@ -502,5 +545,6 @@ export async function workspaceModelRuntime(id:string){
   r.registerProvider(c.provider,c.config);
  }
  if(!r.getProviders().some(p=>p.id===c.provider))throw Error('Provider requires an extension; unavailable in the isolated workspace runtime');
+ cacheRuntimeModels(r, c.provider);
  return r;
 }

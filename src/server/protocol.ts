@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import { get, canProject, admin, type Row } from './store.js';
+import { get, canProject, admin, GLOBAL_WORKSPACE_PROJECT_ID, type Row } from './store.js';
 
 export const SUMMARY_PROMPT_LIMIT = 300;
 export const SUMMARY_RESOURCE_PREVIEW_LIMIT = 300;
@@ -186,6 +186,37 @@ export function summarizeAction(action: Row): Record<string, any> {
  const { log, ...rest } = action;
  const len = typeof log === 'string' ? log.length : 0;
  return { ...rest, hasLog: len > 0, logLength: len };
+}
+
+export function summarizeAdminAction(action: Row): Record<string, any> {
+ const base = summarizeAction(action);
+ if (action.action?.kind === 'deploy' && action.action?.deploymentId) {
+  const rel = get('releases', action.action.deploymentId);
+  if (rel) {
+   return {
+    ...base,
+    releaseSummary: {
+     id: rel.id,
+     sha: rel.sha,
+     status: rel.status,
+     health: rel.health,
+     verifiedAt: rel.verifiedAt,
+     source: rel.source,
+     changeId: rel.changeId
+    }
+   };
+  }
+ }
+ return base;
+}
+
+export function summarizeTurn(turn: Row): Record<string, any> {
+ const { images, attachments, ...rest } = turn;
+ return {
+  ...rest,
+  ...(images !== undefined ? { images: compactImages(images) } : {}),
+  ...(attachments !== undefined ? { attachments: summarizeAttachments(attachments) } : {})
+ };
 }
 
 export function summarizePlugin(plugin: Row): Record<string, any> {
@@ -407,6 +438,9 @@ export function isChangeVisibleToUser(ev: any, userId: string): Row | undefined 
   return u;
  }
  if (ev.projectId && !canProject(u, ev.projectId)) {
+  return undefined;
+ }
+ if (ev.projectId === GLOBAL_WORKSPACE_PROJECT_ID && !admin(u)) {
   return undefined;
  }
  if (ev.kind === 'projects' && ev.id && !canProject(u, ev.id)) {

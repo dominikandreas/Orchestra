@@ -1,6 +1,6 @@
 import { Type } from 'typebox';
 import { z } from 'zod';
-import { all, get, put, del, audit, event, allEvents, eventBus, redact, admin, transaction, type Row } from './store.js';
+import { all, get, put, del, audit, event, allEvents, eventBus, redact, admin, transaction, GLOBAL_WORKSPACE_PROJECT_ID, type Row } from './store.js';
 import { summarizeJob, summarizePipeline, summarizeRelease } from './protocol.js';
 import { compactActionRow, sortActiveFirstNewest, summarizeJobForAgent as summarizeJobContextForAgent } from './agent-context.js';
 import { usable } from './providers.js';
@@ -42,8 +42,12 @@ function isProjectScopedKind(kind: string): kind is 'project' | 'workspace' {
   return kind === 'project' || kind === 'workspace';
 }
 
+function isGlobalWorkspaceScope(scope: AgentScope): boolean {
+  return scope.kind === 'workspace' && scope.projectId === GLOBAL_WORKSPACE_PROJECT_ID;
+}
+
 function scopedProjectIdOf(scope: AgentScope): string | undefined {
-  return scope.kind === 'admin' ? undefined : scope.projectId;
+  return scope.kind === 'admin' || isGlobalWorkspaceScope(scope) ? undefined : scope.projectId;
 }
 
 function canUseAdminTargets(scope: AgentScope): boolean {
@@ -467,7 +471,8 @@ export function checkAgentJobs(scope: AgentScope, rawArgs: unknown) {
   const actionWatchLimit = Math.min(limit, 25);
   const scopeProjectId = scopedProjectIdOf(scope);
   const allowAdminTargets = canUseAdminTargets(scope);
-  const defaultScope = scope.kind === 'workspace' ? 'project' : 'thread';
+  const canCrossProject = scope.kind === 'admin' || isGlobalWorkspaceScope(scope);
+  const defaultScope = scope.kind === 'workspace' ? (isGlobalWorkspaceScope(scope) ? 'all' : 'project') : 'thread';
   let effectiveScope = args.scope || defaultScope;
   if (scopeProjectId && effectiveScope === 'all') effectiveScope = 'project';
   if (scopeProjectId && args.projectId && args.projectId !== scopeProjectId) {
@@ -493,7 +498,7 @@ export function checkAgentJobs(scope: AgentScope, rawArgs: unknown) {
     return true;
   });
 
-  if (args.projectId && scope.kind === 'admin') {
+  if (args.projectId && canCrossProject) {
     selectedJobs = selectedJobs.filter(j => j.projectId === args.projectId);
   }
   if (args.kind) {
@@ -511,7 +516,7 @@ export function checkAgentJobs(scope: AgentScope, rawArgs: unknown) {
   selectedJobs = sortActiveFirstNewest(selectedJobs, ['queued', 'running', 'awaiting_approval', 'blocked']);
 
   let selectedPipelines = lineage.pipelines.filter(p => {
-    if (args.projectId && scope.kind === 'admin' && p.projectId !== args.projectId) return false;
+    if (args.projectId && canCrossProject && p.projectId !== args.projectId) return false;
     if (effectiveScope === 'run') return lineage.runPipelineIds.has(p.id);
     if (effectiveScope === 'thread') return lineage.threadPipelineIds.has(p.id);
     return true;
@@ -520,7 +525,7 @@ export function checkAgentJobs(scope: AgentScope, rawArgs: unknown) {
 
   let selectedWorkflows = args.includeWorkflows
     ? lineage.workflows.filter(w => {
-        if (args.projectId && scope.kind === 'admin' && w.projectId !== args.projectId) return false;
+        if (args.projectId && canCrossProject && w.projectId !== args.projectId) return false;
         if (effectiveScope === 'thread' || effectiveScope === 'run') {
           return lineage.threadWorkflowIds.has(w.id) || Boolean(scopeProjectId && w.projectId === scopeProjectId);
         }
@@ -532,12 +537,12 @@ export function checkAgentJobs(scope: AgentScope, rawArgs: unknown) {
   const allTurns = args.includeSubagents ? all('workspaceTurns') : [];
   const allDeliveries = args.includeSubagents ? all('workspaceDeliveries') : [];
   const workspaceChildIds = scope.kind === 'workspace' && effectiveScope === 'thread'
-    ? new Set(expandDescendantSessions([scope.threadId], scope.projectId).filter(s => s.id !== scope.threadId).map(s => s.id))
+    ? new Set(expandDescendantSessions([scope.threadId], scopeProjectId).filter(s => s.id !== scope.threadId).map(s => s.id))
     : undefined;
-  let selectedSubagents = args.includeSubagents && (effectiveScope === 'project' || effectiveScope === 'all' || (scope.kind === 'admin' && Boolean(args.projectId)) || (scope.kind === 'workspace' && effectiveScope === 'thread'))
+  let selectedSubagents = args.includeSubagents && (effectiveScope === 'project' || effectiveScope === 'all' || (canCrossProject && Boolean(args.projectId)) || (scope.kind === 'workspace' && effectiveScope === 'thread'))
     ? lineage.sessions
         .filter(s => {
-          if (args.projectId && scope.kind === 'admin' && s.projectId !== args.projectId) return false;
+          if (args.projectId && canCrossProject && s.projectId !== args.projectId) return false;
           if (scope.kind === 'workspace') {
             if (s.id === scope.threadId) return false;
             if (workspaceChildIds) return workspaceChildIds.has(s.id);
@@ -561,7 +566,7 @@ export function checkAgentJobs(scope: AgentScope, rawArgs: unknown) {
           if (scope.kind === 'admin') {
             return effectiveScope === 'all' ? true : effectiveScope === 'run' ? r.adminRunId === scope.runId : r.adminThreadId === scope.threadId;
           }
-          return effectiveScope === 'project' ? true : effectiveScope === 'run' ? r.workspaceTurnId === scope.runId : r.workspaceSessionId === scope.threadId;
+          return (effectiveScope === 'project' || effectiveScope === 'all') ? true : effectiveScope === 'run' ? r.workspaceTurnId === scope.runId : r.workspaceSessionId === scope.threadId;
         })
         .sort((a, b) => String(b.created || '').localeCompare(String(a.created || '')))
         .slice(0, Math.min(limit, 20))
@@ -734,7 +739,7 @@ export function resumeAgentJob(scope: AgentScope, rawArgs: unknown, guardFn: () 
     thinkingLevel: targetThinking,
     resumePrompt: resumeText || (j.sessionFile ? 'Continue the previous task. Inspect the current state before repeating actions.' : null)
   });
-  return summarizeJobBriefForAgent(updated, { scopeKind: scope.kind, includeActions: scope.kind === 'admin' });
+  return summarizeJobBriefForAgent(updated, { scopeKind: scope.kind, includeActions: canUseAdminTargets(scope) });
 }
 
 const resumePipelineSchema = z.object({
@@ -1054,14 +1059,14 @@ function resolveWatchTargets(
   for (const id of input.actionIds || []) {
     if (!allowAdminTargets) throw Error('Admin actions are not available to project agents');
     const a = get('adminActions', id);
-    if (!a || (scope.kind === 'workspace' && a.workspaceSessionId !== scope.threadId && a.projectId !== scope.projectId)) {
+    if (!a || (scope.kind === 'workspace' && scope.projectId !== GLOBAL_WORKSPACE_PROJECT_ID && a.workspaceSessionId !== scope.threadId && a.projectId !== scope.projectId)) {
       throw Error(`Admin action "${id}" not found`);
     }
     actionIds.push(a.id);
   }
   for (const id of input.releaseIds || []) {
     if (!allowAdminTargets) throw Error('Releases are not available to project agents');
-    if (scope.kind === 'workspace' && !all('repos').some(r => r.projectId === scope.projectId && r.self)) {
+    if (scope.kind === 'workspace' && scope.projectId !== GLOBAL_WORKSPACE_PROJECT_ID && !all('repos').some(r => r.projectId === scope.projectId && r.self)) {
       throw Error('Releases are only available inside the self-repository project');
     }
     const r = get('releases', id);
@@ -1361,7 +1366,7 @@ export async function processWatches() {
           releaseIds: w.releaseIds || []
         },
         {
-          scopeProjectId: isProjectScopedKind(w.kind) ? w.projectId : undefined,
+          scopeProjectId: isProjectScopedKind(w.kind) && w.projectId !== GLOBAL_WORKSPACE_PROJECT_ID ? w.projectId : undefined,
           scopeKind: w.kind,
           allowAdminTargets,
           baselineJobIds: w.baselineJobIds || [],
@@ -1590,10 +1595,14 @@ export function createAgentJobTools(
       : scope.kind === 'workspace'
         ? 'this project assistant session (or across this project)'
         : 'this project/change conversation (or across this project)';
+  const isGlobalWs = isGlobalWorkspaceScope(scope);
+  const canCrossProject = scope.kind === 'admin' || isGlobalWs;
   const scopeEnum =
     scope.kind === 'admin'
       ? Type.Union([Type.Literal('thread'), Type.Literal('run'), Type.Literal('all')])
-      : Type.Union([Type.Literal('thread'), Type.Literal('run'), Type.Literal('project')]);
+      : isGlobalWs
+        ? Type.Union([Type.Literal('thread'), Type.Literal('run'), Type.Literal('project'), Type.Literal('all')])
+        : Type.Union([Type.Literal('thread'), Type.Literal('run'), Type.Literal('project')]);
   const allowAdminTargets = canUseAdminTargets(scope);
 
   return [
@@ -1603,7 +1612,7 @@ export function createAgentJobTools(
       Type.Object({
         scope: Type.Optional(scopeEnum),
         jobIds: Type.Optional(Type.Array(Type.String())),
-        ...(scope.kind === 'admin' ? { projectId: Type.Optional(Type.String()) } : {}),
+        ...(canCrossProject ? { projectId: Type.Optional(Type.String()) } : {}),
         status: Type.Optional(Type.Union(['all', 'active', 'done', 'attention', 'queued', 'running', 'awaiting_approval', 'completed', 'failed', 'blocked', 'interrupted', 'cancelled', 'idle'].map(v => Type.Literal(v)))),
         kind: Type.Optional(Type.String()),
         includeChildren: Type.Optional(Type.Boolean()),
@@ -1698,11 +1707,12 @@ export function createCheckSubagentsTool(session: Row, wrapTool: ToolWrapper) {
     }),
     raw => {
       const a = z.object({ sessionId: z.string().min(1).optional(), includeDescendants: z.boolean().default(true) }).parse(raw || {});
+      const scopedProject = session.projectId === GLOBAL_WORKSPACE_PROJECT_ID ? undefined : session.projectId;
       const seedIds = a.sessionId
-        ? [assertInProject('workspaceSessions', a.sessionId, session.projectId).id]
-        : all('workspaceSessions').filter(s => s.projectId === session.projectId && s.parentSessionId === session.id).map(s => s.id);
+        ? [(scopedProject ? assertInProject('workspaceSessions', a.sessionId, scopedProject) : (get('workspaceSessions', a.sessionId) ?? (() => { throw Error('Subagent session not found'); })())).id]
+        : all('workspaceSessions').filter(s => (!scopedProject || s.projectId === scopedProject) && s.parentSessionId === session.id).map(s => s.id);
       const sessions = a.includeDescendants
-        ? expandDescendantSessions(seedIds, session.projectId)
+        ? expandDescendantSessions(seedIds, scopedProject)
         : seedIds.map(id => get('workspaceSessions', id)!).filter(Boolean);
       const turns = all('workspaceTurns');
       const deliveries = all('workspaceDeliveries');
@@ -1741,11 +1751,12 @@ export function createWorkspaceJobTools(session: Row, wrapTool: ToolWrapper) {
           includeWorkflows: z.boolean().default(true),
           includeSubagents: z.boolean().default(true)
         }).parse(raw || {});
-        const projectJobs = all('jobs').filter(j => j.projectId === session.projectId);
+        const scopedProject = session.projectId === GLOBAL_WORKSPACE_PROJECT_ID ? undefined : session.projectId;
+        const projectJobs = scopedProject ? all('jobs').filter(j => j.projectId === scopedProject) : all('jobs');
         let jobs = projectJobs;
         if (a.jobIds?.length) {
-          const ids = a.jobIds.map(id => assertInProject('jobs', id, session.projectId).id);
-          jobs = expandDescendantJobs(ids, session.projectId);
+          const ids = a.jobIds.map(id => (scopedProject ? assertInProject('jobs', id, scopedProject) : (get('jobs', id) ?? (() => { throw Error(`Job "${id}" not found`); })())).id);
+          jobs = expandDescendantJobs(ids, scopedProject);
         }
         if (a.status !== 'all') {
           jobs = jobs.filter(j => {
@@ -1756,10 +1767,10 @@ export function createWorkspaceJobTools(session: Row, wrapTool: ToolWrapper) {
           });
         }
         jobs.sort((x, y) => String(y.updated || y.created || '').localeCompare(String(x.updated || x.created || '')));
-        const pipelines = all('changePipelines').filter(p => p.projectId === session.projectId);
-        const workflows = a.includeWorkflows ? all('workflows').filter(w => w.projectId === session.projectId) : [];
-        const childSeeds = all('workspaceSessions').filter(s => s.projectId === session.projectId && s.parentSessionId === session.id).map(s => s.id);
-        const subagentRows = a.includeSubagents ? expandDescendantSessions(childSeeds, session.projectId) : [];
+        const pipelines = scopedProject ? all('changePipelines').filter(p => p.projectId === scopedProject) : all('changePipelines');
+        const workflows = a.includeWorkflows ? (scopedProject ? all('workflows').filter(w => w.projectId === scopedProject) : all('workflows')) : [];
+        const childSeeds = all('workspaceSessions').filter(s => (!scopedProject || s.projectId === scopedProject) && s.parentSessionId === session.id).map(s => s.id);
+        const subagentRows = a.includeSubagents ? expandDescendantSessions(childSeeds, scopedProject) : [];
         const turns = a.includeSubagents ? all('workspaceTurns') : [];
         const deliveries = a.includeSubagents ? all('workspaceDeliveries') : [];
         const subagents = subagentRows.map(s => summarizeSubagentSession(s, turns, deliveries));

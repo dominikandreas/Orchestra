@@ -5,7 +5,7 @@ import { mkdir,readFile } from 'node:fs/promises';
 import { existsSync,readFileSync,writeFileSync,readdirSync,statSync,rmSync } from 'node:fs';
 import { join,resolve,isAbsolute } from 'node:path';
 import { all,get,put,del,audit,event,events,allEvents,maxEventSeq,copyEvents,deleteEventsForJob,dataDir,redact,hash,type Row } from './store.js';
-import { coalesceEvents,summarizeAction,summarizeJob,summarizeMessage,summarizePlugin,summarizeRelease,summarizeResource } from './protocol.js';
+import { coalesceEvents,summarizeAction,summarizeAdminAction,summarizeJob,summarizeMessage,summarizePlugin,summarizeRelease,summarizeResource } from './protocol.js';
 import {
  DEFAULT_TERMINAL_OUTPUT_LIMIT,
  approvalSignature,
@@ -40,27 +40,7 @@ const starting=new Set<string>();
 const activePromises=new Set<Promise<void>>();
 let shuttingDown=false;
 const tokenCache=new Map<string,{mtimeMs:number;size:number;value:{tokens:{input:number;output:number;cacheRead:number;cacheWrite:number;total:number};compactions:any[]}}>();
-export function summarizeAdminAction(action:Row){
- const base=summarizeAction(action);
- if(action.action?.kind==='deploy'&&action.action?.deploymentId){
-  const rel=get('releases',action.action.deploymentId);
-  if(rel){
-   return {
-    ...base,
-    releaseSummary:{
-     id:rel.id,
-     sha:rel.sha,
-     status:rel.status,
-     health:rel.health,
-     verifiedAt:rel.verifiedAt,
-     source:rel.source,
-     changeId:rel.changeId
-    }
-   };
-  }
- }
- return base;
-}
+export { summarizeAdminAction };
 export function adminSnapshot(userId:string,options:{summary?:boolean}={}){
  requireAdministrator(userId);
  const byDate=(a:Row,b:Row)=>new Date(b.updated||b.created).getTime()-new Date(a.updated||a.created).getTime();

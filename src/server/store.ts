@@ -8,6 +8,7 @@ export const dataDir=resolve(process.env.RELAY_DATA_DIR||process.env.ORCHESTRA_D
 mkdirSync(dataDir,{recursive:true,mode:0o700});
 export const db=new DatabaseSync(join(dataDir,'relay.sqlite'));
 db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS records(kind TEXT NOT NULL,id TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(kind,id)); CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,job TEXT NOT NULL,type TEXT NOT NULL,data TEXT NOT NULL,created TEXT NOT NULL); CREATE INDEX IF NOT EXISTS events_job ON events(job,seq); PRAGMA user_version=1;`);
+export const GLOBAL_WORKSPACE_PROJECT_ID="__global__";
 export type Row={id:string;created:string;updated:string;[key:string]:any};
 let revision=1;
 export function storeRevision(){return revision;}
@@ -19,6 +20,8 @@ function emitChange(kind:string,id:string,row?:Row){
   id,
   projectId:row?.projectId,
   sessionId:row?.sessionId,
+  workspaceSessionId:row?.workspaceSessionId,
+  pipelineId:row?.pipelineId,
   changeId:row?.changeId,
   threadId:row?.threadId,
   jobId:row?.jobId,
@@ -28,7 +31,7 @@ function emitChange(kind:string,id:string,row?:Row){
 }
 export function all(kind:string):Row[]{return (db.prepare('SELECT data FROM records WHERE kind=?').all(kind) as any[]).map(r=>JSON.parse(r.data));}
 export function get(kind:string,id:string):Row|undefined{if(!id)return undefined;const r=db.prepare('SELECT data FROM records WHERE kind=? AND id=?').get(kind,id) as any;return r?JSON.parse(r.data):undefined;}
-export function put(kind:string,entry:Partial<Row>&{id?:string}):Row{const old=entry.id?get(kind,entry.id):undefined;const now=new Date().toISOString();const row={id:randomUUID(),created:now,...old,...entry,updated:now} as Row;db.prepare('INSERT OR REPLACE INTO records(kind,id,data) VALUES(?,?,?)').run(kind,row.id,JSON.stringify(row));emitChange(kind,row.id,row);return row;}
+export function put(kind:string,entry:Partial<Row>&{id?:string}):Row{if(kind==="projects"&&entry.id===GLOBAL_WORKSPACE_PROJECT_ID)throw Error("Reserved project ID");const old=entry.id?get(kind,entry.id):undefined;const now=new Date().toISOString();const row={id:randomUUID(),created:now,...old,...entry,updated:now} as Row;db.prepare('INSERT OR REPLACE INTO records(kind,id,data) VALUES(?,?,?)').run(kind,row.id,JSON.stringify(row));emitChange(kind,row.id,row);return row;}
 export function del(kind:string,id:string){const old=get(kind,id);db.prepare('DELETE FROM records WHERE kind=? AND id=?').run(kind,id);if(old)emitChange(kind,id,old);}
 export function transaction<T>(fn:()=>T):T{db.exec('BEGIN IMMEDIATE');try{const result=fn();db.exec('COMMIT');return result;}catch(e){db.exec('ROLLBACK');throw e;}}
 export const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
@@ -74,7 +77,7 @@ export function searchEvents(q:string,types:string[],limit=2000,jobs?:string[]){
  return (db.prepare(`SELECT seq,job,type,data FROM events WHERE type IN (${typeSql}) AND data LIKE ? ESCAPE '\\' ORDER BY seq DESC LIMIT ?`).all(...types,pattern,limit) as any[]).map(r=>({...r,data:JSON.parse(r.data)}));
 }
 export const admin=(u:Row)=>['owner','admin'].includes(u.role);
-export const canProject=(u:Row,id:string)=>admin(u)||(u.projects||[]).includes(id);
+export const canProject=(u:Row,id:string)=>id===GLOBAL_WORKSPACE_PROJECT_ID?admin(u):admin(u)||(u.projects||[]).includes(id);
 export const canOperate=(u:Row,id:string)=>canProject(u,id)&&u.role!=='viewer';
 export function audit(actor:string,action:string,target:string){put('audit',{actor,action,target});}
 export function issueInvite(userId?:string,role='viewer',projects:string[]=[],hours=24){const secret=token();const row=put('invites',{hash:hash(secret),userId,role,projects,expires:Date.now()+hours*3600000});return {id:row.id,token:secret};}

@@ -2,7 +2,18 @@ import { existsSync, mkdirSync, writeFileSync, renameSync, unlinkSync, realpathS
 import { join, resolve, relative, dirname, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { all, get, put, del, transaction, hash, redact, audit, dataDir, canProject, canOperate, type Row } from './store.js';
+import { all, get, put, del, transaction, hash, redact, audit, dataDir, admin, canProject, canOperate, GLOBAL_WORKSPACE_PROJECT_ID, type Row } from './store.js';
+export { GLOBAL_WORKSPACE_PROJECT_ID };
+export function virtualGlobalProject(): Row {
+ return {
+  id: GLOBAL_WORKSPACE_PROJECT_ID,
+  name: 'Global Admin Workspace',
+  description: 'Workspace-wide administration, cross-project orchestration, self-releases, skills, and host operations.',
+  global: true,
+  created: '',
+  updated: ''
+ };
+}
 import { projectKnowledge } from './project-metadata.js';
 import { command, locked } from './git.js';
 import { cleanGitEnvironment, gitOutput } from './git-process.js';
@@ -32,7 +43,12 @@ export function isProtectedRelPath(relPath: string): boolean {
 
 export function access(userId:string,deviceId:string,projectId:string,write=false){
  const user=get('users',userId),device=get('devices',deviceId);
- if(!user||user.disabled||device?.userId!==userId||!get('projects',projectId)||!(write?canOperate(user,projectId):canProject(user,projectId)))throw Error('Workspace access revoked');
+ if(!user||user.disabled||device?.userId!==userId)throw Error('Workspace access revoked');
+ if(projectId===GLOBAL_WORKSPACE_PROJECT_ID){
+  if(!admin(user))throw Object.assign(Error('Administrator access required for global workspace'),{statusCode:403});
+  return user;
+ }
+ if(!get('projects',projectId)||!(write?canOperate(user,projectId):canProject(user,projectId)))throw Error('Workspace access revoked');
  return user;
 }
 export function scoped(kind:string,id:string,projectId:string){const row=get(kind,id);if(!row||row.projectId!==projectId)throw Error('Workspace resource outside project');return row;}
@@ -53,6 +69,7 @@ export function validateScopeDirectory(directory:string):string{
  return trimmed;
 }
 export function mapRepositories(projectId:string){
+ if(projectId===GLOBAL_WORKSPACE_PROJECT_ID)return [];
  for(const repo of all('repos').filter(r=>r.projectId===projectId&&r.status==='ready')){
   const id=hash(`workspace-repo:${repo.id}`);
   if(!get('workspaceScopes',id))put('workspaceScopes',{id,projectId,repoId:repo.id,name:repo.name,directory:'.',revision:randomUUID()});
@@ -60,12 +77,14 @@ export function mapRepositories(projectId:string){
  return all('workspaceScopes').filter(r=>r.projectId===projectId);
 }
 export function createScope(projectId:string,repoId:string,name:string,directory:string){
+ if(projectId===GLOBAL_WORKSPACE_PROJECT_ID)throw Object.assign(Error('Global workspace does not support subproject repository mappings'),{statusCode:400});
  scoped('repos',repoId,projectId);
  const cleanName=validateScopeName(name);
  const cleanDirectory=validateScopeDirectory(directory);
  return put('workspaceScopes',{projectId,repoId,name:cleanName,directory:cleanDirectory,revision:randomUUID()});
 }
 export function updateScope(projectId:string,scopeId:string,patch:{name?:string;directory?:string}){
+ if(projectId===GLOBAL_WORKSPACE_PROJECT_ID)throw Object.assign(Error('Global workspace does not support subproject repository mappings'),{statusCode:400});
  const scope=scoped('workspaceScopes',scopeId,projectId);
  if(patch.name===undefined&&patch.directory===undefined)throw Error('Provide name or directory to update');
  const auto=isAutoScope(scope);
@@ -81,6 +100,7 @@ export function updateScope(projectId:string,scopeId:string,patch:{name?:string;
  return {...updated,auto};
 }
 export function deleteScope(projectId:string,scopeId:string){
+ if(projectId===GLOBAL_WORKSPACE_PROJECT_ID)throw Object.assign(Error('Global workspace does not support subproject repository mappings'),{statusCode:400});
  const scope=scoped('workspaceScopes',scopeId,projectId);
  if(isAutoScope(scope))throw Object.assign(Error('Default repository root subproject cannot be deleted'),{statusCode:400});
  del('workspaceScopes',scope.id);
@@ -172,9 +192,23 @@ export function acquireLease(root:string,turnId:string){return transaction(()=>{
 });}
 export function releaseLease(turnId:string){del('workspaceLeases',turnId);}
 
-export const memoryRoot=(projectId:string)=>join(dataDir,'workspace-memory',safeId(projectId));
+export const memoryRoot=(projectId:string)=>projectId===GLOBAL_WORKSPACE_PROJECT_ID?join(dataDir,'workspace-global-memory'):join(dataDir,'workspace-memory',safeId(projectId));
 function memoryKeys(session:Row){return ['INSTRUCTIONS.md','MEMORY.md',`agents/${safeId(session.agentId)}/IDENTITY.md`,`agents/${safeId(session.agentId)}/MEMORY.md`,...(session.scopeId?[`subprojects/${safeId(session.scopeId)}/INSTRUCTIONS.md`,`subprojects/${safeId(session.scopeId)}/MEMORY.md`,`subprojects/${safeId(session.scopeId)}/agents/${safeId(session.agentId)}/MEMORY.md`]:[])];}
-export async function initializeMemory(project:Row){
+export async function initializeMemory(projectOrId:Row|string){
+ const projectId=typeof projectOrId==='string'?projectOrId:projectOrId?.id;
+ if(!projectId)throw Error('Project not found');
+ if(projectId===GLOBAL_WORKSPACE_PROJECT_ID){
+  await locked(`workspace-memory-init:${GLOBAL_WORKSPACE_PROJECT_ID}`,async()=>{
+   const root=memoryRoot(GLOBAL_WORKSPACE_PROJECT_ID);mkdirSync(root,{recursive:true,mode:0o700});
+   if(get('workspaceMigrations',GLOBAL_WORKSPACE_PROJECT_ID))return;
+   const initialMemory='# Global Admin Memory\n\nCurated workspace-wide operational decisions and notes.\n';
+   for(const [name,text] of [['INSTRUCTIONS.md',''],['MEMORY.md',initialMemory]])if(!existsSync(join(root,name)))writeFileSync(join(root,name),text,{mode:0o600,flag:'wx'});
+   put('workspaceMigrations',{id:GLOBAL_WORKSPACE_PROJECT_ID,version:1,policy:'additive-no-overwrite'});
+  });
+  return;
+ }
+ const project=typeof projectOrId==='string'?get('projects',projectId)!:projectOrId;
+ if(!project)throw Error('Project not found');
  await locked(`workspace-memory-init:${project.id}`,async()=>{
   const root=memoryRoot(project.id);mkdirSync(root,{recursive:true,mode:0o700});
   if(get('workspaceMigrations',project.id))return;
@@ -246,7 +280,7 @@ function safeAgentMemoryEntries(root:string,dirRel:string,prefix:string):string[
 function isValidAgentForMemory(projectId:string,agentId:string,relPath:string):boolean{
  if(agentId==='orchestra')return true;
  const ag=get('agents',agentId);
- if(ag&&(!ag.projectId||ag.projectId===projectId))return true;
+ if(ag&&(!ag.projectId||(projectId!==GLOBAL_WORKSPACE_PROJECT_ID&&ag.projectId===projectId)))return true;
  try{
   filePath(memoryRoot(projectId),relPath,false);
   return true;

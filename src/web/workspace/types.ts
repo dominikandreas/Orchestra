@@ -97,6 +97,7 @@ export interface WorkspaceMemoryFile {
   content: string;
   revision: string;
   missing?: boolean;
+  readOnly?: boolean;
 }
 
 export interface WorkspaceFileEntry {

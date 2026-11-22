@@ -506,6 +506,8 @@ const ORCHESTRA_DASHBOARD_PAGES = new Set([
   '/jobs',
   '/previews',
   '/home',
+  '/project',
+  '/projects',
   '/sessions',
   '/changes',
   '/automations',

@@ -3797,3 +3797,6 @@ button.ws-lineage-item:hover {
     transition-duration: 0.01ms !important;
   }
 }
+
+.ws-inline-project-link { display: inline-flex; align-items: center; gap: 4px; border: 0; background: transparent; color: var(--accent); font: inherit; font-size: inherit; padding: 0; cursor: pointer; }
+.ws-inline-project-link:hover { text-decoration: underline; }

@@ -56,7 +56,7 @@ export function guard(turn:Row){
  const current=get('workspaceTurns',turn.id);
  if(current?.status!=='running')throw Error('Turn no longer running');
  if(current.hostAuthority&&!admin(user))throw Error('Host shell administrator authority revoked');
- if(s.scopeId&&get('workspaceScopes',s.scopeId)?.revision!==turn.scopeRevision)throw Error('Subproject mapping changed; permission expired');
+ if(s.scopeId){const scope=get('workspaceScopes',s.scopeId);if(!scope||scope.projectId!==s.projectId)throw Error('Subproject mapping was deleted; permission expired');if(scope.revision!==turn.scopeRevision)throw Error('Subproject mapping changed; permission expired');}
  if(!usable(turn.connectionId,turn.authorId,turn.projectId))throw Error('Provider access revoked');
  return {session:s,user};
 }
@@ -71,7 +71,7 @@ export function startTurn(userId:string,deviceId:string,sessionId:string,input:{
  if(!usable(input.connectionId,userId,s.projectId))throw Error('Choose a connected provider available to this project');
  if([...active.keys()].some(id=>get('workspaceTurns',id)?.sessionId===s.id))throw Error('Session is executing or stopping; wait for execution cleanup before sending another message');
  if(all('workspaceTurns').some(t=>t.sessionId===s.id&&['queued','running'].includes(t.status)))throw Error('Session already has an active turn');
- if(s.scopeId&&get('workspaceScopes',s.scopeId)?.revision!==s.scopeRevision)throw Error('Mapping changed; create a new session');
+ if(s.scopeId){const scope=get('workspaceScopes',s.scopeId);if(!scope||scope.projectId!==s.projectId)throw Error('Subproject mapping was deleted; create a new session');if(scope.revision!==s.scopeRevision)throw Error('Subproject mapping changed; create a new session');}
  setWatchKindActive('workspace',true);
  const thinkingLevel=validateThinkingLevel(input.thinkingLevel)??validateThinkingLevel(s.thinkingLevel)??'off';
  const turn=put('workspaceTurns',{sessionId:s.id,projectId:s.projectId,authorId:userId,deviceId,scopeRevision:s.scopeRevision,message:input.message,connectionId:input.connectionId,model:input.model,thinkingLevel,allowEdits:input.allowEdits===true,allowCommands:input.allowCommands===true,status:'queued',...(input.watchId?{watchId:input.watchId}:{}),...(input.watchDepth!==undefined?{watchDepth:input.watchDepth}:{})});

@@ -142,6 +142,14 @@ export const autonomyModes=[
 ];
 export const autonomyLabel=(v?:string)=>autonomyModes.find(m=>m.value===v)?.label||'Prepare';
 
+export function repoSourceMeta(repo?:Item):{kind:'self'|'remote'|'local'|'unknown';label:string;tone:string}{
+ if(repo?.self)return {kind:'self',label:'Self mirror',tone:'neutral'};
+ const src=String(repo?.source||'').trim();
+ if(/^(https?:\/\/|ssh:\/\/|git:\/\/|git@)/i.test(src))return {kind:'remote',label:'Remote Git',tone:'live'};
+ if(src)return {kind:'local',label:'Local path',tone:'neutral'};
+ return {kind:'unknown',label:'Unconfigured',tone:'warn'};
+}
+
 export const jobKinds=[
  {value:'implement',label:'Implement'},
  {value:'review',label:'Review'},

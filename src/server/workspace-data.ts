@@ -1,13 +1,15 @@
-import { existsSync, mkdirSync, writeFileSync, renameSync, realpathSync, lstatSync, readdirSync, openSync, closeSync, fstatSync, readSync, constants } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync, renameSync, unlinkSync, realpathSync, lstatSync, readdirSync, openSync, closeSync, fstatSync, readSync, constants } from 'node:fs';
 import { join, resolve, relative, dirname, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { all, get, put, del, transaction, hash, redact, dataDir, canProject, canOperate, type Row } from './store.js';
+import { all, get, put, del, transaction, hash, redact, audit, dataDir, canProject, canOperate, type Row } from './store.js';
 import { projectKnowledge } from './project-metadata.js';
 import { command, locked } from './git.js';
 import { cleanGitEnvironment, gitOutput } from './git-process.js';
 
 const MAX_INSPECT_BYTES = 131072;
+const MAX_MEMORY_BYTES = 65536;
+const MAX_LEGACY_ARCHIVE_BYTES = 512 * 1024;
 
 function isProtectedSegment(part: string): boolean {
  const lower = part.toLowerCase();
@@ -37,6 +39,19 @@ export function scoped(kind:string,id:string,projectId:string){const row=get(kin
 export function inside(root:string,path:string){const rel=relative(root,path);return rel===''||(!rel.startsWith('..'+sep)&&rel!=='..'&&!rel.startsWith(sep));}
 export function safeId(id:string){if(!/^[a-zA-Z0-9_-]{1,160}$/.test(id))throw Error('Invalid workspace ID');return id;}
 export const checkoutPath=(repoId:string)=>join(dataDir,'workspace-checkouts',safeId(repoId));
+export function isAutoScope(scope:Row):boolean{
+ return Boolean(scope?.repoId&&scope.id===hash(`workspace-repo:${scope.repoId}`));
+}
+export function validateScopeName(name:string):string{
+ const trimmed=typeof name==='string'?name.trim():'';
+ if(!trimmed||trimmed.length>160||/[\x00-\x1f\x7f]/.test(trimmed))throw Error('Invalid subproject name');
+ return trimmed;
+}
+export function validateScopeDirectory(directory:string):string{
+ const trimmed=typeof directory==='string'?directory.trim():'';
+ if(!trimmed||trimmed.includes('\\')||trimmed.startsWith('/')||trimmed.split('/').some(p=>p==='..'||p===''||isProtectedSegment(p))||/[\x00-\x1f\x7f]/.test(trimmed))throw Error('Invalid subproject directory');
+ return trimmed;
+}
 export function mapRepositories(projectId:string){
  for(const repo of all('repos').filter(r=>r.projectId===projectId&&r.status==='ready')){
   const id=hash(`workspace-repo:${repo.id}`);
@@ -46,12 +61,37 @@ export function mapRepositories(projectId:string){
 }
 export function createScope(projectId:string,repoId:string,name:string,directory:string){
  scoped('repos',repoId,projectId);
- if(!directory||directory.includes('\\')||directory.startsWith('/')||directory.split('/').some(p=>p==='..'||p===''||isProtectedSegment(p))||/[\x00-\x1f\x7f]/.test(directory))throw Error('Invalid subproject directory');
- return put('workspaceScopes',{projectId,repoId,name,directory,revision:randomUUID()});
+ const cleanName=validateScopeName(name);
+ const cleanDirectory=validateScopeDirectory(directory);
+ return put('workspaceScopes',{projectId,repoId,name:cleanName,directory:cleanDirectory,revision:randomUUID()});
+}
+export function updateScope(projectId:string,scopeId:string,patch:{name?:string;directory?:string}){
+ const scope=scoped('workspaceScopes',scopeId,projectId);
+ if(patch.name===undefined&&patch.directory===undefined)throw Error('Provide name or directory to update');
+ const auto=isAutoScope(scope);
+ const nextName=patch.name!==undefined?validateScopeName(patch.name):scope.name;
+ let nextDirectory=scope.directory;
+ let directoryChanged=false;
+ if(patch.directory!==undefined){
+  nextDirectory=validateScopeDirectory(patch.directory);
+  if(auto&&nextDirectory!=='.')throw Object.assign(Error('Default repository root subproject directory cannot be changed'),{statusCode:400});
+  directoryChanged=nextDirectory!==scope.directory;
+ }
+ const updated=put('workspaceScopes',{id:scope.id,name:nextName,directory:nextDirectory,...(directoryChanged?{revision:randomUUID()}:{})});
+ return {...updated,auto};
+}
+export function deleteScope(projectId:string,scopeId:string){
+ const scope=scoped('workspaceScopes',scopeId,projectId);
+ if(isAutoScope(scope))throw Object.assign(Error('Default repository root subproject cannot be deleted'),{statusCode:400});
+ del('workspaceScopes',scope.id);
+ return {ok:true,id:scope.id};
 }
 export async function resolveScope(projectId:string,scopeId?:string){
  if(!scopeId)return undefined;
- const scope=scoped('workspaceScopes',scopeId,projectId),repo=scoped('repos',scope.repoId,projectId);
+ const rawScope=get('workspaceScopes',scopeId);
+ if(!rawScope)throw Error('Subproject mapping was deleted; create a new session');
+ if(rawScope.projectId!==projectId)throw Error('Workspace resource outside project');
+ const scope=rawScope,repo=scoped('repos',scope.repoId,projectId);
  const checkout=checkoutPath(repo.id);
  await locked(`workspace-clone:${repo.id}`,async()=>{
   if(existsSync(checkout))return;
@@ -163,6 +203,130 @@ export function writeMemory(session:Row,path:string,content:string,revision:stri
   const temp=full+'.'+randomUUID();writeFileSync(temp,content,{mode:0o600,flag:'wx'});renameSync(temp,full);
   put('workspaceMemoryEdits',{projectId:session.projectId,sessionId:session.id,agentId:session.agentId,path,actor,previousRevision:revision,revision:hash(content)});
   return readMemory(session,path)[0];
+ });
+}
+
+export interface ProjectMemoryFile{
+ path:string;
+ content:string;
+ revision:string;
+ missing:boolean;
+ readOnly:boolean;
+}
+
+function readProjectMemoryFile(root:string,relPath:string,readOnly:boolean,maxBytes=MAX_MEMORY_BYTES):ProjectMemoryFile{
+ const full=filePath(root,relPath,true);
+ const missing=!existsSync(full);
+ const content=missing?'':withScopedPath(root,relPath,false,pinned=>readTextFile(pinned,maxBytes));
+ if(!readOnly&&Buffer.byteLength(content,'utf8')>MAX_MEMORY_BYTES){
+  throw Error(`Memory file too large: ${relPath}`);
+ }
+ return {path:relPath,content,revision:hash(content),missing,readOnly};
+}
+
+function safeAgentMemoryEntries(root:string,dirRel:string,prefix:string):string[]{
+ const dirFull=join(root,dirRel);
+ if(!existsSync(dirFull)||hasSymlinkSegment(root,dirRel))return [];
+ let stat;
+ try{stat=lstatSync(dirFull);}catch{return [];}
+ if(stat.isSymbolicLink()||!stat.isDirectory())return [];
+ const out:string[]=[];
+ for(const entry of readdirSync(dirFull,{withFileTypes:true})){
+  if(entry.isSymbolicLink()||!entry.isDirectory())continue;
+  if(!/^[a-zA-Z0-9_-]{1,160}$/.test(entry.name))continue;
+  const rel=`${prefix}/${entry.name}/MEMORY.md`;
+  try{
+   filePath(root,rel,false);
+   out.push(rel);
+  }catch{}
+ }
+ return out.sort((a,b)=>a.localeCompare(b));
+}
+
+function isValidAgentForMemory(projectId:string,agentId:string,relPath:string):boolean{
+ if(agentId==='orchestra')return true;
+ const ag=get('agents',agentId);
+ if(ag&&(!ag.projectId||ag.projectId===projectId))return true;
+ try{
+  filePath(memoryRoot(projectId),relPath,false);
+  return true;
+ }catch{
+  return false;
+ }
+}
+
+export function isWritableProjectMemoryPath(projectId:string,relPath:string):boolean{
+ if(!relPath||isProtectedRelPath(relPath)||relPath==='LEGACY-KNOWLEDGE.md'||relPath==='IDENTITY.md'||relPath.endsWith('/IDENTITY.md'))return false;
+ if(relPath==='INSTRUCTIONS.md'||relPath==='MEMORY.md')return true;
+ const subMatch=/^subprojects\/([a-zA-Z0-9_-]{1,160})\/(INSTRUCTIONS|MEMORY)\.md$/.exec(relPath);
+ if(subMatch){
+  const scope=get('workspaceScopes',subMatch[1]);
+  return Boolean(scope&&scope.projectId===projectId);
+ }
+ const agentMatch=/^agents\/([a-zA-Z0-9_-]{1,160})\/MEMORY\.md$/.exec(relPath);
+ if(agentMatch){
+  return isValidAgentForMemory(projectId,agentMatch[1],relPath);
+ }
+ const subAgentMatch=/^subprojects\/([a-zA-Z0-9_-]{1,160})\/agents\/([a-zA-Z0-9_-]{1,160})\/MEMORY\.md$/.exec(relPath);
+ if(subAgentMatch){
+  const scope=get('workspaceScopes',subAgentMatch[1]);
+  return Boolean(scope&&scope.projectId===projectId&&isValidAgentForMemory(projectId,subAgentMatch[2],relPath));
+ }
+ return false;
+}
+
+export function readProjectMemory(projectId:string):ProjectMemoryFile[]{
+ const root=memoryRoot(projectId);
+ const scopes=mapRepositories(projectId);
+ const files:ProjectMemoryFile[]=[];
+ const seen=new Set<string>();
+ const add=(relPath:string,readOnly:boolean,maxBytes=MAX_MEMORY_BYTES)=>{
+  if(seen.has(relPath))return;
+  seen.add(relPath);
+  files.push(readProjectMemoryFile(root,relPath,readOnly,maxBytes));
+ };
+ add('INSTRUCTIONS.md',false);
+ add('MEMORY.md',false);
+ const legacyFull=filePath(root,'LEGACY-KNOWLEDGE.md',true);
+ if(existsSync(legacyFull)){
+  add('LEGACY-KNOWLEDGE.md',true,MAX_LEGACY_ARCHIVE_BYTES);
+ }
+ for(const scope of scopes){
+  const sid=safeId(scope.id);
+  add(`subprojects/${sid}/INSTRUCTIONS.md`,false);
+  add(`subprojects/${sid}/MEMORY.md`,false);
+ }
+ for(const rel of safeAgentMemoryEntries(root,'agents','agents')){
+  add(rel,false);
+ }
+ for(const scope of scopes){
+  const sid=safeId(scope.id);
+  for(const rel of safeAgentMemoryEntries(root,`subprojects/${sid}/agents`,`subprojects/${sid}/agents`)){
+   add(rel,false);
+  }
+ }
+ return files;
+}
+
+export function writeProjectMemory(projectId:string,path:string,content:string,revision:string,actorId:string):ProjectMemoryFile{
+ if(!isWritableProjectMemoryPath(projectId,path))throw Object.assign(Error('Memory write scope denied'),{statusCode:400});
+ if(typeof content!=='string'||Buffer.byteLength(content,'utf8')>MAX_MEMORY_BYTES)throw Object.assign(Error('Memory file too large'),{statusCode:400});
+ const root=memoryRoot(projectId);
+ mkdirSync(root,{recursive:true,mode:0o700});
+ return transaction(()=>{
+  const current=readProjectMemoryFile(root,path,false,MAX_MEMORY_BYTES);
+  if(current.revision!==revision)throw Object.assign(Error('Memory changed; read again before updating'),{statusCode:400});
+  withScopedPath(root,path,true,target=>{
+   const temp=`${target}.${randomUUID()}`;
+   try{
+    writeFileSync(temp,content,{mode:0o600,flag:'wx'});
+    renameSync(temp,target);
+   }finally{
+    try{unlinkSync(temp);}catch(e:any){if(e.code!=='ENOENT')throw e;}
+   }
+  });
+  audit(actorId,'workspace.memory.update',`${projectId}:${path}`);
+  return readProjectMemoryFile(root,path,false,MAX_MEMORY_BYTES);
  });
 }
 

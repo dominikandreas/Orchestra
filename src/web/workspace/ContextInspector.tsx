@@ -325,7 +325,7 @@ export function ContextInspector({
   const byteRatio = Math.min(100, Math.round((draftBytes / MAX_MEMORY_BYTES) * 100));
   const byteTone = byteRatio >= 95 ? 'bad' : byteRatio >= 80 ? 'warn' : 'ok';
   const memoryDirty = currentMemoryFile ? memoryDraft !== currentMemoryFile.content : false;
-  const isMemoryReadOnly = !canEdit || memoryPath.endsWith('/IDENTITY.md');
+  const isMemoryReadOnly = !canEdit || currentMemoryMeta.isReadOnly;
 
   const copyText = async (text: string) => {
     try {
@@ -624,10 +624,12 @@ export function ContextInspector({
               )}
 
               <div className="ws-memory-footer">
-                {memoryPath.endsWith('/IDENTITY.md') ? (
+                {currentMemoryMeta.isReadOnly ? (
                   <span className="ws-readonly-note">
                     <Lock size={12} aria-hidden="true" />
-                    Snapshotted identity (read-only)
+                    {memoryPath === 'LEGACY-KNOWLEDGE.md'
+                      ? 'Legacy archive (read-only)'
+                      : 'Snapshotted identity (read-only)'}
                   </span>
                 ) : canEdit ? (
                   <>

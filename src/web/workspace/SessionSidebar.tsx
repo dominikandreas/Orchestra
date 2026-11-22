@@ -8,6 +8,7 @@ import {
   FolderGit2,
   FolderTree,
   History,
+  Layers,
   Pencil,
   Pin,
   PinOff,
@@ -65,6 +66,7 @@ interface SessionSidebarProps {
   onDirectoryChange: (v: string) => void;
   onAddScope: () => void;
   onExportLegacy: () => void;
+  onOpenProject?: () => void;
 }
 
 function sortSessions(list: WorkspaceSession[]): WorkspaceSession[] {
@@ -112,7 +114,8 @@ export function SessionSidebar({
   directory,
   onDirectoryChange,
   onAddScope,
-  onExportLegacy
+  onExportLegacy,
+  onOpenProject
 }: SessionSidebarProps) {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<SessionFilter>('all');
@@ -412,6 +415,20 @@ export function SessionSidebar({
               </span>
             </>
           )}
+          {onOpenProject && (
+            <>
+              <span>·</span>
+              <button
+                type="button"
+                className="ws-inline-project-link"
+                onClick={onOpenProject}
+                title="Open Project page for knowledge, repositories, and subprojects"
+              >
+                <Layers size={11} aria-hidden="true" />
+                <span>Project page</span>
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -671,6 +688,17 @@ export function SessionSidebar({
                 Add mapping
               </button>
             </form>
+            {onOpenProject && (
+              <button
+                type="button"
+                className="btn btn-sm ws-btn-full"
+                style={{ marginTop: 6 }}
+                onClick={onOpenProject}
+              >
+                <Layers size={12} aria-hidden="true" />
+                Manage subprojects &amp; knowledge
+              </button>
+            )}
           </details>
         )}
 

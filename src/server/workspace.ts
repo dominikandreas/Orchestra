@@ -6,11 +6,16 @@ import { isAllowedWorkspaceModel, usable, workspaceModelRuntime } from './provid
 import {
  access,
  scoped,
+ isAutoScope,
  mapRepositories,
  createScope,
+ updateScope,
+ deleteScope,
  initializeMemory,
  readMemory,
  writeMemory,
+ readProjectMemory,
+ writeProjectMemory,
  inspectWorkspaceFiles,
  readWorkspaceScopedFile,
  inspectWorkspaceDiff
@@ -91,7 +96,10 @@ export function registerWorkspaceRoutes(
   if (!s.scopeId) {
    throw Object.assign(Error('Session has no mapped subproject'), { statusCode: 400 });
   }
-  const scope = scoped('workspaceScopes', s.scopeId, s.projectId);
+  const scope = get('workspaceScopes', s.scopeId);
+  if (!scope || scope.projectId !== s.projectId) {
+   throw Object.assign(Error('Subproject mapping was deleted; create a new session'), { statusCode: 400 });
+  }
   if (s.scopeRevision !== scope.revision) {
    throw Object.assign(Error('Subproject mapping changed; create a new session'), { statusCode: 400 });
   }
@@ -101,7 +109,10 @@ export function registerWorkspaceRoutes(
  app.get('/api/workspace/projects/:projectId', async (req: any) => {
   actor(req, req.params.projectId);
   const project = get('projects', req.params.projectId)!;
-  const scopes = mapRepositories(project.id);
+  const scopes = mapRepositories(project.id).map((scope) => ({
+   ...scope,
+   auto: isAutoScope(scope)
+  }));
   const projectSessions = all('workspaceSessions').filter((s) => s.projectId === project.id);
 
   const now = Date.now();
@@ -192,7 +203,48 @@ export function registerWorkspaceRoutes(
  app.post('/api/workspace/projects/:projectId/scopes', (req: any) => {
   actor(req, req.params.projectId, true);
   const b = z.object({ repoId: id, name: text, directory: text }).parse(req.body);
-  return createScope(req.params.projectId, b.repoId, b.name, b.directory);
+  const created = createScope(req.params.projectId, b.repoId, b.name, b.directory);
+  return { ...created, auto: isAutoScope(created) };
+ });
+
+ app.patch('/api/workspace/projects/:projectId/scopes/:scopeId', (req: any) => {
+  const { userId } = actor(req, req.params.projectId, true);
+  const b = z
+   .object({
+    name: z.string().trim().min(1).max(160).optional(),
+    directory: text.optional()
+   })
+   .refine((v) => v.name !== undefined || v.directory !== undefined, {
+    message: 'Provide name or directory to update'
+   })
+   .parse(req.body || {});
+  const updated = updateScope(req.params.projectId, req.params.scopeId, b);
+  audit(userId, 'workspace.scope.update', `${req.params.projectId}:${updated.id}`);
+  return redact(updated);
+ });
+
+ app.delete('/api/workspace/projects/:projectId/scopes/:scopeId', (req: any) => {
+  const { userId } = actor(req, req.params.projectId, true);
+  const result = deleteScope(req.params.projectId, req.params.scopeId);
+  audit(userId, 'workspace.scope.delete', `${req.params.projectId}:${req.params.scopeId}`);
+  return result;
+ });
+
+ app.get('/api/workspace/projects/:projectId/memory', async (req: any) => {
+  actor(req, req.params.projectId, false);
+  const project = get('projects', req.params.projectId)!;
+  await initializeMemory(project);
+  actor(req, req.params.projectId, false);
+  return redact(readProjectMemory(project.id));
+ });
+
+ app.put('/api/workspace/projects/:projectId/memory', async (req: any) => {
+  const { userId } = actor(req, req.params.projectId, true);
+  const project = get('projects', req.params.projectId)!;
+  await initializeMemory(project);
+  actor(req, req.params.projectId, true);
+  const b = z.object({ path: text, content: z.string().max(65536), revision: text }).parse(req.body || {});
+  return redact(writeProjectMemory(project.id, b.path, b.content, b.revision, userId));
  });
 
  app.post('/api/workspace/projects/:projectId/sessions', (req: any) => {

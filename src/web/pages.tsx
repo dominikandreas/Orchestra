@@ -7,13 +7,13 @@ import {
  SlidersHorizontal,Clock,Layers,AlertCircle,Server,MessageSquare
 } from 'lucide-react';
 import {
- api,ago,short,label,cx,autonomyModes,autonomyLabel,jobKinds,kindLabel,isPromptOptionalKind,
+ api,ago,short,label,cx,autonomyModes,autonomyLabel,repoSourceMeta,jobKinds,kindLabel,isPromptOptionalKind,
  triggers,triggerLabel,thinkingLevels,thinkingLabel,modelsFor,
  activeStatuses,attentionStatuses,lifetimeOptions,formatLifetime,type Item
 } from './lib';
 import {
  Status,Dot,Empty,PageHeader,Modal,Field,ErrorNote,Segmented,Switch,
- Tabs,Confirm,useWorkspace,useSubmit
+ Tabs,Confirm,CopyButton,useWorkspace,useSubmit
 } from './ui';
 import {NewSessionComposer} from './composer';
 import {ExternalDeployments} from './external-deployments';
@@ -784,6 +784,7 @@ export function NewRepoModal({defaultProjectId,onNewProject,onDone,onClose}:{def
 export function ConfigureRepoModal({repo,onboarding=false,onClose}:{repo:Item,onboarding?:boolean,onClose:()=>void}){
  const {state,catalog,refresh,notify,isAdmin}=useWorkspace();
  const [branches,setBranches]=useState<string[]>([repo.base||'main']);
+ const [source,setSource]=useState(repo.source||'');
  const [base,setBase]=useState(repo.base||'main');
  const [connectionId,setConnectionId]=useState(repo.connectionId||'');
  const [model,setModel]=useState(repo.model||'');
@@ -841,7 +842,11 @@ export function ConfigureRepoModal({repo,onboarding=false,onClose}:{repo:Item,on
       className="btn btn-primary"
       disabled={busy}
       onClick={()=>void submit(async()=>{
+       const trimmedSource=source.trim();
+       const sourceModified=isAdmin&&!repo.self&&trimmedSource!==String(repo.source||'').trim();
+       if(sourceModified&&!trimmedSource)throw Error('Repository source cannot be empty');
        await api(`/repos/${repo.id}`,'PATCH',{
+        ...(sourceModified?{source:trimmedSource}:{}),
         base,
         connectionId,
         model,
@@ -865,6 +870,36 @@ export function ConfigureRepoModal({repo,onboarding=false,onClose}:{repo:Item,on
    }
   >
    <ErrorNote>{error}</ErrorNote>
+   <Field
+    label="Repository source"
+    hint={
+     repo.self
+      ?'Orchestra self-repository source is managed automatically.'
+      :isAdmin
+       ?'Local filesystem path or remote Git URL (verified via git ls-remote when modified).'
+       :'Read-only repository origin source.'
+    }
+   >
+    <div style={{display:'flex',gap:8,alignItems:'center'}}>
+     <input
+      aria-label="Repository source"
+      style={{flex:1,fontFamily:'var(--font-mono)',fontSize:12}}
+      value={source}
+      readOnly={!isAdmin||Boolean(repo.self)}
+      onChange={e=>setSource(e.target.value)}
+      placeholder="/path/to/repo or https://..."
+     />
+     {(source||repo.source)&&<CopyButton text={source||repo.source}/>}
+    </div>
+   </Field>
+   <div className="repo-sync-summary" style={{display:'flex',flexWrap:'wrap',gap:10,alignItems:'center',fontSize:12,color:'var(--text-secondary)',marginBottom:8}}>
+    <span>Source type: <strong>{repoSourceMeta(repo).label}</strong></span>
+    <span>·</span>
+    <span>Last synced: <strong>{repo.lastSync?ago(repo.lastSync):'Never'}</strong></span>
+    {Array.isArray(repo.diverged)&&repo.diverged.length>0&&(
+     <span className="tag tone-warn">Diverged: {repo.diverged.join(', ')}</span>
+    )}
+   </div>
    <div className="form-grid-2">
     <Field label="Default branch">
      <select value={base} onChange={e=>setBase(e.target.value)}>
@@ -1074,6 +1109,7 @@ export function SearchCommandModal({
    ...(isAdmin?[{id:'new-repo',label:'Connect repository',icon:FolderGit2,action:()=>{onClose();onNewRepo();}}]:[])
   ]:[]),
   {id:'go-workspace',label:'Go to Workspace',icon:MessageSquare,action:()=>{onClose();go('home');}},
+  {id:'go-project',label:'Go to Project',icon:Layers,action:()=>{onClose();go('project');}},
   {id:'go-repos',label:'Go to Repositories',icon:FolderGit2,action:()=>{onClose();go('repositories');}},
   {id:'go-agents',label:'Go to Identities',icon:Bot,action:()=>{onClose();go('agents');}},
   {id:'go-settings',label:'Go to Settings',icon:Settings2,action:()=>{onClose();go('settings');}},
@@ -2240,9 +2276,28 @@ export function RepositoriesPage({
  onConfigureRepo:(repo:Item)=>void,
  onStartJob:(repoId:string)=>void
 }){
- const {state,project,modal,close,isAdmin,canEdit}=useWorkspace();
+ const {state,project,modal,close,refresh,notify,isAdmin,canEdit}=useWorkspace();
+ const [syncingId,setSyncingId]=useState<string|null>(null);
  const repos=state.repos.filter((r:Item)=>project==='all'||r.projectId===project);
  const currentProject=project!=='all'?state.projects.find((p:Item)=>p.id===project):null;
+
+ const handleSync=async(r:Item)=>{
+  if(syncingId)return;
+  setSyncingId(r.id);
+  try{
+   const res=await api(`/repos/${r.id}/sync`,'POST',{});
+   await refresh();
+   if(Array.isArray(res?.diverged)&&res.diverged.length>0){
+    notify(`Synced ${r.name} (diverged: ${res.diverged.join(', ')})`,'bad');
+   }else{
+    notify(`Synced ${r.name}`);
+   }
+  }catch(e){
+   notify((e as Error).message,'bad');
+  }finally{
+   setSyncingId(null);
+  }
+ };
 
  return (
   <div className="page-body stack-md">
@@ -2270,6 +2325,8 @@ export function RepositoriesPage({
      {repos.map((r:Item)=>{
       const proj=state.projects.find((p:Item)=>p.id===r.projectId);
       const openCrCount=state.changes.filter((c:Item)=>c.repoId===r.id&&c.status==='open').length;
+      const srcMeta=repoSourceMeta(r);
+      const diverged=Array.isArray(r.diverged)?r.diverged:[];
       return (
        <article key={r.id} className="card padded repo-card-clean">
         <div className="agent-card-top">
@@ -2277,11 +2334,21 @@ export function RepositoriesPage({
           <FolderGit2 size={16}/>
           <strong>{r.name}</strong>
           {proj&&<span className="tag">{proj.name}</span>}
+          {r.self&&<span className="tag tag-accent">Self-repository</span>}
          </div>
          <Status value={r.status}/>
         </div>
         <div className="repo-meta-list">
          <span><GitBranch size={12}/><code>{r.base||'main'}</code> · {openCrCount} open {openCrCount===1?'CR':'CRs'}</span>
+         <span className="repo-source-line">
+          <span className={cx('tag',srcMeta.tone!=='neutral'&&`tone-${srcMeta.tone}`)}>{srcMeta.label}</span>
+          <code className="repo-source-code" title={r.source||''}>{r.source||'Not configured'}</code>
+          {r.source&&<CopyButton text={r.source}/>}
+         </span>
+         <span><Clock size={12}/>Last synced: {r.lastSync?ago(r.lastSync):'Never'}</span>
+         {diverged.length>0&&(
+          <span className="tag tone-warn"><AlertCircle size={12}/>Diverged: {diverged.join(', ')}</span>
+         )}
          <span><Sparkles size={12}/>{r.model||'No default model'}{r.thinkingLevel&&r.thinkingLevel!=='off'?` (${thinkingLabel[r.thinkingLevel]||r.thinkingLevel})`:''}</span>
          <span><Shield size={12}/>Autonomy: {autonomyLabel(r.autonomy)}</span>
         </div>
@@ -2290,6 +2357,11 @@ export function RepositoriesPage({
          {canEdit&&(
           <button type="button" className="btn btn-sm btn-primary" onClick={()=>onStartJob(r.id)}>
            <Play size={12}/><span>New session</span>
+          </button>
+         )}
+         {isAdmin&&r.status==='ready'&&(
+          <button type="button" className="btn btn-sm" disabled={syncingId===r.id} onClick={()=>void handleSync(r)}>
+           <RotateCw size={12} className={syncingId===r.id?'spin':''}/><span>{syncingId===r.id?'Syncing…':'Sync'}</span>
           </button>
          )}
          {canEdit&&r.status==='ready'&&(

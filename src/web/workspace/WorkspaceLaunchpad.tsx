@@ -3,6 +3,7 @@ import {
   ArrowRight,
   Bot,
   FolderGit2,
+  Layers,
   Loader2,
   MessageSquarePlus,
   Pin,
@@ -34,6 +35,7 @@ interface WorkspaceLaunchpadProps {
   modelSelection: ModelSelectionProps;
   onSelectSession: (id: string) => void;
   onQuickStart: (openingPrompt?: string) => Promise<boolean> | void;
+  onOpenProject?: () => void;
 }
 
 export function WorkspaceLaunchpad({
@@ -53,7 +55,8 @@ export function WorkspaceLaunchpad({
   onModeChange,
   modelSelection,
   onSelectSession,
-  onQuickStart
+  onQuickStart,
+  onOpenProject
 }: WorkspaceLaunchpadProps) {
   const [openingPrompt, setOpeningPrompt] = useState('');
 
@@ -126,6 +129,14 @@ export function WorkspaceLaunchpad({
               ? 'Choose a conversation from the list, or launch a persistent workspace session with an agent identity and optional subproject scope.'
               : 'Choose a conversation from the list to read its history, curated memory, and scoped files.'}
           </p>
+          {onOpenProject && (
+            <div style={{ marginTop: 6 }}>
+              <button type="button" className="btn btn-sm" onClick={onOpenProject}>
+                <Layers size={13} aria-hidden="true" />
+                <span>Project page &amp; knowledge</span>
+              </button>
+            </div>
+          )}
         </div>
 
         {canEdit && projectState === 'ready' && (

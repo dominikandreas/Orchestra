@@ -60,10 +60,12 @@ type Props = {
   projectId: string;
   sessionId: string | null;
   initialAgentId?: string;
+  initialScopeId?: string;
   canEdit: boolean;
   isAdmin: boolean;
   onProject: (id: string) => void;
   onSession: (id: string) => void;
+  onOpenProject?: () => void;
   liveStream?: boolean;
 };
 
@@ -75,10 +77,12 @@ export function ChatWorkspace({
   projectId,
   sessionId,
   initialAgentId,
+  initialScopeId,
   canEdit,
   isAdmin,
   onProject,
   onSession,
+  onOpenProject,
   liveStream = false
 }: Props) {
   const project = projectId === 'all' ? projects[0]?.id || '' : projectId;
@@ -92,7 +96,7 @@ export function ChatWorkspace({
   const [snapshot, setSnapshot] = useState<WorkspaceSessionSnapshot | null>(null);
   const [stream, setStream] = useState<WorkspaceEvent[]>([]);
 
-  const [scope, setScope] = useState('');
+  const [scope, setScope] = useState(initialScopeId || '');
   const [agent, setAgent] = useState(initialAgentId || 'orchestra');
   const [mode, setMode] = useState('host');
   const [newTitle, setNewTitle] = useState('');
@@ -165,6 +169,16 @@ export function ChatWorkspace({
   useEffect(() => {
     if (initialAgentId) setAgent(initialAgentId);
   }, [initialAgentId]);
+
+  useEffect(() => {
+    if (initialScopeId) setScope(initialScopeId);
+  }, [initialScopeId]);
+
+  useEffect(() => {
+    if (projectState === 'ready' && scope && !workspace.scopes.some((s) => s.id === scope)) {
+      setScope('');
+    }
+  }, [projectState, scope, workspace.scopes]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -406,7 +420,7 @@ export function ChatWorkspace({
     setProjectError('');
     setBusy(false);
     setWorkspace({ sessions: [], scopes: [], agents: [] });
-    setScope('');
+    setScope(initialScopeId || '');
     setAgent(initialAgentId || 'orchestra');
     setNewTitle('');
     setScopeRepo('');
@@ -1230,6 +1244,7 @@ export function ChatWorkspace({
             setTimeout(() => URL.revokeObjectURL(url), 1000);
           })
         }
+        onOpenProject={onOpenProject}
       />
 
       <div
@@ -1277,6 +1292,7 @@ export function ChatWorkspace({
             modelSelection={modelSelection}
             onSelectSession={navigateSession}
             onQuickStart={handleQuickStart}
+            onOpenProject={onOpenProject}
           />
         ) : (
           <>

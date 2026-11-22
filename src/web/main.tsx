@@ -1,7 +1,7 @@
 import React,{useState,useEffect,useCallback,useRef} from 'react';
 import {createRoot} from 'react-dom/client';
 import {
- LayoutDashboard,Sparkles,GitPullRequest,Bot,Zap,Rocket,FolderGit2,
+ LayoutDashboard,Layers,Sparkles,GitPullRequest,Bot,Zap,Rocket,FolderGit2,
  Settings2,MessageSquare,Search,Plus,GitBranch,GitFork,Sun,Moon,
  RotateCw,CheckCircle2,AlertCircle,X,PanelLeftClose,PanelLeftOpen,
  MoreHorizontal,History
@@ -182,7 +182,7 @@ function App(){
  },[navigate,state.jobs,state.changes]);
 
  const setProject=useCallback((nextProject:string)=>{
-  navigate(pageRef.current,['home','chat'].includes(pageRef.current)?null:idRef.current,nextProject);
+  navigate(pageRef.current,['home','chat','project'].includes(pageRef.current)?null:idRef.current,nextProject);
  },[navigate]);
 
  useEffect(()=>{
@@ -379,6 +379,7 @@ function App(){
 
  const primaryNav=[
   {id:'home',name:'Workspace',icon:MessageSquare,active:isStudioView&&!adminOpen},
+  {id:'project',name:project==='all'?'Projects':'Project',icon:Layers,active:page==='project'&&!adminOpen},
   {id:'repositories',name:'Repositories',icon:FolderGit2,active:page==='repositories'&&!entityId&&!adminOpen},
   {id:'deployments',name:'Deployments',icon:Rocket,active:page==='deployments'&&!adminOpen},
   {id:'agents',name:'Identities',icon:Bot,active:page==='agents'&&!entityId&&!adminOpen},
@@ -776,7 +777,7 @@ function App(){
        reloading={reloading}
       />
      ):page==='home'||page==='chat'?(
-      <ChatWorkspace api={api} projects={state.projects} repos={state.repos} connections={state.connections} projectId={project} sessionId={entityId} initialAgentId={routeQuery.agentId} canEdit={canEdit} isAdmin={isAdmin} onProject={p=>navigate('chat',null,p)} onSession={id=>navigate('chat',id,project==='all'?(state.projects[0]?.id||'all'):project)} liveStream/>
+      <ChatWorkspace api={api} projects={state.projects} repos={state.repos} connections={state.connections} projectId={project} sessionId={entityId} initialAgentId={routeQuery.agentId} initialScopeId={routeQuery.scopeId} canEdit={canEdit} isAdmin={isAdmin} onProject={p=>navigate('chat',null,p)} onSession={id=>navigate('chat',id,project==='all'?(state.projects[0]?.id||'all'):project)} onOpenProject={()=>go('project')} liveStream/>
      ):page==='sessions'?(
       <SessionsPage initialFilter={routeQuery.filter} onNewSession={()=>openNewSession()}/>
      ):page==='changes'?(
@@ -811,7 +812,13 @@ function App(){
      ):page==='settings'?(
       <SettingsPage onTriggerReload={triggerReload} reloading={reloading}/>
      ):(
-      <ProjectWorkspace onNewRepo={()=>openNewRepo()} onNewProject={openNewProject}/>
+      <ProjectWorkspace
+       projectIdOverride={page==='project'?entityId||undefined:undefined}
+       onNewRepo={()=>openNewRepo(page==='project'&&entityId?entityId:project!=='all'?project:undefined)}
+       onNewProject={openNewProject}
+       onConfigureRepo={r=>openConfigureRepo(r,false)}
+       onOpenWorkspace={(targetProjectId,scopeId)=>navigate(scopeId?'chat':'home',null,targetProjectId,scopeId?{scopeId}:{})}
+      />
      )}
     </main>
 

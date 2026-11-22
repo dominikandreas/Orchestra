@@ -512,7 +512,7 @@ export function parseMemoryMeta(
   agents: WorkspaceAgent[]
 ): MemoryFileMeta {
   const bytes = utf8ByteLength(content);
-  const isReadOnly = path.endsWith('/IDENTITY.md');
+  const isReadOnly = path === 'LEGACY-KNOWLEDGE.md' || path.endsWith('/IDENTITY.md');
 
   const resolveAgentName = (id: string) => {
     if (id === 'orchestra') return 'Orchestra';
@@ -541,6 +541,17 @@ export function parseMemoryMeta(
       badge: 'Curated',
       isReadOnly: false,
       description: 'Curated project decisions shared across agents and conversations.',
+      bytes
+    };
+  }
+
+  if (path === 'LEGACY-KNOWLEDGE.md') {
+    return {
+      title: 'Legacy Knowledge Archive',
+      scopeLabel: 'Project · Archive',
+      badge: 'Read-only',
+      isReadOnly: true,
+      description: 'Read-only snapshot imported from project.json during workspace migration.',
       bytes
     };
   }

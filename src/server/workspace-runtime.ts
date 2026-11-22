@@ -648,6 +648,23 @@ function resolveTurnJsonlTarget(sf: string, sessionId: string, turn: Row) {
   return { lines, userIndices, targetIdx };
 }
 
+function replaceTurnPromptText(contentText: string, oldMsg: string, newMsg: string): string {
+  const marker = '\n\n--- Attachment:';
+  const expectedPrefix = oldMsg.trim() ? oldMsg : 'Please inspect the attached file(s).';
+  if (contentText.startsWith(expectedPrefix + marker)) {
+    return newMsg + contentText.slice(expectedPrefix.length);
+  }
+  const attIdx = contentText.indexOf(marker);
+  if (
+    attIdx !== -1 &&
+    (contentText.slice(0, attIdx) === oldMsg ||
+      (!oldMsg.trim() && contentText.slice(0, attIdx) === 'Please inspect the attached file(s).'))
+  ) {
+    return newMsg + contentText.slice(attIdx);
+  }
+  return newMsg;
+}
+
 export function editTurn(userId: string, deviceId: string, sessionId: string, turnId: string, message: string) {
   const s = get('workspaceSessions', sessionId);
   if (!s) throw Object.assign(Error('Session not found'), { statusCode: 404 });
@@ -669,14 +686,11 @@ export function editTurn(userId: string, deviceId: string, sessionId: string, tu
         const content = entry.message?.content;
         const oldMsg = String(t.message || '');
         if (typeof content === 'string') {
-          const attIdx = oldMsg ? content.indexOf('\n\n--- Attachment:') : -1;
-          entry.message.content =
-            attIdx !== -1 && content.slice(0, attIdx) === oldMsg ? trimmed + content.slice(attIdx) : trimmed;
+          entry.message.content = replaceTurnPromptText(content, oldMsg, trimmed);
         } else if (Array.isArray(content)) {
           const tb = content.find((c: any) => c?.type === 'text');
           if (tb && typeof tb.text === 'string') {
-            const attIdx = oldMsg ? tb.text.indexOf('\n\n--- Attachment:') : -1;
-            tb.text = attIdx !== -1 && tb.text.slice(0, attIdx) === oldMsg ? trimmed + tb.text.slice(attIdx) : trimmed;
+            tb.text = replaceTurnPromptText(tb.text, oldMsg, trimmed);
           } else {
             entry.message.content = [{ type: 'text', text: trimmed }, ...content];
           }
@@ -687,6 +701,19 @@ export function editTurn(userId: string, deviceId: string, sessionId: string, tu
         writeFileSyncFs(sf, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
       }
     } catch {}
+  }
+
+  const userEvents = db
+    .prepare("SELECT seq, data FROM events WHERE job = ? AND type = 'user' AND json_extract(data, '$.turnId') = ?")
+    .all(sessionId, turnId) as Array<{ seq: number; data: string }>;
+  if (userEvents.length > 0) {
+    const updateEv = db.prepare('UPDATE events SET data = ? WHERE seq = ?');
+    for (const row of userEvents) {
+      try {
+        const parsed = JSON.parse(row.data);
+        updateEv.run(JSON.stringify(redact({ ...parsed, text: trimmed })), row.seq);
+      } catch {}
+    }
   }
 
   const updated = put('workspaceTurns', { id: turnId, message: trimmed });
@@ -771,10 +798,12 @@ export async function forkSession(
     .filter((t) => t.sessionId === sessionId)
     .sort((a, b) => String(a.created || '').localeCompare(String(b.created || '')) || a.id.localeCompare(b.id));
   let turnsToCopy = parentTurns;
+  let nextParentTurn: Row | undefined;
   if (options.upToTurnId) {
     const idx = parentTurns.findIndex((t) => t.id === options.upToTurnId);
     if (idx === -1) throw Object.assign(Error('Turn not found in session'), { statusCode: 404 });
     turnsToCopy = parentTurns.slice(0, idx + 1);
+    nextParentTurn = parentTurns[idx + 1];
   }
 
   const title = options.title?.trim() || `Fork of ${parent.title || 'Conversation'}`;
@@ -803,7 +832,21 @@ export async function forkSession(
 
   const oldToNewTurnId = new Map<string, string>();
   for (const t of turnsToCopy) {
-    const { id: oldId, container: _c, ...rest } = t;
+    const {
+      id: oldId,
+      container: _c,
+      restartPending: _rp,
+      interruptedByRestart: _ibr,
+      continuedByTurnId: _cbt,
+      watchId: _wid,
+      watchDepth: _wd,
+      deviceId: _did,
+      resumedFromTurnId: _rft,
+      restartDepth: _rd,
+      isRestartContinuation: _irc,
+      hostAuthority: _ha,
+      ...rest
+    } = t;
     const copied = put('workspaceTurns', {
       ...rest,
       sessionId: forked.id,
@@ -813,7 +856,9 @@ export async function forkSession(
   }
 
   const oldEvents = allEvents(parent.id);
-  const cutoffCreated = options.upToTurnId ? turnsToCopy.at(-1)?.created : undefined;
+  const excludedTurnIds = new Set(parentTurns.slice(turnsToCopy.length).map((t) => t.id));
+  const firstExcludedSeq = oldEvents.find((ev) => ev.data?.turnId && excludedTurnIds.has(ev.data.turnId))?.seq;
+  const nextTurnCreated = nextParentTurn?.created ? String(nextParentTurn.created) : undefined;
   const insertEv = db.prepare('INSERT INTO events(job,type,data,created) VALUES(?,?,?,?)');
   for (const ev of oldEvents) {
     const evTurnId = ev.data?.turnId;
@@ -821,8 +866,15 @@ export async function forkSession(
       const mappedTurnId = oldToNewTurnId.get(evTurnId);
       if (!mappedTurnId) continue;
       insertEv.run(forked.id, ev.type, JSON.stringify({ ...ev.data, turnId: mappedTurnId }), ev.created);
-    } else if (!cutoffCreated || String(ev.created || '') <= String(cutoffCreated)) {
-      insertEv.run(forked.id, ev.type, JSON.stringify(ev.data), ev.created);
+    } else {
+      const includeNonTurnEvent = !nextParentTurn
+        ? true
+        : firstExcludedSeq !== undefined && String(ev.created || '') === nextTurnCreated
+          ? ev.seq < firstExcludedSeq
+          : String(ev.created || '') < (nextTurnCreated || '');
+      if (includeNonTurnEvent) {
+        insertEv.run(forked.id, ev.type, JSON.stringify(ev.data), ev.created);
+      }
     }
   }
 
@@ -1891,7 +1943,7 @@ async function runTurn(turn: Row, state: ActiveTurnState) {
           event(s.id, 'tool', { turnId: turn.id, name, args, toolCallId });
         },
         onToolEnd: ({ toolCallId, name, result, isError, durationMs }) => {
-          event(s.id, 'tool_result', { turnId: turn.id, name, result, isError, durationMs });
+          event(s.id, 'tool_result', { turnId: turn.id, toolCallId, name, result, isError, durationMs });
         }
       });
       attachAgyBridge(mr, agyBridge);

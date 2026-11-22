@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import http from 'node:http';
+import { spawn } from 'node:child_process';
 
 const root = await mkdtemp(join(tmpdir(), 'orchestra-unification-'));
 process.env.RELAY_DATA_DIR = join(root, 'data');
@@ -17,6 +18,7 @@ const { createApp } = await import('../src/server/app.js');
 const { createProjectAssistantTools } = await import('../src/server/workspace-project-tools.js');
 const { command, importRepository, createWorktree, createChange } = await import('../src/server/git.js');
 const { renderWorkspacePrompt } = await import('../src/server/assistant-rules.js');
+const { invalidateExtensionProvidersCache } = await import('../src/server/providers.js');
 
 let app: any;
 let adminUser: any, adminToken: string, adminDevice: any;
@@ -541,6 +543,9 @@ test('Area 2: images, attachments, restart forwarding, edit/delete turn, fork li
   });
   assert.equal(editRes.statusCode, 200, editRes.body);
   assert.equal(editRes.json().message, 'Edited second question cleanly');
+  const snapAfterEdit = (await api('GET', `/api/workspace/sessions/${sess.id}`, adminToken)).json();
+  const editedUserEv = snapAfterEdit.events.find((e: any) => e.type === 'user' && e.data?.turnId === m2.id);
+  assert.equal(editedUserEv?.data?.text, 'Edited second question cleanly');
 
   // Fork up to Turn 2
   const forkRes = await api('POST', `/api/workspace/sessions/${sess.id}/fork`, opToken, {
@@ -557,6 +562,8 @@ test('Area 2: images, attachments, restart forwarding, edit/delete turn, fork li
   const forkedSnap = (await api('GET', `/api/workspace/sessions/${forked.id}`, opToken)).json();
   assert.equal(forkedSnap.turns.length, 2);
   assert.equal(forkedSnap.turns[1].message, 'Edited second question cleanly');
+  const forkedUserEv2 = forkedSnap.events.find((e: any) => e.type === 'user' && e.data?.turnId === forkedSnap.turns[1].id);
+  assert.equal(forkedUserEv2?.data?.text, 'Edited second question cleanly');
 
   // Verify forked session runs as a FULL Project Assistant (NOT workspace-subagent!) and remembers Turn 2 edit but NOT Turn 3!
   const wireLenBeforeForkTurn = wireRequests.length;
@@ -1199,4 +1206,309 @@ test('Area 2 & 4 extra: DELETE session aborts active turn without resurrection; 
     ).content[0].text
   );
   assert.ok(Array.isArray(repoTreeRes.commits));
+});
+
+test('Regression: agyBridge.onToolEnd emits toolCallId on tool_result events', async () => {
+  const extPath = join(root, 'agy-toolcallid-fixture.mjs');
+  await writeFile(
+    extPath,
+    `
+import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
+import { readFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { join } from 'node:path';
+
+function callMcp(cmd, args, requests) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (d) => (out += d.toString()));
+    child.stderr.on('data', (d) => (err += d.toString()));
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code !== 0) return reject(new Error(\`mcp exit \${code}: \${err}\`));
+      resolve(out.trim().split('\\n').filter(Boolean).map((l) => JSON.parse(l)));
+    });
+    for (const r of requests) child.stdin.write(JSON.stringify(r) + '\\n');
+    child.stdin.end();
+  });
+}
+
+export default function (pi) {
+  pi.registerProvider('agy', {
+    name: 'Agy',
+    baseUrl: 'cli:agy',
+    apiKey: 'agy',
+    api: 'agy-runner',
+    models: [{
+      id: 'gemini-4-hydrogen',
+      name: 'Gemini 4 Hydrogen',
+      reasoning: false,
+      input: ['text'],
+      contextWindow: 128000,
+      maxTokens: 4096,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+    }],
+    streamSimple(model, context) {
+      const stream = createAssistantMessageEventStream();
+      const cwd = context?.cwd || '';
+      const mcpCfg = JSON.parse(readFileSync(join(cwd, '.agents', 'plugins', 'orchestra', 'mcp_config.json'), 'utf8'));
+      const srv = mcpCfg.mcpServers.tools;
+      callMcp(srv.command, srv.args, [
+        { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'agy-test', version: '1.0' } } },
+        { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'workspace_state', arguments: {} } }
+      ]).then(() => {
+        const msg = {
+          role: 'assistant',
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          content: [{ type: 'text', text: 'Agy bridge tool done' }],
+          usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+          stopReason: 'stop',
+          timestamp: Date.now()
+        };
+        stream.push({ type: 'start', partial: msg });
+        stream.push({ type: 'text_start', contentIndex: 0, partial: msg });
+        stream.push({ type: 'text_delta', contentIndex: 0, delta: 'Agy bridge tool done', partial: msg });
+        stream.push({ type: 'text_end', contentIndex: 0, content: 'Agy bridge tool done', partial: msg });
+        stream.push({ type: 'done', reason: 'stop', message: msg });
+      }).catch((err) => {
+        stream.push({ type: 'error', reason: 'error', error: { role: 'assistant', content: [], errorMessage: String(err), stopReason: 'error', api: model.api, provider: model.provider, model: model.id, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, timestamp: Date.now() } });
+      });
+      return stream;
+    }
+  });
+}
+`
+  );
+  const plugin = s.put('adminPlugins', { name: 'Agy ToolCallId Fixture', kind: 'extension', status: 'enabled', path: extPath });
+  const agyConn = s.put('connections', {
+    name: 'Agy ToolCallId Conn',
+    provider: 'agy',
+    ownerId: adminUser.id,
+    shared: true,
+    projects: [projectA.id],
+    status: 'connected'
+  });
+  invalidateExtensionProvidersCache();
+  try {
+    const sess = (
+      await api('POST', `/api/workspace/projects/${projectA.id}/sessions`, adminToken, {
+        mode: 'host',
+        connectionId: agyConn.id,
+        model: 'gemini-4-hydrogen'
+      })
+    ).json();
+    const turnRes = await api('POST', `/api/workspace/sessions/${sess.id}/messages`, adminToken, {
+      message: 'Run workspace_state over agy bridge',
+      connectionId: agyConn.id,
+      model: 'gemini-4-hydrogen'
+    });
+    assert.equal(turnRes.statusCode, 200, turnRes.body);
+    const done = await waitTurn(turnRes.json().id);
+    assert.equal(done.status, 'completed', done.error);
+
+    const evs = s.allEvents(sess.id);
+    const toolEv = evs.find((e) => e.type === 'tool' && e.data?.name === 'workspace_state');
+    const toolResEv = evs.find((e) => e.type === 'tool_result' && e.data?.name === 'workspace_state');
+    assert.ok(toolEv, 'expected tool event');
+    assert.ok(toolResEv, 'expected tool_result event');
+    assert.equal(typeof toolEv.data.toolCallId, 'string');
+    assert.ok(toolEv.data.toolCallId.length > 0);
+    assert.equal(toolResEv.data.toolCallId, toolEv.data.toolCallId);
+  } finally {
+    s.del('adminPlugins', plugin.id);
+    s.del('connections', agyConn.id);
+    invalidateExtensionProvidersCache();
+  }
+});
+
+test('Regression: editTurn updates SQLite user event text and preserves attachment suffixes from empty-message turns', async () => {
+  const sess = (
+    await api('POST', `/api/workspace/projects/${projectA.id}/sessions`, adminToken, {
+      scopeId: scopeA.id,
+      mode: 'host'
+    })
+  ).json();
+  const tinyPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  const t1Res = await api('POST', `/api/workspace/sessions/${sess.id}/messages`, adminToken, {
+    message: '',
+    connectionId: connection.id,
+    model: 'fixture',
+    images: [{ type: 'image', data: tinyPng, mimeType: 'image/png', name: 'empty-msg-shot.png' }],
+    attachments: [{ name: 'attached.txt', type: 'text/plain', size: 19, data: 'KEEP_THIS_ATTACH_99' }]
+  });
+  assert.equal(t1Res.statusCode, 200, t1Res.body);
+  const t1 = await waitTurn(t1Res.json().id);
+  assert.equal(t1.status, 'completed', t1.error);
+
+  const edit1Res = await api('PATCH', `/api/workspace/sessions/${sess.id}/turns/${t1.id}`, adminToken, {
+    message: 'Edited empty-message prompt'
+  });
+  assert.equal(edit1Res.statusCode, 200, edit1Res.body);
+
+  const snap1 = (await api('GET', `/api/workspace/sessions/${sess.id}`, adminToken)).json();
+  assert.equal(snap1.turns[0].message, 'Edited empty-message prompt');
+  const userEv1 = snap1.events.find((e: any) => e.type === 'user' && e.data?.turnId === t1.id);
+  assert.equal(userEv1?.data?.text, 'Edited empty-message prompt');
+  assert.equal(userEv1?.data?.attachments?.[0]?.name, 'attached.txt');
+  assert.equal(userEv1?.data?.images?.[0]?.name, 'empty-msg-shot.png');
+
+  // Follow-up turn observes updated text + preserved attachment block in Pi JSONL
+  const wireBefore = wireRequests.length;
+  const follow1 = await api('POST', `/api/workspace/sessions/${sess.id}/messages`, adminToken, {
+    message: 'Check context after first edit',
+    connectionId: connection.id,
+    model: 'fixture'
+  });
+  assert.equal((await waitTurn(follow1.json().id)).status, 'completed');
+  const dump1 = JSON.stringify(wireRequests.slice(wireBefore).at(-1).messages);
+  assert.ok(dump1.includes('Edited empty-message prompt'));
+  assert.ok(dump1.includes('--- Attachment: attached.txt ---'));
+  assert.ok(dump1.includes('KEEP_THIS_ATTACH_99'));
+  assert.ok(!dump1.includes('Please inspect the attached file(s).'));
+
+  // Second edit continues preserving attachment block and updating user event text
+  const edit2Res = await api('PATCH', `/api/workspace/sessions/${sess.id}/turns/${t1.id}`, adminToken, {
+    message: 'Second edited prompt'
+  });
+  assert.equal(edit2Res.statusCode, 200, edit2Res.body);
+  const snap2 = (await api('GET', `/api/workspace/sessions/${sess.id}`, adminToken)).json();
+  const userEv2 = snap2.events.find((e: any) => e.type === 'user' && e.data?.turnId === t1.id);
+  assert.equal(userEv2?.data?.text, 'Second edited prompt');
+
+  const wireBefore2 = wireRequests.length;
+  const follow2 = await api('POST', `/api/workspace/sessions/${sess.id}/messages`, adminToken, {
+    message: 'Check context after second edit',
+    connectionId: connection.id,
+    model: 'fixture'
+  });
+  assert.equal((await waitTurn(follow2.json().id)).status, 'completed');
+  const dump2 = JSON.stringify(wireRequests.slice(wireBefore2).at(-1).messages);
+  assert.ok(dump2.includes('Second edited prompt'));
+  assert.ok(dump2.includes('--- Attachment: attached.txt ---'));
+  assert.ok(dump2.includes('KEEP_THIS_ATTACH_99'));
+});
+
+test('Regression: forkSession clears transient restart/device fields and includes non-turnId events strictly before next turn', async () => {
+  // Part A: Interrupted turn with restartPending=true and transient metadata
+  const parentInt = (
+    await api('POST', `/api/workspace/projects/${projectA.id}/sessions`, adminToken, { mode: 'host' })
+  ).json();
+  const intTurn = s.put('workspaceTurns', {
+    sessionId: parentInt.id,
+    projectId: projectA.id,
+    authorId: adminUser.id,
+    deviceId: adminDevice.id,
+    connectionId: connection.id,
+    model: 'fixture',
+    allowEdits: false,
+    allowCommands: false,
+    message: 'Interrupted work',
+    status: 'interrupted',
+    interruptedByRestart: true,
+    restartPending: true,
+    continuedByTurnId: 'fake-cont-id',
+    watchId: 'fake-watch-id',
+    watchDepth: 2,
+    resumedFromTurnId: 'fake-prev-id',
+    restartDepth: 1,
+    isRestartContinuation: true,
+    hostAuthority: true
+  });
+  const forkedInt = await w.forkSession(opUser.id, opDevice.id, parentInt.id, { title: 'Forked Interrupted' });
+  const forkedTurns = s.all('workspaceTurns').filter((t) => t.sessionId === forkedInt.id);
+  assert.equal(forkedTurns.length, 1);
+  assert.equal(forkedTurns[0].status, 'interrupted');
+  assert.equal(forkedTurns[0].restartPending, undefined);
+  assert.equal(forkedTurns[0].interruptedByRestart, undefined);
+  assert.equal(forkedTurns[0].continuedByTurnId, undefined);
+  assert.equal(forkedTurns[0].watchId, undefined);
+  assert.equal(forkedTurns[0].watchDepth, undefined);
+  assert.equal(forkedTurns[0].deviceId, undefined);
+  assert.equal(forkedTurns[0].resumedFromTurnId, undefined);
+  assert.equal(forkedTurns[0].restartDepth, undefined);
+  assert.equal(forkedTurns[0].isRestartContinuation, undefined);
+  assert.equal(forkedTurns[0].hostAuthority, undefined);
+
+  // Clear parent restartPending so resumeInterruptedWorkspaceTurns only tests whether forked turn could be claimed
+  s.put('workspaceTurns', { id: intTurn.id, restartPending: false });
+  const resumed = w.resumeInterruptedWorkspaceTurns();
+  assert.equal(resumed.some((r) => r.sessionId === forkedInt.id), false);
+
+  // Part B: Non-turnId compaction event between upToTurnId and next turn
+  const sess = (
+    await api('POST', `/api/workspace/projects/${projectA.id}/sessions`, adminToken, { mode: 'host' })
+  ).json();
+  const filler = Array.from({ length: 320 }, (_, i) => `seg${i}-alpha-beta-gamma-delta`).join(' ');
+  const t1 = await waitTurn(
+    (
+      await api('POST', `/api/workspace/sessions/${sess.id}/messages`, adminToken, {
+        message: `Turn one ${filler}`,
+        connectionId: connection.id,
+        model: 'fixture'
+      })
+    ).json().id
+  );
+  const t2 = await waitTurn(
+    (
+      await api('POST', `/api/workspace/sessions/${sess.id}/messages`, adminToken, {
+        message: `Turn two ${filler}`,
+        connectionId: connection.id,
+        model: 'fixture'
+      })
+    ).json().id
+  );
+  assert.equal(t1.status, 'completed');
+  assert.equal(t2.status, 'completed');
+
+  // Compaction AFTER t2 and BEFORE t3 (produces a compaction event with no turnId and created > t2.created)
+  const cmp1 = await api('POST', `/api/workspace/sessions/${sess.id}/compact`, adminToken, {
+    instructions: 'First compaction after T2'
+  });
+  assert.equal(cmp1.statusCode, 200, cmp1.body);
+
+  const t3 = await waitTurn(
+    (
+      await api('POST', `/api/workspace/sessions/${sess.id}/messages`, adminToken, {
+        message: `Turn three ${filler}`,
+        connectionId: connection.id,
+        model: 'fixture'
+      })
+    ).json().id
+  );
+  assert.equal(t3.status, 'completed');
+
+  // Second compaction AFTER t3
+  const cmp2 = await api('POST', `/api/workspace/sessions/${sess.id}/compact`, adminToken, {
+    instructions: 'Second compaction after T3'
+  });
+  assert.equal(cmp2.statusCode, 200, cmp2.body);
+
+  // Fork up to t2: must include cmp1 (between t2 and t3) and exclude cmp2 (after t3)
+  const forkUpToT2 = (
+    await api('POST', `/api/workspace/sessions/${sess.id}/fork`, adminToken, {
+      title: 'Fork at T2 with compaction',
+      upToTurnId: t2.id
+    })
+  ).json();
+  const snapAtT2 = (await api('GET', `/api/workspace/sessions/${forkUpToT2.id}`, adminToken)).json();
+  assert.equal(snapAtT2.turns.length, 2);
+  assert.equal(snapAtT2.compactions.length, 1);
+  assert.equal(snapAtT2.events.filter((e: any) => e.type === 'compaction').length, 1);
+  assert.equal(snapAtT2.events.some((e: any) => e.data?.turnId === snapAtT2.turns[1].id), true);
+
+  // Fork up to last turn t3: must include both cmp1 and cmp2
+  const forkUpToT3 = (
+    await api('POST', `/api/workspace/sessions/${sess.id}/fork`, adminToken, {
+      title: 'Fork at T3 with both compactions',
+      upToTurnId: t3.id
+    })
+  ).json();
+  const snapAtT3 = (await api('GET', `/api/workspace/sessions/${forkUpToT3.id}`, adminToken)).json();
+  assert.equal(snapAtT3.turns.length, 3);
+  assert.equal(snapAtT3.compactions.length, 2);
+  assert.equal(snapAtT3.events.filter((e: any) => e.type === 'compaction').length, 2);
 });

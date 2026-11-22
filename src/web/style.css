@@ -214,15 +214,6 @@ h1, h2, h3, h4, p {
   border: 1.5px solid var(--bg-elevated);
 }
 
-.rail-menu-title {
-  padding: 5px 10px 4px;
-  font-size: 10.5px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--muted);
-}
-
 .rail-avatar {
   margin-top: 4px;
   padding-top: 8px;

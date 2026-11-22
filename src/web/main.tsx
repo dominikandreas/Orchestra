@@ -1,10 +1,9 @@
 import React,{useState,useEffect,useCallback,useRef} from 'react';
 import {createRoot} from 'react-dom/client';
 import {
- LayoutDashboard,Layers,Sparkles,GitPullRequest,Bot,Zap,Rocket,FolderGit2,
+ Layers,Sparkles,GitPullRequest,Bot,Zap,Rocket,FolderGit2,
  Settings2,MessageSquare,Search,Plus,GitBranch,GitFork,Sun,Moon,
- RotateCw,CheckCircle2,AlertCircle,X,PanelLeftClose,PanelLeftOpen,
- MoreHorizontal,History
+ RotateCw,CheckCircle2,AlertCircle,X,PanelLeftClose,PanelLeftOpen
 } from 'lucide-react';
 import '@fontsource-variable/inter';
 import '@fontsource-variable/manrope';
@@ -15,7 +14,7 @@ import './workspace/workspace.css';
 import './self-workflow.css';
 import {parseRoute,buildUrl} from './routes';
 import {api,token,label,cx,activeStatuses,attentionStatuses,subscribeSse,emitInvalidate,type Item} from './lib';
-import {WorkspaceContext,Dot,Spinner,Menu,MenuItem} from './ui';
+import {WorkspaceContext,Dot,Spinner} from './ui';
 import {SessionView} from './session-view';
 import {ChangeView} from './change-view';
 import {ChatWorkspace} from './chat-workspace';
@@ -28,7 +27,35 @@ import {
 } from './pages';
 import {AdminConsole, SystemAssistantPage} from './admin-console';
 
-function App(){
+export type PrimaryNavItem={
+ id:string;
+ name:string;
+ icon:typeof MessageSquare;
+ active:boolean;
+};
+
+export function buildPrimaryNav(opts:{
+ page:string;
+ entityId:string|null;
+ project:string;
+ adminOpen:boolean;
+ isStudioView?:boolean;
+}):PrimaryNavItem[]{
+ const {page,entityId,project,adminOpen}=opts;
+ const isStudioView=opts.isStudioView??['home','chat'].includes(page);
+ return [
+  {id:'home',name:'Workspace',icon:MessageSquare,active:isStudioView&&!adminOpen},
+  {id:'project',name:project==='all'?'Projects':'Project',icon:Layers,active:page==='project'&&!adminOpen},
+  {id:'changes',name:'Change Requests',icon:GitPullRequest,active:page==='changes'&&!adminOpen},
+  {id:'automations',name:'Automations',icon:Zap,active:page==='automations'&&!adminOpen},
+  {id:'repositories',name:'Repositories',icon:FolderGit2,active:page==='repositories'&&!entityId&&!adminOpen},
+  {id:'deployments',name:'Deployments',icon:Rocket,active:page==='deployments'&&!adminOpen},
+  {id:'agents',name:'Identities',icon:Bot,active:page==='agents'&&!entityId&&!adminOpen},
+  {id:'settings',name:'Settings',icon:Settings2,active:page==='settings'&&!entityId&&!adminOpen}
+ ];
+}
+
+export function App(){
  const initialRoute=useRef(parseRoute(window.location.pathname,window.location.search)).current;
  const [me,setMe]=useState<Item|null>(null);
  const [loading,setLoading]=useState(true);
@@ -351,7 +378,6 @@ function App(){
  }
 
  const visibleJobs=state.jobs.filter((j:Item)=>(project==='all'||j.projectId===project)&&!j.archived);
- const visibleChanges=state.changes.filter((c:Item)=>project==='all'||c.projectId===project);
  const visibleWorkflows=state.workflows.filter((w:Item)=>project==='all'||w.projectId===project);
  const visibleDeployments=(state.deployments||state.previews||[]).filter((d:Item)=>project==='all'||d.projectId===project);
  const visibleAgents=(state.agents||[]).filter((a:Item)=>project==='all'||!a.projectId||a.projectId===project);
@@ -362,7 +388,6 @@ function App(){
  const recentSidebarSessions=[...visibleJobs]
   .sort((a:Item,b:Item)=>(b.updated||b.created).localeCompare(a.updated||a.created))
   .slice(0,10);
- const openChangesCount=visibleChanges.filter((c:Item)=>c.status==='open').length;
  const runningDeploymentsCount=visibleDeployments.filter((d:Item)=>d.status==='running').length;
 
  const workspaceValue={
@@ -377,19 +402,7 @@ function App(){
  const isStudioView=['home','chat'].includes(page);
  const useIconRail=isStudioView&&isDesktop&&!railExpanded;
 
- const primaryNav=[
-  {id:'home',name:'Workspace',icon:MessageSquare,active:isStudioView&&!adminOpen},
-  {id:'project',name:project==='all'?'Projects':'Project',icon:Layers,active:page==='project'&&!adminOpen},
-  {id:'repositories',name:'Repositories',icon:FolderGit2,active:page==='repositories'&&!entityId&&!adminOpen},
-  {id:'deployments',name:'Deployments',icon:Rocket,active:page==='deployments'&&!adminOpen},
-  {id:'agents',name:'Identities',icon:Bot,active:page==='agents'&&!entityId&&!adminOpen},
-  {id:'settings',name:'Settings',icon:Settings2,active:page==='settings'&&!entityId&&!adminOpen}
- ];
- const legacyNav=[
-  {id:'sessions',name:'Legacy Sessions',icon:Sparkles},
-  {id:'changes',name:'Change Requests',icon:GitPullRequest},
-  {id:'automations',name:'Automations',icon:Zap}
- ];
+ const primaryNav=buildPrimaryNav({page,entityId,project,adminOpen,isStudioView});
 
  return (
   <WorkspaceContext.Provider value={workspaceValue}>
@@ -441,28 +454,6 @@ function App(){
          {adminPending>0&&<span className="rail-dot" aria-hidden="true"/>}
         </button>
        )}
-       <Menu
-        icon={<MoreHorizontal size={17}/>}
-        title="Legacy workspace views"
-        align="start"
-        placement="bottom"
-        buttonClass="rail-btn"
-       >
-        {closeMenu=>(
-         <>
-          <div className="rail-menu-title">Legacy workspace</div>
-          {legacyNav.map(item=>(
-           <MenuItem
-            key={item.id}
-            icon={item.icon}
-            onClick={()=>{closeMenu();go(item.id);setAdminOpen(false);}}
-           >
-            {item.name}
-           </MenuItem>
-          ))}
-         </>
-        )}
-       </Menu>
       </nav>
 
       <div className="rail-spacer"/>
@@ -587,31 +578,6 @@ function App(){
         </button>
        )}
       </nav>
-
-      <div className="sidebar-section">
-       <Menu
-        icon={<History size={14}/>}
-        label={<span style={{marginLeft:6}}>Legacy workspace</span>}
-        title="Legacy workspace views"
-        align="start"
-        placement="bottom"
-        buttonClass="nav-item"
-       >
-        {closeMenu=>(
-         <>
-          {legacyNav.map(item=>(
-           <MenuItem
-            key={item.id}
-            icon={item.icon}
-            onClick={()=>{closeMenu();go(item.id);setAdminOpen(false);}}
-           >
-            {item.name}
-           </MenuItem>
-          ))}
-         </>
-        )}
-       </Menu>
-      </div>
 
       {!isStudioView&&<>     {ongoingSessions.length>0?(
        <div className="sidebar-section">
@@ -862,4 +828,5 @@ function App(){
  );
 }
 
-createRoot(document.getElementById('root')!).render(<App/>);
+const rootEl=typeof document!=='undefined'?document.getElementById('root'):null;
+if(rootEl)createRoot(rootEl).render(<App/>);

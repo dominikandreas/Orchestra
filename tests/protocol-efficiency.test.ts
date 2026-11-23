@@ -36,9 +36,11 @@ async function readSseUntil(
  url: string,
  token: string,
  predicate: (events: { event: string; data: any; id?: string }[]) => boolean,
- timeoutMs = 4000
+ timeoutMs = 4000,
+ onEvent?: (ev: { event: string; data: any; id?: string }) => void,
+ externalController?: AbortController
 ) {
- const controller = new AbortController();
+ const controller = externalController || new AbortController();
  const timer = setTimeout(() => controller.abort(), timeoutMs);
  const collected: { event: string; data: any; id?: string }[] = [];
  try {
@@ -69,7 +71,9 @@ async function readSseUntil(
      else if (line.startsWith('data:')) dataLines.push(line.slice(5).replace(/^ /, ''));
     }
     if (dataLines.length) {
-     collected.push({ event: eventName, data: JSON.parse(dataLines.join('\n')), id });
+     const ev = { event: eventName, data: JSON.parse(dataLines.join('\n')), id };
+     collected.push(ev);
+     onEvent?.(ev);
      if (predicate(collected)) {
       controller.abort();
       return collected;
@@ -85,6 +89,53 @@ async function readSseUntil(
   clearTimeout(timer);
   controller.abort();
  }
+}
+
+function openSseUntil(
+ url: string,
+ token: string,
+ predicate: (events: { event: string; data: any; id?: string }[]) => boolean,
+ timeoutMs = 4000,
+ readyEvent = 'ready'
+) {
+ const controller = new AbortController();
+ let resolveReady!: () => void;
+ let rejectReady!: (err: unknown) => void;
+ const ready = new Promise<void>((resolve, reject) => {
+  resolveReady = resolve;
+  rejectReady = reject;
+ });
+ let readySettled = false;
+ const done = readSseUntil(
+  url,
+  token,
+  predicate,
+  timeoutMs,
+  (ev) => {
+   if (!readySettled && ev.event === readyEvent) {
+    readySettled = true;
+    resolveReady();
+   }
+  },
+  controller
+ ).then(
+  (evs) => {
+   if (!readySettled) {
+    readySettled = true;
+    rejectReady(new Error(`SSE stream closed before "${readyEvent}" event on ${url}`));
+   }
+   return evs;
+  },
+  (err) => {
+   if (!readySettled) {
+    readySettled = true;
+    rejectReady(err);
+   }
+   throw err;
+  }
+ );
+ done.catch(() => {});
+ return { ready, done, abort: () => controller.abort() };
 }
 
 before(async () => {
@@ -221,33 +272,40 @@ test('/api/state?view=summary omits heavy blobs, deduplicates previews/providers
 });
 
 test('GET /api/stream delivers scoped invalidation batches only to authorized users', async () => {
- const adminEventsPromise = readSseUntil(
+ const adminSse = openSseUntil(
   '/api/stream',
   inviteAdmin.token,
   (evs) => evs.some((e) => e.event === 'invalidate' && e.data.kinds.includes('jobs'))
  );
- const outsiderEventsPromise = readSseUntil(
+ const outsiderSse = openSseUntil(
   '/api/stream',
   outsiderB.token,
   (evs) => evs.some((e) => e.event === 'invalidate' && e.data.kinds.includes('projects'))
  );
 
- // Wait briefly until SSE streams connect
- await new Promise((r) => setTimeout(r, 80));
- const jA = store.put('jobs', { repoId: repoA.id, projectId: projectA.id, authorId: operatorA.user.id, kind: 'implement', title: 'Scoped Job', status: 'queued' });
- const aAct = store.put('adminActions', { authorId: owner.id, reason: 'Admin only', status: 'awaiting_approval', action: { kind: 'host', command: 'true' } });
- // Emit an event visible to project B outsider to terminate outsider's waiter after checking project A wasn't leaked
- await new Promise((r) => setTimeout(r, 120));
- const pB2 = store.put('projects', { id: projectB.id, name: 'Protocol Project B Updated' });
+ let jA: any;
+ let aAct: any;
+ try {
+  // Wait deterministically until both SSE connections emit ready (onChange subscribed)
+  await Promise.all([adminSse.ready, outsiderSse.ready]);
+  jA = store.put('jobs', { repoId: repoA.id, projectId: projectA.id, authorId: operatorA.user.id, kind: 'implement', title: 'Scoped Job', status: 'queued' });
+  aAct = store.put('adminActions', { authorId: owner.id, reason: 'Admin only', status: 'awaiting_approval', action: { kind: 'host', command: 'true' } });
+  // Wait for the scoped batch to flush to admin before emitting project B update to terminate outsider
+  const adminEvs = await adminSse.done;
+  const pB2 = store.put('projects', { id: projectB.id, name: 'Protocol Project B Updated' });
+  const outsiderEvs = await outsiderSse.done;
 
- const [adminEvs, outsiderEvs] = await Promise.all([adminEventsPromise, outsiderEventsPromise]);
- assert.ok(adminEvs.some((e) => e.event === 'ready'));
- assert.ok(adminEvs.some((e) => e.event === 'invalidate' && e.data.ids.includes(jA.id)));
- assert.ok(!outsiderEvs.some((e) => e.event === 'invalidate' && (e.data.ids.includes(jA.id) || e.data.ids.includes(aAct.id))));
- assert.ok(outsiderEvs.some((e) => e.event === 'invalidate' && e.data.ids.includes(pB2.id)));
-
- store.del('jobs', jA.id);
- store.del('adminActions', aAct.id);
+  assert.ok(adminEvs.some((e) => e.event === 'ready'));
+  assert.ok(outsiderEvs.some((e) => e.event === 'ready'));
+  assert.ok(adminEvs.some((e) => e.event === 'invalidate' && e.data.ids.includes(jA.id)));
+  assert.ok(!outsiderEvs.some((e) => e.event === 'invalidate' && (e.data.ids.includes(jA.id) || e.data.ids.includes(aAct.id))));
+  assert.ok(outsiderEvs.some((e) => e.event === 'invalidate' && e.data.ids.includes(pB2.id)));
+ } finally {
+  adminSse.abort();
+  outsiderSse.abort();
+  if (jA) store.del('jobs', jA.id);
+  if (aAct) store.del('adminActions', aAct.id);
+ }
 });
 
 test('job detail summary, coalescing >500 events, lazy check logs, structured job diff, and SSE events', async () => {
@@ -344,15 +402,20 @@ test('job detail summary, coalescing >500 events, lazy check logs, structured jo
  assert.ok(singleUntracked.json().patch.includes('+new untracked file'));
 
  // SSE job events pushes new delta and job_update when status changes
- const ssePromise = readSseUntil(
+ const jobSse = openSseUntil(
   `/api/jobs/${job.id}/events?view=summary&after=${sum.maxSeq}`,
   operatorA.token,
   (evs) => evs.some((e) => e.event === 'message' && e.data.type === 'text') && evs.some((e) => e.event === 'job_update')
  );
- await new Promise((r) => setTimeout(r, 80));
- store.event(job.id, 'text', 'live-sse-token');
- store.put('jobs', { id: job.id, status: 'completed' });
- const jobSseEvents = await ssePromise;
+ let jobSseEvents: { event: string; data: any; id?: string }[];
+ try {
+  await jobSse.ready;
+  store.event(job.id, 'text', 'live-sse-token');
+  store.put('jobs', { id: job.id, status: 'completed' });
+  jobSseEvents = await jobSse.done;
+ } finally {
+  jobSse.abort();
+ }
  assert.ok(jobSseEvents.some((e) => e.event === 'ready'));
  assert.ok(jobSseEvents.some((e) => e.data?.data === 'live-sse-token'));
  assert.ok(jobSseEvents.some((e) => e.event === 'job_update'));
@@ -435,15 +498,20 @@ test('knowledge lazy loading, change summary, admin summary/thread SSE, and proj
  assert.equal(tRes.json().events.length, 2);
  assert.equal((await req('GET', `/api/workspace/sessions/${wsSess.id}?after=0`, inviteAdmin.token, { 'if-none-match': tRes.headers.etag as string })).statusCode, 304);
 
- const wsSsePromise = readSseUntil(
+ const wsSseStream = openSseUntil(
   `/api/workspace/sessions/${wsSess.id}/stream?after=${tRes.json().next}`,
   inviteAdmin.token,
   (evs) => evs.some((e) => e.event === 'event' && e.data?.data?.text === 'streamed-delta') && evs.some((e) => e.event === 'session_update')
  );
- await new Promise((r) => setTimeout(r, 80));
- store.event(wsSess.id, 'text', { turnId: wsTurn.id, text: 'streamed-delta' });
- store.put('workspaceTurns', { id: wsTurn.id, sessionId: wsSess.id, projectId: store.GLOBAL_WORKSPACE_PROJECT_ID, authorId: owner.id, status: 'completed' });
- const wsSse = await wsSsePromise;
+ let wsSse: { event: string; data: any; id?: string }[];
+ try {
+  await wsSseStream.ready;
+  store.event(wsSess.id, 'text', { turnId: wsTurn.id, text: 'streamed-delta' });
+  store.put('workspaceTurns', { id: wsTurn.id, sessionId: wsSess.id, projectId: store.GLOBAL_WORKSPACE_PROJECT_ID, authorId: owner.id, status: 'completed' });
+  wsSse = await wsSseStream.done;
+ } finally {
+  wsSseStream.abort();
+ }
  assert.ok(wsSse.some((e) => e.event === 'event' && e.data?.data?.turnId === wsTurn.id));
  assert.ok(wsSse.some((e) => e.event === 'session_update'));
 
@@ -453,17 +521,22 @@ test('knowledge lazy loading, change summary, admin summary/thread SSE, and proj
  const convThread = convInit.json().thread;
  assert.equal((await req('GET', `/api/projects/${projectA.id}/conversation?view=summary`, operatorA.token, { 'if-none-match': convInit.headers.etag as string })).statusCode, 304);
 
- const convSsePromise = readSseUntil(
+ const convSseStream = openSseUntil(
   `/api/projects/${projectA.id}/conversation/events`,
   operatorA.token,
   (evs) => evs.some((e) => e.event === 'run_event' && e.data.data === 'coord-delta') && evs.some((e) => e.event === 'conversation_update')
  );
- await new Promise((r) => setTimeout(r, 80));
- const pRun = store.put('projectRuns', { threadId: convThread.id, projectId: projectA.id, status: 'running' });
- store.event(pRun.id, 'text', 'coord-delta');
- store.put('projectMessages', { threadId: convThread.id, projectId: projectA.id, role: 'assistant', text: 'coord-delta', runId: pRun.id });
- store.put('projectRuns', { id: pRun.id, threadId: convThread.id, projectId: projectA.id, status: 'completed' });
- const convSse = await convSsePromise;
+ let convSse: { event: string; data: any; id?: string }[];
+ try {
+  await convSseStream.ready;
+  const pRun = store.put('projectRuns', { threadId: convThread.id, projectId: projectA.id, status: 'running' });
+  store.event(pRun.id, 'text', 'coord-delta');
+  store.put('projectMessages', { threadId: convThread.id, projectId: projectA.id, role: 'assistant', text: 'coord-delta', runId: pRun.id });
+  store.put('projectRuns', { id: pRun.id, threadId: convThread.id, projectId: projectA.id, status: 'completed' });
+  convSse = await convSseStream.done;
+ } finally {
+  convSseStream.abort();
+ }
  assert.ok(convSse.some((e) => e.event === 'run_event' && e.data.data === 'coord-delta'));
  assert.ok(convSse.some((e) => e.event === 'conversation_update'));
 

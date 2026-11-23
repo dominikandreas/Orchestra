@@ -362,14 +362,14 @@ test('ChatWorkspace supports running turn inline approvals, sidebar fork/subagen
     assert.ok(editBtn);
     await act(async () => { editBtn.click(); });
     const editArea = host.querySelector('textarea[aria-label="Edit turn message"]') as HTMLTextAreaElement;
-    setControlValue(dom, editArea, 'Updated turn text');
+    await act(async () => { setControlValue(dom, editArea, 'Updated turn text'); });
     const saveEditBtn = [...host.querySelectorAll('.ws-turn-edit-actions button')].find((b) => b.textContent?.includes('Save')) as HTMLButtonElement;
     await act(async () => { saveEditBtn.click(); });
     assert.ok(calls.some((c) => c.path === '/workspace/sessions/root-sess/turns/t-done' && c.method === 'PATCH' && c.data?.message === 'Updated turn text'));
 
     // Skills `/` autocomplete inserts skill into composer
     const composer = host.querySelector('textarea[aria-label="Message"]') as HTMLTextAreaElement;
-    setControlValue(dom, composer, '/deploy');
+    await act(async () => { setControlValue(dom, composer, '/deploy'); });
     const skillListbox = host.querySelector('[role="listbox"][aria-label="Active skills"]');
     assert.ok(skillListbox, 'Expected slash command Skills autocomplete listbox');
     const skillOpt = skillListbox.querySelector('[role="option"]') as HTMLButtonElement;
@@ -377,7 +377,7 @@ test('ChatWorkspace supports running turn inline approvals, sidebar fork/subagen
     assert.match(composer.value, /deploy-checklist|CHECKLIST_BODY/);
 
     // Empty text + dropped/attached file enables Send and submits empty message with attachment
-    setControlValue(dom, composer, '');
+    await act(async () => { setControlValue(dom, composer, ''); });
     const fileInput = host.querySelector('.attachment-controls input[type="file"]') as HTMLInputElement;
     const textFile = new dom.window.File(['hello attachment'], 'note.txt', { type: 'text/plain' });
     Object.defineProperty(fileInput, 'files', { value: [textFile], configurable: true });
@@ -553,7 +553,7 @@ test('AgentsPage renders crisp top-level tabs without legacy box, SettingsPage r
       );
     });
     const searchInput = host.querySelector('input[role="combobox"]') as HTMLInputElement;
-    setControlValue(dom, searchInput, 'Root');
+    await act(async () => { setControlValue(dom, searchInput, 'Root'); });
     await act(async () => { await new Promise((r) => setTimeout(r, 220)); });
     assert.match(host.textContent!, /Root Maintenance/);
     assert.match(host.textContent!, /Global Admin/);

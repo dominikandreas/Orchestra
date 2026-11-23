@@ -1,6 +1,6 @@
 import React,{useState,useEffect,useRef} from 'react';
 import {Bot,Sparkles,Brain,Shield,GitBranch,ArrowUp,CornerDownLeft,Square,GitPullRequest,SlidersHorizontal,FolderGit2,Wrench} from 'lucide-react';
-import {api,autonomyModes,autonomyLabel,jobKinds,kindLabel,isPromptOptionalKind,thinkingLevels,thinkingLabel,modelsFor,imagePayload,cx,type Item} from './lib';
+import {api,autonomyModes,autonomyLabel,jobKinds,kindLabel,isPromptOptionalKind,thinkingLevels,thinkingLabel,modelsFor,imagePayload,cx,realProjectId,type Item} from './lib';
 import {Picker,Popover,Field,Spinner,ErrorNote,useWorkspace} from './ui';
 import {useAttachmentState,AttachmentInput} from './attachments';
 import {VoiceButton} from './voice';
@@ -49,7 +49,8 @@ export function NewSessionComposer({
  onCancel?:()=>void
 }){
  const {state,catalog,project}=useWorkspace();
- const readyRepos=state.repos.filter((r:Item)=>r.status==='ready'&&(project==='all'||r.projectId===project));
+ const filterProject=realProjectId(project);
+ const readyRepos=state.repos.filter((r:Item)=>r.status==='ready'&&(!filterProject||r.projectId===filterProject));
  const allReadyRepos=readyRepos.length?readyRepos:state.repos.filter((r:Item)=>r.status==='ready');
 
  const [repoId,setRepoId]=useState(defaultRepoId||allReadyRepos[0]?.id||'');

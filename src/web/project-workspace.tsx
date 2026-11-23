@@ -47,7 +47,7 @@ export function ProjectWorkspace({
  const [query,setQuery]=useState('');
  const jobs:Item[]=state.jobs||[],changes:Item[]=state.changes||[],workflows:Item[]=state.workflows||[];
 
- if(activeProjectId==='all'){
+ if(activeProjectId==='all'||activeProjectId==='__global__'){
   return <main className="page-body pw-workspace">
    <header className="pw-heading">
     <div>

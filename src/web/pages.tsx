@@ -12,7 +12,7 @@ import {
 import {
  api,ago,short,label,cx,onInvalidate,autonomyModes,autonomyLabel,repoSourceMeta,jobKinds,kindLabel,isPromptOptionalKind,
  triggers,triggerLabel,thinkingLevels,thinkingLabel,modelsFor,
- activeStatuses,attentionStatuses,lifetimeOptions,formatLifetime,type Item
+ activeStatuses,attentionStatuses,lifetimeOptions,formatLifetime,realProjectId,type Item
 } from './lib';
 import {
  Status,Dot,Empty,PageHeader,Modal,Field,ErrorNote,Segmented,Switch,
@@ -69,7 +69,7 @@ export function AgentModal({agent,onClose}:{agent?:Item,onClose:()=>void}){
  const [name,setName]=useState(agent?.name||'');
  const [description,setDescription]=useState(agent?.description||'');
  const [instructions,setInstructions]=useState(agent?.instructions||'');
- const [projectId,setProjectId]=useState(agent?agent.projectId||'':(project!=='all'?project:(isAdmin?'':state.projects[0]?.id||'')));
+ const [projectId,setProjectId]=useState(agent?agent.projectId||'':(realProjectId(project)||(isAdmin?'':state.projects[0]?.id||'')));
  const [kind,setKind]=useState(agent?.kind||'implement');
  const [connectionId,setConnectionId]=useState(agent?.connectionId||'');
  const [model,setModel]=useState(agent?.model||'');
@@ -109,7 +109,7 @@ export function AgentModal({agent,onClose}:{agent?:Item,onClose:()=>void}){
         name:name.trim(),
         description:description.trim(),
         instructions:instructions.trim(),
-        projectId:projectId||undefined,
+        projectId:realProjectId(projectId)||undefined,
         kind,
         connectionId:connectionId||undefined,
         model:model||undefined,
@@ -269,7 +269,7 @@ export function McpServerModal({server,onClose}:{server?:Item,onClose:()=>void})
  const [url,setUrl]=useState(server?.url||'');
  const [envText,setEnvText]=useState(server?.env?Object.entries(server.env).map(([k,v])=>`${k}=${v}`).join('\n'):'');
  const [enabled,setEnabled]=useState(server?server.enabled!==false:true);
- const [projectId,setProjectId]=useState(server?server.projectId||'':(project!=='all'?project:(isAdmin?'':state.projects[0]?.id||'')));
+ const [projectId,setProjectId]=useState(server?server.projectId||'':(realProjectId(project)||(isAdmin?'':state.projects[0]?.id||'')));
  const {busy,error,submit}=useSubmit();
 
  return (
@@ -302,7 +302,7 @@ export function McpServerModal({server,onClose}:{server?:Item,onClose:()=>void})
         url:type==='sse'?url.trim():undefined,
         env:Object.keys(env).length?env:undefined,
         enabled,
-        projectId:projectId||undefined
+        projectId:realProjectId(projectId)||undefined
        };
        if(server){
         await api(`/mcp-servers/${server.id}`,'PATCH',payload);
@@ -381,7 +381,8 @@ export function McpServerModal({server,onClose}:{server?:Item,onClose:()=>void})
 
 export function WorkflowModal({workflow,onClose}:{workflow?:Item,onClose:()=>void}){
  const {state,project,refresh,notify}=useWorkspace();
- const readyRepos=state.repos.filter((r:Item)=>r.status==='ready'&&(project==='all'||r.projectId===project));
+ const filterProject=realProjectId(project);
+ const readyRepos=state.repos.filter((r:Item)=>r.status==='ready'&&(!filterProject||r.projectId===filterProject));
  const allReady=readyRepos.length?readyRepos:state.repos.filter((r:Item)=>r.status==='ready');
  const [name,setName]=useState(workflow?.name||'');
  const [repoId,setRepoId]=useState(workflow?.repoId||allReady[0]?.id||'');
@@ -502,7 +503,8 @@ export function WorkflowModal({workflow,onClose}:{workflow?:Item,onClose:()=>voi
 
 export function NewDeploymentModal({defaultRepoId,defaultBranch,onClose}:{defaultRepoId?:string,defaultBranch?:string,onClose:()=>void}){
  const {state,project,refresh,notify,modal,close,isAdmin}=useWorkspace();
- const readyRepos=state.repos.filter((r:Item)=>r.status==='ready'&&(project==='all'||r.projectId===project));
+ const filterProject=realProjectId(project);
+ const readyRepos=state.repos.filter((r:Item)=>r.status==='ready'&&(!filterProject||r.projectId===filterProject));
  const allReady=readyRepos.length?readyRepos:state.repos.filter((r:Item)=>r.status==='ready');
  const [repoId,setRepoId]=useState(defaultRepoId||allReady[0]?.id||'');
  const repo=state.repos.find((r:Item)=>r.id===repoId);
@@ -695,7 +697,7 @@ export function ConfigureDeploymentModal({deployment,onClose}:{deployment:Item,o
 export function NewRepoModal({defaultProjectId,onNewProject,onDone,onClose}:{defaultProjectId?:string,onNewProject:()=>void,onDone:(repo:Item)=>Promise<void>,onClose:()=>void}){
  const {state}=useWorkspace();
  const [tab,setTab]=useState<'create'|'connect'>('create');
- const [projectId,setProjectId]=useState(defaultProjectId||state.projects[0]?.id||'');
+ const [projectId,setProjectId]=useState(realProjectId(defaultProjectId)||state.projects[0]?.id||'');
  const [name,setName]=useState('');
  const [source,setSource]=useState('');
  const [customSource,setCustomSource]=useState(false);
@@ -1213,7 +1215,7 @@ export function SearchCommandModal({
          onClick={()=>{
           onClose();
           if(onOpenWorkspaceSession)onOpenWorkspaceSession(ws.id,ws.projectId);
-          else go('chat',ws.id);
+          else go('chat',ws.id,ws.projectId?{project:ws.projectId}:{});
          }}
         >
          <MessageSquare size={14}/>
@@ -1371,8 +1373,9 @@ export function SessionRow({job,repo,agent,onClick}:{job:Item,repo?:Item,agent?:
 
 export function HomePage({onNewRepo}:{onNewRepo:()=>void}){
  const {state,project,go,canEdit,run}=useWorkspace();
- const jobs=state.jobs.filter((j:Item)=>(project==='all'||j.projectId===project)&&!j.archived);
- const changes=state.changes.filter((c:Item)=>project==='all'||c.projectId===project);
+ const filterProject=realProjectId(project);
+ const jobs=state.jobs.filter((j:Item)=>(!filterProject||j.projectId===filterProject)&&!j.archived);
+ const changes=state.changes.filter((c:Item)=>!filterProject||c.projectId===filterProject);
  const findRepo=(id:string)=>state.repos.find((r:Item)=>r.id===id);
  const findAgent=(id?:string)=>(state.agents||[]).find((a:Item)=>a.id===id);
 
@@ -1481,7 +1484,8 @@ export function SessionsPage({initialFilter,onNewSession}:{initialFilter?:string
  const [agentFilter,setAgentFilter]=useState('');
  const [query,setQuery]=useState('');
 
- const allJobs=state.jobs.filter((j:Item)=>project==='all'||j.projectId===project);
+ const filterProject=realProjectId(project);
+ const allJobs=state.jobs.filter((j:Item)=>!filterProject||j.projectId===filterProject);
  const findRepo=(id:string)=>state.repos.find((r:Item)=>r.id===id);
  const findAgent=(id?:string)=>(state.agents||[]).find((a:Item)=>a.id===id);
 
@@ -1553,7 +1557,8 @@ export function ChangesPage({onNewSession}:{onNewSession:()=>void}){
  const {state,project,go,canEdit}=useWorkspace();
  const [filter,setFilter]=useState<'open'|'merged'|'closed'|'all'>('open');
  const [query,setQuery]=useState('');
- const allChanges=state.changes.filter((c:Item)=>project==='all'||c.projectId===project);
+ const filterProject=realProjectId(project);
+ const allChanges=state.changes.filter((c:Item)=>!filterProject||c.projectId===filterProject);
  const findRepo=(id:string)=>state.repos.find((r:Item)=>r.id===id);
 
  const filtered=allChanges
@@ -1623,7 +1628,12 @@ export function AgentsPage({onStartWithAgent}:{onStartWithAgent:(agentId:string)
   return 'identities';
  });
  const [resourceModal,setResourceModal]=useState(false);
- const [resProjectId,setResProjectId]=useState(project!=='all'?project:(isAdmin?'':state.projects[0]?.id||''));
+ const defaultResProject=realProjectId(project)||(isAdmin?'':state.projects[0]?.id||'');
+ const [resProjectId,setResProjectId]=useState(defaultResProject);
+ const openResourceModal=()=>{
+  setResProjectId(realProjectId(project)||(isAdmin?'':state.projects[0]?.id||''));
+  setResourceModal(true);
+ };
  const [resName,setResName]=useState('');
  const [resKind,setResKind]=useState('skill');
  const [resDesc,setResDesc]=useState('');
@@ -1692,8 +1702,9 @@ export function AgentsPage({onStartWithAgent}:{onStartWithAgent:(agentId:string)
   }
  };
 
- const agents=(state.agents||[]).filter((a:Item)=>project==='all'||!a.projectId||a.projectId===project);
- const resources=(state.resources||[]).filter((r:Item)=>project==='all'||!r.projectId||r.projectId===project);
+ const filterProject=realProjectId(project);
+ const agents=(state.agents||[]).filter((a:Item)=>!filterProject||!a.projectId||a.projectId===filterProject);
+ const resources=(state.resources||[]).filter((r:Item)=>!filterProject||!r.projectId||r.projectId===filterProject);
  const filteredResources=useMemo(()=>{
   const q=resQuery.trim().toLowerCase();
   return resources.filter((r:Item)=>{
@@ -1705,7 +1716,7 @@ export function AgentsPage({onStartWithAgent}:{onStartWithAgent:(agentId:string)
    return true;
   });
  },[resources,resFilter,resQuery]);
- const mcpServers=(state.mcpServers||[]).filter((s:Item)=>project==='all'||!s.projectId||s.projectId===project);
+ const mcpServers=(state.mcpServers||[]).filter((s:Item)=>!filterProject||!s.projectId||s.projectId===filterProject);
  const findProjectName=(id?:string)=>id?state.projects.find((p:Item)=>p.id===id)?.name||'Project':'Workspace-wide';
 
  return (
@@ -1722,7 +1733,7 @@ export function AgentsPage({onStartWithAgent}:{onStartWithAgent:(agentId:string)
         </button>
        )}
        {tab==='skills'&&(
-        <button type="button" className="btn btn-primary btn-sm" onClick={()=>setResourceModal(true)}>
+        <button type="button" className="btn btn-primary btn-sm" onClick={openResourceModal}>
          <Plus size={14}/><span>New skill / prompt</span>
         </button>
        )}
@@ -1829,7 +1840,7 @@ export function AgentsPage({onStartWithAgent}:{onStartWithAgent:(agentId:string)
        />
       </div>
       {canEdit&&(
-       <button type="button" className="btn btn-primary btn-sm" onClick={()=>setResourceModal(true)}>
+       <button type="button" className="btn btn-primary btn-sm" onClick={openResourceModal}>
         <Plus size={13}/><span>New skill / prompt</span>
        </button>
       )}
@@ -2164,7 +2175,7 @@ export function AgentsPage({onStartWithAgent}:{onStartWithAgent:(agentId:string)
         disabled={resBusy||!resName.trim()||!resContent.trim()||(!isAdmin&&!resProjectId)}
         onClick={()=>void submitRes(async()=>{
          const created=await api('/resources','POST',{
-          projectId:resProjectId||undefined,
+          projectId:realProjectId(resProjectId)||undefined,
           name:resName.trim(),
           description:resDesc.trim()||undefined,
           kind:resKind,
@@ -2223,7 +2234,8 @@ export function AgentsPage({onStartWithAgent}:{onStartWithAgent:(agentId:string)
 
 export function AutomationsPage(){
  const {state,project,modal,close,run,canEdit}=useWorkspace();
- const workflows=state.workflows.filter((w:Item)=>project==='all'||w.projectId===project);
+ const filterProject=realProjectId(project);
+ const workflows=state.workflows.filter((w:Item)=>!filterProject||w.projectId===filterProject);
  const findRepo=(id:string)=>state.repos.find((r:Item)=>r.id===id);
  const findAgent=(id?:string)=>(state.agents||[]).find((a:Item)=>a.id===id);
 
@@ -2309,9 +2321,10 @@ export function DeploymentsPage({initialCategory}:{initialCategory?:'containers'
   }
  },[initialCategory]);
 
- const deployments=(state.deployments||state.previews||[]).filter((d:Item)=>project==='all'||d.projectId===project);
- const externalDeployments=(state.externalDeployments||[]).filter((d:Item)=>project==='all'||d.projectId===project);
- const repos=(state.repos||[]).filter((r:Item)=>project==='all'||r.projectId===project);
+ const filterProject=realProjectId(project);
+ const deployments=(state.deployments||state.previews||[]).filter((d:Item)=>!filterProject||d.projectId===filterProject);
+ const externalDeployments=(state.externalDeployments||[]).filter((d:Item)=>!filterProject||d.projectId===filterProject);
+ const repos=(state.repos||[]).filter((r:Item)=>!filterProject||r.projectId===filterProject);
  const findRepo=(id:string)=>(state.repos||[]).find((r:Item)=>r.id===id);
 
  const isActive=(d:Item)=>['running','starting'].includes(d.status);
@@ -2498,7 +2511,7 @@ export function DeploymentsPage({initialCategory}:{initialCategory?:'containers'
             danger
             action="Clear all stopped"
             onConfirm={async()=>{
-             await api('/deployments/cleanup','POST',{projectId:project==='all'?undefined:project});
+             await api('/deployments/cleanup','POST',{projectId:filterProject||undefined});
              await refresh();
              notify('Stopped deployments cleared');
             }}
@@ -2606,8 +2619,9 @@ export function RepositoriesPage({
 }){
  const {state,project,modal,close,refresh,notify,isAdmin,canEdit}=useWorkspace();
  const [syncingId,setSyncingId]=useState<string|null>(null);
- const repos=state.repos.filter((r:Item)=>project==='all'||r.projectId===project);
- const currentProject=project!=='all'?state.projects.find((p:Item)=>p.id===project):null;
+ const filterProject=realProjectId(project);
+ const repos=state.repos.filter((r:Item)=>!filterProject||r.projectId===filterProject);
+ const currentProject=filterProject?state.projects.find((p:Item)=>p.id===filterProject):null;
 
  const handleSync=async(r:Item)=>{
   if(syncingId)return;
@@ -2906,6 +2920,7 @@ export function SettingsPage({initialTab,onTriggerReload,reloading}:{initialTab?
  const [access,setAccess]=useState<Item|null>(null);
 
  const [actions,setActions]=useState<Item[]>(()=>state.admin?.actions||[]);
+ const [actionsLoaded,setActionsLoaded]=useState(false);
  const [actionsLoading,setActionsLoading]=useState(false);
  const [approvalCat,setApprovalCat]=useState<ApprovalCategory>('pending');
  const [decidingId,setDecidingId]=useState<string|null>(null);
@@ -2927,7 +2942,10 @@ export function SettingsPage({initialTab,onTriggerReload,reloading}:{initialTab?
   setActionsLoading(true);
   try{
    const res=await api('/workspace/actions');
-   if(Array.isArray(res?.actions))setActions(res.actions);
+   if(Array.isArray(res?.actions)){
+    setActions(res.actions);
+    setActionsLoaded(true);
+   }
   }catch{}finally{
    setActionsLoading(false);
   }
@@ -2945,10 +2963,15 @@ export function SettingsPage({initialTab,onTriggerReload,reloading}:{initialTab?
  },[isAdmin]);
 
  const pendingApprovalsCount=useMemo(()=>{
+  if(actionsLoaded){
+   return actions.filter((a:Item)=>a.status==='awaiting_approval').length;
+  }
   const list=actions.length?actions:(state.admin?.actions||[]);
-  const livePending=list.filter((a:Item)=>a.status==='awaiting_approval').length;
-  return livePending||(typeof state.adminPendingCount==='number'?state.adminPendingCount:0);
- },[actions,state.admin?.actions,state.adminPendingCount]);
+  if(list.length>0){
+   return list.filter((a:Item)=>a.status==='awaiting_approval').length;
+  }
+  return typeof state.adminPendingCount==='number'?state.adminPendingCount:0;
+ },[actionsLoaded,actions,state.admin?.actions,state.adminPendingCount]);
 
  const filteredApprovals=useMemo(
   ()=>actions.filter((a:Item)=>matchesApprovalCategory(a,approvalCat)),
@@ -2964,6 +2987,7 @@ export function SettingsPage({initialTab,onTriggerReload,reloading}:{initialTab?
    const updated=await api(`/workspace/actions/${encodeURIComponent(actionId)}/decision`,'POST',{decision});
    if(updated?.id){
     setActions(prev=>prev.map(a=>a.id===updated.id?{...a,...updated}:a));
+    setActionsLoaded(true);
    }
    if(isRestartKind&&updated?.status!=='failed'&&updated?.status!=='rejected'){
     setRestartNotice(
@@ -2986,6 +3010,7 @@ export function SettingsPage({initialTab,onTriggerReload,reloading}:{initialTab?
   try{
    await api(`/workspace/actions/${encodeURIComponent(actionId)}`,'DELETE');
    setActions(prev=>prev.filter(a=>a.id!==actionId));
+   setActionsLoaded(true);
    await refresh().catch(()=>{});
   }catch(e){
    notify((e as Error).message,'bad');

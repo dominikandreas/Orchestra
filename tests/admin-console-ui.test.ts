@@ -563,3 +563,654 @@ test('AgentsPage renders crisp top-level tabs without legacy box, SettingsPage r
     dom.window.close();
   }
 });
+
+test('handleQuickStart enforces commands && edits before sending allowCommands: true', async () => {
+  const dom = setupDom('http://localhost/chat?project=proj-1');
+  const { createRoot } = await import('react-dom/client');
+  const { ChatWorkspace } = await import('../src/web/chat-workspace.js');
+
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  let root = createRoot(host);
+  const posts: Array<{ path: string; method: string; data?: any }> = [];
+  let createdSeq = 0;
+
+  const api = async (path: string, method = 'GET', data?: any) => {
+    if (method === 'POST') posts.push({ path, method, data });
+    if (path === '/workspace/projects/proj-1') {
+      return {
+        project: { id: 'proj-1', name: 'Alpha Project' },
+        scopes: [{ id: 'sc-1', name: 'Web', directory: 'web' }],
+        sessions: [],
+        agents: [{ id: 'default', name: 'Orchestra' }],
+        skills: [],
+        sandbox: { available: false }
+      };
+    }
+    if (path === '/workspace/projects/proj-1/connections') return [{ id: 'conn-1', name: 'Fixture' }];
+    if (path.includes('/connections/') && path.endsWith('/models')) {
+      return { models: [{ id: 'fixture', name: 'Fixture', reasoning: false }] };
+    }
+    if (path === '/workspace/projects/proj-1/sessions' && method === 'POST') {
+      createdSeq += 1;
+      return { id: `s-qs-${createdSeq}`, projectId: 'proj-1', title: 'Quick', agentName: 'Orchestra', mode: data?.mode || 'host', scopeId: data?.scopeId, status: 'idle', created: new Date().toISOString() };
+    }
+    if (path.endsWith('/messages') && method === 'POST') {
+      return { id: `t-qs-${createdSeq}` };
+    }
+    return {
+      session: { id: `s-qs-${createdSeq}`, projectId: 'proj-1', title: 'Quick', agentName: 'Orchestra', mode: 'host', status: 'idle' },
+      turns: [],
+      events: [],
+      next: 0,
+      hasMore: false,
+      approvals: []
+    };
+  };
+
+  try {
+    // 1. Edits enabled, Commands unchecked -> allowCommands MUST be false
+    dom.window.localStorage.setItem(
+      'orchestra.workspace.permissions.proj-1',
+      JSON.stringify({ allowEdits: true, allowCommands: false })
+    );
+    await act(async () => {
+      root.render(
+        React.createElement(ChatWorkspace, {
+          api,
+          projects: [{ id: 'proj-1', name: 'Alpha Project' }],
+          repos: [],
+          connections: [{ id: 'conn-1', name: 'Fixture', status: 'connected', models: [{ id: 'fixture', name: 'Fixture' }] }],
+          projectId: 'proj-1',
+          sessionId: null,
+          canEdit: true,
+          isAdmin: true,
+          onProject: () => {},
+          onSession: () => {}
+        })
+      );
+    });
+    const openingInput = host.querySelector('input[aria-label="Opening message"]') as HTMLInputElement;
+    await act(async () => { setControlValue(dom, openingInput, 'Check status only'); });
+    const startForm = openingInput.closest('form')!;
+    await act(async () => {
+      startForm.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    });
+    const msg1 = posts.find((p) => p.path === '/workspace/sessions/s-qs-1/messages');
+    assert.ok(msg1, 'Expected first QuickStart opening message POST');
+    assert.equal(msg1.data.allowEdits, true);
+    assert.equal(msg1.data.allowCommands, false, 'QuickStart must NOT enable allowCommands when commands is unchecked');
+
+    // 2. Edits + Commands both checked for admin in host mode -> allowCommands is true
+    await act(async () => root.unmount());
+    const host2 = document.createElement('div');
+    document.body.appendChild(host2);
+    root = createRoot(host2);
+    dom.window.localStorage.setItem(
+      'orchestra.workspace.permissions.proj-1',
+      JSON.stringify({ allowEdits: true, allowCommands: true })
+    );
+    await act(async () => {
+      root.render(
+        React.createElement(ChatWorkspace, {
+          api,
+          projects: [{ id: 'proj-1', name: 'Alpha Project' }],
+          repos: [],
+          connections: [{ id: 'conn-1', name: 'Fixture', status: 'connected', models: [{ id: 'fixture', name: 'Fixture' }] }],
+          projectId: 'proj-1',
+          sessionId: null,
+          canEdit: true,
+          isAdmin: true,
+          onProject: () => {},
+          onSession: () => {}
+        })
+      );
+    });
+    const openingInput2 = host2.querySelector('input[aria-label="Opening message"]') as HTMLInputElement;
+    await act(async () => { setControlValue(dom, openingInput2, 'Run host command'); });
+    await act(async () => {
+      openingInput2.closest('form')!.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    });
+    const msg2 = posts.find((p) => p.path === '/workspace/sessions/s-qs-2/messages');
+    assert.ok(msg2, 'Expected second QuickStart opening message POST');
+    assert.equal(msg2.data.allowEdits, true);
+    assert.equal(msg2.data.allowCommands, true);
+
+    // 3. Non-admin in host mode -> allowCommands remains false even if stored commands=true
+    await act(async () => root.unmount());
+    const host3 = document.createElement('div');
+    document.body.appendChild(host3);
+    root = createRoot(host3);
+    await act(async () => {
+      root.render(
+        React.createElement(ChatWorkspace, {
+          api,
+          projects: [{ id: 'proj-1', name: 'Alpha Project' }],
+          repos: [],
+          connections: [{ id: 'conn-1', name: 'Fixture', status: 'connected', models: [{ id: 'fixture', name: 'Fixture' }] }],
+          projectId: 'proj-1',
+          sessionId: null,
+          canEdit: true,
+          isAdmin: false,
+          onProject: () => {},
+          onSession: () => {}
+        })
+      );
+    });
+    const openingInput3 = host3.querySelector('input[aria-label="Opening message"]') as HTMLInputElement;
+    await act(async () => { setControlValue(dom, openingInput3, 'Operator host attempt'); });
+    await act(async () => {
+      openingInput3.closest('form')!.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    });
+    const msg3 = posts.find((p) => p.path === '/workspace/sessions/s-qs-3/messages');
+    assert.ok(msg3);
+    assert.equal(msg3.data.allowCommands, false);
+  } finally {
+    await act(async () => root.unmount());
+    dom.window.close();
+  }
+});
+
+test('PendingApprovalsDock Open chat navigates atomically across projects without project-mismatch error', async () => {
+  const dom = setupDom('http://localhost/chat/sess-alpha?project=proj-alpha');
+  document.getElementById('root')?.remove();
+  Object.defineProperty(dom.window, 'innerWidth', { value: 1280, configurable: true, writable: true });
+  dom.window.localStorage.setItem('relay.device', 'test-token');
+  const origFetch = globalThis.fetch;
+
+  const nowIso = '2026-11-22T12:00:00.000Z';
+  const betaAction = {
+    id: 'act-beta-1',
+    workspaceSessionId: 'sess-beta',
+    projectId: 'proj-beta',
+    kind: 'host',
+    status: 'awaiting_approval',
+    reason: 'Approve Beta host command',
+    action: { kind: 'host', command: 'echo beta', cwd: '/tmp' },
+    created: nowIso
+  };
+  const globalAction = {
+    id: 'act-global-1',
+    workspaceSessionId: 'sess-global',
+    projectId: '__global__',
+    kind: 'host',
+    status: 'awaiting_approval',
+    reason: 'Approve Global host command',
+    action: { kind: 'host', command: 'echo global', cwd: '/tmp' },
+    created: nowIso
+  };
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    const json = (data: any) => new Response(JSON.stringify(data), { status: 200, headers: { 'content-type': 'application/json' } });
+    if (url.includes('/api/stream')) return new Response('Not found', { status: 404 });
+    if (url.endsWith('/api/me')) return json({ user: { id: 'u1', name: 'Owner', role: 'owner' } });
+    if (url.includes('/api/state')) {
+      return json({
+        revision: 1,
+        projects: [
+          { id: 'proj-alpha', name: 'Alpha' },
+          { id: 'proj-beta', name: 'Beta' }
+        ],
+        repos: [],
+        changes: [],
+        jobs: [],
+        workflows: [],
+        connections: [{ id: 'conn-1', name: 'Anthropic', provider: 'anthropic', status: 'connected', ownerId: 'u1', shared: true }],
+        deployments: [],
+        previews: [],
+        resources: [],
+        agents: [],
+        mcpServers: [],
+        adminPendingCount: 2,
+        admin: { actions: [betaAction, globalAction], plugins: [] }
+      });
+    }
+    if (url.includes('/api/providers')) return json([]);
+    if (url.includes('/api/workspace/actions')) return json({ actions: [betaAction, globalAction] });
+    if (url.includes('/api/workspace/projects/proj-alpha/connections') || url.includes('/api/workspace/projects/proj-beta/connections') || url.includes('/api/workspace/projects/__global__/connections')) {
+      return json([{ id: 'conn-1', name: 'Anthropic' }]);
+    }
+    if (url.includes('/api/workspace/connections/') && url.endsWith('/models')) {
+      return json({ models: [{ id: 'claude-sonnet-4', name: 'Claude Sonnet 4', reasoning: false }] });
+    }
+    if (url.includes('/api/workspace/projects/proj-alpha')) {
+      return json({
+        project: { id: 'proj-alpha', name: 'Alpha' },
+        sessions: [{ id: 'sess-alpha', projectId: 'proj-alpha', title: 'Alpha Chat', agentName: 'Orchestra', mode: 'host', status: 'idle', created: nowIso }],
+        scopes: [],
+        agents: [],
+        sandbox: { available: false }
+      });
+    }
+    if (url.includes('/api/workspace/projects/proj-beta')) {
+      return json({
+        project: { id: 'proj-beta', name: 'Beta' },
+        sessions: [{ id: 'sess-beta', projectId: 'proj-beta', title: 'Beta Chat', agentName: 'Orchestra', mode: 'host', status: 'idle', created: nowIso }],
+        scopes: [],
+        agents: [],
+        sandbox: { available: false }
+      });
+    }
+    if (url.includes('/api/workspace/projects/__global__')) {
+      return json({
+        project: { id: '__global__', name: 'Global Admin Workspace' },
+        sessions: [{ id: 'sess-global', projectId: '__global__', title: 'Global Chat', agentName: 'Orchestra', mode: 'host', status: 'idle', created: nowIso }],
+        scopes: [],
+        agents: [],
+        sandbox: { available: false }
+      });
+    }
+    if (url.includes('/api/workspace/sessions/sess-alpha?')) {
+      return json({
+        session: { id: 'sess-alpha', projectId: 'proj-alpha', title: 'Alpha Chat', agentName: 'Orchestra', mode: 'host', status: 'idle' },
+        turns: [{ id: 'ta-1', sessionId: 'sess-alpha', message: 'Alpha opening prompt', status: 'completed', created: nowIso }],
+        events: [{ seq: 1, type: 'user', data: { turnId: 'ta-1', text: 'Alpha opening prompt' }, created: nowIso }],
+        next: 1,
+        hasMore: false,
+        approvals: [],
+        actions: []
+      });
+    }
+    if (url.includes('/api/workspace/sessions/sess-beta?')) {
+      return json({
+        session: { id: 'sess-beta', projectId: 'proj-beta', title: 'Beta Chat', agentName: 'Orchestra', mode: 'host', status: 'idle' },
+        turns: [{ id: 'tb-1', sessionId: 'sess-beta', message: 'Beta prompt payload', status: 'completed', created: nowIso }],
+        events: [{ seq: 1, type: 'user', data: { turnId: 'tb-1', text: 'Beta prompt payload' }, created: nowIso }],
+        next: 1,
+        hasMore: false,
+        approvals: [],
+        actions: [betaAction]
+      });
+    }
+    if (url.includes('/api/workspace/sessions/sess-global?')) {
+      return json({
+        session: { id: 'sess-global', projectId: '__global__', title: 'Global Chat', agentName: 'Orchestra', mode: 'host', status: 'idle' },
+        turns: [{ id: 'tg-1', sessionId: 'sess-global', message: 'Global prompt payload', status: 'completed', created: nowIso }],
+        events: [{ seq: 1, type: 'user', data: { turnId: 'tg-1', text: 'Global prompt payload' }, created: nowIso }],
+        next: 1,
+        hasMore: false,
+        approvals: [],
+        actions: [globalAction]
+      });
+    }
+    return json({});
+  }) as typeof fetch;
+
+  const { createRoot } = await import('react-dom/client');
+  const { clearApiCache } = await import('../src/web/lib.js');
+  clearApiCache();
+  const { App } = await import('../src/web/main.js');
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = createRoot(host);
+
+  try {
+    await act(async () => { root.render(React.createElement(App)); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 40)); });
+
+    assert.match(host.textContent!, /Alpha opening prompt/);
+    const dock = host.querySelector('[aria-label="Pending admin approvals"]')!;
+    assert.ok(dock, 'Expected PendingApprovalsDock');
+    const betaRow = [...dock.querySelectorAll('.ws-approval-dock-row')].find((r) => r.textContent?.includes('Approve Beta host command'))!;
+    assert.ok(betaRow);
+    const openBetaBtn = betaRow.querySelector('button.ws-approval-dock-link') as HTMLButtonElement;
+    assert.ok(openBetaBtn);
+
+    await act(async () => { openBetaBtn.click(); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 40)); });
+
+    assert.equal(dom.window.location.pathname, '/chat/sess-beta');
+    assert.equal(dom.window.location.search, '?project=proj-beta');
+    assert.match(host.textContent!, /Beta prompt payload/);
+    assert.doesNotMatch(host.textContent!, /This session belongs to another project/);
+
+    // Also jump from proj-beta to __global__ via PendingApprovalsDock
+    const dock2 = host.querySelector('[aria-label="Pending admin approvals"]')!;
+    const toggleBtn = dock2.querySelector('button.ws-approval-dock-toggle') as HTMLButtonElement | null;
+    if (toggleBtn) {
+      await act(async () => { toggleBtn.click(); });
+    }
+    const globalRow = [...dock2.querySelectorAll('.ws-approval-dock-row')].find((r) => r.textContent?.includes('Approve Global host command'))!;
+    assert.ok(globalRow);
+    const openGlobalBtn = globalRow.querySelector('button.ws-approval-dock-link') as HTMLButtonElement;
+    await act(async () => { openGlobalBtn.click(); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 40)); });
+
+    assert.equal(dom.window.location.pathname, '/chat/sess-global');
+    assert.equal(dom.window.location.search, '?project=__global__');
+    assert.match(host.textContent!, /Global prompt payload/);
+    assert.doesNotMatch(host.textContent!, /This session belongs to another project/);
+  } finally {
+    globalThis.fetch = origFetch;
+    await act(async () => root.unmount());
+    dom.window.close();
+  }
+});
+
+test('Virtual __global__ project does not leak into non-workspace pages, modals, or sidebar project filter', async () => {
+  const dom = setupDom('http://localhost/agents?project=__global__');
+  document.getElementById('root')?.remove();
+  Object.defineProperty(dom.window, 'innerWidth', { value: 1280, configurable: true, writable: true });
+  dom.window.localStorage.setItem('relay.device', 'test-token');
+  const origFetch = globalThis.fetch;
+
+  const fetchCalls: Array<{ url: string; method: string; body?: any }> = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: any) => {
+    const url = String(input);
+    const method = init?.method || 'GET';
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    fetchCalls.push({ url, method, body });
+    const json = (data: any) => new Response(JSON.stringify(data), { status: 200, headers: { 'content-type': 'application/json' } });
+    if (url.includes('/api/stream')) return new Response('Not found', { status: 404 });
+    if (url.endsWith('/api/me')) return json({ user: { id: 'admin-1', name: 'Admin', role: 'owner' } });
+    if (url.includes('/api/state')) {
+      return json({
+        revision: 1,
+        projects: [{ id: 'proj-1', name: 'Alpha Project' }],
+        repos: [{ id: 'repo-1', projectId: 'proj-1', name: 'alpha-repo', status: 'ready', base: 'main' }],
+        jobs: [],
+        changes: [],
+        workflows: [],
+        connections: [],
+        deployments: [{ id: 'dep-1', projectId: 'proj-1', repoId: 'repo-1', branch: 'feat', status: 'stopped' }],
+        previews: [],
+        agents: [{ id: 'ag-1', name: 'Planner', projectId: 'proj-1', instructions: 'Plan first', tools: ['workspace'] }],
+        resources: [{ id: 'res-1', name: 'release-skill', kind: 'skill', projectId: 'proj-1', content: 'Verify', active: true, version: 1 }],
+        mcpServers: [{ id: 'mcp-1', name: 'Git MCP', type: 'stdio', command: 'npx', projectId: 'proj-1', enabled: true }],
+        adminPendingCount: 0,
+        admin: { actions: [], plugins: [] }
+      });
+    }
+    if (url.includes('/api/workspace/plugins')) return json({ plugins: [] });
+    if (url.includes('/api/workspace/projects/')) return json({ sessions: [], scopes: [], agents: [], sandbox: { available: false } });
+    if (url.includes('/api/workspace/actions')) return json({ actions: [] });
+    if (url.includes('/api/resources') && method === 'POST') return json({ id: 'res-new', name: body.name, active: false, version: 1 });
+    return json({});
+  }) as typeof fetch;
+
+  const { createRoot } = await import('react-dom/client');
+  const { clearApiCache } = await import('../src/web/lib.js');
+  clearApiCache();
+  const { WorkspaceContext } = await import('../src/web/ui.js');
+  const { AgentsPage, AgentModal, McpServerModal, NewRepoModal, DeploymentsPage } = await import('../src/web/pages.js');
+  const { ProjectWorkspace } = await import('../src/web/project-workspace.js');
+  const { App } = await import('../src/web/main.js');
+
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  let root = createRoot(host);
+  const wsValue = makeWorkspaceValue({
+    project: '__global__',
+    state: {
+      projects: [{ id: 'proj-1', name: 'Alpha Project' }],
+      repos: [{ id: 'repo-1', projectId: 'proj-1', name: 'alpha-repo', status: 'ready', base: 'main' }],
+      jobs: [],
+      changes: [],
+      connections: [],
+      deployments: [{ id: 'dep-1', projectId: 'proj-1', repoId: 'repo-1', branch: 'feat', status: 'stopped' }],
+      previews: [],
+      agents: [{ id: 'ag-1', name: 'Planner', projectId: 'proj-1', instructions: 'Plan first', tools: ['workspace'] }],
+      resources: [{ id: 'res-1', name: 'release-skill', kind: 'skill', projectId: 'proj-1', content: 'Verify', active: true, version: 1 }],
+      mcpServers: [{ id: 'mcp-1', name: 'Git MCP', type: 'stdio', command: 'npx', projectId: 'proj-1', enabled: true }],
+      admin: { actions: [], plugins: [] }
+    }
+  });
+
+  try {
+    // 1. AgentsPage under project='__global__' shows proj-1 items and creates resource without '__global__'
+    await act(async () => {
+      root.render(
+        React.createElement(
+          WorkspaceContext.Provider,
+          { value: wsValue },
+          React.createElement(AgentsPage, { onStartWithAgent: () => {} })
+        )
+      );
+    });
+    assert.match(host.textContent!, /Planner/);
+    const skillsTab = [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('Skills & Prompts')) as HTMLButtonElement;
+    await act(async () => { skillsTab.click(); });
+    assert.match(host.textContent!, /release-skill/);
+    const newSkillBtn = [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('New skill / prompt')) as HTMLButtonElement;
+    await act(async () => { newSkillBtn.click(); });
+
+    const modalSel = host.querySelector('.modal select') as HTMLSelectElement;
+    assert.equal(modalSel.value, '', 'Resource modal scope must default to workspace-wide "" instead of __global__');
+    const nameInput = host.querySelector('.modal input[placeholder="review-checklist"]') as HTMLInputElement;
+    const contentArea = host.querySelector('.modal textarea') as HTMLTextAreaElement;
+    await act(async () => {
+      setControlValue(dom, nameInput, 'global-safe-skill');
+      setControlValue(dom, contentArea, 'Always verify');
+    });
+    const saveBtn = [...host.querySelectorAll('.modal button')].find((b) => b.textContent?.includes('Create & activate')) as HTMLButtonElement;
+    await act(async () => { saveBtn.click(); });
+    const resPost = fetchCalls.find((c) => c.url.endsWith('/api/resources') && c.method === 'POST');
+    assert.ok(resPost);
+    assert.equal(resPost.body.projectId, undefined, 'POST /api/resources must not send projectId: __global__');
+
+    // 2. AgentModal & McpServerModal & NewRepoModal under project='__global__'
+    await act(async () => {
+      root.render(
+        React.createElement(
+          WorkspaceContext.Provider,
+          { value: wsValue },
+          React.createElement(AgentModal, { onClose: () => {} })
+        )
+      );
+    });
+    const agName = host.querySelector('.modal input[placeholder*="Principal Reviewer"]') as HTMLInputElement;
+    const agInst = host.querySelector('.modal textarea') as HTMLTextAreaElement;
+    await act(async () => {
+      setControlValue(dom, agName, 'Safe Agent');
+      setControlValue(dom, agInst, 'Be careful');
+    });
+    await act(async () => {
+      ([...host.querySelectorAll('.modal button')].find((b) => b.textContent?.includes('Create agent')) as HTMLButtonElement).click();
+    });
+    const agPost = fetchCalls.find((c) => c.url.endsWith('/api/agents') && c.method === 'POST');
+    assert.ok(agPost);
+    assert.equal(agPost.body.projectId, undefined);
+
+    await act(async () => {
+      root.render(
+        React.createElement(
+          WorkspaceContext.Provider,
+          { value: wsValue },
+          React.createElement(McpServerModal, { onClose: () => {} })
+        )
+      );
+    });
+    const mcpName = host.querySelector('.modal input[placeholder*="Filesystem MCP"]') as HTMLInputElement;
+    const mcpCmd = host.querySelector('.modal input[placeholder*="npx, uvx"]') as HTMLInputElement;
+    await act(async () => {
+      setControlValue(dom, mcpName, 'Safe MCP');
+      setControlValue(dom, mcpCmd, 'npx');
+    });
+    await act(async () => {
+      ([...host.querySelectorAll('.modal button')].find((b) => b.textContent?.includes('Add MCP server')) as HTMLButtonElement).click();
+    });
+    const mcpPost = fetchCalls.find((c) => c.url.endsWith('/api/mcp-servers') && c.method === 'POST');
+    assert.ok(mcpPost);
+    assert.equal(mcpPost.body.projectId, undefined);
+
+    await act(async () => {
+      root.render(
+        React.createElement(
+          WorkspaceContext.Provider,
+          { value: wsValue },
+          React.createElement(NewRepoModal, { defaultProjectId: '__global__', onNewProject: () => {}, onDone: async () => {}, onClose: () => {} })
+        )
+      );
+    });
+    const repoProjSel = host.querySelector('.modal select') as HTMLSelectElement;
+    assert.equal(repoProjSel.value, 'proj-1', 'NewRepoModal must normalize __global__ to a real project');
+
+    // 3. DeploymentsPage cleanup under project='__global__'
+    let cleanupConfirm: any = null;
+    await act(async () => {
+      root.render(
+        React.createElement(
+          WorkspaceContext.Provider,
+          { value: { ...wsValue, modal: (node: any) => { cleanupConfirm = node; } } },
+          React.createElement(DeploymentsPage, {})
+        )
+      );
+    });
+    const clearBtn = [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('Clear stopped (1)')) as HTMLButtonElement;
+    assert.ok(clearBtn, 'DeploymentsPage under __global__ must still show stopped deployments across projects');
+    await act(async () => { clearBtn.click(); });
+    assert.ok(cleanupConfirm);
+    await act(async () => { await cleanupConfirm.props.onConfirm(); });
+    const cleanupPost = fetchCalls.find((c) => c.url.endsWith('/api/deployments/cleanup') && c.method === 'POST');
+    assert.ok(cleanupPost);
+    assert.equal(cleanupPost.body.projectId, undefined, 'Deployments cleanup must not send projectId: __global__');
+
+    // 4. ProjectWorkspace under project='__global__' shows directory instead of Project unavailable
+    await act(async () => {
+      root.render(
+        React.createElement(
+          WorkspaceContext.Provider,
+          { value: wsValue },
+          React.createElement(ProjectWorkspace, {})
+        )
+      );
+    });
+    assert.match(host.textContent!, /Your projects/);
+    assert.match(host.textContent!, /Alpha Project/);
+    assert.doesNotMatch(host.textContent!, /Project unavailable/);
+
+    // 5. App expanded sidebar includes __global__ option when on ?project=__global__
+    await act(async () => root.unmount());
+    const hostApp = document.createElement('div');
+    document.body.appendChild(hostApp);
+    root = createRoot(hostApp);
+    await act(async () => { root.render(React.createElement(App)); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+    const projFilter = hostApp.querySelector('select[aria-label="Project filter"]') as HTMLSelectElement;
+    assert.ok(projFilter, 'Expected Project filter select in expanded sidebar');
+    assert.ok([...projFilter.options].some((o) => o.value === '__global__'), 'Sidebar Project filter must include __global__ for admins');
+    assert.equal(projFilter.value, '__global__');
+  } finally {
+    globalThis.fetch = origFetch;
+    await act(async () => root.unmount());
+    dom.window.close();
+  }
+});
+
+test('SettingsPage drops pendingApprovalsCount to 0 on resolve and TranscriptTimeline handles mixed missing/present timestamps cleanly', async () => {
+  const dom = setupDom('http://localhost/settings?tab=approvals');
+  const origFetch = globalThis.fetch;
+
+  let actionStatus = 'awaiting_approval';
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    const json = (data: any) => new Response(JSON.stringify(data), { status: 200, headers: { 'content-type': 'application/json' } });
+    if (url.includes('/api/workspace/actions/act-1/decision')) {
+      actionStatus = 'completed';
+      return json({ id: 'act-1', status: 'completed' });
+    }
+    if (url.includes('/api/workspace/actions')) {
+      return json({
+        actions: [
+          {
+            id: 'act-1',
+            kind: 'host',
+            status: actionStatus,
+            reason: 'Last pending approval',
+            action: { kind: 'host', command: 'echo done', cwd: '/tmp' },
+            projectId: '__global__',
+            created: '2026-11-22T10:00:00.000Z'
+          }
+        ]
+      });
+    }
+    if (url.includes('/api/providers')) return json([]);
+    if (url.includes('/api/access')) return json({ users: [], devices: [] });
+    return json({});
+  }) as typeof fetch;
+
+  const { createRoot } = await import('react-dom/client');
+  const { WorkspaceContext } = await import('../src/web/ui.js');
+  const { SettingsPage } = await import('../src/web/pages.js');
+  const { TranscriptTimeline } = await import('../src/web/workspace/TranscriptTimeline.js');
+
+  const host = document.getElementById('root')!;
+  const root = createRoot(host);
+  const wsValue = makeWorkspaceValue({
+    state: {
+      projects: [],
+      repos: [],
+      jobs: [],
+      changes: [],
+      connections: [],
+      agents: [],
+      resources: [],
+      adminPendingCount: 1, // Deliberately stays stale at 1 after refresh() is a no-op
+      admin: { actions: [], plugins: [] }
+    }
+  });
+
+  try {
+    // 1. SettingsPage badge drops to 0 (no stale adminPendingCount fallback)
+    await act(async () => {
+      root.render(
+        React.createElement(
+          WorkspaceContext.Provider,
+          { value: wsValue },
+          React.createElement(SettingsPage, { onTriggerReload: () => {}, reloading: false })
+        )
+      );
+    });
+    const approvalsTabBefore = [...host.querySelectorAll('nav.tabs button')].find((b) => b.textContent?.includes('Approvals'))!;
+    assert.equal(approvalsTabBefore.querySelector('.count')?.textContent?.trim(), '1');
+
+    const approveBtn = [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('Approve & Run')) as HTMLButtonElement;
+    await act(async () => { approveBtn.click(); });
+
+    const approvalsTabAfter = [...host.querySelectorAll('nav.tabs button')].find((b) => b.textContent?.includes('Approvals'))!;
+    assert.equal(approvalsTabAfter.querySelector('.count'), null, 'Pending count badge must clear to 0 even before state.adminPendingCount refreshes');
+
+    // 2. TranscriptTimeline sorts mixed valid and missing timestamps deterministically
+    await act(async () => {
+      root.render(
+        React.createElement(TranscriptTimeline, {
+          session: { id: 's-sort', projectId: '__global__', title: 'Sort test', agentName: 'Orchestra', mode: 'host', permissionMode: 'manual', status: 'idle', created: '2026-11-22T10:00:00.000Z' },
+          sessions: [],
+          items: [
+            { kind: 'user', id: 'u1', seq: 1, turnId: 't1', text: 'First timestamped msg', created: '2026-11-22T10:00:00.000Z' },
+            { kind: 'assistant', id: 'a1', seq: 2, turnId: 't1', agentName: 'Orchestra', text: 'Untimestamped middle reply' },
+            { kind: 'user', id: 'u2', seq: 3, turnId: 't2', text: 'Later timestamped msg', created: '2026-11-22T10:05:00.000Z' }
+          ],
+          turns: [],
+          compactions: [{ id: 'c-no-ts', summary: 'Untimestamped compaction' }],
+          actions: [
+            { id: 'act-no-ts', kind: 'host', status: 'completed', reason: 'Untimestamped standalone action', action: { kind: 'host', command: 'pwd', cwd: '/tmp' } },
+            { id: 'act-mid-ts', kind: 'host', status: 'completed', reason: 'Midpoint timestamped action', action: { kind: 'host', command: 'date', cwd: '/tmp' }, created: '2026-11-22T10:02:00.000Z' }
+          ],
+          active: false,
+          canEdit: true,
+          isAdmin: true,
+          transcriptRef: { current: null },
+          transcriptEndRef: { current: null },
+          onTranscriptScroll: () => {},
+          onSelectSession: () => {},
+          onUseStarterPrompt: () => {}
+        })
+      );
+    });
+    const text = host.textContent || '';
+    const idxNoTsAct = text.indexOf('Untimestamped standalone action');
+    const idxFirst = text.indexOf('First timestamped msg');
+    const idxMiddle = text.indexOf('Untimestamped middle reply');
+    const idxMidAct = text.indexOf('Midpoint timestamped action');
+    const idxLater = text.indexOf('Later timestamped msg');
+    assert.ok(idxNoTsAct !== -1 && idxFirst !== -1 && idxMiddle !== -1 && idxMidAct !== -1 && idxLater !== -1);
+    assert.ok(idxFirst < idxMiddle, 'Untimestamped stream item inherits previous timestamp order');
+    assert.ok(idxMiddle < idxMidAct && idxMidAct < idxLater, 'Midpoint action stays strictly between earlier and later items');
+  } finally {
+    globalThis.fetch = origFetch;
+    await act(async () => root.unmount());
+    dom.window.close();
+  }
+});

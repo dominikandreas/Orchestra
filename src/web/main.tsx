@@ -13,7 +13,7 @@ import './style.css';
 import './workspace/workspace.css';
 import './self-workflow.css';
 import {parseRoute,buildUrl} from './routes';
-import {api,token,label,cx,activeStatuses,attentionStatuses,subscribeSse,emitInvalidate,type Item} from './lib';
+import {api,token,label,cx,activeStatuses,attentionStatuses,subscribeSse,emitInvalidate,realProjectId,type Item} from './lib';
 import {WorkspaceContext,Dot,Spinner} from './ui';
 import {SessionView} from './session-view';
 import {ChangeView} from './change-view';
@@ -43,7 +43,7 @@ export function buildPrimaryNav(opts:{
  const isStudioView=opts.isStudioView??['home','chat'].includes(page);
  return [
   {id:'home',name:'Workspace',icon:MessageSquare,active:isStudioView},
-  {id:'project',name:project==='all'?'Projects':'Project',icon:Layers,active:page==='project'},
+  {id:'project',name:!project||project==='all'||project==='__global__'?'Projects':'Project',icon:Layers,active:page==='project'},
   {id:'changes',name:'Change Requests',icon:GitPullRequest,active:page==='changes'},
   {id:'automations',name:'Automations',icon:Zap,active:page==='automations'},
   {id:'repositories',name:'Repositories',icon:FolderGit2,active:page==='repositories'&&!entityId},
@@ -280,7 +280,7 @@ export function App(){
   }
   setModalNode(
    <NewRepoModal
-    defaultProjectId={defaultProjectId||(project!=='all'?project:undefined)}
+    defaultProjectId={realProjectId(defaultProjectId)||realProjectId(project)||undefined}
     onNewProject={openNewProject}
     onClose={close}
     onDone={async(r:Item)=>{
@@ -311,7 +311,7 @@ export function App(){
   setModalNode(
    <SearchCommandModal
     onClose={close}
-    onNewConversation={()=>navigate('chat',null,projectRef.current==='all'?(state.projects[0]?.id||'all'):projectRef.current)}
+    onNewConversation={()=>navigate('chat',null,projectRef.current==='all'?(state.projects[0]?.id||(isAdmin?'__global__':'all')):projectRef.current)}
     onOpenWorkspaceSession={(sessionId,sessionProjectId)=>navigate('chat',sessionId,sessionProjectId||projectRef.current)}
     onNewSession={()=>openNewSession()}
     onNewAgent={()=>setModalNode(<AgentModal onClose={close}/>)}
@@ -380,14 +380,15 @@ export function App(){
   );
  }
 
- const visibleJobs=state.jobs.filter((j:Item)=>(project==='all'||j.projectId===project)&&!j.archived);
- const visibleWorkflows=state.workflows.filter((w:Item)=>project==='all'||w.projectId===project);
- const visibleDeployments=(state.deployments||state.previews||[]).filter((d:Item)=>project==='all'||d.projectId===project);
- const visibleAgents=(state.agents||[]).filter((a:Item)=>project==='all'||!a.projectId||a.projectId===project);
+ const filterProject=realProjectId(project);
+ const visibleJobs=state.jobs.filter((j:Item)=>(!filterProject||j.projectId===filterProject)&&!j.archived);
+ const visibleWorkflows=state.workflows.filter((w:Item)=>!filterProject||w.projectId===filterProject);
+ const visibleDeployments=(state.deployments||state.previews||[]).filter((d:Item)=>!filterProject||d.projectId===filterProject);
+ const visibleAgents=(state.agents||[]).filter((a:Item)=>!filterProject||!a.projectId||a.projectId===filterProject);
 
  const ongoingSessions=visibleJobs.filter((j:Item)=>activeStatuses.includes(j.status)||attentionStatuses.includes(j.status));
  const allOngoingJobs=state.jobs.filter((j:Item)=>(activeStatuses.includes(j.status)||attentionStatuses.includes(j.status))&&!j.archived);
- const otherOngoingJobs=project==='all'?[]:allOngoingJobs.filter((j:Item)=>j.projectId!==project);
+ const otherOngoingJobs=!filterProject?[]:allOngoingJobs.filter((j:Item)=>j.projectId!==filterProject);
  const recentSidebarSessions=[...visibleJobs]
   .sort((a:Item,b:Item)=>(b.updated||b.created).localeCompare(a.updated||a.created))
   .slice(0,10);
@@ -537,10 +538,11 @@ export function App(){
        <select
         aria-label="Project filter"
         className="project-select"
-        value={project}
+        value={isAdmin?project:(realProjectId(project)||'all')}
         onChange={e=>setProject(e.target.value)}
        >
         <option value="all">All projects ({state.projects.length})</option>
+        {isAdmin&&<option value="__global__">Global Admin Workspace</option>}
         {state.projects.map((p:Item)=><option key={p.id} value={p.id}>{p.name}</option>)}
        </select>
        {isAdmin&&(
@@ -731,7 +733,7 @@ export function App(){
        reloading={reloading}
       />
      ):page==='home'||page==='chat'?(
-      <ChatWorkspace api={api} projects={state.projects} repos={state.repos} connections={state.connections} resources={state.resources} projectId={project} sessionId={entityId} initialAgentId={routeQuery.agentId} initialScopeId={routeQuery.scopeId} canEdit={canEdit} isAdmin={isAdmin} onProject={p=>navigate('chat',null,p)} onSession={id=>navigate('chat',id||null,project==='all'?(state.projects[0]?.id||(isAdmin?'__global__':'all')):project)} onOpenProject={()=>go('project')} onOpenJob={handleOpenJob} onOpenChange={id=>go('changes',id)} onOpenApprovals={()=>go('settings',null,{tab:'approvals'})} onOpenSystemSettings={()=>go('settings',null,{tab:'system'})} liveStream/>
+      <ChatWorkspace api={api} projects={state.projects} repos={state.repos} connections={state.connections} resources={state.resources} projectId={project} sessionId={entityId} initialAgentId={routeQuery.agentId} initialScopeId={routeQuery.scopeId} canEdit={canEdit} isAdmin={isAdmin} onProject={p=>navigate('chat',null,p)} onSession={(id,targetProjectId)=>navigate('chat',id||null,targetProjectId||(projectRef.current==='all'?(state.projects[0]?.id||(isAdmin?'__global__':'all')):projectRef.current))} onOpenProject={()=>go('project')} onOpenJob={handleOpenJob} onOpenChange={id=>go('changes',id)} onOpenApprovals={()=>go('settings',null,{tab:'approvals'})} onOpenSystemSettings={()=>go('settings',null,{tab:'system'})} liveStream/>
      ):page==='sessions'?(
       <SessionsPage initialFilter={routeQuery.filter} onNewSession={()=>openNewSession()}/>
      ):page==='changes'?(
@@ -753,7 +755,7 @@ export function App(){
      ):(
       <ProjectWorkspace
        projectIdOverride={page==='project'?entityId||undefined:undefined}
-       onNewRepo={()=>openNewRepo(page==='project'&&entityId?entityId:project!=='all'?project:undefined)}
+       onNewRepo={()=>openNewRepo((page==='project'&&realProjectId(entityId))||realProjectId(project)||undefined)}
        onNewProject={openNewProject}
        onConfigureRepo={r=>openConfigureRepo(r,false)}
        onOpenWorkspace={(targetProjectId,scopeId)=>navigate(scopeId?'chat':'home',null,targetProjectId,scopeId?{scopeId}:{})}

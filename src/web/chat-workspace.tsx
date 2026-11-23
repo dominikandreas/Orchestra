@@ -81,7 +81,7 @@ type Props = {
   canEdit: boolean;
   isAdmin: boolean;
   onProject: (id: string) => void;
-  onSession: (id: string) => void;
+  onSession: (id: string, projectId?: string) => void;
   onOpenProject?: () => void;
   onOpenJob?: (jobId: string) => void;
   onOpenChange?: (changeId: string) => void;
@@ -89,6 +89,22 @@ type Props = {
   onOpenSystemSettings?: () => void;
   liveStream?: boolean;
 };
+
+function computeAllowCommands(
+  edits: boolean,
+  commands: boolean,
+  mode: string | undefined,
+  scopeId: string | undefined,
+  isAdmin: boolean
+): boolean {
+  const allowHostCmds = mode === 'host' && isAdmin;
+  return (
+    commands &&
+    edits &&
+    (Boolean(scopeId) || allowHostCmds) &&
+    (mode !== 'host' || isAdmin)
+  );
+}
 
 export function ChatWorkspace({
   api,
@@ -942,14 +958,14 @@ export function ChatWorkspace({
     }
   }, [session]);
 
-  const navigateSession = (id: string) => {
+  const navigateSession = (id: string, targetProjectId?: string) => {
     setNavOpen(false);
     pendingFocus.current = id;
-    if (session?.id === id) {
+    if (session?.id === id && (!targetProjectId || targetProjectId === project)) {
       headingRef.current?.focus({ preventScroll: true });
       pendingFocus.current = null;
     }
-    onSession(id);
+    onSession(id, targetProjectId);
   };
 
   const action = async (fn: () => Promise<void>) => {
@@ -1011,8 +1027,13 @@ export function ChatWorkspace({
         return true;
       }
       if (validModel && connection) {
-        const allowHostCmds =
-          edits && (Boolean(scope) || (created.mode === 'host' && isAdmin)) && (created.mode !== 'host' || isAdmin);
+        const allowHostCmds = computeAllowCommands(
+          edits,
+          commands,
+          created.mode,
+          created.scopeId ?? (scope || undefined),
+          isAdmin
+        );
         try {
           await api(`/workspace/sessions/${encodeURIComponent(created.id)}/messages`, 'POST', {
             message: openingPrompt,
@@ -1074,12 +1095,13 @@ export function ChatWorkspace({
     resumeAfterSendRef.current = true;
     setFollowing(true);
     scrollToLatest();
-    const allowHostCmds = session.mode === 'host' && isAdmin;
-    const effectiveCommands =
-      commands &&
-      edits &&
-      (Boolean(session.scopeId) || allowHostCmds) &&
-      (session.mode !== 'host' || isAdmin);
+    const effectiveCommands = computeAllowCommands(
+      edits,
+      commands,
+      session.mode,
+      session.scopeId,
+      isAdmin
+    );
     const imagesPayload = attachmentState.images.length
       ? imagePayload(attachmentState.images)
       : undefined;
@@ -1714,10 +1736,7 @@ export function ChatWorkspace({
                   busy={busy}
                   onDecide={(id, dec) => void handleDecideAdminAction(id, dec)}
                   onOpenApprovalsTab={onOpenApprovals}
-                  onOpenSession={(sid, pid) => {
-                    if (pid && pid !== project) onProject(pid);
-                    navigateSession(sid);
-                  }}
+                  onOpenSession={(sid, pid) => navigateSession(sid, pid)}
                 />
               </div>
             )}
@@ -2139,10 +2158,7 @@ export function ChatWorkspace({
                 busy={busy}
                 onDecide={(id, dec) => void handleDecideAdminAction(id, dec)}
                 onOpenApprovalsTab={onOpenApprovals}
-                onOpenSession={(sid, pid) => {
-                  if (pid && pid !== project) onProject(pid);
-                  navigateSession(sid);
-                }}
+                onOpenSession={(sid, pid) => navigateSession(sid, pid)}
               />
             )}
 

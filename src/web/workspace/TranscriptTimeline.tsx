@@ -322,9 +322,9 @@ function CompactionDivider({
 }
 
 type TimelineSlot =
-  | { kind: 'item'; item: TranscriptItem; index: number; createdMs: number }
-  | { kind: 'action'; action: Item; createdMs: number }
-  | { kind: 'compaction'; compaction: WorkspaceCompaction; key: string; createdMs: number };
+  | { kind: 'item'; item: TranscriptItem; index: number; createdMs: number; order: number }
+  | { kind: 'action'; action: Item; createdMs: number; order: number }
+  | { kind: 'compaction'; compaction: WorkspaceCompaction; key: string; createdMs: number; order: number };
 
 export function TranscriptTimeline({
   session,
@@ -438,30 +438,36 @@ export function TranscriptTimeline({
     const slots: TimelineSlot[] = [];
     const parseTs = (iso?: string) => {
       const t = iso ? Date.parse(iso) : NaN;
-      return Number.isFinite(t) ? t : 0;
+      return Number.isFinite(t) && t > 0 ? t : 0;
     };
 
+    let lastItemMs = 0;
     items.forEach((item, index) => {
+      const parsed = parseTs(item.created);
+      if (parsed > 0) lastItemMs = parsed;
       slots.push({
         kind: 'item',
         item,
         index,
-        createdMs: parseTs(item.created)
+        createdMs: parsed || lastItemMs,
+        order: index
       });
     });
-    for (const act of standaloneActions) {
+    standaloneActions.forEach((act, idx) => {
       slots.push({
         kind: 'action',
         action: act,
-        createdMs: parseTs(act.created)
+        createdMs: parseTs(act.created),
+        order: idx
       });
-    }
+    });
     extraCompactions.forEach((c, idx) => {
       slots.push({
         kind: 'compaction',
         compaction: c,
         key: `snap-cmp-${c.id || c.timestamp || idx}`,
-        createdMs: parseTs(c.timestamp)
+        createdMs: parseTs(c.timestamp),
+        order: idx
       });
     });
 
@@ -470,14 +476,16 @@ export function TranscriptTimeline({
       return slots;
     }
 
+    const kindRank = (slot: TimelineSlot) =>
+      slot.kind === 'item' ? 0 : slot.kind === 'compaction' ? 1 : 2;
+
     return slots.sort((a, b) => {
-      if (a.createdMs && b.createdMs && a.createdMs !== b.createdMs) {
+      if (a.createdMs !== b.createdMs) {
         return a.createdMs - b.createdMs;
       }
-      if (a.kind === 'item' && b.kind === 'item') return a.index - b.index;
-      if (a.kind === 'item' && b.kind !== 'item') return -1;
-      if (a.kind !== 'item' && b.kind === 'item') return 1;
-      return 0;
+      const rankDiff = kindRank(a) - kindRank(b);
+      if (rankDiff !== 0) return rankDiff;
+      return a.order - b.order;
     });
   }, [items, standaloneActions, extraCompactions]);
 

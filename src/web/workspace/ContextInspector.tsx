@@ -14,7 +14,9 @@ import {
   FolderOpen,
   GitBranch,
   GitFork,
+  GitPullRequest,
   History,
+  Rocket,
   Loader2,
   Lock,
   Mail,
@@ -34,6 +36,7 @@ import type {
   WorkspaceFileReadResponse,
   WorkspaceFilesResponse,
   WorkspaceMemoryFile,
+  WorkspaceLinkedJobs,
   WorkspaceScope,
   WorkspaceSession,
   WorkspaceTurn
@@ -57,7 +60,11 @@ interface ContextInspectorProps {
   scopes: WorkspaceScope[];
   agents: WorkspaceAgent[];
   turns: WorkspaceTurn[];
+  linkedJobs?: WorkspaceLinkedJobs;
   contextSnapshots: ContextSnapshot[];
+  onOpenJob?: (jobId: string) => void;
+  onOpenChange?: (changeId: string) => void;
+  onOpenSystemSettings?: () => void;
   open: boolean;
   tab: InspectorTab;
   onTabChange: (tab: InspectorTab) => void;
@@ -107,7 +114,11 @@ export function ContextInspector({
   scopes,
   agents,
   turns,
+  linkedJobs,
   contextSnapshots,
+  onOpenJob,
+  onOpenChange,
+  onOpenSystemSettings,
   open,
   tab,
   onTabChange,
@@ -1001,6 +1012,36 @@ export function ContextInspector({
               );
             })}
 
+            {session.forkedFromSessionId && (() => {
+              const forkSrc = sessions.find((x) => x.id === session.forkedFromSessionId);
+              return forkSrc ? (
+                <button
+                  type="button"
+                  className="ws-lineage-item"
+                  onClick={() => onSelectSession(forkSrc.id)}
+                >
+                  <GitFork size={14} aria-hidden="true" />
+                  <div className="ws-lineage-info">
+                    <strong>{forkSrc.title}</strong>
+                    <small>Forked from · {forkSrc.agentName}</small>
+                  </div>
+                </button>
+              ) : null;
+            })()}
+            {sessions.filter((x) => x.forkedFromSessionId === session.id).map((fk) => (
+              <button
+                key={fk.id}
+                type="button"
+                className="ws-lineage-item child"
+                onClick={() => onSelectSession(fk.id)}
+              >
+                <GitFork size={14} aria-hidden="true" />
+                <div className="ws-lineage-info">
+                  <strong>{fk.title}</strong>
+                  <small>Fork branch · {fk.agentName} · {fk.status}</small>
+                </div>
+              </button>
+            ))}
             {lineage.siblings.length > 0 && (
               <div className="ws-lineage-group-label">Sibling conversations</div>
             )}
@@ -1088,6 +1129,58 @@ export function ContextInspector({
               <p className="ws-pane-sub">Model, permission grants, and loaded memory hashes.</p>
             </div>
           </div>
+
+          {linkedJobs && (linkedJobs.jobs.length > 0 || linkedJobs.pipelines.length > 0 || linkedJobs.releases.length > 0) && (
+            <section className="ws-activity-section">
+              <div className="ws-lineage-group-label">
+                <GitBranch size={12} aria-hidden="true" /> Linked work ({linkedJobs.jobs.length + linkedJobs.pipelines.length + linkedJobs.releases.length})
+              </div>
+              <div className="ws-turn-list">
+                {linkedJobs.pipelines.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className="ws-lineage-item"
+                    onClick={() => p.changeId && onOpenChange?.(p.changeId)}
+                  >
+                    <GitPullRequest size={14} aria-hidden="true" />
+                    <div className="ws-lineage-info">
+                      <strong>Pipeline · {p.stage}</strong>
+                      <small>{p.status} · {p.mode}</small>
+                    </div>
+                  </button>
+                ))}
+                {linkedJobs.jobs.map((j) => (
+                  <button
+                    key={j.id}
+                    type="button"
+                    className="ws-lineage-item"
+                    onClick={() => onOpenJob?.(j.id)}
+                  >
+                    <Activity size={14} aria-hidden="true" />
+                    <div className="ws-lineage-info">
+                      <strong>{j.title || j.kind}</strong>
+                      <small>{j.kind} · {j.status}</small>
+                    </div>
+                  </button>
+                ))}
+                {linkedJobs.releases.map((r) => (
+                  <button
+                    key={r.id}
+                    type="button"
+                    className="ws-lineage-item"
+                    onClick={() => onOpenSystemSettings?.()}
+                  >
+                    <Rocket size={14} aria-hidden="true" />
+                    <div className="ws-lineage-info">
+                      <strong>Release {r.sha ? r.sha.slice(0, 7) : r.id.slice(0, 7)}</strong>
+                      <small>{r.status}{r.health ? ` · ${r.health}` : ""}</small>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
 
           <section className="ws-activity-section">
             <div className="ws-lineage-group-label">

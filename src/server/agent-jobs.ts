@@ -22,7 +22,6 @@ const PIPELINE_STAGES = ['design', 'research', 'implement', 'review', 'test', 'a
 const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'] as const;
 
 export type AgentScope =
-  | { kind: 'admin'; threadId: string; runId: string; userId: string }
   | { kind: 'project'; projectId: string; threadId: string; runId: string; userId: string; changeId?: string }
   | { kind: 'workspace'; projectId: string; threadId: string; runId: string; userId: string; deviceId: string; isAdmin?: boolean };
 
@@ -47,11 +46,11 @@ function isGlobalWorkspaceScope(scope: AgentScope): boolean {
 }
 
 function scopedProjectIdOf(scope: AgentScope): string | undefined {
-  return scope.kind === 'admin' || isGlobalWorkspaceScope(scope) ? undefined : scope.projectId;
+  return isGlobalWorkspaceScope(scope) ? undefined : scope.projectId;
 }
 
 function canUseAdminTargets(scope: AgentScope): boolean {
-  return scope.kind === 'admin' || (scope.kind === 'workspace' && Boolean(scope.isAdmin));
+  return scope.kind === 'workspace' && Boolean(scope.isAdmin);
 }
 
 function assertInProject(kind: string, id: string, projectId: string): Row {
@@ -102,16 +101,12 @@ function collectLineage(scope: AgentScope, includeChildren = true, includeWorkfl
   const threadPipelineIds = new Set<string>();
   const runPipelineIds = new Set<string>();
   for (const p of pipelines) {
-    const matchesThread = scope.kind === 'admin'
-      ? p.adminThreadId === scope.threadId
-      : scope.kind === 'workspace'
-        ? p.workspaceSessionId === scope.threadId
-        : p.parentProjectThreadId === scope.threadId;
-    const matchesRun = scope.kind === 'admin'
-      ? p.adminRunId === scope.runId
-      : scope.kind === 'workspace'
-        ? p.workspaceTurnId === scope.runId
-        : p.parentRunId === scope.runId;
+    const matchesThread = scope.kind === 'workspace'
+      ? p.workspaceSessionId === scope.threadId
+      : p.parentProjectThreadId === scope.threadId;
+    const matchesRun = scope.kind === 'workspace'
+      ? p.workspaceTurnId === scope.runId
+      : p.parentRunId === scope.runId;
     if (matchesThread) threadPipelineIds.add(p.id);
     if (matchesRun) runPipelineIds.add(p.id);
   }
@@ -119,27 +114,21 @@ function collectLineage(scope: AgentScope, includeChildren = true, includeWorkfl
   const threadJobIds = new Set<string>();
   const runJobIds = new Set<string>();
   for (const j of jobs) {
-    const matchesThread = scope.kind === 'admin'
-      ? j.adminThreadId === scope.threadId
-      : scope.kind === 'workspace'
-        ? j.workspaceSessionId === scope.threadId
-        : (j.projectThreadId === scope.threadId || j.parentProjectThreadId === scope.threadId || j.parentThreadId === scope.threadId);
-    const matchesRun = scope.kind === 'admin'
-      ? j.adminRunId === scope.runId
-      : scope.kind === 'workspace'
-        ? j.workspaceTurnId === scope.runId
-        : (j.parentRunId === scope.runId || j.projectRunId === scope.runId);
+    const matchesThread = scope.kind === 'workspace'
+      ? j.workspaceSessionId === scope.threadId
+      : (j.projectThreadId === scope.threadId || j.parentProjectThreadId === scope.threadId || j.parentThreadId === scope.threadId);
+    const matchesRun = scope.kind === 'workspace'
+      ? j.workspaceTurnId === scope.runId
+      : (j.parentRunId === scope.runId || j.projectRunId === scope.runId);
     if (matchesThread || (j.pipelineId && threadPipelineIds.has(j.pipelineId))) threadJobIds.add(j.id);
     if (matchesRun || (j.pipelineId && runPipelineIds.has(j.pipelineId))) runJobIds.add(j.id);
   }
 
   const threadWorkflowIds = new Set<string>();
   for (const w of workflows) {
-    const matchesThread = scope.kind === 'admin'
-      ? w.adminThreadId === scope.threadId
-      : scope.kind === 'workspace'
-        ? w.workspaceSessionId === scope.threadId
-        : (w.projectThreadId === scope.threadId || w.parentProjectThreadId === scope.threadId || w.parentThreadId === scope.threadId);
+    const matchesThread = scope.kind === 'workspace'
+      ? w.workspaceSessionId === scope.threadId
+      : (w.projectThreadId === scope.threadId || w.parentProjectThreadId === scope.threadId || w.parentThreadId === scope.threadId);
     if (matchesThread) threadWorkflowIds.add(w.id);
   }
 
@@ -234,14 +223,14 @@ function expandDescendantSessions(seedIds: string[], scopeProjectId?: string): R
   return [...selected].map(id => byId.get(id)!).filter(Boolean);
 }
 
-function resumeEligibility(job: Row, scopeKind: 'admin' | 'project' | 'workspace'): { canResume: boolean; resumeHint: string } {
+function resumeEligibility(job: Row, allowAdminTargets: boolean): { canResume: boolean; resumeHint: string } {
   if (ACTIVE_JOB_STATUSES.has(job.status)) {
     if (job.status === 'awaiting_approval') {
       return { canResume: false, resumeHint: 'Awaiting human approval in the dashboard; resume cannot bypass approval.' };
     }
     return { canResume: false, resumeHint: `Job is currently ${job.status}.` };
   }
-  if (job.deploymentId && scopeKind !== 'admin') {
+  if (job.deploymentId && !allowAdminTargets) {
     return { canResume: false, resumeHint: 'Deployment connection jobs require administrator access to resume.' };
   }
   if (job.pipelineId) {
@@ -264,11 +253,12 @@ function resumeEligibility(job: Row, scopeKind: 'admin' | 'project' | 'workspace
 function summarizeJobBriefForAgent(
   job: Row,
   options: {
-    scopeKind: 'admin' | 'project' | 'workspace';
+    scopeKind: 'project' | 'workspace';
     threadJobIds?: Set<string>;
     runJobIds?: Set<string>;
     childJobs?: Row[];
     includeActions?: boolean;
+    allowAdminTargets?: boolean;
   }
 ): Record<string, any> {
   const base = summarizeJob(job);
@@ -301,7 +291,7 @@ function summarizeJobBriefForAgent(
   const pendingActions = options.includeActions
     ? all('adminActions').filter(a => a.jobId === job.id && a.status === 'awaiting_approval').map(a => a.id)
     : undefined;
-  const { canResume, resumeHint } = resumeEligibility(job, options.scopeKind);
+  const { canResume, resumeHint } = resumeEligibility(job, Boolean(options.allowAdminTargets ?? options.includeActions));
   return {
     ...base,
     ...(resultPreview !== undefined ? { resultPreview, resultLength, resultTruncated } : {}),
@@ -471,8 +461,8 @@ export function checkAgentJobs(scope: AgentScope, rawArgs: unknown) {
   const actionWatchLimit = Math.min(limit, 25);
   const scopeProjectId = scopedProjectIdOf(scope);
   const allowAdminTargets = canUseAdminTargets(scope);
-  const canCrossProject = scope.kind === 'admin' || isGlobalWorkspaceScope(scope);
-  const defaultScope = scope.kind === 'workspace' ? (isGlobalWorkspaceScope(scope) ? 'all' : 'project') : 'thread';
+  const canCrossProject = isGlobalWorkspaceScope(scope);
+  const defaultScope = scope.kind === 'workspace' && !isGlobalWorkspaceScope(scope) ? 'project' : 'thread';
   let effectiveScope = args.scope || defaultScope;
   if (scopeProjectId && effectiveScope === 'all') effectiveScope = 'project';
   if (scopeProjectId && args.projectId && args.projectId !== scopeProjectId) {
@@ -555,19 +545,14 @@ export function checkAgentJobs(scope: AgentScope, rawArgs: unknown) {
 
   const rawThreadActions = allowAdminTargets
     ? sortActiveFirstNewest(
-        all('adminActions').filter(a => scope.kind === 'admin' ? a.threadId === scope.threadId : a.workspaceSessionId === scope.threadId),
+        all('adminActions').filter(a => a.workspaceSessionId === scope.threadId),
         ['awaiting_approval', 'running']
       )
     : [];
 
   const scopedReleases = allowAdminTargets
     ? all('releases')
-        .filter(r => {
-          if (scope.kind === 'admin') {
-            return effectiveScope === 'all' ? true : effectiveScope === 'run' ? r.adminRunId === scope.runId : r.adminThreadId === scope.threadId;
-          }
-          return (effectiveScope === 'project' || effectiveScope === 'all') ? true : effectiveScope === 'run' ? r.workspaceTurnId === scope.runId : r.workspaceSessionId === scope.threadId;
-        })
+        .filter(r => (effectiveScope === 'project' || effectiveScope === 'all') ? true : effectiveScope === 'run' ? r.workspaceTurnId === scope.runId : r.workspaceSessionId === scope.threadId)
         .sort((a, b) => String(b.created || '').localeCompare(String(a.created || '')))
         .slice(0, Math.min(limit, 20))
         .map(summarizeRelease)
@@ -681,7 +666,7 @@ export function inspectAgentJob(scope: AgentScope, rawArgs: unknown) {
   const actions = allowAdminTargets
     ? all('adminActions').filter(a => a.jobId === job.id).map(compactActionRow)
     : undefined;
-  const { canResume, resumeHint } = resumeEligibility(job, scope.kind);
+  const { canResume, resumeHint } = resumeEligibility(job, allowAdminTargets);
 
   return {
     ...base,
@@ -706,7 +691,7 @@ export function resumeAgentJob(scope: AgentScope, rawArgs: unknown, guardFn: () 
   const actor = guardFn();
   const args = resumeJobSchema.parse(rawArgs || {});
   const j = getScopedRecord('jobs', args.jobId, scope, 'Job not found');
-  if (j.deploymentId && !(scope.kind === 'admin' || (scope.kind === 'workspace' && admin(actor)))) {
+  if (j.deploymentId && !(scope.kind === 'workspace' && admin(actor))) {
     throw Error('Administrator access required for deployment connection jobs');
   }
   if (['running', 'queued'].includes(j.status)) throw Error('Job is already active');
@@ -799,7 +784,7 @@ function evaluateTargets(
   targets: WatchTargets,
   options: {
     scopeProjectId?: string;
-    scopeKind: 'admin' | 'project' | 'workspace';
+    scopeKind: 'project' | 'workspace';
     allowAdminTargets?: boolean;
     baselineJobIds?: string[];
     includeChildren?: boolean;
@@ -810,7 +795,7 @@ function evaluateTargets(
   const includeChildren = options.includeChildren !== false;
   const waitMode = options.waitMode || 'all';
   const waitOnApproval = options.waitOnApproval === true;
-  const allowAdminTargets = options.scopeKind === 'admin' || Boolean(options.allowAdminTargets);
+  const allowAdminTargets = Boolean(options.allowAdminTargets);
   const baseline = new Set(options.baselineJobIds || []);
 
   const items: EvaluationResult['items'] = [];
@@ -1099,11 +1084,11 @@ function resolveWatchTargets(
     }
     if (allowAdminTargets) {
       for (const a of all('adminActions')) {
-        const owned = scope.kind === 'admin' ? a.threadId === scope.threadId : a.workspaceSessionId === scope.threadId;
+        const owned = a.workspaceSessionId === scope.threadId;
         if (owned && !ACTION_SETTLED_STATUSES.has(a.status)) actionIds.push(a.id);
       }
       for (const r of all('releases')) {
-        const owned = scope.kind === 'admin' ? r.adminThreadId === scope.threadId : r.workspaceSessionId === scope.threadId;
+        const owned = r.workspaceSessionId === scope.threadId;
         if (owned && !RELEASE_SETTLED_STATUSES.has(r.status)) releaseIds.push(r.id);
       }
     }
@@ -1232,7 +1217,7 @@ const watchJobsSchema = z.object({
 });
 
 // Watch monitor state
-type WatchKind = 'admin' | 'project' | 'workspace';
+type WatchKind = 'project' | 'workspace';
 const handlers = new Map<WatchKind, WatchHandler>();
 const activeKinds = new Set<WatchKind>();
 let watchListenerAttached = false;
@@ -1278,7 +1263,6 @@ const WATCH_EVENT_KINDS = new Set([
   'workspaceSessions',
   'workspaceTurns',
   'adminActions',
-  'adminRuns',
   'projectRuns',
   'agentWatches',
   'releases'
@@ -1332,13 +1316,7 @@ export async function processWatches() {
       const handler = handlers.get(w.kind);
       if (!handler || !activeKinds.has(w.kind)) continue;
 
-      if (w.kind === 'admin') {
-        const thread = get('adminThreads', w.threadId);
-        if (!thread || thread.authorId !== w.authorId) {
-          put('agentWatches', { id: w.id, status: 'cancelled', error: 'Conversation no longer exists' });
-          continue;
-        }
-      } else if (w.kind === 'workspace') {
+      if (w.kind === 'workspace') {
         const session = get('workspaceSessions', w.threadId);
         if (!session || session.projectId !== w.projectId || session.status === 'cancelled') {
           put('agentWatches', { id: w.id, status: 'cancelled', error: 'Workspace conversation no longer exists' });
@@ -1355,7 +1333,7 @@ export async function processWatches() {
       if (handler.isThreadBusy(w.threadId)) continue;
 
       const watchUser = get('users', w.authorId);
-      const allowAdminTargets = w.kind === 'admin' || (w.kind === 'workspace' && Boolean(watchUser && !watchUser.disabled && admin(watchUser)));
+      const allowAdminTargets = w.kind === 'workspace' && Boolean(watchUser && !watchUser.disabled && admin(watchUser));
       const evalResult = evaluateTargets(
         {
           jobIds: w.jobIds || [],
@@ -1387,17 +1365,7 @@ export async function processWatches() {
           put('agentWatches', { id: current.id, status: 'failed', error: 'User access revoked or disabled' });
           return { ok: false as const, reason: 'revoked' };
         }
-        if (current.kind === 'admin') {
-          if (!admin(user)) {
-            put('agentWatches', { id: current.id, status: 'failed', error: 'Administrator access revoked' });
-            return { ok: false as const, reason: 'revoked' };
-          }
-          const c = get('connections', current.connectionId);
-          if (!c || c.status !== 'connected' || (c.ownerId !== current.authorId && !c.shared)) {
-            put('agentWatches', { id: current.id, status: 'failed', error: 'Model provider connection unavailable' });
-            return { ok: false as const, reason: 'revoked' };
-          }
-        } else if (current.kind === 'workspace') {
+        if (current.kind === 'workspace') {
           try {
             workspaceAccess(current.authorId, current.deviceId, current.projectId, true);
           } catch (e: any) {
@@ -1480,7 +1448,7 @@ export function watchAgentJobs(
     throw Error('resumeMessage is required when creating a watch');
   }
 
-  const runKind = scope.kind === 'admin' ? 'adminRuns' : scope.kind === 'workspace' ? 'workspaceTurns' : 'projectRuns';
+  const runKind = scope.kind === 'workspace' ? 'workspaceTurns' : 'projectRuns';
   const currentRun = get(runKind, scope.runId);
   const watchDepth = Number(currentRun?.watchDepth || 0);
   if (watchDepth >= MAX_WATCH_DEPTH) {
@@ -1492,12 +1460,7 @@ export function watchAgentJobs(
     throw Error(`Too many active watches (${MAX_WATCHES_PER_THREAD}) on this conversation; cancel unused watches first.`);
   }
 
-  if (scope.kind === 'admin') {
-    const conn = get('connections', selection.connectionId);
-    if (!conn || conn.status !== 'connected' || (conn.ownerId !== actor.id && !conn.shared)) {
-      throw Error('Model provider connection is unavailable for watch resumption');
-    }
-  } else if (!usable(selection.connectionId, actor.id, scope.projectId)) {
+  if (!usable(selection.connectionId, actor.id, scope.projectId)) {
     throw Error('Model provider connection is unavailable for watch resumption');
   }
 
@@ -1589,20 +1552,17 @@ export function createAgentJobTools(
   guardFn: () => Row,
   wrapTool: ToolWrapper
 ) {
+  const isGlobalWs = isGlobalWorkspaceScope(scope);
   const scopeLabel =
-    scope.kind === 'admin'
-      ? 'this assistant (or across the workspace)'
+    isGlobalWs
+      ? 'this global workspace session (or across all projects)'
       : scope.kind === 'workspace'
         ? 'this project assistant session (or across this project)'
         : 'this project/change conversation (or across this project)';
-  const isGlobalWs = isGlobalWorkspaceScope(scope);
-  const canCrossProject = scope.kind === 'admin' || isGlobalWs;
-  const scopeEnum =
-    scope.kind === 'admin'
-      ? Type.Union([Type.Literal('thread'), Type.Literal('run'), Type.Literal('all')])
-      : isGlobalWs
-        ? Type.Union([Type.Literal('thread'), Type.Literal('run'), Type.Literal('project'), Type.Literal('all')])
-        : Type.Union([Type.Literal('thread'), Type.Literal('run'), Type.Literal('project')]);
+  const canCrossProject = isGlobalWs;
+  const scopeEnum = isGlobalWs
+    ? Type.Union([Type.Literal('thread'), Type.Literal('run'), Type.Literal('project'), Type.Literal('all')])
+    : Type.Union([Type.Literal('thread'), Type.Literal('run'), Type.Literal('project')]);
   const allowAdminTargets = canUseAdminTargets(scope);
 
   return [
@@ -1624,7 +1584,7 @@ export function createAgentJobTools(
     ),
     wrapTool(
       'inspect_job',
-      scope.kind === 'admin'
+      isGlobalWs
         ? 'Inspect a specific job in detail, including sanitized status/result/error, coalesced execution events, test checks, reviews, child jobs, pending approvals, and linked change/pipeline/workflow.'
         : 'Inspect a job and its execution events, checks, reviews, child jobs, and linked change/pipeline/workflow within this project only.',
       Type.Object({

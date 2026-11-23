@@ -4,7 +4,6 @@ import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import rehypeHighlight from 'rehype-highlight';
-import 'katex/dist/katex.min.css';
 import {Check,Copy} from 'lucide-react';
 
 /** Normalize \(...\) and \[...\] LaTeX delimiters into $...$ / $$...$$ so both MathJax and KaTeX conventions render. */

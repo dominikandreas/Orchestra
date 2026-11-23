@@ -3,10 +3,14 @@ import {
   Archive,
   ArchiveRestore,
   Check,
+  ChevronDown,
+  ChevronRight,
   Download,
   ExternalLink,
   FolderGit2,
   FolderTree,
+  GitFork,
+  Globe,
   History,
   Layers,
   Pencil,
@@ -17,6 +21,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Terminal,
+  Trash2,
   X
 } from 'lucide-react';
 import { cx, type Item } from '../lib';
@@ -25,10 +30,17 @@ import type {
   WorkspaceScope,
   WorkspaceSession
 } from './types';
-import { agentTone, formatRelativeTime, scheduleFrame } from './utils';
+import {
+  agentTone,
+  formatRelativeTime,
+  scheduleFrame,
+  sessionGroupKey,
+  type SessionDateGroup
+} from './utils';
 import { ModelThinkingPickers, type ModelSelectionProps } from './ModelThinkingPickers';
 
 type SessionFilter = 'all' | 'active' | 'pinned';
+const GROUP_ORDER: SessionDateGroup[] = ['Pinned', 'Today', 'Yesterday', 'Previous 7 days', 'Older'];
 
 interface SessionSidebarProps {
   projects: Item[];
@@ -40,6 +52,7 @@ interface SessionSidebarProps {
   projectState: 'loading' | 'ready' | 'error';
   projectError: string;
   canEdit: boolean;
+  isAdmin: boolean;
   busy: boolean;
   navOpen: boolean;
   inertHidden?: boolean;
@@ -58,6 +71,7 @@ interface SessionSidebarProps {
   onRenameSession: (id: string, title: string) => Promise<void>;
   onTogglePin: (id: string, pinned: boolean) => Promise<void>;
   onToggleArchive: (id: string, archived: boolean) => Promise<void>;
+  onRequestDeleteSession?: (session: WorkspaceSession) => void;
   scopeRepo: string;
   onScopeRepoChange: (v: string) => void;
   scopeName: string;
@@ -89,6 +103,7 @@ export function SessionSidebar({
   projectState,
   projectError,
   canEdit,
+  isAdmin,
   busy,
   navOpen,
   inertHidden = false,
@@ -107,6 +122,7 @@ export function SessionSidebar({
   onRenameSession,
   onTogglePin,
   onToggleArchive,
+  onRequestDeleteSession,
   scopeRepo,
   onScopeRepoChange,
   scopeName,
@@ -123,6 +139,10 @@ export function SessionSidebar({
   const [builderOpen, setBuilderOpen] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
+  const [collapsedNodes, setCollapsedNodes] = useState<Set<string>>(() => new Set());
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<SessionDateGroup>>(() => new Set());
+
+  const isGlobalProject = project === '__global__';
 
   useEffect(() => {
     setRenamingId(null);
@@ -181,6 +201,56 @@ export function SessionSidebar({
 
   const visibleIds = useMemo(() => new Set(visibleSessions.map((s) => s.id)), [visibleSessions]);
 
+  const treeParentOf = (s: WorkspaceSession): string | null => {
+    if (s.parentSessionId && visibleIds.has(s.parentSessionId)) return s.parentSessionId;
+    if (s.forkedFromSessionId && visibleIds.has(s.forkedFromSessionId)) return s.forkedFromSessionId;
+    return null;
+  };
+
+  const childrenByParent = useMemo(() => {
+    const map = new Map<string, WorkspaceSession[]>();
+    for (const s of visibleSessions) {
+      const parentId = treeParentOf(s);
+      if (!parentId) continue;
+      const list = map.get(parentId) || [];
+      list.push(s);
+      map.set(parentId, list);
+    }
+    for (const [k, list] of map.entries()) {
+      map.set(k, sortSessions(list));
+    }
+    return map;
+  }, [visibleSessions, visibleIds]);
+
+  const groupedRoots = useMemo(() => {
+    const roots = sortSessions(visibleSessions.filter((s) => treeParentOf(s) === null));
+    const buckets = new Map<SessionDateGroup, WorkspaceSession[]>();
+    for (const key of GROUP_ORDER) buckets.set(key, []);
+    for (const r of roots) {
+      const key = sessionGroupKey(r.lastActivity || r.updated || r.created, Boolean(r.pinned));
+      buckets.get(key)!.push(r);
+    }
+    return GROUP_ORDER.map((key) => ({ key, items: buckets.get(key)! })).filter((g) => g.items.length > 0);
+  }, [visibleSessions, visibleIds]);
+
+  const toggleNodeCollapsed = (id: string) => {
+    setCollapsedNodes((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleGroupCollapsed = (key: SessionDateGroup) => {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
   const startRename = (s: WorkspaceSession) => {
     setRenamingId(s.id);
     setRenameDraft(s.title);
@@ -200,14 +270,20 @@ export function SessionSidebar({
     const isSelected = sessionId === s.id;
     const isLive = ['running', 'queued'].includes(s.status);
     const hasPending = (s.pendingApprovalCount || 0) > 0;
+    const isFork = Boolean(s.forkedFromSessionId);
     const { tone, initials } = agentTone(s.agentName);
     const scopeNameLabel = s.scopeId ? scopeMap.get(s.scopeId)?.name : undefined;
     const relTime = formatRelativeTime(s.lastActivity || s.updated || s.created);
 
-    const children =
-      depth < 8
-        ? sortSessions(visibleSessions.filter((c) => c.parentSessionId === s.id))
-        : [];
+    const children = depth < 8 ? childrenByParent.get(s.id) || [] : [];
+    const hasChildren = children.length > 0;
+    const isNodeCollapsed = collapsedNodes.has(s.id);
+
+    const roleHint = depth
+      ? isFork && !s.parentSessionId
+        ? `, forked conversation, level ${depth + 1}`
+        : `, child conversation, level ${depth + 1}`
+      : '';
 
     return (
       <React.Fragment key={s.id}>
@@ -221,6 +297,21 @@ export function SessionSidebar({
           style={{ paddingLeft: depth * 14 }}
         >
           {depth > 0 && <span className="ws-tree-guide" aria-hidden="true" />}
+
+          {hasChildren && (
+            <button
+              type="button"
+              className="ws-tree-chevron"
+              aria-expanded={!isNodeCollapsed}
+              aria-label={isNodeCollapsed ? `Expand branches of ${s.title}` : `Collapse branches of ${s.title}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleNodeCollapsed(s.id);
+              }}
+            >
+              {isNodeCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+            </button>
+          )}
 
           {renamingId === s.id ? (
             <form
@@ -276,7 +367,7 @@ export function SessionSidebar({
                 type="button"
                 className={cx('chat-tree-item ws-tree-btn', isSelected && 'selected')}
                 aria-current={isSelected ? 'page' : undefined}
-                aria-label={`${s.agentName}, ${s.title}${depth ? `, child conversation, level ${depth + 1}` : ''}, ${s.status}, ${s.mode}`}
+                aria-label={`${s.agentName}, ${s.title}${roleHint}, ${s.status}, ${s.mode}`}
                 onClick={() => onSelectSession(s.id)}
               >
                 <span className={cx('ws-mini-avatar', `ws-tone-${tone}`, isLive && 'live')}>
@@ -288,6 +379,11 @@ export function SessionSidebar({
                   <span className="ws-tree-title-line">
                     <strong className="ws-tree-title">{s.title}</strong>
                     {s.pinned && <Pin size={10} className="ws-pin-mark" aria-hidden="true" />}
+                    {isFork && (
+                      <span className="ws-fork-badge" title="Forked branch">
+                        <GitFork size={10} aria-hidden="true" />
+                      </span>
+                    )}
                     {s.archived && <span className="ws-archived-pill">Archived</span>}
                     {relTime && <span className="ws-tree-time">{relTime}</span>}
                   </span>
@@ -335,23 +431,28 @@ export function SessionSidebar({
                   >
                     {s.archived ? <ArchiveRestore size={12} /> : <Archive size={12} />}
                   </button>
+                  {onRequestDeleteSession && (
+                    <button
+                      type="button"
+                      className="ws-row-icon-btn ws-row-icon-danger"
+                      title="Delete conversation"
+                      aria-label={`Delete ${s.title}`}
+                      disabled={busy}
+                      onClick={() => onRequestDeleteSession(s)}
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  )}
                 </div>
               )}
             </>
           )}
         </div>
 
-        {children.map((child) => renderNode(child, depth + 1))}
+        {hasChildren && !isNodeCollapsed && children.map((child) => renderNode(child, depth + 1))}
       </React.Fragment>
     );
   };
-
-  const rootSessions = useMemo(() => {
-    const roots = visibleSessions.filter(
-      (s) => !s.parentSessionId || !visibleIds.has(s.parentSessionId)
-    );
-    return sortSessions(roots);
-  }, [visibleSessions, visibleIds]);
 
   const projectRepos = useMemo(
     () => repos.filter((r) => r.projectId === project),
@@ -392,41 +493,57 @@ export function SessionSidebar({
             value={project}
             onChange={(e) => onProjectChange(e.target.value)}
           >
-            {!projects.length && <option value="">No projects</option>}
+            {!projects.length && !isAdmin && <option value="">No projects</option>}
             {projects.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name}
               </option>
             ))}
+            {isAdmin && <option value="__global__">Global Admin Workspace</option>}
           </select>
         </label>
 
         <div className="ws-sidebar-stats">
-          <span>{workspace.scopes.length} {workspace.scopes.length === 1 ? 'scope' : 'scopes'}</span>
-          <span>·</span>
-          <span className={stats.activeCount > 0 ? 'ws-stat-live' : ''}>
-            {stats.activeCount} active
-          </span>
-          {projectId === 'all' && project && (
+          {isGlobalProject ? (
             <>
+              <span className="ws-global-badge">
+                <Globe size={11} aria-hidden="true" />
+                Global Admin
+              </span>
               <span>·</span>
-              <span title="Showing the first project. Choose a project to switch context.">
-                First project
+              <span className={stats.activeCount > 0 ? 'ws-stat-live' : ''}>
+                {stats.activeCount} active
               </span>
             </>
-          )}
-          {onOpenProject && (
+          ) : (
             <>
+              <span>{workspace.scopes.length} {workspace.scopes.length === 1 ? 'scope' : 'scopes'}</span>
               <span>·</span>
-              <button
-                type="button"
-                className="ws-inline-project-link"
-                onClick={onOpenProject}
-                title="Open Project page for knowledge, repositories, and subprojects"
-              >
-                <Layers size={11} aria-hidden="true" />
-                <span>Project page</span>
-              </button>
+              <span className={stats.activeCount > 0 ? 'ws-stat-live' : ''}>
+                {stats.activeCount} active
+              </span>
+              {projectId === 'all' && project && (
+                <>
+                  <span>·</span>
+                  <span title="Showing the first project. Choose a project to switch context.">
+                    First project
+                  </span>
+                </>
+              )}
+              {onOpenProject && (
+                <>
+                  <span>·</span>
+                  <button
+                    type="button"
+                    className="ws-inline-project-link"
+                    onClick={onOpenProject}
+                    title="Open Project page for knowledge, repositories, and subprojects"
+                  >
+                    <Layers size={11} aria-hidden="true" />
+                    <span>Project page</span>
+                  </button>
+                </>
+              )}
             </>
           )}
         </div>
@@ -459,21 +576,23 @@ export function SessionSidebar({
           </summary>
 
           <div className="ws-builder-body">
-            <label>
-              Subproject
-              <select
-                aria-label="Subproject"
-                value={scope}
-                onChange={(e) => onScopeChange(e.target.value)}
-              >
-                <option value="">Project conversation (no code tools)</option>
-                {workspace.scopes.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} / {s.directory}
-                  </option>
-                ))}
-              </select>
-            </label>
+            {!isGlobalProject && (
+              <label>
+                Subproject
+                <select
+                  aria-label="Subproject"
+                  value={scope}
+                  onChange={(e) => onScopeChange(e.target.value)}
+                >
+                  <option value="">Project conversation (no code tools)</option>
+                  {workspace.scopes.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} / {s.directory}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
 
             <label>
               Identity
@@ -614,7 +733,7 @@ export function SessionSidebar({
           <p className="chat-nav-empty">
             {canEdit ? 'No conversations yet. Start one above to begin.' : 'No conversations yet.'}
           </p>
-        ) : !rootSessions.length ? (
+        ) : !groupedRoots.length ? (
           <div className="ws-nav-filter-empty">
             <p className="chat-nav-empty">No matching conversations.</p>
             {hasFilter && (
@@ -631,102 +750,125 @@ export function SessionSidebar({
             )}
           </div>
         ) : (
-          <div className="ws-tree-list">
-            {rootSessions.map((s) => renderNode(s, 0))}
+          <div className="ws-tree-groups">
+            {groupedRoots.map((group) => {
+              const collapsed = collapsedGroups.has(group.key);
+              return (
+                <div key={group.key} className="ws-tree-group">
+                  <button
+                    type="button"
+                    className="ws-tree-group-toggle"
+                    aria-expanded={!collapsed}
+                    onClick={() => toggleGroupCollapsed(group.key)}
+                  >
+                    {collapsed ? <ChevronRight size={11} /> : <ChevronDown size={11} />}
+                    <span>{group.key}</span>
+                    <span className="ws-tree-group-count">{group.items.length}</span>
+                  </button>
+                  {!collapsed && (
+                    <div className="ws-tree-list">
+                      {group.items.map((s) => renderNode(s, 0))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
       </nav>
 
-      <div className="ws-sidebar-footer">
-        {canEdit && (
+      {!isGlobalProject && (
+        <div className="ws-sidebar-footer">
+          {canEdit && (
+            <details className="ws-utility-disclosure">
+              <summary>
+                <FolderTree size={13} aria-hidden="true" />
+                <span>Map a subproject directory</span>
+              </summary>
+              <p className="ws-utility-desc">
+                Directories inside a managed repository checkout. Separate repositories are mapped
+                automatically.
+              </p>
+              <form
+                className="ws-utility-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  onAddScope();
+                }}
+              >
+                <select
+                  aria-label="Mapping repository"
+                  value={scopeRepo}
+                  onChange={(e) => onScopeRepoChange(e.target.value)}
+                >
+                  <option value="">Choose repository</option>
+                  {projectRepos.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.name}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  aria-label="Subproject name"
+                  placeholder="Subproject name"
+                  value={scopeName}
+                  onChange={(e) => onScopeNameChange(e.target.value)}
+                />
+                <input
+                  aria-label="Relative directory"
+                  placeholder="packages/app"
+                  value={directory}
+                  onChange={(e) => onDirectoryChange(e.target.value)}
+                />
+                <button
+                  type="submit"
+                  className="btn btn-sm ws-btn-full"
+                  disabled={busy || !scopeRepo || !scopeName || !directory}
+                >
+                  <FolderGit2 size={13} aria-hidden="true" />
+                  Add mapping
+                </button>
+              </form>
+              {onOpenProject && (
+                <button
+                  type="button"
+                  className="btn btn-sm ws-btn-full"
+                  style={{ marginTop: 6 }}
+                  onClick={onOpenProject}
+                >
+                  <Layers size={12} aria-hidden="true" />
+                  Manage subprojects &amp; knowledge
+                </button>
+              )}
+            </details>
+          )}
+
           <details className="ws-utility-disclosure">
             <summary>
-              <FolderTree size={13} aria-hidden="true" />
-              <span>Map a subproject directory</span>
+              <History size={13} aria-hidden="true" />
+              <span>Legacy history</span>
             </summary>
             <p className="ws-utility-desc">
-              Directories inside a managed repository checkout. Separate repositories are mapped
-              automatically.
+              Existing work, sessions and records are preserved separately.
             </p>
-            <form
-              className="ws-utility-form"
-              onSubmit={(e) => {
-                e.preventDefault();
-                onAddScope();
-              }}
-            >
-              <select
-                aria-label="Mapping repository"
-                value={scopeRepo}
-                onChange={(e) => onScopeRepoChange(e.target.value)}
-              >
-                <option value="">Choose repository</option>
-                {projectRepos.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.name}
-                  </option>
-                ))}
-              </select>
-              <input
-                aria-label="Subproject name"
-                placeholder="Subproject name"
-                value={scopeName}
-                onChange={(e) => onScopeNameChange(e.target.value)}
-              />
-              <input
-                aria-label="Relative directory"
-                placeholder="packages/app"
-                value={directory}
-                onChange={(e) => onDirectoryChange(e.target.value)}
-              />
-              <button
-                type="submit"
-                className="btn btn-sm ws-btn-full"
-                disabled={busy || !scopeRepo || !scopeName || !directory}
-              >
-                <FolderGit2 size={13} aria-hidden="true" />
-                Add mapping
-              </button>
-            </form>
-            {onOpenProject && (
+            <div className="ws-legacy-links">
+              <a className="ws-legacy-link" href={`/sessions?project=${encodeURIComponent(project)}`}>
+                <ExternalLink size={12} aria-hidden="true" />
+                Inspect / continue existing work
+              </a>
               <button
                 type="button"
                 className="btn btn-sm ws-btn-full"
-                style={{ marginTop: 6 }}
-                onClick={onOpenProject}
+                onClick={onExportLegacy}
+                disabled={busy}
               >
-                <Layers size={12} aria-hidden="true" />
-                Manage subprojects &amp; knowledge
+                <Download size={13} aria-hidden="true" />
+                Export legacy snapshot
               </button>
-            )}
+            </div>
           </details>
-        )}
-
-        <details className="ws-utility-disclosure">
-          <summary>
-            <History size={13} aria-hidden="true" />
-            <span>Legacy history</span>
-          </summary>
-          <p className="ws-utility-desc">
-            Existing work, sessions and records are preserved separately.
-          </p>
-          <div className="ws-legacy-links">
-            <a className="ws-legacy-link" href={`/sessions?project=${encodeURIComponent(project)}`}>
-              <ExternalLink size={12} aria-hidden="true" />
-              Inspect / continue existing work
-            </a>
-            <button
-              type="button"
-              className="btn btn-sm ws-btn-full"
-              disabled={busy || !project}
-              onClick={onExportLegacy}
-            >
-              <Download size={12} aria-hidden="true" />
-              Export legacy history
-            </button>
-          </div>
-        </details>
-      </div>
+        </div>
+      )}
     </aside>
   );
 }

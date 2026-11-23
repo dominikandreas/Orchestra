@@ -22,7 +22,9 @@ import {
   sendNotModifiedIfMatch,
   summarizeAdminAction,
   summarizeJob,
+  summarizePlugin,
   summarizeRelease,
+  summarizeResource,
   summarizeTurn
 } from './protocol.js';
 import {
@@ -67,7 +69,7 @@ import {
   decideWorkspaceApproval,
   THINKING_LEVELS
 } from './workspace-runtime.js';
-import { decideAction, proposeAction } from './admin-control.js';
+import { decideAction, draftPlugin, proposeAction } from './admin-control.js';
 
 const id = z.string().min(1).max(160);
 const text = z.string().trim().min(1).max(20000);
@@ -310,12 +312,16 @@ export function registerWorkspaceRoutes(
     );
     if (sendNotModifiedIfMatch(req, reply, etag)) return;
 
+    const skills = all('resources')
+      .filter((r) => r.kind === 'skill' && r.active && (!r.projectId || r.projectId === project.id || isGlobal))
+      .map(summarizeResource);
     const actions = isAdminActor ? projectAdminActions(project.id, projectSessionIds) : undefined;
     return redact({
       project,
       scopes,
       sessions,
       agents,
+      skills,
       sandbox,
       ...(isAdminActor ? { actions } : {})
     });
@@ -821,15 +827,13 @@ export function registerWorkspaceRoutes(
         action: z.unknown(),
         workspaceSessionId: id.optional(),
         workspaceTurnId: id.optional(),
-        projectId: id.optional(),
-        threadId: id.optional()
+        projectId: id.optional()
       })
       .parse(req.body || {});
     const act = proposeAction(userId, b.reason, b.action, {
       workspaceSessionId: b.workspaceSessionId,
       workspaceTurnId: b.workspaceTurnId,
-      projectId: b.projectId,
-      threadId: b.threadId
+      projectId: b.projectId
     });
     return redact(summarizeAdminAction(act));
   });
@@ -854,6 +858,19 @@ export function registerWorkspaceRoutes(
     del('adminActions', req.params.id);
     audit(userId, 'admin_action.delete', req.params.id);
     return { ok: true, id: req.params.id };
+  });
+
+  app.get('/api/workspace/plugins', (req: any, reply) => {
+    requireAdminActor(req, false);
+    const etag = makeEtag('ws-plugins', storeRevision());
+    if (sendNotModifiedIfMatch(req, reply, etag)) return;
+    return redact({ plugins: all('adminPlugins').map(summarizePlugin) });
+  });
+
+  app.post('/api/workspace/plugins', (req: any) => {
+    const { userId } = requireAdminActor(req, true);
+    const b = z.object({ name: z.string().trim().min(1).max(160), content: z.string().min(1).max(200000) }).parse(req.body || {});
+    return redact(summarizePlugin(draftPlugin(userId, b)));
   });
 
   app.put('/api/workspace/sessions/:id/memory', (req: any) => {

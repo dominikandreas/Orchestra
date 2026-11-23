@@ -22,10 +22,22 @@ export interface WorkspaceAgent {
   description?: string;
 }
 
+export interface WorkspaceSkill {
+  id: string;
+  name: string;
+  description?: string;
+  projectId?: string;
+  active?: boolean;
+  version?: number;
+  content?: string;
+}
+
 export interface WorkspaceSession {
   id: string;
   projectId: string;
   parentSessionId?: string;
+  forkedFromSessionId?: string;
+  forkedAtTurnId?: string;
   title: string;
   titleLocked?: boolean;
   agentId?: string;
@@ -56,6 +68,8 @@ export interface WorkspaceTurn {
   thinkingLevel?: ThinkingLevel | string;
   allowEdits?: boolean;
   allowCommands?: boolean;
+  images?: any[];
+  attachments?: any[];
   error?: string;
   errorDismissed?: boolean;
   created?: string;
@@ -75,6 +89,33 @@ export interface WorkspaceApproval {
   created?: string;
 }
 
+export interface WorkspaceTokens {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  total: number;
+  lastInputTokens: number;
+  contextWindow?: number;
+}
+
+export interface WorkspaceCompaction {
+  id?: string;
+  summary?: string;
+  tokensBefore?: number;
+  estimatedTokensAfter?: number;
+  reason?: string;
+  manual?: boolean;
+  timestamp?: string;
+  firstKeptEntryId?: string;
+}
+
+export interface WorkspaceLinkedJobs {
+  jobs: Record<string, any>[];
+  pipelines: Record<string, any>[];
+  releases: Record<string, any>[];
+}
+
 export interface WorkspaceEvent {
   seq: number;
   job?: string;
@@ -90,6 +131,10 @@ export interface WorkspaceSessionSnapshot {
   next?: number;
   hasMore?: boolean;
   approvals?: WorkspaceApproval[];
+  actions?: Record<string, any>[];
+  linkedJobs?: WorkspaceLinkedJobs;
+  tokens?: WorkspaceTokens;
+  compactions?: WorkspaceCompaction[];
 }
 
 export interface WorkspaceMemoryFile {
@@ -140,6 +185,8 @@ export interface WorkspaceProjectPayload {
   sessions: WorkspaceSession[];
   scopes: WorkspaceScope[];
   agents: WorkspaceAgent[];
+  skills?: WorkspaceSkill[];
+  actions?: Record<string, any>[];
   sandbox?: WorkspaceSandboxInfo;
 }
 
@@ -190,6 +237,8 @@ export type TranscriptItem =
       seq: number;
       turnId?: string;
       text: string;
+      images?: any[];
+      attachments?: any[];
       created?: string;
     }
   | {
@@ -254,6 +303,16 @@ export type TranscriptItem =
       fromAgent: string;
       fromSessionId?: string;
       text: string;
+      created?: string;
+    }
+  | {
+      kind: 'compaction';
+      id: string;
+      seq: number;
+      summary?: string;
+      tokensBefore?: number;
+      estimatedTokensAfter?: number;
+      manual?: boolean;
       created?: string;
     }
   | {

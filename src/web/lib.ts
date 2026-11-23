@@ -1,5 +1,9 @@
 import {requestOptions} from './request';
 export type Item=Record<string,any>;
+export const GLOBAL_WORKSPACE_PROJECT_ID='__global__';
+export function realProjectId(project?:string|null):string{
+ return !project||project==='all'||project===GLOBAL_WORKSPACE_PROJECT_ID?'':project;
+}
 
 export const token=()=>{try{return localStorage.getItem('relay.device');}catch{return null;}};
 const etagCache=new Map<string,{etag:string;data:any}>();

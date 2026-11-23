@@ -23,7 +23,7 @@ after(async()=>{
 });
 
 test('SPA catch-all serves index.html for UI routes and 404 for missing API routes',async()=>{
- for(const path of ['/','/overview','/project','/projects','/project/proj-1','/repositories','/changes','/changes/cr-123','/work','/jobs/job-456','/automations','/deployments','/previews','/settings','/assistant','/assistant/thread-123']){
+ for(const path of ['/','/overview','/project','/projects','/project/proj-1','/repositories','/changes','/changes/cr-123','/work','/jobs/job-456','/automations','/deployments','/previews','/settings']){
   const res=await app.inject({method:'GET',url:path});
   assert.equal(res.statusCode,200,`Failed for path: ${path}`);
   assert.ok(res.headers['content-type']?.includes('text/html'),`Expected HTML header for ${path}`);
@@ -102,7 +102,7 @@ test('route parsing and URL serialization contract',async()=>{
  assert.deepEqual(routes.parseRoute('/work/job-1',''),{page:'sessions',id:'job-1',project:'all',query:{}});
  assert.deepEqual(routes.parseRoute('/changes/cr-1',''),{page:'changes',id:'cr-1',project:'all',query:{}});
  assert.deepEqual(routes.parseRoute('/agents',''),{page:'agents',id:null,project:'all',query:{}});
- assert.deepEqual(routes.parseRoute('/assistant/t-1',''),{page:'assistant',id:'t-1',project:'all',query:{}});
+ assert.deepEqual(routes.parseRoute('/settings','?tab=approvals'),{page:'settings',id:null,project:'all',query:{tab:'approvals'}});
  assert.deepEqual(routes.parseRoute('/repositories/repo-1',''),{page:'repositories',id:'repo-1',project:'all',query:{}});
  assert.equal(routes.buildUrl('sessions','job-1','p1'),'/sessions/job-1?project=p1');
  assert.equal(routes.buildUrl('repositories','repo-1','p1'),'/repositories/repo-1?project=p1');

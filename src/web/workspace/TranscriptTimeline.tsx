@@ -14,24 +14,36 @@ import {
   FileText,
   FolderOpen,
   GitBranch,
+  GitFork,
   Loader2,
   Mail,
+  Minimize2,
+  Pencil,
   Sparkles,
   Terminal,
+  Trash2,
   Wrench,
   X,
   XCircle
 } from 'lucide-react';
-import { cx, thinkingLabel } from '../lib';
+import { cx, thinkingLabel, type Item } from '../lib';
+import { MessageAttachments } from '../attachments';
 import type {
   PairedToolCall,
   TranscriptItem,
+  WorkspaceCompaction,
   WorkspaceScope,
   WorkspaceSession,
   WorkspaceTurn
 } from './types';
-import { agentTone, formatRelativeTime, formatToolPayload } from './utils';
+import {
+  agentTone,
+  formatRelativeTime,
+  formatTokenCount,
+  formatToolPayload
+} from './utils';
 import { WorkspaceMarkdown } from './WorkspaceMarkdown';
+import { AdminActionCard } from './AdminActionCard';
 
 interface TranscriptTimelineProps {
   session: WorkspaceSession;
@@ -39,10 +51,22 @@ interface TranscriptTimelineProps {
   sessions: WorkspaceSession[];
   items: TranscriptItem[];
   turns: WorkspaceTurn[];
+  compactions?: WorkspaceCompaction[];
+  actions?: Item[];
+  actionLogs?: Record<string, { loading?: boolean; log?: string; error?: string }>;
+  decidingActionId?: string | null;
   active: boolean;
   canEdit: boolean;
+  isAdmin?: boolean;
+  busy?: boolean;
   dismissedErrorIds?: Set<string>;
   onDismissTurnError?: (turnId: string, itemId?: string) => void;
+  onEditTurn?: (turnId: string, message: string) => Promise<void> | void;
+  onDeleteTurn?: (turnId: string) => Promise<void> | void;
+  onForkFromTurn?: (turnId: string) => Promise<void> | void;
+  onDecideAction?: (actionId: string, decision: 'approve' | 'reject') => void;
+  onDeleteAction?: (actionId: string) => void;
+  onLoadActionLog?: (actionId: string) => void;
   transcriptRef: React.RefObject<HTMLDivElement | null>;
   transcriptEndRef: React.RefObject<HTMLDivElement | null>;
   onTranscriptScroll: () => void;
@@ -61,7 +85,12 @@ function ToolIcon({ name }: { name: string }) {
     return <Terminal size={13} aria-hidden="true" />;
   }
   if (lower.includes('memory')) return <BookOpen size={13} aria-hidden="true" />;
-  if (lower.includes('spawn') || lower.includes('change') || lower.includes('merge') || lower.includes('pipeline')) {
+  if (
+    lower.includes('spawn') ||
+    lower.includes('change') ||
+    lower.includes('merge') ||
+    lower.includes('pipeline')
+  ) {
     return <GitBranch size={13} aria-hidden="true" />;
   }
   if (lower.includes('deploy') || lower.includes('release')) {
@@ -81,9 +110,7 @@ function CopyMiniButton({ text, label = 'Copy' }: { text: string; label?: string
       await navigator.clipboard?.writeText(text);
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // Ignore clipboard failures
-    }
+    } catch {}
   };
 
   return (
@@ -262,22 +289,81 @@ function ToolGroupCard({ calls }: { calls: PairedToolCall[] }) {
   );
 }
 
+function CompactionDivider({
+  tokensBefore,
+  estimatedTokensAfter,
+  summary
+}: {
+  tokensBefore?: number;
+  estimatedTokensAfter?: number;
+  summary?: string;
+}) {
+  return (
+    <div className="ws-compaction-divider" role="separator" aria-label="Context compacted">
+      <div className="ws-compaction-line" />
+      <div
+        className="ws-compaction-badge"
+        title={summary || 'Session history summarized to conserve context'}
+      >
+        <Minimize2 size={11} aria-hidden="true" />
+        <span>
+          Context compacted (
+          {tokensBefore
+            ? `${formatTokenCount(tokensBefore)} tokens summarized${
+                estimatedTokensAfter ? ` → ~${formatTokenCount(estimatedTokensAfter)}` : ''
+              }`
+            : 'History summarized'}
+          )
+        </span>
+      </div>
+      <div className="ws-compaction-line" />
+    </div>
+  );
+}
+
+type TimelineSlot =
+  | { kind: 'item'; item: TranscriptItem; index: number; createdMs: number; order: number }
+  | { kind: 'action'; action: Item; createdMs: number; order: number }
+  | { kind: 'compaction'; compaction: WorkspaceCompaction; key: string; createdMs: number; order: number };
+
 export function TranscriptTimeline({
   session,
   scope,
   sessions,
   items,
   turns,
+  compactions = [],
+  actions = [],
+  actionLogs = {},
+  decidingActionId = null,
   active,
   canEdit,
+  isAdmin = false,
+  busy = false,
   dismissedErrorIds,
   onDismissTurnError,
+  onEditTurn,
+  onDeleteTurn,
+  onForkFromTurn,
+  onDecideAction,
+  onDeleteAction,
+  onLoadActionLog,
   transcriptRef,
   transcriptEndRef,
   onTranscriptScroll,
   onSelectSession,
   onUseStarterPrompt
 }: TranscriptTimelineProps) {
+  const [editingTurnId, setEditingTurnId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState('');
+  const [confirmDeleteTurnId, setConfirmDeleteTurnId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setEditingTurnId(null);
+    setEditDraft('');
+    setConfirmDeleteTurnId(null);
+  }, [session.id]);
+
   const turnMap = useMemo(() => {
     const map = new Map<string, WorkspaceTurn>();
     for (const t of turns) {
@@ -304,19 +390,148 @@ export function TranscriptTimeline({
     [turns, dismissedErrorIds]
   );
 
-  const starterPrompts = scope
+  // Anchor inline turn-linked adminActions at the last non-user item of each turn (or user item as fallback before output starts)
+  const { actionsByAnchorIndex, standaloneActions } = useMemo(() => {
+    const anchorByTurn = new Map<string, number>();
+    items.forEach((item, idx) => {
+      if (item.kind === 'compaction') return;
+      const tid = 'turnId' in item ? item.turnId : undefined;
+      if (!tid) return;
+      if (item.kind !== 'user') {
+        anchorByTurn.set(tid, idx);
+      } else if (!anchorByTurn.has(tid)) {
+        anchorByTurn.set(tid, idx);
+      }
+    });
+
+    const byIndex = new Map<number, Item[]>();
+    const standalone: Item[] = [];
+    for (const act of actions) {
+      const tid = act.workspaceTurnId;
+      if (tid && anchorByTurn.has(tid)) {
+        const idx = anchorByTurn.get(tid)!;
+        const arr = byIndex.get(idx) || [];
+        arr.push(act);
+        byIndex.set(idx, arr);
+      } else {
+        standalone.push(act);
+      }
+    }
+    return { actionsByAnchorIndex: byIndex, standaloneActions: standalone };
+  }, [items, actions]);
+
+  // Include compaction records from snapshot that are not already present as stream events
+  const extraCompactions = useMemo(() => {
+    const streamCompactions = items.filter(
+      (it): it is Extract<TranscriptItem, { kind: 'compaction' }> => it.kind === 'compaction'
+    );
+    return compactions.filter((c) => {
+      return !streamCompactions.some(
+        (sc) =>
+          (c.tokensBefore !== undefined && sc.tokensBefore === c.tokensBefore && sc.summary === c.summary) ||
+          (c.timestamp && sc.created && c.timestamp === sc.created)
+      );
+    });
+  }, [items, compactions]);
+
+  const timelineSlots = useMemo<TimelineSlot[]>(() => {
+    const slots: TimelineSlot[] = [];
+    const parseTs = (iso?: string) => {
+      const t = iso ? Date.parse(iso) : NaN;
+      return Number.isFinite(t) && t > 0 ? t : 0;
+    };
+
+    let lastItemMs = 0;
+    items.forEach((item, index) => {
+      const parsed = parseTs(item.created);
+      if (parsed > 0) lastItemMs = parsed;
+      slots.push({
+        kind: 'item',
+        item,
+        index,
+        createdMs: parsed || lastItemMs,
+        order: index
+      });
+    });
+    standaloneActions.forEach((act, idx) => {
+      slots.push({
+        kind: 'action',
+        action: act,
+        createdMs: parseTs(act.created),
+        order: idx
+      });
+    });
+    extraCompactions.forEach((c, idx) => {
+      slots.push({
+        kind: 'compaction',
+        compaction: c,
+        key: `snap-cmp-${c.id || c.timestamp || idx}`,
+        createdMs: parseTs(c.timestamp),
+        order: idx
+      });
+    });
+
+    // If there are no standalone actions or extra compactions, preserve exact stream sequence order
+    if (standaloneActions.length === 0 && extraCompactions.length === 0) {
+      return slots;
+    }
+
+    const kindRank = (slot: TimelineSlot) =>
+      slot.kind === 'item' ? 0 : slot.kind === 'compaction' ? 1 : 2;
+
+    return slots.sort((a, b) => {
+      if (a.createdMs !== b.createdMs) {
+        return a.createdMs - b.createdMs;
+      }
+      const rankDiff = kindRank(a) - kindRank(b);
+      if (rankDiff !== 0) return rankDiff;
+      return a.order - b.order;
+    });
+  }, [items, standaloneActions, extraCompactions]);
+
+  const isGlobal = session.projectId === '__global__';
+  const starterPrompts = isGlobal
     ? [
-        `Map out the key files and architecture in ${scope.name}.`,
-        'Review our curated project memory and suggest missing decisions.',
-        'Find potential edge cases or TODOs in this subproject.'
+        'Inspect workspace_state and summarize active projects, releases, and pending approvals.',
+        'Check Orchestra self_status and source checkout alignment.',
+        'List available skills and propose any missing operational runbook.'
       ]
-    : [
-        'Summarize our curated project memory and instructions.',
-        'Help design an implementation plan for our next milestone.',
-        'Draft clean project instructions for future conversations.'
-      ];
+    : scope
+      ? [
+          `Map out the key files and architecture in ${scope.name}.`,
+          'Review our curated project memory and suggest missing decisions.',
+          'Find potential edge cases or TODOs in this subproject.'
+        ]
+      : [
+          'Summarize our curated project memory and instructions.',
+          'Help design an implementation plan for our next milestone.',
+          'Draft clean project instructions for future conversations.'
+        ];
 
   const { tone: agentColor, initials: agentInitials } = agentTone(session.agentName);
+
+  const renderInlineActions = (index: number) => {
+    const turnActs = actionsByAnchorIndex.get(index);
+    if (!turnActs?.length) return null;
+    return (
+      <div className="ws-turn-actions-cards">
+        {turnActs.map((act) => (
+          <AdminActionCard
+            key={act.id}
+            action={act}
+            variant="inline"
+            isAdmin={isAdmin}
+            busy={busy}
+            deciding={decidingActionId === act.id}
+            actionLog={actionLogs[act.id]}
+            onDecide={onDecideAction}
+            onDelete={onDeleteAction}
+            onLoadLog={onLoadActionLog}
+          />
+        ))}
+      </div>
+    );
+  };
 
   return (
     <div
@@ -328,7 +543,7 @@ export function TranscriptTimeline({
       onScroll={onTranscriptScroll}
     >
       <div className="ws-transcript-inner">
-        {!items.length && !turnErrors.length && (
+        {!timelineSlots.length && !turnErrors.length && (
           <div className="chat-transcript-empty ws-empty-stage">
             <div className={cx('ws-empty-avatar', `ws-tone-${agentColor}`)}>{agentInitials}</div>
             <strong>Ready when you are.</strong>
@@ -336,7 +551,13 @@ export function TranscriptTimeline({
               Send a message to start this conversation with {session.agentName}.
             </p>
             <div className="ws-empty-meta">
-              <span>{scope ? `${scope.name} (${scope.directory})` : 'Project conversation'}</span>
+              <span>
+                {isGlobal
+                  ? 'Global Admin Workspace'
+                  : scope
+                    ? `${scope.name} (${scope.directory})`
+                    : 'Project conversation'}
+              </span>
               <span>·</span>
               <span>{session.mode === 'sandbox' ? 'Sandbox isolated' : 'Host mode'}</span>
             </div>
@@ -358,87 +579,289 @@ export function TranscriptTimeline({
           </div>
         )}
 
-        {items.map((item, idx) => {
+        {timelineSlots.map((slot) => {
+          if (slot.kind === 'compaction') {
+            return (
+              <CompactionDivider
+                key={slot.key}
+                tokensBefore={slot.compaction.tokensBefore}
+                estimatedTokensAfter={slot.compaction.estimatedTokensAfter}
+                summary={slot.compaction.summary}
+              />
+            );
+          }
+
+          if (slot.kind === 'action') {
+            return (
+              <article key={`act-${slot.action.id}`} className="chat-event ws-standalone-action">
+                <AdminActionCard
+                  action={slot.action}
+                  variant="inline"
+                  isAdmin={isAdmin}
+                  busy={busy}
+                  deciding={decidingActionId === slot.action.id}
+                  actionLog={actionLogs[slot.action.id]}
+                  onDecide={onDecideAction}
+                  onDelete={onDeleteAction}
+                  onLoadLog={onLoadActionLog}
+                />
+              </article>
+            );
+          }
+
+          const { item, index } = slot;
+
+          if (item.kind === 'compaction') {
+            return (
+              <CompactionDivider
+                key={item.id}
+                tokensBefore={item.tokensBefore}
+                estimatedTokensAfter={item.estimatedTokensAfter}
+                summary={item.summary}
+              />
+            );
+          }
+
           if (item.kind === 'user') {
             const turn = item.turnId ? turnMap.get(item.turnId) : undefined;
+            const isEditing = Boolean(item.turnId && editingTurnId === item.turnId);
+            const isConfirmDelete = Boolean(item.turnId && confirmDeleteTurnId === item.turnId);
+            const userImages = turn?.images?.length ? turn.images : item.images;
+            const userAttachments = turn?.attachments?.length ? turn.attachments : item.attachments;
+
             return (
-              <article key={item.id} className="chat-event chat-event-user ws-msg-user">
-                <div className="ws-msg-header">
-                  <strong>You</strong>
-                  <div className="ws-msg-badges">
-                    {turn?.allowEdits && <span className="ws-turn-badge">Edits</span>}
-                    {turn?.allowCommands && <span className="ws-turn-badge warn">Commands</span>}
-                    {turn?.thinkingLevel && turn.thinkingLevel !== 'off' && (
-                      <span className="ws-turn-badge ws-turn-thinking">
-                        <Brain size={10} aria-hidden="true" />
-                        {thinkingLabel[turn.thinkingLevel] || turn.thinkingLevel}
-                      </span>
-                    )}
-                    {turn?.model && <span className="ws-turn-model">{turn.model}</span>}
-                    {item.created && (
-                      <span className="ws-msg-time">{formatRelativeTime(item.created)}</span>
-                    )}
+              <React.Fragment key={item.id}>
+                <article className={cx('chat-event chat-event-user ws-msg-user', isEditing && 'editing')}>
+                  <div className="ws-msg-header">
+                    <strong>You</strong>
+                    <div className="ws-msg-badges">
+                      {turn?.allowEdits && <span className="ws-turn-badge">Edits</span>}
+                      {turn?.allowCommands && <span className="ws-turn-badge warn">Commands</span>}
+                      {turn?.thinkingLevel && turn.thinkingLevel !== 'off' && (
+                        <span className="ws-turn-badge ws-turn-thinking">
+                          <Brain size={10} aria-hidden="true" />
+                          {thinkingLabel[turn.thinkingLevel] || turn.thinkingLevel}
+                        </span>
+                      )}
+                      {turn?.model && <span className="ws-turn-model">{turn.model}</span>}
+                      {item.created && (
+                        <span className="ws-msg-time">{formatRelativeTime(item.created)}</span>
+                      )}
+                    </div>
                   </div>
-                </div>
-                <p className="chat-plain-message">{item.text}</p>
-              </article>
+
+                  {isEditing ? (
+                    <form
+                      className="ws-turn-edit-form"
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        if (!item.turnId || !editDraft.trim() || !onEditTurn) return;
+                        await onEditTurn(item.turnId, editDraft.trim());
+                        setEditingTurnId(null);
+                      }}
+                    >
+                      <textarea
+                        aria-label="Edit turn message"
+                        autoFocus
+                        rows={3}
+                        value={editDraft}
+                        onChange={(e) => setEditDraft(e.target.value)}
+                        onKeyDown={async (e) => {
+                          if (e.key === 'Escape') {
+                            e.preventDefault();
+                            setEditingTurnId(null);
+                          } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                            e.preventDefault();
+                            if (item.turnId && editDraft.trim() && onEditTurn) {
+                              await onEditTurn(item.turnId, editDraft.trim());
+                              setEditingTurnId(null);
+                            }
+                          }
+                        }}
+                      />
+                      <div className="ws-turn-edit-actions">
+                        <button
+                          type="button"
+                          className="btn btn-xs"
+                          disabled={busy}
+                          onClick={() => setEditingTurnId(null)}
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          className="btn btn-xs btn-primary"
+                          disabled={busy || !editDraft.trim()}
+                        >
+                          Save edit
+                        </button>
+                      </div>
+                    </form>
+                  ) : (
+                    <>
+                      {item.text && <p className="chat-plain-message">{item.text}</p>}
+                      <MessageAttachments images={userImages} attachments={userAttachments} />
+                    </>
+                  )}
+
+                  {!isEditing && (
+                    <div className="ws-turn-action-bar">
+                      {item.text && <CopyMiniButton text={item.text} label="Copy" />}
+                      {canEdit && !active && item.turnId && onEditTurn && (
+                        <button
+                          type="button"
+                          className="ws-turn-btn"
+                          title="Edit message"
+                          aria-label="Edit turn"
+                          disabled={busy}
+                          onClick={() => {
+                            setEditingTurnId(item.turnId!);
+                            setEditDraft(item.text);
+                            setConfirmDeleteTurnId(null);
+                          }}
+                        >
+                          <Pencil size={11} aria-hidden="true" />
+                          <span>Edit</span>
+                        </button>
+                      )}
+                      {canEdit && !active && item.turnId && onForkFromTurn && (
+                        <button
+                          type="button"
+                          className="ws-turn-btn"
+                          title="Fork conversation from this turn"
+                          aria-label="Fork from here"
+                          disabled={busy}
+                          onClick={() => void onForkFromTurn(item.turnId!)}
+                        >
+                          <GitFork size={11} aria-hidden="true" />
+                          <span>Fork from here</span>
+                        </button>
+                      )}
+                      {canEdit && !active && item.turnId && onDeleteTurn && (
+                        isConfirmDelete ? (
+                          <span className="ws-turn-confirm-del">
+                            <button
+                              type="button"
+                              className="ws-turn-btn danger"
+                              disabled={busy}
+                              onClick={async () => {
+                                await onDeleteTurn(item.turnId!);
+                                setConfirmDeleteTurnId(null);
+                              }}
+                            >
+                              Confirm delete
+                            </button>
+                            <button
+                              type="button"
+                              className="ws-turn-btn"
+                              disabled={busy}
+                              onClick={() => setConfirmDeleteTurnId(null)}
+                            >
+                              Cancel
+                            </button>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="ws-turn-btn danger"
+                            title="Delete turn"
+                            aria-label="Delete turn"
+                            disabled={busy}
+                            onClick={() => setConfirmDeleteTurnId(item.turnId!)}
+                          >
+                            <Trash2 size={11} aria-hidden="true" />
+                            <span>Delete</span>
+                          </button>
+                        )
+                      )}
+                    </div>
+                  )}
+                </article>
+                {renderInlineActions(index)}
+              </React.Fragment>
             );
           }
 
           if (item.kind === 'thinking') {
             return (
-              <ThinkingCard
-                key={item.id}
-                text={item.text}
-                isLive={active && idx === items.length - 1}
-              />
+              <React.Fragment key={item.id}>
+                <ThinkingCard
+                  text={item.text}
+                  isLive={active && index === items.length - 1}
+                />
+                {renderInlineActions(index)}
+              </React.Fragment>
             );
           }
 
           if (item.kind === 'assistant') {
             const { tone, initials } = agentTone(item.agentName);
             return (
-              <article key={item.id} className="chat-event chat-event-text ws-msg-assistant">
-                <div className="ws-msg-header">
-                  <div className="ws-agent-tag">
-                    <span className={cx('ws-msg-avatar', `ws-tone-${tone}`)}>{initials}</span>
-                    <strong>{item.agentName}</strong>
+              <React.Fragment key={item.id}>
+                <article className="chat-event chat-event-text ws-msg-assistant">
+                  <div className="ws-msg-header">
+                    <div className="ws-agent-tag">
+                      <span className={cx('ws-msg-avatar', `ws-tone-${tone}`)}>{initials}</span>
+                      <strong>{item.agentName}</strong>
+                    </div>
+                    <div className="ws-msg-badges">
+                      {item.created && (
+                        <span className="ws-msg-time">{formatRelativeTime(item.created)}</span>
+                      )}
+                      <CopyMiniButton text={item.text} label="Copy" />
+                      {canEdit && !active && item.turnId && onForkFromTurn && (
+                        <button
+                          type="button"
+                          className="ws-turn-btn"
+                          title="Fork conversation from this turn"
+                          aria-label="Fork from here"
+                          disabled={busy}
+                          onClick={() => void onForkFromTurn(item.turnId!)}
+                        >
+                          <GitFork size={11} aria-hidden="true" />
+                          <span>Fork</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <div className="ws-msg-badges">
-                    {item.created && (
-                      <span className="ws-msg-time">{formatRelativeTime(item.created)}</span>
-                    )}
-                    <CopyMiniButton text={item.text} label="Copy" />
+                  <div className="chat-message-markdown">
+                    <WorkspaceMarkdown>{item.text}</WorkspaceMarkdown>
                   </div>
-                </div>
-                <div className="chat-message-markdown">
-                  <WorkspaceMarkdown>{item.text}</WorkspaceMarkdown>
-                </div>
-              </article>
+                </article>
+                {renderInlineActions(index)}
+              </React.Fragment>
             );
           }
 
           if (item.kind === 'tool_group') {
-            return <ToolGroupCard key={item.id} calls={item.items} />;
+            return (
+              <React.Fragment key={item.id}>
+                <ToolGroupCard calls={item.items} />
+                {renderInlineActions(index)}
+              </React.Fragment>
+            );
           }
 
           if (item.kind === 'command_block') {
             return (
-              <article key={item.id} className="chat-event chat-event-command_output ws-terminal-card">
-                <div className="ws-terminal-head">
-                  <span className="ws-terminal-title">
-                    <Terminal size={13} aria-hidden="true" />
-                    Command output
-                  </span>
-                  <div className="ws-terminal-meta">
-                    <span>
-                      {item.lineCount} {item.lineCount === 1 ? 'line' : 'lines'}
+              <React.Fragment key={item.id}>
+                <article className="chat-event chat-event-command_output ws-terminal-card">
+                  <div className="ws-terminal-head">
+                    <span className="ws-terminal-title">
+                      <Terminal size={13} aria-hidden="true" />
+                      Command output
                     </span>
-                    <CopyMiniButton text={item.output} label="Copy" />
+                    <div className="ws-terminal-meta">
+                      <span>
+                        {item.lineCount} {item.lineCount === 1 ? 'line' : 'lines'}
+                      </span>
+                      <CopyMiniButton text={item.output} label="Copy" />
+                    </div>
                   </div>
-                </div>
-                <pre className="chat-plain-message ws-terminal-pre">{item.output}</pre>
-              </article>
+                  <pre className="chat-plain-message ws-terminal-pre">{item.output}</pre>
+                </article>
+                {renderInlineActions(index)}
+              </React.Fragment>
             );
           }
 
@@ -517,28 +940,31 @@ export function TranscriptTimeline({
             dismissedErrorIds?.has(item.id) ||
             (item.turnId && (dismissedErrorIds?.has(item.turnId) || turnMap.get(item.turnId)?.errorDismissed))
           ) {
-            return null;
+            return renderInlineActions(index);
           }
 
           return (
-            <article key={item.id} className="chat-event chat-event-status ws-status-card">
-              <AlertCircle size={14} aria-hidden="true" />
-              <div className="ws-status-card-body">
-                <strong>Session status: {item.status}</strong>
-                {item.detail && <p>{item.detail}</p>}
-              </div>
-              {onDismissTurnError && (
-                <button
-                  type="button"
-                  className="ws-dismiss-btn"
-                  aria-label="Dismiss status notice"
-                  title="Dismiss"
-                  onClick={() => onDismissTurnError(item.turnId || item.id, item.id)}
-                >
-                  <X size={13} aria-hidden="true" />
-                </button>
-              )}
-            </article>
+            <React.Fragment key={item.id}>
+              <article className="chat-event chat-event-status ws-status-card">
+                <AlertCircle size={14} aria-hidden="true" />
+                <div className="ws-status-card-body">
+                  <strong>Session status: {item.status}</strong>
+                  {item.detail && <p>{item.detail}</p>}
+                </div>
+                {onDismissTurnError && (
+                  <button
+                    type="button"
+                    className="ws-dismiss-btn"
+                    aria-label="Dismiss status notice"
+                    title="Dismiss"
+                    onClick={() => onDismissTurnError(item.turnId || item.id, item.id)}
+                  >
+                    <X size={13} aria-hidden="true" />
+                  </button>
+                )}
+              </article>
+              {renderInlineActions(index)}
+            </React.Fragment>
           );
         })}
 

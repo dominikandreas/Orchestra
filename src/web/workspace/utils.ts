@@ -42,6 +42,30 @@ export function utf8ByteLength(text: string): number {
   return text.length;
 }
 
+export function formatTokenCount(n?: number): string {
+  const num = Number(n || 0);
+  if (!Number.isFinite(num) || num <= 0) return "0";
+  if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+  if (num >= 1_000) return `${(num / 1_000).toFixed(1).replace(/\.0$/, "")}k`;
+  return String(Math.round(num));
+}
+
+export type SessionDateGroup = "Pinned" | "Today" | "Yesterday" | "Previous 7 days" | "Older";
+
+export function sessionGroupKey(iso?: string, pinned?: boolean): SessionDateGroup {
+  if (pinned) return "Pinned";
+  const ts = iso ? Date.parse(iso) : NaN;
+  if (!Number.isFinite(ts)) return "Older";
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfYesterday = startOfToday - 86_400_000;
+  const startOf7Days = startOfToday - 6 * 86_400_000;
+  if (ts >= startOfToday) return "Today";
+  if (ts >= startOfYesterday) return "Yesterday";
+  if (ts >= startOf7Days) return "Previous 7 days";
+  return "Older";
+}
+
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
   if (bytes < 1024) return `${bytes} B`;
@@ -240,6 +264,22 @@ export function groupTranscriptEvents(
         seq: ev.seq,
         turnId,
         text: String(data.text || ''),
+        ...(Array.isArray(data.images) && data.images.length ? { images: data.images } : {}),
+        ...(Array.isArray(data.attachments) && data.attachments.length ? { attachments: data.attachments } : {}),
+        created: ev.created
+      });
+      continue;
+    }
+
+    if (ev.type === 'compaction') {
+      items.push({
+        kind: 'compaction',
+        id: `cmp-${ev.seq}`,
+        seq: ev.seq,
+        summary: typeof data.summary === 'string' ? data.summary : undefined,
+        tokensBefore: typeof data.tokensBefore === 'number' ? data.tokensBefore : undefined,
+        estimatedTokensAfter: typeof data.estimatedTokensAfter === 'number' ? data.estimatedTokensAfter : undefined,
+        manual: Boolean(data.manual),
         created: ev.created
       });
       continue;

@@ -13,13 +13,14 @@ process.env.ORCHESTRA_DATA_DIR = process.env.RELAY_DATA_DIR;
 const s = await import('../src/server/store.js');
 const g = await import('../src/server/git.js');
 const control = await import('../src/server/admin-control.js');
-const adminAgent = await import('../src/server/admin-agent.js');
+const workspaceRuntime = await import('../src/server/workspace-runtime.js');
 const projectAgent = await import('../src/server/project-agent.js');
 const jobs = await import('../src/server/jobs.js');
 const docker = await import('../src/server/docker.js');
 const selfMod = await import('../src/server/self.js');
 
 let owner: any;
+let ownerDevice: any;
 let operator: any;
 let outsider: any;
 let project: any;
@@ -83,6 +84,7 @@ before(async () => {
  const port = (server.address() as any).port;
 
  owner = s.put('users', { name: 'Owner', role: 'owner' });
+ ownerDevice = s.put('devices', { userId: owner.id });
  project = s.put('projects', { name: 'Main Project' });
  otherProject = s.put('projects', { name: 'Secret Project' });
  operator = s.put('users', { name: 'Operator', role: 'operator', projects: [project.id] });
@@ -131,7 +133,7 @@ before(async () => {
 after(async () => {
  if (prevOrchestraInstallation === undefined) delete process.env.ORCHESTRA_INSTALLATION;
  else process.env.ORCHESTRA_INSTALLATION = prevOrchestraInstallation;
- await adminAgent.shutdownAdmin();
+ await workspaceRuntime.shutdownWorkspace();
  await projectAgent.shutdownProjectAgent();
  await control.waitForAdminActions();
  await new Promise<void>((r) => server.close(() => r()));
@@ -139,40 +141,52 @@ after(async () => {
  await rm(root, { recursive: true, force: true });
 });
 
-test('terminal defaults cwd to adminDir, remains unrestricted as last resort, and prompt codifies orchestration workflow', async () => {
- const thread = adminAgent.createAdminThread(owner.id);
- s.put('adminThreads', { id: thread.id, permissionMode: 'yolo' });
+test('unscoped host bash defaults cwd to dataDir, permits explicit host cwd in YOLO mode for admins, and prompt codifies orchestration workflow', async () => {
+ const session = workspaceRuntime.createSession(owner.id, ownerDevice.id, s.GLOBAL_WORKSPACE_PROJECT_ID, {
+  mode: 'host',
+  permissionMode: 'yolo'
+ });
 
- const run = adminAgent.startAdminTurn(thread.id, owner.id, {
+ const run = workspaceRuntime.startTurn(owner.id, ownerDevice.id, session.id, {
   message: 'Check orchestration prompt',
   connectionId: connection.id,
-  model: 'fixture'
+  model: 'fixture',
+  allowEdits: false,
+  allowCommands: false
  });
- await until(() => s.get('adminRuns', run.id)?.status === 'completed');
+ await until(() => s.get('workspaceTurns', run.id)?.status === 'completed');
 
  const sysMsg = JSON.stringify(wireRequests.at(-1).messages.filter((m: any) => m.role === 'system' || m.role === 'developer'));
  assert.ok(!sysMsg.includes('Current installation source:'));
- for (const expected of ['repo_tree', 'repo_file', 'repo_search', 'merge_change', 'sync_self_sources', 'prepare_release', 'verify_docker_tests', 'last resort']) {
+ for (const expected of ['repo_tree', 'repo_file', 'repo_search', 'merge_change', 'sync_self_sources', 'prepare_release', 'verify_docker_tests', 'request_admin_action']) {
   assert.ok(sysMsg.includes(expected), `Prompt missing ${expected}`);
  }
 
- const activeRun = s.put('adminRuns', { threadId: thread.id, authorId: owner.id, status: 'running' });
- const tools = adminAgent.adminTools(activeRun, { connectionId: connection.id, model: 'fixture' });
+ const activeRun = s.put('workspaceTurns', {
+  sessionId: session.id,
+  projectId: s.GLOBAL_WORKSPACE_PROJECT_ID,
+  authorId: owner.id,
+  deviceId: ownerDevice.id,
+  connectionId: connection.id,
+  model: 'fixture',
+  allowEdits: true,
+  allowCommands: true,
+  status: 'running'
+ });
+ const tools = workspaceRuntime.workspaceTools(activeRun, undefined, new AbortController().signal);
  const invoke = async (name: string, args: any = {}) => JSON.parse((await tools.find((t) => t.name === name)!.execute('t', args)).content[0].text);
 
- const defaultCwdRes = await invoke('terminal', { command: 'pwd', reason: 'Verify default cwd' });
- assert.equal(defaultCwdRes.status, 'completed');
- assert.equal(await realpath(defaultCwdRes.result.trim()), await realpath(control.adminDir));
+ const defaultCwdOut = await invoke('bash', { command: 'pwd' });
+ assert.equal(await realpath(String(defaultCwdOut).trim()), await realpath(s.dataDir));
 
- // Explicit cwd anywhere (including worktrees / root) remains unrestricted as a last resort
+ // Explicit cwd anywhere (including worktrees / root) remains unrestricted in YOLO mode for admins
  const explicitDir = join(root, 'last-resort-dir');
  await mkdir(explicitDir, { recursive: true });
- const lastResortRes = await invoke('terminal', { command: 'pwd && printf ok > recovered.txt', cwd: explicitDir, reason: 'Last resort fix' });
- assert.equal(lastResortRes.status, 'completed');
- assert.equal(await realpath(lastResortRes.result.trim()), await realpath(explicitDir));
+ const lastResortOut = await invoke('bash', { command: 'pwd && printf ok > recovered.txt', cwd: explicitDir });
+ assert.equal(await realpath(String(lastResortOut).trim()), await realpath(explicitDir));
  assert.equal(await readFile(join(explicitDir, 'recovered.txt'), 'utf8'), 'ok');
 
- s.put('adminRuns', { id: activeRun.id, status: 'completed' });
+ s.put('workspaceTurns', { id: activeRun.id, status: 'completed' });
 });
 
 test('repo_tree, repo_file, repo_search, and repo_commits work read-only and enforce project scope', async () => {
@@ -182,9 +196,9 @@ test('repo_tree, repo_file, repo_search, and repo_commits work read-only and enf
  await g.git(wt, 'commit', '-m', 'Feature commit');
  const featureBranch = await g.git(wt, 'branch', '--show-current');
 
- const adminThread = adminAgent.createAdminThread(owner.id);
- const adminRun = s.put('adminRuns', { threadId: adminThread.id, authorId: owner.id, status: 'running' });
- const aTools = adminAgent.adminTools(adminRun, { connectionId: connection.id, model: 'fixture' });
+ const adminSess = workspaceRuntime.createSession(owner.id, ownerDevice.id, s.GLOBAL_WORKSPACE_PROJECT_ID, { mode: 'host' });
+ const adminRun = s.put('workspaceTurns', { sessionId: adminSess.id, projectId: s.GLOBAL_WORKSPACE_PROJECT_ID, authorId: owner.id, deviceId: ownerDevice.id, connectionId: connection.id, model: 'fixture', allowEdits: false, allowCommands: false, status: 'running' });
+ const aTools = workspaceRuntime.workspaceTools(adminRun, undefined, new AbortController().signal);
  const callAdmin = async (name: string, args: any) => JSON.parse((await aTools.find((t) => t.name === name)!.execute('a', args)).content[0].text);
 
  const tree = await callAdmin('repo_tree', { repoId: repo.id, path: 'src', recursive: true, limit: 1 });
@@ -256,7 +270,7 @@ test('repo_tree, repo_file, repo_search, and repo_commits work read-only and enf
  await assert.rejects(() => callProj('repo_search', { repoId: otherRepo.id, query: 'TOP_SECRET_VALUE' }), /access denied/);
  await assert.rejects(() => callProj('repo_commits', { repoId: otherRepo.id }), /access denied/);
 
- s.put('adminRuns', { id: adminRun.id, status: 'completed' });
+ s.put('workspaceTurns', { id: adminRun.id, status: 'completed' });
  s.put('projectRuns', { id: pRun.id, status: 'completed' });
 });
 
@@ -309,9 +323,9 @@ test('merge_change enforces gates without force-merge audit; release watch resum
  const branch = await g.git(wt, 'branch', '--show-current');
  const change = await g.createChange(repo, branch, 'main', 'Clean gated merge', owner.id);
 
- const thread = adminAgent.createAdminThread(owner.id);
- const run = s.put('adminRuns', { threadId: thread.id, authorId: owner.id, status: 'running' });
- const tools = adminAgent.adminTools(run, { connectionId: connection.id, model: 'fixture' });
+ const thread = workspaceRuntime.createSession(owner.id, ownerDevice.id, s.GLOBAL_WORKSPACE_PROJECT_ID, { mode: 'host', permissionMode: 'manual' });
+ const run = s.put('workspaceTurns', { sessionId: thread.id, projectId: s.GLOBAL_WORKSPACE_PROJECT_ID, authorId: owner.id, deviceId: ownerDevice.id, connectionId: connection.id, model: 'fixture', allowEdits: false, allowCommands: false, status: 'running' });
+ const tools = workspaceRuntime.workspaceTools(run, undefined, new AbortController().signal);
  const callTool = async (name: string, args: any = {}) => JSON.parse((await tools.find((t) => t.name === name)!.execute('m', args)).content[0].text);
 
  // Fails while tests and review are missing
@@ -399,7 +413,7 @@ test('merge_change enforces gates without force-merge audit; release watch resum
  const dockerTestSha = await g.git(selfWt, 'rev-parse', 'HEAD');
  await g.git(selfRepo.path, 'update-ref', 'refs/heads/main', dockerTestSha, nextSha);
 
- s.put('adminThreads', { id: thread.id, permissionMode: 'yolo' });
+ s.put('workspaceSessions', { id: thread.id, permissionMode: 'yolo' });
  const yoloVerify = await callTool('verify_docker_tests', { sha: dockerTestSha, suite: 'docker', reason: 'YOLO verify docker suite' });
  assert.equal(yoloVerify.status, 'completed', yoloVerify.error);
  const parsedYoloResult = JSON.parse(yoloVerify.result);
@@ -414,7 +428,7 @@ test('merge_change enforces gates without force-merge audit; release watch resum
  assert.equal(waitedRel.allDone, true);
  assert.equal(waitedRel.releases[0].status, 'ready');
 
- s.put('adminRuns', { id: run.id, status: 'completed' });
+ s.put('workspaceTurns', { id: run.id, status: 'completed' });
 
  // Project agent cannot watch releaseIds
  const pThread = projectAgent.projectThread(operator.id, project.id);
@@ -423,23 +437,24 @@ test('merge_change enforces gates without force-merge audit; release watch resum
  await assert.rejects(() => pTools.find((t) => t.name === 'watch_jobs')!.execute('pw', { releaseIds: [badRel.id], resumeMessage: 'No' }), /not available to project agents/);
  s.put('projectRuns', { id: pRun.id, status: 'completed' });
 
- // watch_jobs on releaseIds resumes System Assistant automatically when release becomes ready
+ // watch_jobs on releaseIds resumes Global Admin Workspace session automatically when release becomes ready
  const rel = s.put('releases', { repoId: selfRepo.id, sha: nextSha, status: 'building' });
- const watchThread = adminAgent.createAdminThread(owner.id);
- const watchTurn = adminAgent.startAdminTurn(watchThread.id, owner.id, {
+ const watchThread = workspaceRuntime.createSession(owner.id, ownerDevice.id, s.GLOBAL_WORKSPACE_PROJECT_ID, { mode: 'host' });
+ const watchTurn = workspaceRuntime.startTurn(owner.id, ownerDevice.id, watchThread.id, {
   message: 'WATCH_RELEASE_FIXTURE',
   connectionId: connection.id,
-  model: 'fixture'
+  model: 'fixture',
+  allowEdits: false,
+  allowCommands: false
  });
- await until(() => s.get('adminRuns', watchTurn.id)?.status === 'completed');
+ await until(() => s.get('workspaceTurns', watchTurn.id)?.status === 'completed');
  const relWatch = s.all('agentWatches').find((w) => w.threadId === watchThread.id && w.status === 'watching')!;
  assert.ok(relWatch);
  assert.deepEqual(relWatch.releaseIds, [rel.id]);
 
  s.put('releases', { id: rel.id, status: 'ready', health: 'passed', artifactDigest: 'digest-ok' });
- const resumedRun = await until(() => s.all('adminRuns').find((r) => r.threadId === watchThread.id && r.id !== watchTurn.id && r.status === 'completed'));
+ const resumedRun = await until(() => s.all('workspaceTurns').find((r) => r.sessionId === watchThread.id && r.id !== watchTurn.id && r.status === 'completed'));
  assert.equal(resumedRun.watchId, relWatch.id);
  assert.equal(s.get('agentWatches', relWatch.id)?.status, 'triggered');
- const watchSnap = adminAgent.adminThread(watchThread.id, owner.id);
- assert.ok(watchSnap.messages.some((m: any) => m.role === 'assistant' && m.text.includes('Release build settled and resumed cleanly')));
+ assert.ok(s.allEvents(watchThread.id).some((e: any) => e.type === 'result' && String(e.data?.text || '').includes('Release build settled and resumed cleanly')));
 });

@@ -202,7 +202,7 @@ export function createProjectAssistantTools(ctx: ProjectAssistantToolContext) {
   };
 
   const repoReadScope = isGlobal
-    ? ({ kind: 'admin' } as const)
+    ? ({ kind: 'global' } as const)
     : ({ kind: 'project', projectId: session.projectId, allowSelf: initialIsAdmin && projectHasSelfRepo() } as const);
 
   const tools = [
@@ -280,6 +280,7 @@ export function createProjectAssistantTools(ctx: ProjectAssistantToolContext) {
         const project = resolveKnowledgeProject(a?.projectId);
         return saveProjectKnowledge(project, a.path, a.content, user, a.revision, () => {
           guardFn();
+          resolveKnowledgeProject(a?.projectId);
         });
       }
     ),
@@ -1140,7 +1141,7 @@ export function createProjectAssistantTools(ctx: ProjectAssistantToolContext) {
               return {
                 ...summarizeAdminAction(existing),
                 alreadyPending: true,
-                approvalHint: 'Deploy approval is already pending in chat or the Approvals tab.'
+                approvalHint: 'Deploy approval is already pending in chat or Settings -> Approvals.'
               };
             }
           }
@@ -1230,7 +1231,7 @@ export function createProjectAssistantTools(ctx: ProjectAssistantToolContext) {
       ),
       wrapTool(
         'verify_docker_tests',
-        'Run SHA-pinned host Docker verification tests (ORCHESTRA_DOCKER_TEST=1) for a ready releaseId, changeId, or self main SHA. Manual mode creates an admin action awaiting approval in chat / Approvals; YOLO mode executes immediately.',
+        'Run SHA-pinned host Docker verification tests (ORCHESTRA_DOCKER_TEST=1) for a ready releaseId, changeId, or self main SHA. Manual mode creates an admin action awaiting approval in chat or Settings -> Approvals; YOLO mode executes immediately.',
         Type.Object({
           releaseId: Type.Optional(Type.String()),
           changeId: Type.Optional(Type.String()),
@@ -1272,7 +1273,7 @@ export function createProjectAssistantTools(ctx: ProjectAssistantToolContext) {
           if (created.status === 'awaiting_approval') {
             return {
               ...summarizeAdminAction(created),
-              approvalHint: 'Administrator must approve this action in chat or the Approvals tab to run Docker verification.'
+              approvalHint: 'Administrator must approve this action in chat or Settings -> Approvals to run Docker verification.'
             };
           }
           while (!signal?.aborted && ['running', 'awaiting_approval'].includes(get('adminActions', created.id)?.status || '')) {
@@ -1285,7 +1286,7 @@ export function createProjectAssistantTools(ctx: ProjectAssistantToolContext) {
       ),
       wrapTool(
         'request_deploy_approval',
-        'Request explicit human administrator approval to activate a prepared ready Orchestra release (creates a deploy proposal in chat and the Approvals tab). Never activates automatically.',
+        'Request explicit human administrator approval to activate a prepared ready Orchestra release (creates a deploy proposal in chat and Settings -> Approvals). Never activates automatically.',
         Type.Object({
           releaseId: Type.String(),
           reason: Type.String()
@@ -1309,7 +1310,7 @@ export function createProjectAssistantTools(ctx: ProjectAssistantToolContext) {
             return {
               ...summarizeAdminAction(existing),
               alreadyPending: true,
-              approvalHint: 'Deploy approval is already pending in chat or the Approvals tab.'
+              approvalHint: 'Deploy approval is already pending in chat or Settings -> Approvals.'
             };
           }
           const act = proposeAction(
@@ -1324,7 +1325,7 @@ export function createProjectAssistantTools(ctx: ProjectAssistantToolContext) {
           );
           return {
             ...summarizeAdminAction(act),
-            approvalHint: 'Deploy proposal created; an administrator must approve it in chat or the Approvals tab to activate.'
+            approvalHint: 'Deploy proposal created; an administrator must approve it in chat or Settings -> Approvals to activate.'
           };
         }
       ),
@@ -1346,7 +1347,7 @@ export function createProjectAssistantTools(ctx: ProjectAssistantToolContext) {
           );
           return {
             ...summarizeAdminAction(act),
-            approvalHint: 'Rollback proposal created; an administrator must approve it in chat or the Approvals tab.'
+            approvalHint: 'Rollback proposal created; an administrator must approve it in chat or Settings -> Approvals.'
           };
         }
       )

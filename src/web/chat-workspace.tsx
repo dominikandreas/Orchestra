@@ -1,24 +1,36 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   ArrowDown,
   ArrowUpLeft,
   BookOpen,
   Check,
+  CheckCircle2,
   FileDiff,
+  GitBranch,
   GitFork,
+  GitPullRequest,
+  Globe,
+  Hash,
+  Loader2,
   Menu,
+  Minimize2,
   PanelRightClose,
   PanelRightOpen,
   Pencil,
   Plus,
+  Rocket,
+  RotateCw,
   ShieldCheck,
   Square,
   Terminal,
+  Trash2,
   X,
   Zap
 } from 'lucide-react';
-import { cx, onInvalidate, subscribeSse, type Item } from './lib';
+import { cx, imagePayload, onInvalidate, subscribeSse, type Item } from './lib';
+import { useAttachmentState } from './attachments';
 import type {
   InspectorTab,
   ThinkingLevel,
@@ -28,10 +40,12 @@ import type {
   WorkspaceModelChoice,
   WorkspaceProjectPayload,
   WorkspaceSession,
-  WorkspaceSessionSnapshot
+  WorkspaceSessionSnapshot,
+  WorkspaceSkill
 } from './workspace/types';
 import {
   agentTone,
+  formatTokenCount,
   groupTranscriptEvents,
   isValidThinkingLevel,
   readDismissedHostNotice,
@@ -44,9 +58,11 @@ import {
   writeStoredModelPref,
   writeStoredPermissions
 } from './workspace/utils';
+import { startRestartWatch } from './workspace/restart-watch';
 import { SessionSidebar } from './workspace/SessionSidebar';
 import { TranscriptTimeline } from './workspace/TranscriptTimeline';
 import { ApprovalGate } from './workspace/ApprovalGate';
+import { PendingApprovalsDock } from './workspace/PendingApprovalsDock';
 import { WorkspaceComposer } from './workspace/WorkspaceComposer';
 import { ContextInspector } from './workspace/ContextInspector';
 import { WorkspaceLaunchpad } from './workspace/WorkspaceLaunchpad';
@@ -57,6 +73,7 @@ type Props = {
   projects: Item[];
   repos: Item[];
   connections: Item[];
+  resources?: Item[];
   projectId: string;
   sessionId: string | null;
   initialAgentId?: string;
@@ -64,16 +81,37 @@ type Props = {
   canEdit: boolean;
   isAdmin: boolean;
   onProject: (id: string) => void;
-  onSession: (id: string) => void;
+  onSession: (id: string, projectId?: string) => void;
   onOpenProject?: () => void;
+  onOpenJob?: (jobId: string) => void;
+  onOpenChange?: (changeId: string) => void;
+  onOpenApprovals?: () => void;
+  onOpenSystemSettings?: () => void;
   liveStream?: boolean;
 };
+
+function computeAllowCommands(
+  edits: boolean,
+  commands: boolean,
+  mode: string | undefined,
+  scopeId: string | undefined,
+  isAdmin: boolean
+): boolean {
+  const allowHostCmds = mode === 'host' && isAdmin;
+  return (
+    commands &&
+    edits &&
+    (Boolean(scopeId) || allowHostCmds) &&
+    (mode !== 'host' || isAdmin)
+  );
+}
 
 export function ChatWorkspace({
   api,
   projects,
   repos,
   connections,
+  resources = [],
   projectId,
   sessionId,
   initialAgentId,
@@ -83,10 +121,19 @@ export function ChatWorkspace({
   onProject,
   onSession,
   onOpenProject,
+  onOpenJob,
+  onOpenChange,
+  onOpenApprovals,
+  onOpenSystemSettings,
   liveStream = false
 }: Props) {
-  const project = projectId === 'all' ? projects[0]?.id || '' : projectId;
-  const projectRecord = projects.find((p) => p.id === project);
+  const effectiveProjectId = projectId === '__global__' && !isAdmin ? 'all' : projectId;
+  const project =
+    effectiveProjectId === 'all' ? projects[0]?.id || (isAdmin ? '__global__' : '') : effectiveProjectId;
+  const isGlobalProject = project === '__global__';
+  const projectRecord = isGlobalProject
+    ? { id: '__global__', name: 'Global Admin Workspace' }
+    : projects.find((p) => p.id === project);
 
   const [workspace, setWorkspace] = useState<WorkspaceProjectPayload>({
     sessions: [],
@@ -108,6 +155,7 @@ export function ChatWorkspace({
     return isValidThinkingLevel(stored?.thinkingLevel) ? stored.thinkingLevel : 'off';
   });
   const [message, setMessage] = useState('');
+  const attachmentState = useAttachmentState();
   const [edits, setEdits] = useState(() => readStoredPermissions(project).allowEdits);
   const [commands, setCommands] = useState(() => readStoredPermissions(project).allowCommands);
   const [hostNoticeDismissed, setHostNoticeDismissed] = useState(() => readDismissedHostNotice());
@@ -116,6 +164,20 @@ export function ChatWorkspace({
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [successNotice, setSuccessNotice] = useState('');
+
+  const [globalPendingActions, setGlobalPendingActions] = useState<Item[]>([]);
+  const [decidingActionId, setDecidingActionId] = useState<string | null>(null);
+  const [actionLogs, setActionLogs] = useState<
+    Record<string, { loading?: boolean; log?: string; error?: string }>
+  >({});
+  const [restartNotice, setRestartNotice] = useState<string | null>(null);
+  const stopRestartWatchRef = useRef<(() => void) | null>(null);
+
+  const [compactModalOpen, setCompactModalOpen] = useState(false);
+  const [compactInstructions, setCompactInstructions] = useState('');
+  const [compacting, setCompacting] = useState(false);
+  const [deleteConfirmSession, setDeleteConfirmSession] = useState<WorkspaceSession | null>(null);
 
   const [memory, setMemory] = useState<WorkspaceMemoryFile[] | null>(null);
   const [memoryPath, setMemoryPath] = useState('MEMORY.md');
@@ -159,12 +221,20 @@ export function ChatWorkspace({
     model?: string;
     thinkingLevel?: ThinkingLevel;
   } | null>(null);
+  const streamCursorRef = useRef<number>(0);
 
   const [target, setTarget] = useState('');
   const [communication, setCommunication] = useState('');
   const [scopeRepo, setScopeRepo] = useState('');
   const [scopeName, setScopeName] = useState('');
   const [directory, setDirectory] = useState('');
+
+  useEffect(() => {
+    return () => {
+      stopRestartWatchRef.current?.();
+      stopRestartWatchRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     if (initialAgentId) setAgent(initialAgentId);
@@ -179,6 +249,12 @@ export function ChatWorkspace({
       setScope('');
     }
   }, [projectState, scope, workspace.scopes]);
+
+  useEffect(() => {
+    if (isGlobalProject && mode === 'sandbox') {
+      setMode('host');
+    }
+  }, [isGlobalProject, mode]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -210,7 +286,7 @@ export function ChatWorkspace({
     connections.map((c) => [c.id, c.name, c.status, c.ownerId, c.shared, c.projects, c.config])
   );
 
-  // Discover usable connections for the active project
+  // Discover usable connections for the active project (including __global__)
   useEffect(() => {
     let stopped = false;
     const projectSwitched = lastConnProjectRef.current !== project;
@@ -427,6 +503,7 @@ export function ChatWorkspace({
     setDirectory('');
     setScopeName('');
     setError('');
+    setSuccessNotice('');
     const storedPerms = readStoredPermissions(project);
     setEdits(storedPerms.allowEdits);
     setCommands(storedPerms.allowCommands);
@@ -472,7 +549,7 @@ export function ChatWorkspace({
 
     if (liveStream) {
       const off = onInvalidate(
-        ['workspaceSessions', 'workspaceScopes', 'workspaceApprovals', 'agents'],
+        ['workspaceSessions', 'workspaceScopes', 'workspaceApprovals', 'agents', 'adminActions', 'resources'],
         () => {
           void load();
         }
@@ -495,6 +572,32 @@ export function ChatWorkspace({
       clearInterval(timer);
     };
   }, [project, liveStream]);
+
+  // Admin: load global pending approvals for PendingApprovalsDock
+  const refreshGlobalPending = useCallback(async () => {
+    if (!isAdmin) {
+      setGlobalPendingActions([]);
+      return;
+    }
+    try {
+      const res = await api('/workspace/actions?status=awaiting_approval&limit=50');
+      if (Array.isArray(res?.actions)) {
+        setGlobalPendingActions(res.actions);
+      }
+    } catch {}
+  }, [api, isAdmin]);
+
+  useEffect(() => {
+    if (!isAdmin) {
+      setGlobalPendingActions([]);
+      return;
+    }
+    void refreshGlobalPending();
+    if (!liveStream) return;
+    return onInvalidate(['adminActions', 'releases'], () => {
+      void refreshGlobalPending();
+    });
+  }, [isAdmin, liveStream, refreshGlobalPending]);
 
   // Announce polite live-region updates cleanly across polls and SSE
   const emitActivityNotices = useCallback(
@@ -532,6 +635,35 @@ export function ChatWorkspace({
     []
   );
 
+  // Full `after=0` snapshot reload (crucial after turn edit, delete, or manual compaction)
+  const reloadFullSnapshot = useCallback(async () => {
+    if (!sessionId || !project) return;
+    const epoch = generation.current;
+    let cursor = 0;
+    let more = true;
+    const allEvents: WorkspaceEvent[] = [];
+    let latestSnap: WorkspaceSessionSnapshot | null = null;
+    while (more) {
+      const next = (await api(
+        `/workspace/sessions/${encodeURIComponent(sessionId)}?after=${cursor}`
+      )) as WorkspaceSessionSnapshot;
+      if (epoch !== generation.current) return;
+      latestSnap = next;
+      const batch = next.events || [];
+      allEvents.push(...batch);
+      if (typeof next.next === 'number' && next.next > cursor) {
+        cursor = next.next;
+      }
+      more = Boolean(next.hasMore);
+      if (!batch.length) break;
+    }
+    if (latestSnap && epoch === generation.current) {
+      streamCursorRef.current = cursor;
+      setSnapshot(latestSnap);
+      setStream(allEvents);
+    }
+  }, [api, sessionId, project]);
+
   // Load & stream active session snapshot + events
   useEffect(() => {
     const epoch = ++generation.current;
@@ -540,6 +672,7 @@ export function ChatWorkspace({
     sessionPrefRef.current = null;
     followRef.current = true;
     resumeAfterSendRef.current = false;
+    streamCursorRef.current = 0;
     setFollowing(true);
     activityCount.current = 0;
     setActivity('');
@@ -552,7 +685,11 @@ export function ChatWorkspace({
     setMemoryLoading(false);
     setMemoryError('');
     setHeaderRenaming(false);
+    setCompactModalOpen(false);
+    setCompactInstructions('');
     setTarget('');
+    setSuccessNotice('');
+    attachmentState.clear();
     setDismissedErrorIds(new Set(sessionId ? readDismissedTurnErrors(sessionId) : []));
 
     if (pendingSessionError.current && pendingSessionError.current.sessionId === sessionId) {
@@ -575,7 +712,6 @@ export function ChatWorkspace({
     }
 
     let stopped = false;
-    let cursor = 0;
     let maxNoticedSeq = 0;
     let initialized = false;
     let hasLoadedOnce = false;
@@ -614,7 +750,7 @@ export function ChatWorkspace({
         let more = true;
         while (more && !stopped) {
           const next = (await api(
-            `/workspace/sessions/${encodeURIComponent(sessionId)}?after=${cursor}`
+            `/workspace/sessions/${encodeURIComponent(sessionId)}?after=${streamCursorRef.current}`
           )) as WorkspaceSessionSnapshot;
           if (stopped || epoch !== generation.current) return;
           if (next.session.projectId !== project) {
@@ -637,8 +773,8 @@ export function ChatWorkspace({
           }
           setSnapshot(next);
           appendEvents(batch);
-          if (typeof next.next === 'number' && next.next > cursor) {
-            cursor = next.next;
+          if (typeof next.next === 'number' && next.next > streamCursorRef.current) {
+            streamCursorRef.current = next.next;
           }
           more = Boolean(next.hasMore);
           hasLoadedOnce = true;
@@ -675,7 +811,7 @@ export function ChatWorkspace({
       void poll().then(() => {
         if (stopped || epoch !== generation.current) return;
         unsubscribeSse = subscribeSse(
-          () => `/api/workspace/sessions/${encodeURIComponent(sessionId)}/stream?after=${cursor}`,
+          () => `/api/workspace/sessions/${encodeURIComponent(sessionId)}/stream?after=${streamCursorRef.current}`,
           {
             onStatusChange: (connected) => {
               sseConnected = connected;
@@ -689,7 +825,7 @@ export function ChatWorkspace({
                 return;
               }
               if (eventName === 'event' && detail && typeof detail.seq === 'number') {
-                if (detail.seq > cursor) cursor = detail.seq;
+                if (detail.seq > streamCursorRef.current) streamCursorRef.current = detail.seq;
                 appendEvents([detail as WorkspaceEvent]);
                 if (initialized && detail.seq > maxNoticedSeq) {
                   maxNoticedSeq = detail.seq;
@@ -715,7 +851,13 @@ export function ChatWorkspace({
                   turns: Array.isArray(detail.turns) ? detail.turns : prev?.turns || [],
                   approvals: Array.isArray(detail.approvals)
                     ? detail.approvals
-                    : prev?.approvals || []
+                    : prev?.approvals || [],
+                  linkedJobs: detail.linkedJobs ?? prev?.linkedJobs,
+                  tokens: detail.tokens ?? prev?.tokens,
+                  compactions: Array.isArray(detail.compactions)
+                    ? detail.compactions
+                    : prev?.compactions,
+                  actions: Array.isArray(detail.actions) ? detail.actions : prev?.actions
                 }));
               }
             }
@@ -773,7 +915,7 @@ export function ChatWorkspace({
         scrollToLatest();
       }
     }
-  }, [stream, sessionId, session?.id, snapshot?.approvals?.length, inspectorOpen]);
+  }, [stream, sessionId, session?.id, snapshot?.approvals?.length, snapshot?.actions?.length, inspectorOpen]);
 
   useEffect(() => {
     const el = transcriptRef.current;
@@ -816,14 +958,14 @@ export function ChatWorkspace({
     }
   }, [session]);
 
-  const navigateSession = (id: string) => {
+  const navigateSession = (id: string, targetProjectId?: string) => {
     setNavOpen(false);
     pendingFocus.current = id;
-    if (session?.id === id) {
+    if (session?.id === id && (!targetProjectId || targetProjectId === project)) {
       headingRef.current?.focus({ preventScroll: true });
       pendingFocus.current = null;
     }
-    onSession(id);
+    onSession(id, targetProjectId);
   };
 
   const action = async (fn: () => Promise<void>) => {
@@ -854,7 +996,7 @@ export function ChatWorkspace({
         title,
         scopeId: parent ? session?.scopeId : scope || undefined,
         agentId: parent ? session?.agentId : agent,
-        mode: parent ? session?.mode : mode,
+        mode: parent ? session?.mode : isGlobalProject ? 'host' : mode,
         parentSessionId: parent,
         ...(!parent && connection ? { connectionId: connection } : {}),
         ...(!parent && model ? { model } : {}),
@@ -885,6 +1027,13 @@ export function ChatWorkspace({
         return true;
       }
       if (validModel && connection) {
+        const allowHostCmds = computeAllowCommands(
+          edits,
+          commands,
+          created.mode,
+          created.scopeId ?? (scope || undefined),
+          isAdmin
+        );
         try {
           await api(`/workspace/sessions/${encodeURIComponent(created.id)}/messages`, 'POST', {
             message: openingPrompt,
@@ -892,11 +1041,10 @@ export function ChatWorkspace({
             model,
             thinkingLevel,
             allowEdits: edits,
-            allowCommands: commands && Boolean(scope) && (mode !== 'host' || isAdmin)
+            allowCommands: allowHostCmds
           });
         } catch (e) {
           if (epoch !== generation.current) return false;
-          // Preserve the user's opening prompt in the new conversation's composer and surface the error.
           pendingOpeningDraft.current = { sessionId: created.id, text: openingPrompt };
           pendingSessionError.current = {
             sessionId: created.id,
@@ -947,18 +1095,32 @@ export function ChatWorkspace({
     resumeAfterSendRef.current = true;
     setFollowing(true);
     scrollToLatest();
-    const effectiveCommands =
-      commands && Boolean(session.scopeId) && (session.mode !== 'host' || isAdmin);
+    const effectiveCommands = computeAllowCommands(
+      edits,
+      commands,
+      session.mode,
+      session.scopeId,
+      isAdmin
+    );
+    const imagesPayload = attachmentState.images.length
+      ? imagePayload(attachmentState.images)
+      : undefined;
+    const attachmentsPayload = attachmentState.attachments.length
+      ? attachmentState.attachments
+      : undefined;
     await api(`/workspace/sessions/${encodeURIComponent(session.id)}/messages`, 'POST', {
       message,
       connectionId: connection,
       model,
       thinkingLevel,
       allowEdits: edits,
-      allowCommands: effectiveCommands
+      allowCommands: effectiveCommands,
+      ...(imagesPayload ? { images: imagesPayload } : {}),
+      ...(attachmentsPayload ? { attachments: attachmentsPayload } : {})
     });
     if (epoch === generation.current) {
       setMessage('');
+      attachmentState.clear();
     }
   };
 
@@ -1001,7 +1163,7 @@ export function ChatWorkspace({
     [api, sessionId]
   );
 
-  // Auto-load memory whenever the inspector is open on the Memory tab (including after session switch)
+  // Auto-load memory whenever the inspector is open on the Memory tab
   useEffect(() => {
     if (session?.id && inspectorOpen && inspectorTab === 'memory' && memory === null && !memoryLoading && !memoryError) {
       void loadMemory();
@@ -1061,12 +1223,177 @@ export function ChatWorkspace({
     void action(async () => {
       await patchSessionMeta(session.id, { permissionMode: nextMode });
       if (nextMode === 'yolo') {
-        const nextCommands = Boolean(session.scopeId);
+        const nextCommands = Boolean(session.scopeId) || (session.mode === 'host' && isAdmin);
         setEdits(true);
         setCommands(nextCommands);
         writeStoredPermissions(project, { allowEdits: true, allowCommands: nextCommands });
       }
     });
+  };
+
+  const handleDeleteSessionConfirmed = async (target: WorkspaceSession) => {
+    await action(async () => {
+      await api(`/workspace/sessions/${encodeURIComponent(target.id)}`, 'DELETE');
+      setDeleteConfirmSession(null);
+      setWorkspace((w) => ({
+        ...w,
+        sessions: w.sessions
+          .filter((s) => s.id !== target.id)
+          .map((s) => ({
+            ...s,
+            ...(s.parentSessionId === target.id ? { parentSessionId: undefined } : {}),
+            ...(s.forkedFromSessionId === target.id ? { forkedFromSessionId: undefined } : {})
+          }))
+      }));
+      if (sessionId === target.id) {
+        onSession('');
+      }
+    });
+  };
+
+  const handleForkSession = async (upToTurnId?: string) => {
+    if (!session) return;
+    await action(async () => {
+      const forked = (await api(
+        `/workspace/sessions/${encodeURIComponent(session.id)}/fork`,
+        'POST',
+        upToTurnId ? { upToTurnId } : {}
+      )) as WorkspaceSession;
+      setWorkspace((w) => ({
+        ...w,
+        sessions: w.sessions.some((x) => x.id === forked.id) ? w.sessions : [...w.sessions, forked]
+      }));
+      navigateSession(forked.id);
+    });
+  };
+
+  const handleEditTurn = async (turnId: string, nextText: string) => {
+    if (!session) return;
+    await action(async () => {
+      await api(
+        `/workspace/sessions/${encodeURIComponent(session.id)}/turns/${encodeURIComponent(turnId)}`,
+        'PATCH',
+        { message: nextText }
+      );
+      await reloadFullSnapshot();
+    });
+  };
+
+  const handleDeleteTurn = async (turnId: string) => {
+    if (!session) return;
+    await action(async () => {
+      await api(
+        `/workspace/sessions/${encodeURIComponent(session.id)}/turns/${encodeURIComponent(turnId)}`,
+        'DELETE'
+      );
+      await reloadFullSnapshot();
+    });
+  };
+
+  const handleCompactSession = async () => {
+    if (!session) return;
+    setCompacting(true);
+    setError('');
+    try {
+      const res = await api(
+        `/workspace/sessions/${encodeURIComponent(session.id)}/compact`,
+        'POST',
+        {
+          instructions: compactInstructions.trim() || undefined,
+          connectionId: connection || undefined,
+          model: model || undefined
+        }
+      );
+      setCompactModalOpen(false);
+      setCompactInstructions('');
+      const beforeStr =
+        typeof res?.tokensBefore === 'number'
+          ? `${formatTokenCount(res.tokensBefore)} tokens summarized`
+          : 'History compacted';
+      setSuccessNotice(`Context compacted (${beforeStr}).`);
+      await reloadFullSnapshot();
+    } catch (e) {
+      setError((e as Error).message || 'Failed to compact conversation');
+    } finally {
+      setCompacting(false);
+    }
+  };
+
+  const handleDecideAdminAction = async (actionId: string, decision: 'approve' | 'reject') => {
+    const target =
+      snapshot?.actions?.find((a) => a.id === actionId) ||
+      globalPendingActions.find((a) => a.id === actionId) ||
+      workspace.actions?.find((a) => a.id === actionId);
+    const kind = target?.action?.kind || target?.kind;
+    const isRestartKind = decision === 'approve' && (kind === 'deploy' || kind === 'rollback');
+
+    setDecidingActionId(actionId);
+    setBusy(true);
+    setError('');
+    try {
+      const result = await api(`/workspace/actions/${encodeURIComponent(actionId)}/decision`, 'POST', {
+        decision
+      });
+      if (result?.id) {
+        setSnapshot((prev) =>
+          prev
+            ? {
+                ...prev,
+                actions: (prev.actions || []).map((a) => (a.id === result.id ? { ...a, ...result } : a))
+              }
+            : prev
+        );
+        setGlobalPendingActions((prev) =>
+          prev
+            .map((a) => (a.id === result.id ? { ...a, ...result } : a))
+            .filter((a) => a.status === 'awaiting_approval')
+        );
+      }
+      if (isRestartKind && result?.status !== 'failed' && result?.status !== 'rejected') {
+        setRestartNotice(
+          kind === 'deploy'
+            ? 'Deployment approved — activating the tested release and restarting Orchestra. This view will reload once the new build responds.'
+            : 'Rollback approved — reverting active release and restarting Orchestra. This view will reload once the service responds.'
+        );
+        stopRestartWatchRef.current?.();
+        stopRestartWatchRef.current = startRestartWatch(() => setRestartNotice(null));
+      }
+      void refreshGlobalPending();
+      if (sessionId) void reloadFullSnapshot().catch(() => {});
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setDecidingActionId(null);
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteAdminAction = async (actionId: string) => {
+    await action(async () => {
+      await api(`/workspace/actions/${encodeURIComponent(actionId)}`, 'DELETE');
+      setSnapshot((prev) =>
+        prev
+          ? { ...prev, actions: (prev.actions || []).filter((a) => a.id !== actionId) }
+          : prev
+      );
+      setGlobalPendingActions((prev) => prev.filter((a) => a.id !== actionId));
+    });
+  };
+
+  const handleLoadActionLog = async (actionId: string) => {
+    setActionLogs((prev) => ({ ...prev, [actionId]: { ...prev[actionId], loading: true, error: '' } }));
+    try {
+      const res = await api(`/workspace/actions/${encodeURIComponent(actionId)}/log`);
+      setActionLogs((prev) => ({
+        ...prev,
+        [actionId]: { loading: false, log: res?.log || '', error: res?.error || '' }
+      }));
+    } catch (e) {
+      setActionLogs((prev) => ({
+        ...prev,
+        [actionId]: { loading: false, error: (e as Error).message || 'Could not load log' }
+      }));
+    }
   };
 
   const handleDismissTurnError = (turnId: string, itemId?: string) => {
@@ -1107,6 +1434,50 @@ export function ChatWorkspace({
     [workspace.scopes, session?.scopeId]
   );
 
+  // Active project + global skills
+  const activeSkills = useMemo<WorkspaceSkill[]>(() => {
+    const merged = new Map<string, WorkspaceSkill>();
+    for (const r of resources || []) {
+      if (r.kind !== 'skill' || !r.active) continue;
+      if (!isGlobalProject && r.projectId && r.projectId !== project) continue;
+      merged.set(r.id, {
+        id: r.id,
+        name: r.name,
+        description: r.description,
+        projectId: r.projectId,
+        active: r.active,
+        version: r.version,
+        content: r.content
+      });
+    }
+    for (const sk of workspace.skills || []) {
+      if (sk.active === false) continue;
+      if (!isGlobalProject && sk.projectId && sk.projectId !== project) continue;
+      merged.set(sk.id, sk);
+    }
+    return [...merged.values()].sort((a, b) => a.name.localeCompare(b.name));
+  }, [resources, workspace.skills, project, isGlobalProject]);
+
+  // Deduplicated pending admin approvals for the dock
+  const pendingAdminApprovals = useMemo(() => {
+    if (!isAdmin) return [];
+    const byId = new Map<string, Item>();
+    for (const a of globalPendingActions) {
+      if (a.status === 'awaiting_approval') byId.set(a.id, a);
+    }
+    for (const a of workspace.actions || []) {
+      if (a.status === 'awaiting_approval') byId.set(a.id, a);
+      else byId.delete(a.id);
+    }
+    for (const a of snapshot?.actions || []) {
+      if (a.status === 'awaiting_approval') byId.set(a.id, a);
+      else byId.delete(a.id);
+    }
+    return [...byId.values()].sort((a, b) =>
+      String(b.created || '').localeCompare(String(a.created || ''))
+    );
+  }, [isAdmin, globalPendingActions, workspace.actions, snapshot?.actions]);
+
   const { items: transcriptItems, contextSnapshots } = useMemo(
     () =>
       groupTranscriptEvents(
@@ -1120,6 +1491,16 @@ export function ChatWorkspace({
   );
 
   const sessionTone = agentTone(session?.agentName || 'Orchestra');
+  const tokens = snapshot?.tokens;
+  const ctxPct =
+    tokens?.contextWindow && tokens.contextWindow > 0 && tokens.lastInputTokens > 0
+      ? Math.min(100, Math.round((tokens.lastInputTokens / tokens.contextWindow) * 100))
+      : null;
+  const linkedJobs = snapshot?.linkedJobs;
+  const linkedCount =
+    (linkedJobs?.jobs?.length || 0) +
+    (linkedJobs?.pipelines?.length || 0) +
+    (linkedJobs?.releases?.length || 0);
 
   const handleWorkspaceKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Escape' && navOpen) {
@@ -1187,6 +1568,7 @@ export function ChatWorkspace({
         projectState={projectState}
         projectError={projectError}
         canEdit={canEdit}
+        isAdmin={isAdmin}
         busy={busy}
         navOpen={navOpen}
         inertHidden={mobileSidebarObscured}
@@ -1205,6 +1587,7 @@ export function ChatWorkspace({
         onRenameSession={(id, title) => action(() => patchSessionMeta(id, { title }))}
         onTogglePin={(id, pinned) => action(() => patchSessionMeta(id, { pinned }))}
         onToggleArchive={(id, archived) => action(() => patchSessionMeta(id, { archived }))}
+        onRequestDeleteSession={(s) => setDeleteConfirmSession(s)}
         scopeRepo={scopeRepo}
         onScopeRepoChange={setScopeRepo}
         scopeName={scopeName}
@@ -1244,7 +1627,7 @@ export function ChatWorkspace({
             setTimeout(() => URL.revokeObjectURL(url), 1000);
           })
         }
-        onOpenProject={onOpenProject}
+        onOpenProject={!isGlobalProject ? onOpenProject : undefined}
       />
 
       <div
@@ -1256,6 +1639,53 @@ export function ChatWorkspace({
         <div className="chat-live-status" role="status" aria-live="polite" aria-atomic="true">
           {activity}
         </div>
+
+        {restartNotice && (
+          <div className="note note-warn ws-restart-banner" role="status">
+            <span className="ws-restart-banner-text">
+              <Loader2 size={14} className="spin" aria-hidden="true" />
+              <span>{restartNotice}</span>
+            </span>
+            <span className="ws-restart-banner-actions">
+              <button
+                type="button"
+                className="btn btn-xs"
+                onClick={() => window.location.reload()}
+              >
+                <RotateCw size={12} aria-hidden="true" />
+                <span>Reload now</span>
+              </button>
+              <button
+                type="button"
+                className="ws-dismiss-btn"
+                aria-label="Dismiss restart notice"
+                onClick={() => {
+                  stopRestartWatchRef.current?.();
+                  stopRestartWatchRef.current = null;
+                  setRestartNotice(null);
+                }}
+              >
+                <X size={13} aria-hidden="true" />
+              </button>
+            </span>
+          </div>
+        )}
+
+        {successNotice && (
+          <div className="note note-ok ws-success-banner" role="status">
+            <span className="ws-banner-text">
+              <CheckCircle2 size={14} aria-hidden="true" /> {successNotice}
+            </span>
+            <button
+              type="button"
+              className="ws-dismiss-btn"
+              aria-label="Dismiss notice"
+              onClick={() => setSuccessNotice('')}
+            >
+              <X size={13} aria-hidden="true" />
+            </button>
+          </div>
+        )}
 
         {error && (
           <div role="alert" className="chat-warning ws-error-banner">
@@ -1274,26 +1704,43 @@ export function ChatWorkspace({
         )}
 
         {!session ? (
-          <WorkspaceLaunchpad
-            project={project}
-            projectName={projectRecord?.name}
-            sessionId={sessionId}
-            error={error}
-            projectState={projectState}
-            workspace={workspace}
-            canEdit={canEdit}
-            busy={busy}
-            scope={scope}
-            onScopeChange={setScope}
-            agent={agent}
-            onAgentChange={setAgent}
-            mode={mode}
-            onModeChange={setMode}
-            modelSelection={modelSelection}
-            onSelectSession={navigateSession}
-            onQuickStart={handleQuickStart}
-            onOpenProject={onOpenProject}
-          />
+          <>
+            <WorkspaceLaunchpad
+              project={project}
+              projectName={projectRecord?.name}
+              sessionId={sessionId}
+              error={error}
+              projectState={projectState}
+              workspace={workspace}
+              canEdit={canEdit}
+              isAdmin={isAdmin}
+              busy={busy}
+              scope={scope}
+              onScopeChange={setScope}
+              agent={agent}
+              onAgentChange={setAgent}
+              mode={mode}
+              onModeChange={setMode}
+              modelSelection={modelSelection}
+              onProjectChange={onProject}
+              onSelectSession={navigateSession}
+              onQuickStart={handleQuickStart}
+              onOpenProject={!isGlobalProject ? onOpenProject : undefined}
+            />
+            {isAdmin && pendingAdminApprovals.length > 0 && (
+              <div className="ws-composer-dock">
+                <PendingApprovalsDock
+                  pending={pendingAdminApprovals}
+                  currentSessionId=""
+                  decidingActionId={decidingActionId}
+                  busy={busy}
+                  onDecide={(id, dec) => void handleDecideAdminAction(id, dec)}
+                  onOpenApprovalsTab={onOpenApprovals}
+                  onOpenSession={(sid, pid) => navigateSession(sid, pid)}
+                />
+              </div>
+            )}
+          </>
         ) : (
           <>
             <header className="chat-session-header ws-session-header">
@@ -1373,6 +1820,12 @@ export function ChatWorkspace({
 
                   <small className="ws-session-meta">
                     {active && <span className="ws-status-chip live">{session.status}</span>}
+                    {isGlobalProject && (
+                      <span className="ws-meta-chip ok">
+                        <Globe size={11} aria-hidden="true" />
+                        Global Admin
+                      </span>
+                    )}
                     {session.mode === 'sandbox' ? (
                       <span className="ws-meta-chip ok">
                         <ShieldCheck size={11} aria-hidden="true" />
@@ -1389,13 +1842,36 @@ export function ChatWorkspace({
                       </span>
                     )}
                     <span className="ws-meta-chip">
-                      {currentScope ? currentScope.name : 'Project chat'}
+                      {isGlobalProject ? 'Cross-project' : currentScope ? currentScope.name : 'Project chat'}
                     </span>
                   </small>
                 </div>
               </div>
 
               <div className="ws-session-actions">
+                {tokens && (
+                  <button
+                    type="button"
+                    className={cx('ws-tokens-pill', ctxPct !== null && ctxPct >= 75 && 'warn')}
+                    disabled={!canEdit || busy || compacting || active || !(snapshot?.turns?.length)}
+                    title={`Tokens: ${(tokens.total || 0).toLocaleString()} (In: ${(tokens.input || 0).toLocaleString()}, Out: ${(tokens.output || 0).toLocaleString()})${ctxPct !== null ? ` · Context ${ctxPct}%` : ''}. Click to compact.`}
+                    onClick={() => setCompactModalOpen(true)}
+                  >
+                    {compacting ? (
+                      <Loader2 size={11} className="spin" aria-hidden="true" />
+                    ) : (
+                      <Hash size={11} aria-hidden="true" />
+                    )}
+                    <span>{formatTokenCount(tokens.total)} tok</span>
+                    {ctxPct !== null && (
+                      <span className="ws-ctx-pct">{ctxPct}% ctx</span>
+                    )}
+                    {canEdit && (
+                      <span className="ws-tokens-compact-hint">Compact</span>
+                    )}
+                  </button>
+                )}
+
                 {session.parentSessionId && (
                   <button
                     type="button"
@@ -1403,6 +1879,29 @@ export function ChatWorkspace({
                     onClick={() => navigateSession(session.parentSessionId!)}
                   >
                     <ArrowUpLeft size={13} aria-hidden="true" />Return to parent
+                  </button>
+                )}
+
+                {session.forkedFromSessionId && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    title="Open source conversation this fork branched from"
+                    onClick={() => navigateSession(session.forkedFromSessionId!)}
+                  >
+                    <GitFork size={13} aria-hidden="true" />Parent fork
+                  </button>
+                )}
+
+                {canEdit && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={busy || active}
+                    title="Fork conversation into a new branch"
+                    onClick={() => void handleForkSession()}
+                  >
+                    <GitFork size={13} aria-hidden="true" />Fork
                   </button>
                 )}
 
@@ -1535,6 +2034,58 @@ export function ChatWorkspace({
               </div>
             )}
 
+            {linkedCount > 0 && linkedJobs && (
+              <div className="ws-linked-bar" role="region" aria-label="Linked background work">
+                <span className="ws-linked-bar-label">
+                  <GitBranch size={12} aria-hidden="true" />
+                  <span>Linked work</span>
+                </span>
+                <div className="ws-linked-chips">
+                  {linkedJobs.pipelines.map((p) => (
+                    <button
+                      key={`pipe-${p.id}`}
+                      type="button"
+                      className="ws-linked-chip"
+                      title={`Pipeline ${p.id} · ${p.status} (${p.stage})`}
+                      onClick={() => p.changeId && onOpenChange?.(p.changeId)}
+                    >
+                      <GitPullRequest size={11} aria-hidden="true" />
+                      <span>Pipeline: {p.stage}</span>
+                      <span className={cx('ws-status-chip', p.status === 'running' && 'live')}>{p.status}</span>
+                    </button>
+                  ))}
+                  {linkedJobs.jobs.map((j) => (
+                    <button
+                      key={`job-${j.id}`}
+                      type="button"
+                      className="ws-linked-chip"
+                      title={`${j.title || j.kind} (${j.status})`}
+                      onClick={() => onOpenJob?.(j.id)}
+                    >
+                      <Activity size={11} aria-hidden="true" />
+                      <span>{j.title || j.kind}</span>
+                      <span className={cx('ws-status-chip', ['running', 'queued'].includes(j.status) && 'live')}>
+                        {j.status}
+                      </span>
+                    </button>
+                  ))}
+                  {linkedJobs.releases.map((r) => (
+                    <button
+                      key={`rel-${r.id}`}
+                      type="button"
+                      className="ws-linked-chip"
+                      title={`Release ${r.sha || r.id} (${r.status})`}
+                      onClick={() => onOpenSystemSettings?.()}
+                    >
+                      <Rocket size={11} aria-hidden="true" />
+                      <span>Release {r.sha ? r.sha.slice(0, 7) : r.id.slice(0, 7)}</span>
+                      <span className={cx('ws-status-chip', r.status === 'building' && 'live')}>{r.status}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div className="ws-transcript-shell">
               <TranscriptTimeline
                 session={session}
@@ -1542,10 +2093,22 @@ export function ChatWorkspace({
                 sessions={workspace.sessions}
                 items={transcriptItems}
                 turns={snapshot?.turns || []}
+                compactions={snapshot?.compactions || []}
+                actions={snapshot?.actions || []}
+                actionLogs={actionLogs}
+                decidingActionId={decidingActionId}
                 active={active}
                 canEdit={canEdit}
+                isAdmin={isAdmin}
+                busy={busy}
                 dismissedErrorIds={dismissedErrorIds}
                 onDismissTurnError={handleDismissTurnError}
+                onEditTurn={handleEditTurn}
+                onDeleteTurn={handleDeleteTurn}
+                onForkFromTurn={handleForkSession}
+                onDecideAction={(id, dec) => void handleDecideAdminAction(id, dec)}
+                onDeleteAction={(id) => void handleDeleteAdminAction(id)}
+                onLoadActionLog={(id) => void handleLoadActionLog(id)}
                 transcriptRef={transcriptRef}
                 transcriptEndRef={transcriptEndRef}
                 onTranscriptScroll={onTranscriptScroll}
@@ -1587,6 +2150,18 @@ export function ChatWorkspace({
               }
             />
 
+            {isAdmin && pendingAdminApprovals.length > 0 && (
+              <PendingApprovalsDock
+                pending={pendingAdminApprovals}
+                currentSessionId={session.id}
+                decidingActionId={decidingActionId}
+                busy={busy}
+                onDecide={(id, dec) => void handleDecideAdminAction(id, dec)}
+                onOpenApprovalsTab={onOpenApprovals}
+                onOpenSession={(sid, pid) => navigateSession(sid, pid)}
+              />
+            )}
+
             {canEdit && (
               <div className="ws-composer-dock">
                 <WorkspaceComposer
@@ -1605,6 +2180,14 @@ export function ChatWorkspace({
                   commands={commands}
                   onCommandsChange={handleCommandsChange}
                   onPermissionModeChange={handlePermissionModeChange}
+                  images={attachmentState.images}
+                  attachments={attachmentState.attachments}
+                  onAddFiles={attachmentState.addFiles}
+                  onRemoveImage={attachmentState.removeImage}
+                  onRemoveAttachment={attachmentState.removeAttachment}
+                  onPasteFiles={attachmentState.handlePaste}
+                  onDropFiles={attachmentState.handleDrop}
+                  skills={activeSkills}
                   onSend={() => void action(send)}
                   onCancel={() =>
                     void action(async () => {
@@ -1634,7 +2217,11 @@ export function ChatWorkspace({
           scopes={workspace.scopes}
           agents={workspace.agents}
           turns={snapshot?.turns || []}
+          linkedJobs={linkedJobs}
           contextSnapshots={contextSnapshots}
+          onOpenJob={onOpenJob}
+          onOpenChange={onOpenChange}
+          onOpenSystemSettings={onOpenSystemSettings}
           open={inspectorOpen}
           tab={inspectorTab}
           onTabChange={setInspectorTab}
@@ -1684,6 +2271,124 @@ export function ChatWorkspace({
             })
           }
         />
+      )}
+
+      {compactModalOpen && session && (
+        <div className="overlay" role="presentation" onClick={() => !compacting && setCompactModalOpen(false)}>
+          <div
+            className="modal modal-md"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Compact conversation"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <header className="modal-head">
+              <h3>Compact conversation context</h3>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="Close"
+                disabled={compacting}
+                onClick={() => setCompactModalOpen(false)}
+              >
+                <X size={15} />
+              </button>
+            </header>
+            <div className="modal-body stack-sm">
+              <p className="muted">
+                Summarize earlier conversation turns to free context window capacity while preserving key decisions and files.
+              </p>
+              {tokens && (
+                <div className="ws-compact-stats">
+                  <span>Total: <strong>{tokens.total.toLocaleString()}</strong></span>
+                  <span>Input: <strong>{tokens.input.toLocaleString()}</strong></span>
+                  <span>Output: <strong>{tokens.output.toLocaleString()}</strong></span>
+                  {ctxPct !== null && (
+                    <span>Context: <strong>{ctxPct}%</strong></span>
+                  )}
+                </div>
+              )}
+              <label className="field">
+                <span>Custom instructions (optional)</span>
+                <textarea
+                  rows={3}
+                  placeholder="E.g. Keep all deployment SHAs, exact file paths, and open blockers…"
+                  value={compactInstructions}
+                  onChange={(e) => setCompactInstructions(e.target.value)}
+                  disabled={compacting}
+                />
+              </label>
+              <div className="form-actions">
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={compacting}
+                  onClick={() => setCompactModalOpen(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={compacting}
+                  onClick={() => void handleCompactSession()}
+                >
+                  {compacting ? <Loader2 size={13} className="spin" /> : <Minimize2 size={13} />}
+                  <span>{compacting ? 'Compacting…' : 'Compact conversation'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {deleteConfirmSession && (
+        <div className="overlay" role="presentation" onClick={() => !busy && setDeleteConfirmSession(null)}>
+          <div
+            className="modal modal-sm"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Delete conversation"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <header className="modal-head">
+              <h3>Delete conversation</h3>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="Close"
+                disabled={busy}
+                onClick={() => setDeleteConfirmSession(null)}
+              >
+                <X size={15} />
+              </button>
+            </header>
+            <div className="modal-body stack-sm">
+              <p>
+                Delete <strong>{deleteConfirmSession.title}</strong>? This permanently removes the session, its turns, and transcript file.
+              </p>
+              <div className="form-actions">
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={busy}
+                  onClick={() => setDeleteConfirmSession(null)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  disabled={busy}
+                  onClick={() => void handleDeleteSessionConfirmed(deleteConfirmSession)}
+                >
+                  <Trash2 size={13} aria-hidden="true" />
+                  <span>Delete</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </section>
   );

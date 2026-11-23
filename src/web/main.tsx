@@ -1,7 +1,7 @@
 import React,{useState,useEffect,useCallback,useRef} from 'react';
 import {createRoot} from 'react-dom/client';
 import {
- Layers,Sparkles,GitPullRequest,Bot,Zap,Rocket,FolderGit2,
+ Layers,GitPullRequest,Bot,Zap,Rocket,FolderGit2,
  Settings2,MessageSquare,Search,Plus,GitBranch,GitFork,Sun,Moon,
  RotateCw,CheckCircle2,AlertCircle,X,PanelLeftClose,PanelLeftOpen
 } from 'lucide-react';
@@ -13,7 +13,7 @@ import './style.css';
 import './workspace/workspace.css';
 import './self-workflow.css';
 import {parseRoute,buildUrl} from './routes';
-import {api,token,label,cx,activeStatuses,attentionStatuses,subscribeSse,emitInvalidate,type Item} from './lib';
+import {api,token,label,cx,activeStatuses,attentionStatuses,subscribeSse,emitInvalidate,realProjectId,type Item} from './lib';
 import {WorkspaceContext,Dot,Spinner} from './ui';
 import {SessionView} from './session-view';
 import {ChangeView} from './change-view';
@@ -25,7 +25,6 @@ import {
  NewSessionModal,AgentModal,WorkflowModal,NewDeploymentModal,
  NewRepoModal,ConfigureRepoModal,ProjectModal,SearchCommandModal
 } from './pages';
-import {AdminConsole, SystemAssistantPage} from './admin-console';
 
 export type PrimaryNavItem={
  id:string;
@@ -38,20 +37,19 @@ export function buildPrimaryNav(opts:{
  page:string;
  entityId:string|null;
  project:string;
- adminOpen:boolean;
  isStudioView?:boolean;
 }):PrimaryNavItem[]{
- const {page,entityId,project,adminOpen}=opts;
+ const {page,entityId,project}=opts;
  const isStudioView=opts.isStudioView??['home','chat'].includes(page);
  return [
-  {id:'home',name:'Workspace',icon:MessageSquare,active:isStudioView&&!adminOpen},
-  {id:'project',name:project==='all'?'Projects':'Project',icon:Layers,active:page==='project'&&!adminOpen},
-  {id:'changes',name:'Change Requests',icon:GitPullRequest,active:page==='changes'&&!adminOpen},
-  {id:'automations',name:'Automations',icon:Zap,active:page==='automations'&&!adminOpen},
-  {id:'repositories',name:'Repositories',icon:FolderGit2,active:page==='repositories'&&!entityId&&!adminOpen},
-  {id:'deployments',name:'Deployments',icon:Rocket,active:page==='deployments'&&!adminOpen},
-  {id:'agents',name:'Identities',icon:Bot,active:page==='agents'&&!entityId&&!adminOpen},
-  {id:'settings',name:'Settings',icon:Settings2,active:page==='settings'&&!entityId&&!adminOpen}
+  {id:'home',name:'Workspace',icon:MessageSquare,active:isStudioView},
+  {id:'project',name:!project||project==='all'||project==='__global__'?'Projects':'Project',icon:Layers,active:page==='project'},
+  {id:'changes',name:'Change Requests',icon:GitPullRequest,active:page==='changes'},
+  {id:'automations',name:'Automations',icon:Zap,active:page==='automations'},
+  {id:'repositories',name:'Repositories',icon:FolderGit2,active:page==='repositories'&&!entityId},
+  {id:'deployments',name:'Deployments',icon:Rocket,active:page==='deployments'},
+  {id:'agents',name:'Identities',icon:Bot,active:page==='agents'&&!entityId},
+  {id:'settings',name:'Settings',icon:Settings2,active:page==='settings'&&!entityId}
  ];
 }
 
@@ -61,7 +59,7 @@ export function App(){
  const [loading,setLoading]=useState(true);
  const [state,setState]=useState<Item>({
   projects:[],repos:[],changes:[],jobs:[],workflows:[],
-  connections:[],deployments:[],previews:[],resources:[],agents:[],threads:[],mcpServers:[]
+  connections:[],deployments:[],previews:[],resources:[],agents:[],mcpServers:[],admin:{actions:[],plugins:[]}
  });
  const [catalog,setCatalog]=useState<Item[]>([]);
  const [page,setPageState]=useState(initialRoute.page);
@@ -74,7 +72,6 @@ export function App(){
  const [isDesktop,setIsDesktop]=useState(()=>typeof window!=='undefined'?window.innerWidth>820:true);
  const [sidebarOpen,setSidebarOpen]=useState(()=>typeof window!=='undefined'?window.innerWidth>820:true);
  const [railExpanded,setRailExpanded]=useState(false);
- const [adminOpen,setAdminOpen]=useState(false);
  const [adminPending,setAdminPending]=useState(0);
  const [reloading,setReloading]=useState(false);
  const wasDesktopRef=useRef(isDesktop);
@@ -105,7 +102,7 @@ export function App(){
 
  const STATE_KINDS=new Set([
   'projects','repos','changes','jobs','workflows','agents',
-  'adminThreads','adminRuns','adminActions','deployments','previews',
+  'adminActions','adminPlugins','deployments','previews',
   'externalDeployments','resources','mcpServers','connections','users'
  ]);
  const stateRevisionRef=useRef<number>(0);
@@ -116,6 +113,7 @@ export function App(){
    if(typeof st?.revision==='number')stateRevisionRef.current=st.revision;
    setState(prev=>prev===st?prev:st);
    if(typeof st?.adminPendingCount==='number')setAdminPending(st.adminPendingCount);
+   else setAdminPending(0);
    if(Array.isArray(st.providers)&&st.providers.length>0)setCatalog(st.providers);
   }catch{}
  },[]);
@@ -198,14 +196,19 @@ export function App(){
  },[]);
 
  const go=useCallback((nextPage:string,nextId:string|null=null,nextQuery:Record<string,string>={})=>{
+  const {project:explicitProject,...restQuery}=nextQuery;
+  if(explicitProject){
+   navigate(nextPage,nextId,explicitProject,restQuery);
+   return;
+  }
   if((nextPage==='sessions'||nextPage==='changes')&&nextId){
    const target=(nextPage==='sessions'?state.jobs:state.changes)?.find((j:Item)=>j.id===nextId);
    if(target&&target.projectId&&projectRef.current!=='all'&&target.projectId!==projectRef.current){
-    navigate(nextPage,nextId,target.projectId,nextQuery);
+    navigate(nextPage,nextId,target.projectId,restQuery);
     return;
    }
   }
-  navigate(nextPage,nextId,projectRef.current,nextQuery);
+  navigate(nextPage,nextId,projectRef.current,restQuery);
  },[navigate,state.jobs,state.changes]);
 
  const setProject=useCallback((nextProject:string)=>{
@@ -277,7 +280,7 @@ export function App(){
   }
   setModalNode(
    <NewRepoModal
-    defaultProjectId={defaultProjectId||(project!=='all'?project:undefined)}
+    defaultProjectId={realProjectId(defaultProjectId)||realProjectId(project)||undefined}
     onNewProject={openNewProject}
     onClose={close}
     onDone={async(r:Item)=>{
@@ -308,7 +311,7 @@ export function App(){
   setModalNode(
    <SearchCommandModal
     onClose={close}
-    onNewConversation={()=>navigate('chat',null,projectRef.current==='all'?(state.projects[0]?.id||'all'):projectRef.current)}
+    onNewConversation={()=>navigate('chat',null,projectRef.current==='all'?(state.projects[0]?.id||(isAdmin?'__global__':'all')):projectRef.current)}
     onOpenWorkspaceSession={(sessionId,sessionProjectId)=>navigate('chat',sessionId,sessionProjectId||projectRef.current)}
     onNewSession={()=>openNewSession()}
     onNewAgent={()=>setModalNode(<AgentModal onClose={close}/>)}
@@ -377,14 +380,15 @@ export function App(){
   );
  }
 
- const visibleJobs=state.jobs.filter((j:Item)=>(project==='all'||j.projectId===project)&&!j.archived);
- const visibleWorkflows=state.workflows.filter((w:Item)=>project==='all'||w.projectId===project);
- const visibleDeployments=(state.deployments||state.previews||[]).filter((d:Item)=>project==='all'||d.projectId===project);
- const visibleAgents=(state.agents||[]).filter((a:Item)=>project==='all'||!a.projectId||a.projectId===project);
+ const filterProject=realProjectId(project);
+ const visibleJobs=state.jobs.filter((j:Item)=>(!filterProject||j.projectId===filterProject)&&!j.archived);
+ const visibleWorkflows=state.workflows.filter((w:Item)=>!filterProject||w.projectId===filterProject);
+ const visibleDeployments=(state.deployments||state.previews||[]).filter((d:Item)=>!filterProject||d.projectId===filterProject);
+ const visibleAgents=(state.agents||[]).filter((a:Item)=>!filterProject||!a.projectId||a.projectId===filterProject);
 
  const ongoingSessions=visibleJobs.filter((j:Item)=>activeStatuses.includes(j.status)||attentionStatuses.includes(j.status));
  const allOngoingJobs=state.jobs.filter((j:Item)=>(activeStatuses.includes(j.status)||attentionStatuses.includes(j.status))&&!j.archived);
- const otherOngoingJobs=project==='all'?[]:allOngoingJobs.filter((j:Item)=>j.projectId!==project);
+ const otherOngoingJobs=!filterProject?[]:allOngoingJobs.filter((j:Item)=>j.projectId!==filterProject);
  const recentSidebarSessions=[...visibleJobs]
   .sort((a:Item,b:Item)=>(b.updated||b.created).localeCompare(a.updated||a.created))
   .slice(0,10);
@@ -402,7 +406,7 @@ export function App(){
  const isStudioView=['home','chat'].includes(page);
  const useIconRail=isStudioView&&isDesktop&&!railExpanded;
 
- const primaryNav=buildPrimaryNav({page,entityId,project,adminOpen,isStudioView});
+ const primaryNav=buildPrimaryNav({page,entityId,project,isStudioView});
 
  return (
   <WorkspaceContext.Provider value={workspaceValue}>
@@ -421,39 +425,34 @@ export function App(){
        className="rail-brand"
        title="Orchestra Studio"
        aria-label="Orchestra Studio home"
-       onClick={()=>{go('home');setAdminOpen(false);}}
+       onClick={()=>go('home')}
       >
        <span className="brand-mark"><GitBranch size={15}/></span>
       </button>
 
       <nav className="rail-nav" aria-label="Workspace navigation">
-       {primaryNav.map(n=>(
-        <button
-         key={n.id}
-         type="button"
-         className={cx('rail-btn',n.active&&'active')}
-         title={n.id==='deployments'&&runningDeploymentsCount>0?`Deployments (${runningDeploymentsCount} running)`:n.name}
-         aria-label={n.name}
-         aria-current={n.active?'page':undefined}
-         onClick={()=>{go(n.id);setAdminOpen(false);}}
-        >
-         <n.icon size={17}/>
-         {n.id==='deployments'&&runningDeploymentsCount>0&&<span className="rail-dot" aria-hidden="true"/>}
-        </button>
-       ))}
-       {isAdmin&&(
-        <button
-         type="button"
-         className={cx('rail-btn',page==='assistant'&&'active')}
-         title={adminPending>0?`System Assistant (${adminPending} pending)`:'System Assistant'}
-         aria-label="System Assistant"
-         aria-current={page==='assistant'?'page':undefined}
-         onClick={()=>{go('assistant');setAdminOpen(false);}}
-        >
-         <Sparkles size={17}/>
-         {adminPending>0&&<span className="rail-dot" aria-hidden="true"/>}
-        </button>
-       )}
+       {primaryNav.map(n=>{
+        const pendingTitle=isAdmin&&adminPending>0&&(n.id==='settings'||n.id==='home')
+         ?`${n.name} (${adminPending} pending approval${adminPending===1?'':'s'})`
+         :n.id==='deployments'&&runningDeploymentsCount>0
+          ?`Deployments (${runningDeploymentsCount} running)`
+          :n.name;
+        const showDot=(n.id==='deployments'&&runningDeploymentsCount>0)||(isAdmin&&adminPending>0&&(n.id==='settings'||n.id==='home'));
+        return (
+         <button
+          key={n.id}
+          type="button"
+          className={cx('rail-btn',n.active&&'active')}
+          title={pendingTitle}
+          aria-label={n.name}
+          aria-current={n.active?'page':undefined}
+          onClick={()=>go(n.id,null,n.id==='settings'&&isAdmin&&adminPending>0?{tab:'approvals'}:{})}
+         >
+          <n.icon size={17}/>
+          {showDot&&<span className="rail-dot" aria-hidden="true"/>}
+         </button>
+        );
+       })}
       </nav>
 
       <div className="rail-spacer"/>
@@ -504,7 +503,7 @@ export function App(){
     ):(
      <aside className="sidebar" aria-hidden={!sidebarOpen} inert={!sidebarOpen}>
       <div className="sidebar-top">
-       <button type="button" className="brand-btn" onClick={()=>{go('home');setAdminOpen(false);}}>
+       <button type="button" className="brand-btn" onClick={()=>go('home')}>
         <span className="brand-mark"><GitBranch size={15}/></span>
         <span className="brand-name">Orchestra</span>
        </button>
@@ -539,10 +538,11 @@ export function App(){
        <select
         aria-label="Project filter"
         className="project-select"
-        value={project}
+        value={isAdmin?project:(realProjectId(project)||'all')}
         onChange={e=>setProject(e.target.value)}
        >
         <option value="all">All projects ({state.projects.length})</option>
+        {isAdmin&&<option value="__global__">Global Admin Workspace</option>}
         {state.projects.map((p:Item)=><option key={p.id} value={p.id}>{p.name}</option>)}
        </select>
        {isAdmin&&(
@@ -559,24 +559,14 @@ export function App(){
          type="button"
          className={cx('nav-item',n.active&&'active')}
          title={n.id==='deployments'&&runningDeploymentsCount>0?`Deployments (${runningDeploymentsCount} running)`:n.name}
-         onClick={()=>{go(n.id);setAdminOpen(false);}}
+         onClick={()=>go(n.id,null,n.id==='settings'&&isAdmin&&adminPending>0?{tab:'approvals'}:{})}
         >
          <n.icon size={15}/>
          <span>{n.name}</span>
          {n.id==='deployments'&&runningDeploymentsCount>0&&<span className="nav-badge">{runningDeploymentsCount}</span>}
+         {isAdmin&&adminPending>0&&(n.id==='settings'||n.id==='home')&&<span className="nav-badge tone-warn" title={`${adminPending} pending approval${adminPending===1?'':'s'}`}>{adminPending}</span>}
         </button>
        ))}
-       {isAdmin&&(
-        <button
-         type="button"
-         className={cx('nav-item',page==='assistant'&&'active')}
-         onClick={()=>{go('assistant');setAdminOpen(false);if(typeof window!=='undefined'&&window.innerWidth<=820)setSidebarOpen(false);}}
-        >
-         <Sparkles size={15}/>
-         <span>System Assistant</span>
-         {adminPending>0&&<span className="nav-badge tone-warn">{adminPending}</span>}
-        </button>
-       )}
       </nav>
 
       {!isStudioView&&<>     {ongoingSessions.length>0?(
@@ -590,7 +580,7 @@ export function App(){
            key={j.id}
            type="button"
            className={cx('sidebar-session-item',page==='sessions'&&entityId===j.id&&'active')}
-           onClick={()=>{handleOpenJob(j.id);setAdminOpen(false);}}
+           onClick={()=>{handleOpenJob(j.id);}}
           >
            <Dot status={j.status}/>
            <span className="sidebar-session-title">{j.title}</span>
@@ -610,7 +600,7 @@ export function App(){
            key={j.id}
            type="button"
            className={cx('sidebar-session-item',page==='sessions'&&entityId===j.id&&'active')}
-           onClick={()=>{handleOpenJob(j.id);setAdminOpen(false);}}
+           onClick={()=>{handleOpenJob(j.id);}}
            title={`${j.title} (in ${state.projects?.find((p:Item)=>p.id===j.projectId)?.name||'Orchestra'})`}
           >
            <Dot status={j.status}/>
@@ -636,7 +626,7 @@ export function App(){
           key={j.id}
           type="button"
           className={cx('sidebar-session-item',page==='sessions'&&entityId===j.id&&'active')}
-          onClick={()=>{go('sessions',j.id);setAdminOpen(false);}}
+          onClick={()=>{go('sessions',j.id);}}
           title={j.title}
          >
           <Dot status={j.status}/>
@@ -682,7 +672,7 @@ export function App(){
      </aside>
     )}
 
-    <main className={cx('workspace-main',(['home','chat','assistant'].includes(page)||(page==='sessions'&&entityId))&&'workspace-main-fill')}>
+    <main className={cx('workspace-main',(['home','chat'].includes(page)||(page==='sessions'&&entityId))&&'workspace-main-fill')}>
      <header className="topbar-compact">
       <div className="topbar-compact-left">
        <button
@@ -743,7 +733,7 @@ export function App(){
        reloading={reloading}
       />
      ):page==='home'||page==='chat'?(
-      <ChatWorkspace api={api} projects={state.projects} repos={state.repos} connections={state.connections} projectId={project} sessionId={entityId} initialAgentId={routeQuery.agentId} initialScopeId={routeQuery.scopeId} canEdit={canEdit} isAdmin={isAdmin} onProject={p=>navigate('chat',null,p)} onSession={id=>navigate('chat',id,project==='all'?(state.projects[0]?.id||'all'):project)} onOpenProject={()=>go('project')} liveStream/>
+      <ChatWorkspace api={api} projects={state.projects} repos={state.repos} connections={state.connections} resources={state.resources} projectId={project} sessionId={entityId} initialAgentId={routeQuery.agentId} initialScopeId={routeQuery.scopeId} canEdit={canEdit} isAdmin={isAdmin} onProject={p=>navigate('chat',null,p)} onSession={(id,targetProjectId)=>navigate('chat',id||null,targetProjectId||(projectRef.current==='all'?(state.projects[0]?.id||(isAdmin?'__global__':'all')):projectRef.current))} onOpenProject={()=>go('project')} onOpenJob={handleOpenJob} onOpenChange={id=>go('changes',id)} onOpenApprovals={()=>go('settings',null,{tab:'approvals'})} onOpenSystemSettings={()=>go('settings',null,{tab:'system'})} liveStream/>
      ):page==='sessions'?(
       <SessionsPage initialFilter={routeQuery.filter} onNewSession={()=>openNewSession()}/>
      ):page==='changes'?(
@@ -760,59 +750,18 @@ export function App(){
        onConfigureRepo={r=>openConfigureRepo(r,false)}
        onStartJob={rId=>openNewSession(rId)}
       />
-     ):page==='assistant'&&isAdmin?(
-      <SystemAssistantPage
-       api={api}
-       me={me}
-       state={state}
-       catalog={catalog}
-       refresh={refresh}
-       onJob={handleOpenJob}
-       initialThreadId={entityId||undefined}
-       onSelectThread={tId=>go('assistant',tId)}
-       context={{
-        page: 'assistant',
-        projectId: project==='all'?undefined:project
-       }}
-      />
      ):page==='settings'?(
-      <SettingsPage onTriggerReload={triggerReload} reloading={reloading}/>
+      <SettingsPage initialTab={routeQuery.tab} onTriggerReload={triggerReload} reloading={reloading}/>
      ):(
       <ProjectWorkspace
        projectIdOverride={page==='project'?entityId||undefined:undefined}
-       onNewRepo={()=>openNewRepo(page==='project'&&entityId?entityId:project!=='all'?project:undefined)}
+       onNewRepo={()=>openNewRepo((page==='project'&&realProjectId(entityId))||realProjectId(project)||undefined)}
        onNewProject={openNewProject}
        onConfigureRepo={r=>openConfigureRepo(r,false)}
        onOpenWorkspace={(targetProjectId,scopeId)=>navigate(scopeId?'chat':'home',null,targetProjectId,scopeId?{scopeId}:{})}
       />
      )}
     </main>
-
-    {isAdmin&&(
-     <AdminConsole
-      open={adminOpen}
-      onClose={()=>setAdminOpen(false)}
-      onPendingCount={setAdminPending}
-      api={api}
-      me={me}
-      state={state}
-      catalog={catalog}
-      refresh={refresh}
-      onJob={handleOpenJob}
-      context={{
-       page,
-       projectId:project==='all'?undefined:project,
-       changeId:page==='changes'&&entityId?entityId:undefined,
-       jobId:page==='sessions'&&entityId?entityId:undefined,
-       repoId:
-        page==='changes'&&entityId
-         ?state.changes.find((c:Item)=>c.id===entityId)?.repoId
-         :page==='sessions'&&entityId
-         ?state.jobs.find((j:Item)=>j.id===entityId)?.repoId
-         :undefined
-      }}
-     />
-    )}
 
     {modalNode}
 

@@ -3,7 +3,6 @@ import {
   AlertCircle,
   Check,
   CheckCircle2,
-  ChevronRight,
   Clock,
   Copy,
   FolderOpen,
@@ -19,9 +18,9 @@ import {
   Sparkles,
   Terminal,
   Trash2,
-  X,
+  X
 } from 'lucide-react';
-import { ago, cx, label, short, type Item } from './lib.js';
+import { ago, cx, label, short, type Item } from '../lib';
 
 export function actionKindTitle(a: Item): string {
   const kind = a.action?.kind || a.kind || 'action';
@@ -76,7 +75,7 @@ export function actionShortTarget(a: Item): string {
   return '';
 }
 
-function ActionIcon({ kind }: { kind?: string }) {
+export function ActionKindIcon({ kind }: { kind?: string }) {
   switch (kind) {
     case 'deploy':
       return <Rocket size={14} aria-hidden="true" />;
@@ -134,22 +133,24 @@ function formatResultText(result: unknown): string {
 export function AdminActionCard({
   action: a,
   variant = 'inline',
+  isAdmin = true,
   busy = false,
   deciding = false,
   actionLog,
   onDecide,
   onDelete,
-  onOpenThread,
-  onLoadLog,
+  onOpenSession,
+  onLoadLog
 }: {
   action: Item;
   variant?: 'inline' | 'list';
+  isAdmin?: boolean;
   busy?: boolean;
   deciding?: boolean;
   actionLog?: { loading?: boolean; log?: string; error?: string };
   onDecide?: (actionId: string, decision: 'approve' | 'reject') => void;
   onDelete?: (actionId: string) => void;
-  onOpenThread?: (threadId: string) => void;
+  onOpenSession?: (sessionId: string, projectId?: string) => void;
   onLoadLog?: (actionId: string) => void;
 }) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -166,15 +167,13 @@ export function AdminActionCard({
       await navigator.clipboard?.writeText(value);
       setCopiedKey(key);
       setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1500);
-    } catch {
-      // Clipboard unavailable
-    }
+    } catch {}
   };
 
   return (
     <article
       className={cx(
-        'assistant-action-card',
+        'ws-action-card',
         `status-${a.status || 'unknown'}`,
         isRestartKind && 'kind-restart',
         variant === 'list' && 'variant-list'
@@ -183,18 +182,18 @@ export function AdminActionCard({
       data-action-kind={kind}
       data-action-status={a.status}
     >
-      <div className="assistant-action-head">
-        <div className="assistant-action-title-group">
-          <span className={cx('assistant-action-icon', isPending && 'pending', isRestartKind && 'restart')}>
-            <ActionIcon kind={kind} />
+      <div className="ws-action-head">
+        <div className="ws-action-title-group">
+          <span className={cx('ws-action-icon', isPending && 'pending', isRestartKind && 'restart')}>
+            <ActionKindIcon kind={kind} />
           </span>
-          <strong className="assistant-action-title">{actionKindTitle(a)}</strong>
+          <strong className="ws-action-title">{actionKindTitle(a)}</strong>
           <span className={cx('tag', st.toneClass)}>
-            {isRunning && <Loader2 size={10} className="spin" />}
+            {isRunning && <Loader2 size={10} className="spin" aria-hidden="true" />}
             <span>{st.text}</span>
           </span>
           {isRestartKind && isPending && (
-            <span className="assistant-action-authority-pill">
+            <span className="ws-action-authority-pill">
               <ShieldAlert size={11} aria-hidden="true" />
               <span>Restarts Orchestra</span>
             </span>
@@ -202,17 +201,17 @@ export function AdminActionCard({
           {a.approvalMode === 'yolo' && <span className="tag">YOLO</span>}
         </div>
 
-        <div className="assistant-action-head-right">
+        <div className="ws-action-head-right">
           {a.created && <span className="muted-meta">{ago(a.created)}</span>}
-          {variant === 'list' && a.threadId && onOpenThread && (
+          {variant === 'list' && a.workspaceSessionId && onOpenSession && (
             <button
               type="button"
               className="btn btn-xs"
-              title="Open originating chat"
-              onClick={() => onOpenThread(a.threadId)}
+              title="Open originating workspace conversation"
+              onClick={() => onOpenSession(a.workspaceSessionId, a.projectId)}
             >
-              <MessageSquare size={11} />
-              <span>Chat</span>
+              <MessageSquare size={11} aria-hidden="true" />
+              <span>Open session</span>
             </button>
           )}
           {onDelete && (
@@ -220,7 +219,8 @@ export function AdminActionCard({
               type="button"
               className="icon-btn"
               title="Dismiss / delete action"
-              aria-label="Dismiss / delete action"
+              aria-label="Dismiss action"
+              disabled={busy || deciding}
               onClick={() => onDelete(a.id)}
             >
               <Trash2 size={13} />
@@ -229,18 +229,18 @@ export function AdminActionCard({
         </div>
       </div>
 
-      {a.reason && <p className="assistant-action-reason">{a.reason}</p>}
+      {a.reason && <p className="ws-action-reason">{a.reason}</p>}
 
       {kind === 'deploy' && a.action && (
-        <div className="assistant-action-detail-grid">
-          <div className="assistant-action-kv">
-            <span className="assistant-action-kv-label">Target SHA</span>
-            <span className="assistant-action-kv-value">
+        <div className="ws-action-detail-grid">
+          <div className="ws-action-kv">
+            <span className="ws-action-kv-label">Target SHA</span>
+            <span className="ws-action-kv-value">
               <code title={a.action.sha}>{short(a.action.sha)}</code>
               {a.action.sha && (
                 <button
                   type="button"
-                  className="assistant-action-mini-copy"
+                  className="ws-action-mini-copy"
                   title="Copy full SHA"
                   onClick={() => void copyValue('sha', a.action.sha)}
                 >
@@ -249,9 +249,9 @@ export function AdminActionCard({
               )}
             </span>
           </div>
-          <div className="assistant-action-kv">
-            <span className="assistant-action-kv-label">Release</span>
-            <span className="assistant-action-kv-value">
+          <div className="ws-action-kv">
+            <span className="ws-action-kv-label">Release</span>
+            <span className="ws-action-kv-value">
               <code title={a.action.deploymentId}>{short(a.action.deploymentId)}</code>
               {releaseSummary?.status && <span className="tag">{label(releaseSummary.status)}</span>}
               {releaseSummary?.health && (
@@ -268,10 +268,10 @@ export function AdminActionCard({
       )}
 
       {kind === 'rollback' && a.action && (
-        <div className="assistant-action-detail-grid">
-          <div className="assistant-action-kv">
-            <span className="assistant-action-kv-label">Active selection hash</span>
-            <span className="assistant-action-kv-value">
+        <div className="ws-action-detail-grid">
+          <div className="ws-action-kv">
+            <span className="ws-action-kv-label">Active selection hash</span>
+            <span className="ws-action-kv-value">
               <code title={a.action.selection}>{short(a.action.selection)}</code>
             </span>
           </div>
@@ -279,13 +279,13 @@ export function AdminActionCard({
       )}
 
       {kind === 'host' && a.action && (
-        <div className="assistant-action-host-box">
-          <div className="assistant-action-cmd-row">
-            <pre className="assistant-action-cmd">{a.action.command}</pre>
+        <div className="ws-action-host-box">
+          <div className="ws-action-cmd-row">
+            <pre className="ws-action-cmd">{a.action.command}</pre>
             {a.action.command && (
               <button
                 type="button"
-                className="assistant-action-copy-btn"
+                className="ws-action-copy-btn"
                 onClick={() => void copyValue('cmd', a.action.command)}
                 title="Copy command"
               >
@@ -294,7 +294,7 @@ export function AdminActionCard({
               </button>
             )}
           </div>
-          <div className="assistant-action-host-meta muted-meta">
+          <div className="ws-action-host-meta muted-meta">
             {a.action.cwd && (
               <span title={a.action.cwd}>
                 <FolderOpen size={11} aria-hidden="true" />
@@ -312,19 +312,19 @@ export function AdminActionCard({
       )}
 
       {kind === 'docker_test' && a.action && (
-        <div className="assistant-action-detail-grid">
-          <div className="assistant-action-kv">
-            <span className="assistant-action-kv-label">Suite</span>
-            <span className="assistant-action-kv-value">
+        <div className="ws-action-detail-grid">
+          <div className="ws-action-kv">
+            <span className="ws-action-kv-label">Suite</span>
+            <span className="ws-action-kv-value">
               <span className="tag">{a.action.suite || 'docker'}</span>
               <code title={a.action.sha}>{short(a.action.sha)}</code>
               {a.action.timeout && <span className="muted-meta">{a.action.timeout}s timeout</span>}
             </span>
           </div>
           {Array.isArray(a.action.testFiles) && a.action.testFiles.length > 0 && (
-            <div className="assistant-action-kv">
-              <span className="assistant-action-kv-label">Files</span>
-              <span className="assistant-action-kv-value">
+            <div className="ws-action-kv">
+              <span className="ws-action-kv-label">Files</span>
+              <span className="ws-action-kv-value">
                 {a.action.testFiles.map((f: string) => <code key={f}>{f}</code>)}
               </span>
             </div>
@@ -333,45 +333,48 @@ export function AdminActionCard({
       )}
 
       {kind === 'merge' && a.action && (
-        <div className="assistant-action-detail-grid">
-          <div className="assistant-action-kv">
-            <span className="assistant-action-kv-label">Change</span>
-            <span className="assistant-action-kv-value">
+        <div className="ws-action-detail-grid">
+          <div className="ws-action-kv">
+            <span className="ws-action-kv-label">Change</span>
+            <span className="ws-action-kv-value">
               <code title={a.action.changeId}>{short(a.action.changeId)}</code>
-              <span className="muted-meta">{short(a.action.sourceSha)} → {short(a.action.targetSha)}</span>
-              {a.action.force && <span className="tag tone-warn">Force merge</span>}
+              {a.action.sourceSha && <span className="muted-meta">src {short(a.action.sourceSha)}</span>}
+              {a.action.targetSha && <span className="muted-meta">→ {short(a.action.targetSha)}</span>}
             </span>
           </div>
         </div>
       )}
 
       {(kind === 'plugin_install' || kind === 'plugin_update' || kind === 'plugin_remove') && a.action && (
-        <div className="assistant-action-detail-grid">
-          <div className="assistant-action-kv">
-            <span className="assistant-action-kv-label">Package</span>
-            <span className="assistant-action-kv-value"><code>{a.action.source}</code></span>
+        <div className="ws-action-detail-grid">
+          <div className="ws-action-kv">
+            <span className="ws-action-kv-label">Pi package source</span>
+            <span className="ws-action-kv-value">
+              <code>{a.action.source}</code>
+            </span>
           </div>
         </div>
       )}
 
       {(kind === 'extension_enable' || kind === 'extension_disable') && a.action && (
-        <div className="assistant-action-detail-grid">
-          <div className="assistant-action-kv">
-            <span className="assistant-action-kv-label">Extension</span>
-            <span className="assistant-action-kv-value">
-              <code title={a.action.pluginId}>{short(a.action.pluginId)}</code>
-              <span className="muted-meta">digest {short(a.action.digest)}</span>
+        <div className="ws-action-detail-grid">
+          <div className="ws-action-kv">
+            <span className="ws-action-kv-label">Pi extension</span>
+            <span className="ws-action-kv-value">
+              <code>{short(a.action.pluginId)}</code>
+              {a.action.digest && <span className="muted-meta">digest {short(a.action.digest)}</span>}
             </span>
           </div>
         </div>
       )}
 
       {kind === 'repo_policy' && a.action && (
-        <div className="assistant-action-detail-grid">
-          <div className="assistant-action-kv">
-            <span className="assistant-action-kv-label">Policy</span>
-            <span className="assistant-action-kv-value">
-              <code title={a.action.repoId}>{short(a.action.repoId)}</code>
+        <div className="ws-action-detail-grid">
+          <div className="ws-action-kv">
+            <span className="ws-action-kv-label">Repository autonomy</span>
+            <span className="ws-action-kv-value">
+              <code>{short(a.action.repoId)}</code>
+              <span>→</span>
               <span className="tag">{a.action.autonomy}</span>
             </span>
           </div>
@@ -379,22 +382,20 @@ export function AdminActionCard({
       )}
 
       {isPending && isRestartKind && (
-        <p className="assistant-action-warning">
-          {kind === 'deploy'
-            ? 'Approving activates this tested release and restarts orchestra-workspace.service. Deployment activation always requires explicit approval, even in YOLO mode.'
-            : 'Approving rolls back active-release.json to the previous release and restarts orchestra-workspace.service.'}
+        <p className="ws-action-warning">
+          Approving activates the release and restarts the Orchestra service.
         </p>
       )}
 
-      {isPending && onDecide && (
-        <div className="assistant-action-buttons">
+      {isPending && isAdmin && onDecide && (
+        <div className="ws-action-buttons">
           <button
             type="button"
             className="btn btn-sm btn-primary"
             disabled={busy || deciding}
             onClick={() => onDecide(a.id, 'approve')}
           >
-            {deciding ? <Loader2 size={13} className="spin" /> : kind === 'deploy' ? <Rocket size={13} /> : <Check size={13} />}
+            {deciding ? <Loader2 size={13} className="spin" /> : <Check size={13} />}
             <span>{actionApproveLabel(a)}</span>
           </button>
           <button
@@ -410,7 +411,7 @@ export function AdminActionCard({
       )}
 
       {a.action && (
-        <details className="assistant-action-raw">
+        <details className="ws-action-raw">
           <summary className="muted-meta">Payload details</summary>
           <pre className="code-snippet" style={{ maxHeight: '180px', overflowY: 'auto', marginTop: 4 }}>
             {JSON.stringify(a.action, null, 2)}
@@ -419,7 +420,7 @@ export function AdminActionCard({
       )}
 
       {resultText && a.status === 'completed' && kind !== 'deploy' && kind !== 'rollback' && (
-        <details className="assistant-action-raw" open={resultText.length <= 500 ? true : undefined}>
+        <details className="ws-action-raw" open={resultText.length <= 500 ? true : undefined}>
           <summary className="muted-meta">Result</summary>
           <pre className="code-snippet" style={{ maxHeight: '180px', overflowY: 'auto', marginTop: 4 }}>
             {resultText}
@@ -429,7 +430,7 @@ export function AdminActionCard({
 
       {(a.log || a.hasLog) && (
         <details
-          className="assistant-action-raw"
+          className="ws-action-raw"
           onToggle={(e) => {
             if ((e.currentTarget as HTMLDetailsElement).open && a.hasLog && a.log === undefined) {
               onLoadLog?.(a.id);
@@ -450,156 +451,5 @@ export function AdminActionCard({
         </div>
       )}
     </article>
-  );
-}
-
-export function PendingApprovalsDock({
-  pending,
-  currentThreadId,
-  decidingActionId,
-  busy,
-  onDecide,
-  onOpenApprovalsTab,
-  onOpenThread,
-}: {
-  pending: Item[];
-  currentThreadId: string;
-  decidingActionId: string | null;
-  busy: boolean;
-  onDecide: (actionId: string, decision: 'approve' | 'reject') => void;
-  onOpenApprovalsTab: () => void;
-  onOpenThread?: (threadId: string) => void;
-}) {
-  const [showOther, setShowOther] = useState(false);
-
-  if (!pending.length) return null;
-
-  const inThread = currentThreadId ? pending.filter((a) => a.threadId === currentThreadId) : [];
-  const other = currentThreadId ? pending.filter((a) => a.threadId !== currentThreadId) : pending;
-  const visibleDirect = inThread.length > 0 ? inThread : other.slice(0, 2);
-  const hiddenOther = inThread.length > 0 ? other : other.slice(2);
-
-  return (
-    <section className="assistant-approval-dock" role="region" aria-label="Pending approvals">
-      {visibleDirect.map((a) => {
-        const kind = a.action?.kind || a.kind;
-        const target = actionShortTarget(a);
-        const deciding = decidingActionId === a.id;
-        return (
-          <div key={a.id} className={cx('assistant-approval-dock-row', (kind === 'deploy' || kind === 'rollback') && 'restart')}>
-            <div className="assistant-approval-dock-info">
-              <span className="assistant-approval-dock-badge">
-                <ActionIcon kind={kind} />
-                <span>{actionKindTitle(a)}</span>
-              </span>
-              {target && <code className="assistant-approval-dock-target" title={target}>{target}</code>}
-              {a.reason && <span className="assistant-approval-dock-reason" title={a.reason}>{a.reason}</span>}
-              {a.threadId && a.threadId !== currentThreadId && onOpenThread && (
-                <button
-                  type="button"
-                  className="assistant-approval-dock-link"
-                  onClick={() => onOpenThread(a.threadId)}
-                >
-                  Open chat
-                </button>
-              )}
-            </div>
-            <div className="assistant-approval-dock-actions">
-              <button
-                type="button"
-                className="btn btn-xs btn-primary"
-                disabled={busy || deciding}
-                onClick={() => onDecide(a.id, 'approve')}
-              >
-                {deciding ? <Loader2 size={11} className="spin" /> : <Check size={11} />}
-                <span>{actionApproveLabel(a)}</span>
-              </button>
-              <button
-                type="button"
-                className="btn btn-xs"
-                disabled={busy || deciding}
-                onClick={() => onDecide(a.id, 'reject')}
-              >
-                <X size={11} />
-                <span>Reject</span>
-              </button>
-            </div>
-          </div>
-        );
-      })}
-
-      {hiddenOther.length > 0 && (
-        <div className="assistant-approval-dock-other">
-          <button
-            type="button"
-            className="assistant-approval-dock-toggle"
-            onClick={() => setShowOther((v) => !v)}
-            aria-expanded={showOther}
-          >
-            <ChevronRight size={12} className={cx(showOther && 'rotated')} />
-            <ShieldAlert size={12} />
-            <span>{hiddenOther.length} more pending approval{hiddenOther.length === 1 ? '' : 's'}</span>
-          </button>
-          <button
-            type="button"
-            className="btn btn-xs"
-            onClick={onOpenApprovalsTab}
-          >
-            <span>Open Approvals tab</span>
-          </button>
-        </div>
-      )}
-
-      {showOther && hiddenOther.length > 0 && (
-        <div className="assistant-approval-dock-extra">
-          {hiddenOther.map((a) => {
-            const kind = a.action?.kind || a.kind;
-            const target = actionShortTarget(a);
-            const deciding = decidingActionId === a.id;
-            return (
-              <div key={a.id} className="assistant-approval-dock-row">
-                <div className="assistant-approval-dock-info">
-                  <span className="assistant-approval-dock-badge">
-                    <ActionIcon kind={kind} />
-                    <span>{actionKindTitle(a)}</span>
-                  </span>
-                  {target && <code className="assistant-approval-dock-target" title={target}>{target}</code>}
-                  {a.reason && <span className="assistant-approval-dock-reason" title={a.reason}>{a.reason}</span>}
-                  {a.threadId && onOpenThread && (
-                    <button
-                      type="button"
-                      className="assistant-approval-dock-link"
-                      onClick={() => onOpenThread(a.threadId)}
-                    >
-                      Open chat
-                    </button>
-                  )}
-                </div>
-                <div className="assistant-approval-dock-actions">
-                  <button
-                    type="button"
-                    className="btn btn-xs btn-primary"
-                    disabled={busy || deciding}
-                    onClick={() => onDecide(a.id, 'approve')}
-                  >
-                    {deciding ? <Loader2 size={11} className="spin" /> : <Check size={11} />}
-                    <span>{actionApproveLabel(a)}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-xs"
-                    disabled={busy || deciding}
-                    onClick={() => onDecide(a.id, 'reject')}
-                  >
-                    <X size={11} />
-                    <span>Reject</span>
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </section>
   );
 }

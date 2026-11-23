@@ -1,15 +1,18 @@
 import {SystemSettingsPanel} from './self-workflow';
+import {Markdown} from './markdown';
+import {AdminActionCard} from './workspace/AdminActionCard';
+import {startRestartWatch} from './workspace/restart-watch';
 import React,{useState,useEffect,useRef,useMemo} from 'react';
 import {
  Plus,Sparkles,GitPullRequest,GitBranch,GitFork,FolderGit2,Bot,Zap,Rocket,
  Settings2,Search,ArrowRight,ExternalLink,Terminal,RotateCw,Square,Play,
  Trash2,KeyRound,Shield,Check,CheckCircle2,Copy,FileCode2,Archive,Pencil,
- SlidersHorizontal,Clock,Layers,AlertCircle,Server,MessageSquare
+ SlidersHorizontal,Clock,Layers,AlertCircle,Server,MessageSquare,Package,ShieldAlert,Eye,Loader2,X
 } from 'lucide-react';
 import {
- api,ago,short,label,cx,autonomyModes,autonomyLabel,repoSourceMeta,jobKinds,kindLabel,isPromptOptionalKind,
+ api,ago,short,label,cx,onInvalidate,autonomyModes,autonomyLabel,repoSourceMeta,jobKinds,kindLabel,isPromptOptionalKind,
  triggers,triggerLabel,thinkingLevels,thinkingLabel,modelsFor,
- activeStatuses,attentionStatuses,lifetimeOptions,formatLifetime,type Item
+ activeStatuses,attentionStatuses,lifetimeOptions,formatLifetime,realProjectId,type Item
 } from './lib';
 import {
  Status,Dot,Empty,PageHeader,Modal,Field,ErrorNote,Segmented,Switch,
@@ -66,7 +69,7 @@ export function AgentModal({agent,onClose}:{agent?:Item,onClose:()=>void}){
  const [name,setName]=useState(agent?.name||'');
  const [description,setDescription]=useState(agent?.description||'');
  const [instructions,setInstructions]=useState(agent?.instructions||'');
- const [projectId,setProjectId]=useState(agent?agent.projectId||'':(project!=='all'?project:(isAdmin?'':state.projects[0]?.id||'')));
+ const [projectId,setProjectId]=useState(agent?agent.projectId||'':(realProjectId(project)||(isAdmin?'':state.projects[0]?.id||'')));
  const [kind,setKind]=useState(agent?.kind||'implement');
  const [connectionId,setConnectionId]=useState(agent?.connectionId||'');
  const [model,setModel]=useState(agent?.model||'');
@@ -106,7 +109,7 @@ export function AgentModal({agent,onClose}:{agent?:Item,onClose:()=>void}){
         name:name.trim(),
         description:description.trim(),
         instructions:instructions.trim(),
-        projectId:projectId||undefined,
+        projectId:realProjectId(projectId)||undefined,
         kind,
         connectionId:connectionId||undefined,
         model:model||undefined,
@@ -266,7 +269,7 @@ export function McpServerModal({server,onClose}:{server?:Item,onClose:()=>void})
  const [url,setUrl]=useState(server?.url||'');
  const [envText,setEnvText]=useState(server?.env?Object.entries(server.env).map(([k,v])=>`${k}=${v}`).join('\n'):'');
  const [enabled,setEnabled]=useState(server?server.enabled!==false:true);
- const [projectId,setProjectId]=useState(server?server.projectId||'':(project!=='all'?project:(isAdmin?'':state.projects[0]?.id||'')));
+ const [projectId,setProjectId]=useState(server?server.projectId||'':(realProjectId(project)||(isAdmin?'':state.projects[0]?.id||'')));
  const {busy,error,submit}=useSubmit();
 
  return (
@@ -299,7 +302,7 @@ export function McpServerModal({server,onClose}:{server?:Item,onClose:()=>void})
         url:type==='sse'?url.trim():undefined,
         env:Object.keys(env).length?env:undefined,
         enabled,
-        projectId:projectId||undefined
+        projectId:realProjectId(projectId)||undefined
        };
        if(server){
         await api(`/mcp-servers/${server.id}`,'PATCH',payload);
@@ -378,7 +381,8 @@ export function McpServerModal({server,onClose}:{server?:Item,onClose:()=>void})
 
 export function WorkflowModal({workflow,onClose}:{workflow?:Item,onClose:()=>void}){
  const {state,project,refresh,notify}=useWorkspace();
- const readyRepos=state.repos.filter((r:Item)=>r.status==='ready'&&(project==='all'||r.projectId===project));
+ const filterProject=realProjectId(project);
+ const readyRepos=state.repos.filter((r:Item)=>r.status==='ready'&&(!filterProject||r.projectId===filterProject));
  const allReady=readyRepos.length?readyRepos:state.repos.filter((r:Item)=>r.status==='ready');
  const [name,setName]=useState(workflow?.name||'');
  const [repoId,setRepoId]=useState(workflow?.repoId||allReady[0]?.id||'');
@@ -499,7 +503,8 @@ export function WorkflowModal({workflow,onClose}:{workflow?:Item,onClose:()=>voi
 
 export function NewDeploymentModal({defaultRepoId,defaultBranch,onClose}:{defaultRepoId?:string,defaultBranch?:string,onClose:()=>void}){
  const {state,project,refresh,notify,modal,close,isAdmin}=useWorkspace();
- const readyRepos=state.repos.filter((r:Item)=>r.status==='ready'&&(project==='all'||r.projectId===project));
+ const filterProject=realProjectId(project);
+ const readyRepos=state.repos.filter((r:Item)=>r.status==='ready'&&(!filterProject||r.projectId===filterProject));
  const allReady=readyRepos.length?readyRepos:state.repos.filter((r:Item)=>r.status==='ready');
  const [repoId,setRepoId]=useState(defaultRepoId||allReady[0]?.id||'');
  const repo=state.repos.find((r:Item)=>r.id===repoId);
@@ -692,7 +697,7 @@ export function ConfigureDeploymentModal({deployment,onClose}:{deployment:Item,o
 export function NewRepoModal({defaultProjectId,onNewProject,onDone,onClose}:{defaultProjectId?:string,onNewProject:()=>void,onDone:(repo:Item)=>Promise<void>,onClose:()=>void}){
  const {state}=useWorkspace();
  const [tab,setTab]=useState<'create'|'connect'>('create');
- const [projectId,setProjectId]=useState(defaultProjectId||state.projects[0]?.id||'');
+ const [projectId,setProjectId]=useState(realProjectId(defaultProjectId)||state.projects[0]?.id||'');
  const [name,setName]=useState('');
  const [source,setSource]=useState('');
  const [customSource,setCustomSource]=useState(false);
@@ -1089,7 +1094,7 @@ export function SearchCommandModal({
  },[q]);
 
  const findRepoName=(repoId:string)=>state.repos.find((r:Item)=>r.id===repoId)?.name||'';
- const findProjectName=(projectId:string)=>state.projects.find((p:Item)=>p.id===projectId)?.name||'';
+ const findProjectName=(projectId:string)=>projectId==='__global__'?'Global Admin':state.projects.find((p:Item)=>p.id===projectId)?.name||'';
 
  const workspaceConversations=useMemo(()=>results?.workspaceSessions||[],[results]);
  const quickSessions=useMemo(()=>results
@@ -1210,7 +1215,7 @@ export function SearchCommandModal({
          onClick={()=>{
           onClose();
           if(onOpenWorkspaceSession)onOpenWorkspaceSession(ws.id,ws.projectId);
-          else go('chat',ws.id);
+          else go('chat',ws.id,ws.projectId?{project:ws.projectId}:{});
          }}
         >
          <MessageSquare size={14}/>
@@ -1368,8 +1373,9 @@ export function SessionRow({job,repo,agent,onClick}:{job:Item,repo?:Item,agent?:
 
 export function HomePage({onNewRepo}:{onNewRepo:()=>void}){
  const {state,project,go,canEdit,run}=useWorkspace();
- const jobs=state.jobs.filter((j:Item)=>(project==='all'||j.projectId===project)&&!j.archived);
- const changes=state.changes.filter((c:Item)=>project==='all'||c.projectId===project);
+ const filterProject=realProjectId(project);
+ const jobs=state.jobs.filter((j:Item)=>(!filterProject||j.projectId===filterProject)&&!j.archived);
+ const changes=state.changes.filter((c:Item)=>!filterProject||c.projectId===filterProject);
  const findRepo=(id:string)=>state.repos.find((r:Item)=>r.id===id);
  const findAgent=(id?:string)=>(state.agents||[]).find((a:Item)=>a.id===id);
 
@@ -1478,7 +1484,8 @@ export function SessionsPage({initialFilter,onNewSession}:{initialFilter?:string
  const [agentFilter,setAgentFilter]=useState('');
  const [query,setQuery]=useState('');
 
- const allJobs=state.jobs.filter((j:Item)=>project==='all'||j.projectId===project);
+ const filterProject=realProjectId(project);
+ const allJobs=state.jobs.filter((j:Item)=>!filterProject||j.projectId===filterProject);
  const findRepo=(id:string)=>state.repos.find((r:Item)=>r.id===id);
  const findAgent=(id?:string)=>(state.agents||[]).find((a:Item)=>a.id===id);
 
@@ -1550,7 +1557,8 @@ export function ChangesPage({onNewSession}:{onNewSession:()=>void}){
  const {state,project,go,canEdit}=useWorkspace();
  const [filter,setFilter]=useState<'open'|'merged'|'closed'|'all'>('open');
  const [query,setQuery]=useState('');
- const allChanges=state.changes.filter((c:Item)=>project==='all'||c.projectId===project);
+ const filterProject=realProjectId(project);
+ const allChanges=state.changes.filter((c:Item)=>!filterProject||c.projectId===filterProject);
  const findRepo=(id:string)=>state.repos.find((r:Item)=>r.id===id);
 
  const filtered=allChanges
@@ -1611,234 +1619,552 @@ export function ChangesPage({onNewSession}:{onNewSession:()=>void}){
 }
 
 export function AgentsPage({onStartWithAgent}:{onStartWithAgent:(agentId:string)=>void}){
- const {state,project,modal,close,run,canEdit,isAdmin}=useWorkspace();
+ const {state,project,modal,close,run,notify,go,refresh,canEdit,isAdmin}=useWorkspace();
+ const [tab,setTab]=useState<string>(()=>{
+  try{
+   const t=typeof window!=='undefined'?new URLSearchParams(window.location.search).get('tab'):'';
+   if(t==='skills'||t==='mcp'||(t==='plugins'&&isAdmin))return t;
+  }catch{}
+  return 'identities';
+ });
  const [resourceModal,setResourceModal]=useState(false);
- const [resProjectId,setResProjectId]=useState(project!=='all'?project:(isAdmin?'':state.projects[0]?.id||''));
+ const defaultResProject=realProjectId(project)||(isAdmin?'':state.projects[0]?.id||'');
+ const [resProjectId,setResProjectId]=useState(defaultResProject);
+ const openResourceModal=()=>{
+  setResProjectId(realProjectId(project)||(isAdmin?'':state.projects[0]?.id||''));
+  setResourceModal(true);
+ };
  const [resName,setResName]=useState('');
- const [resKind,setResKind]=useState('prompt');
+ const [resKind,setResKind]=useState('skill');
+ const [resDesc,setResDesc]=useState('');
  const [resContent,setResContent]=useState('');
+ const [resActivate,setResActivate]=useState(true);
+ const [resFilter,setResFilter]=useState<'all'|'skill'|'prompt'|'extension'>('all');
+ const [resQuery,setResQuery]=useState('');
+ const [previewResource,setPreviewResource]=useState<Item|null>(null);
+ const [previewLoading,setPreviewLoading]=useState(false);
  const {busy:resBusy,error:resErr,submit:submitRes}=useSubmit();
 
- const agents=(state.agents||[]).filter((a:Item)=>project==='all'||!a.projectId||a.projectId===project);
- const resources=(state.resources||[]).filter((r:Item)=>project==='all'||!r.projectId||r.projectId===project);
- const mcpServers=(state.mcpServers||[]).filter((s:Item)=>project==='all'||!s.projectId||s.projectId===project);
+ const [plugins,setPlugins]=useState<Item[]>(()=>state.admin?.plugins||[]);
+ const [pluginsLoading,setPluginsLoading]=useState(false);
+ const [pkgSource,setPkgSource]=useState('');
+ const [extName,setExtName]=useState('');
+ const [extContent,setExtContent]=useState('');
+ const [pluginProposalNotice,setPluginProposalNotice]=useState<string>('');
+ const [pluginBusy,setPluginBusy]=useState(false);
+
+ const loadPlugins=async()=>{
+  if(!isAdmin)return;
+  setPluginsLoading(true);
+  try{
+   const res=await api('/workspace/plugins');
+   if(Array.isArray(res?.plugins))setPlugins(res.plugins);
+  }catch{}finally{
+   setPluginsLoading(false);
+  }
+ };
+
+ useEffect(()=>{
+  if(!isAdmin)return;
+  void loadPlugins();
+  return onInvalidate(['adminPlugins','adminActions'],()=>{void loadPlugins();});
+ },[isAdmin]);
+
+ const openResourcePreview=async(r:Item)=>{
+  setPreviewResource(r);
+  if(r.contentTruncated){
+   setPreviewLoading(true);
+   try{
+    const full=await api(`/resources/${encodeURIComponent(r.id)}`);
+    setPreviewResource(full);
+   }catch{}finally{
+    setPreviewLoading(false);
+   }
+  }
+ };
+
+ const proposePluginAction=async(action:Item,reason:string)=>{
+  setPluginBusy(true);
+  try{
+   const created=await api('/workspace/actions','POST',{action,reason});
+   await refresh();
+   if(created?.status==='awaiting_approval'){
+    setPluginProposalNotice(`Approval required: "${reason}". Review and approve in Settings → Approvals.`);
+    notify('Action proposed — approve in Settings → Approvals');
+   }else{
+    notify('Action executed');
+   }
+   await loadPlugins();
+  }catch(e){
+   notify((e as Error).message,'bad');
+  }finally{
+   setPluginBusy(false);
+  }
+ };
+
+ const filterProject=realProjectId(project);
+ const agents=(state.agents||[]).filter((a:Item)=>!filterProject||!a.projectId||a.projectId===filterProject);
+ const resources=(state.resources||[]).filter((r:Item)=>!filterProject||!r.projectId||r.projectId===filterProject);
+ const filteredResources=useMemo(()=>{
+  const q=resQuery.trim().toLowerCase();
+  return resources.filter((r:Item)=>{
+   if(resFilter!=='all'&&r.kind!==resFilter)return false;
+   if(q){
+    const hay=`${r.name} ${r.description||''} ${r.content||''}`.toLowerCase();
+    if(!hay.includes(q))return false;
+   }
+   return true;
+  });
+ },[resources,resFilter,resQuery]);
+ const mcpServers=(state.mcpServers||[]).filter((s:Item)=>!filterProject||!s.projectId||s.projectId===filterProject);
  const findProjectName=(id?:string)=>id?state.projects.find((p:Item)=>p.id===id)?.name||'Project':'Workspace-wide';
 
  return (
   <div className="page-body stack-lg">
    <PageHeader
-    title="Agent identities"
-    subtitle="Consistent named collaborators. Instructions are snapshotted into new chats; curated memory is isolated by project and identity. Execution permissions are chosen in chat, not inherited from a persona."
+    title="Agents, Skills & Integrations"
+    subtitle="Collaborator identities, active skills and prompts loaded into chat turns, MCP servers, and administrator Pi extensions & packages."
     actions={
      canEdit&&(
       <div className="toolbar-actions">
-       <button type="button" className="btn btn-primary btn-sm" onClick={()=>modal(<AgentModal onClose={close}/>)}>
-        <Plus size={14}/><span>New identity</span>
-       </button>
+       {tab==='identities'&&(
+        <button type="button" className="btn btn-primary btn-sm" onClick={()=>modal(<AgentModal onClose={close}/>)}>
+         <Plus size={14}/><span>New identity</span>
+        </button>
+       )}
+       {tab==='skills'&&(
+        <button type="button" className="btn btn-primary btn-sm" onClick={openResourceModal}>
+         <Plus size={14}/><span>New skill / prompt</span>
+        </button>
+       )}
+       {tab==='mcp'&&isAdmin&&(
+        <button type="button" className="btn btn-primary btn-sm" onClick={()=>modal(<McpServerModal onClose={close}/>)}>
+         <Plus size={14}/><span>Add MCP server</span>
+        </button>
+       )}
       </div>
      )
     }
-   />
+   >
+    <Tabs
+     value={tab}
+     onChange={setTab}
+     tabs={[
+      {id:'identities',label:'Agent Identities',count:agents.length},
+      {id:'skills',label:'Skills & Prompts',count:resources.length},
+      {id:'mcp',label:'MCP Servers',count:mcpServers.length},
+      ...(isAdmin?[{id:'plugins',label:'Pi Extensions & Packages',count:plugins.length}]:[])
+     ]}
+    />
+   </PageHeader>
 
-   <section className="stack-sm">
-    <h2 className="section-title"><Bot size={14}/><span>Identities ({agents.length})</span></h2>
-    {agents.length?(
-     <div className="card-grid">
-      {agents.map((a:Item)=>(
-       <article key={a.id} className="card padded agent-card">
-        <div className="agent-card-top">
-         <div>
-          <div className="row-title-line">
-           <Bot size={15}/>
-           <strong>{a.name}</strong>
-           <span className="tag">{findProjectName(a.projectId)}</span>
-          </div>
-          {a.description&&<p className="muted" style={{marginTop:4}}>{a.description}</p>}
-         </div>
-         {canEdit&&(a.projectId||isAdmin)&&(
-          <div className="toolbar-actions">
-           <button type="button" className="icon-btn" title="Edit agent" onClick={()=>modal(<AgentModal agent={a} onClose={close}/>)}>
-            <Pencil size={13}/>
-           </button>
-           <button
-            type="button"
-            className="icon-btn"
-            title="Delete agent"
-            onClick={()=>void run(()=>api(`/agents/${a.id}`,'DELETE'),'Agent deleted')}
-           >
-            <Trash2 size={13}/>
-           </button>
-          </div>
-         )}
-        </div>
-
-        <pre className="code-snippet">{a.instructions}</pre>
-
-        <div className="agent-card-foot">
-         <small className="muted">Project-scoped file memory · explicit chat permissions</small>
-         {canEdit&&(
-          <button type="button" className="btn btn-sm btn-primary" onClick={()=>onStartWithAgent(a.id)}>
-           <Play size={12}/><span>Start chat</span>
-          </button>
-         )}
-        </div>
-       </article>
-      ))}
-     </div>
-    ):(
-     <Empty icon={Bot} title="No custom agents defined">
-      Create a named collaborator with stable instructions. The built-in Orchestra identity is always available in chat.
-     </Empty>
-    )}
-   </section>
-
-   <details><summary>Legacy integrations & resources</summary><p className="muted">Preserved for legacy work. The persistent chat runtime does not load these integrations.</p><div className="toolbar-actions">
-       {isAdmin&&<button type="button" className="btn btn-sm" onClick={()=>modal(<McpServerModal onClose={close}/>)}>
-        <Server size={13}/><span>New MCP server</span>
-       </button>}
-       <button type="button" className="btn btn-sm" onClick={()=>setResourceModal(true)}>
-        <FileCode2 size={13}/><span>New skill / resource</span>
+   {tab==='identities'&&(
+    <section className="stack-sm">
+     <div className="section-bar">
+      <h2 className="section-title"><Bot size={14}/><span>Agent Identities ({agents.length})</span></h2>
+      {canEdit&&(
+       <button type="button" className="btn btn-sm" onClick={()=>modal(<AgentModal onClose={close}/>)}>
+        <Plus size={13}/><span>New identity</span>
        </button>
-   </div>
-   <section className="stack-sm">
-    <div style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}>
-     <h2 className="section-title"><Server size={14}/><span>Model Context Protocol (MCP) Servers ({mcpServers.length})</span></h2>
-     {isAdmin&&(
-      <button type="button" className="btn btn-sm" onClick={()=>modal(<McpServerModal onClose={close}/>)}>
-       <Plus size={13}/><span>Add MCP server</span>
-      </button>
-     )}
-    </div>
-    {mcpServers.length?(
-     <div className="card-grid">
-      {mcpServers.map((s:Item)=>(
-       <article key={s.id} className="card padded agent-card">
-        <div className="agent-card-top">
-         <div>
-          <div className="row-title-line">
-           <Server size={15}/>
-           <strong>{s.name}</strong>
-           <span className="tag">{s.type}</span>
-           <span className="tag">{findProjectName(s.projectId)}</span>
+      )}
+     </div>
+     {agents.length?(
+      <div className="card-grid">
+       {agents.map((a:Item)=>(
+        <article key={a.id} className="card padded agent-card">
+         <div className="agent-card-top">
+          <div>
+           <div className="row-title-line">
+            <Bot size={15}/>
+            <strong>{a.name}</strong>
+            <span className="tag">{findProjectName(a.projectId)}</span>
+           </div>
+           {a.description&&<p className="muted" style={{marginTop:4}}>{a.description}</p>}
           </div>
-          {s.description&&<p className="muted" style={{marginTop:4}}>{s.description}</p>}
-         </div>
-         {isAdmin&&(
-          <div className="toolbar-actions">
-           <button
-            type="button"
-            className="btn btn-xs"
-            onClick={()=>void run(()=>api(`/mcp-servers/${s.id}/sync`,'POST',{}),`Refreshed tools for ${s.name}`)}
-            title="Test connection and refresh tool list"
-           >
-            <RotateCw size={11}/><span>Sync</span>
-           </button>
-           <button
-            type="button"
-            className={cx('btn btn-xs',s.enabled?'btn-secondary':'btn-primary')}
-            onClick={()=>void run(()=>api(`/mcp-servers/${s.id}`,'PATCH',{enabled:!s.enabled}),s.enabled?'Disabled server':'Enabled server')}
-           >
-            {s.enabled?'Disable':'Enable'}
-           </button>
-           <button type="button" className="icon-btn" title="Edit server" onClick={()=>modal(<McpServerModal server={s} onClose={close}/>)}>
-            <Pencil size={13}/>
-           </button>
-           <button
-            type="button"
-            className="icon-btn"
-            title="Delete server"
-            onClick={()=>void run(()=>api(`/mcp-servers/${s.id}`,'DELETE'),'MCP server removed')}
-           >
-            <Trash2 size={13}/>
-           </button>
-          </div>
-         )}
-        </div>
-
-        <div style={{fontSize:12,margin:'8px 0'}}>
-         {!isAdmin?<span className="muted">Administrator-managed connection</span>:s.type==='stdio'?(
-          <code>{s.command} {Array.isArray(s.args)?s.args.join(' '):s.args}</code>
-         ):(
-          <code>{s.url}</code>
-         )}
-        </div>
-
-        {s.error&&(
-         <div className="tone-bad-text" style={{fontSize:12,margin:'4px 0'}}>
-          Connection error: {s.error}
-         </div>
-        )}
-
-        <div className="agent-card-foot">
-         <div className="agent-badges">
-          <span className={cx('tag',s.enabled?'tag-accent':'')}>{s.enabled?'Enabled':'Disabled'}</span>
-          {s.tools?.length!==undefined&&(
-           <span className="tag">{s.tools.length} tool{s.tools.length===1?'':'s'}</span>
+          {canEdit&&(a.projectId||isAdmin)&&(
+           <div className="toolbar-actions">
+            <button type="button" className="icon-btn" title="Edit agent" onClick={()=>modal(<AgentModal agent={a} onClose={close}/>)}>
+             <Pencil size={13}/>
+            </button>
+            <button
+             type="button"
+             className="icon-btn"
+             title="Delete agent"
+             onClick={()=>void run(()=>api(`/agents/${a.id}`,'DELETE'),'Agent deleted')}
+            >
+             <Trash2 size={13}/>
+            </button>
+           </div>
           )}
-          {s.lastSynced&&<span className="muted-meta">Synced {ago(s.lastSynced)}</span>}
          </div>
-        </div>
-
-        {s.tools?.length>0&&(
-         <details style={{marginTop:8,fontSize:12}}>
-          <summary style={{cursor:'pointer',color:'var(--muted)'}}>View discovered tools ({s.tools.length})</summary>
-          <div style={{marginTop:6,display:'flex',flexDirection:'column',gap:4}}>
-           {s.tools.map((t:Item,idx:number)=>(
-            <div key={idx} style={{background:'var(--bg-card)',padding:'4px 8px',borderRadius:4,border:'1px solid var(--border)'}}>
-             <strong><code>{t.name}</code></strong>: <span className="muted">{t.description||'No description'}</span>
-            </div>
-           ))}
-          </div>
-         </details>
-        )}
-       </article>
-      ))}
-     </div>
-    ):(
-     <Empty icon={Server} title="No MCP servers configured">
-      Connect Model Context Protocol (MCP) servers (e.g. filesystem, database, github, web search) to provide custom tools to your agents.
-     </Empty>
-    )}
-   </section>
-
-   <section className="stack-sm">
-    <h2 className="section-title"><FileCode2 size={14}/><span>Prompts, Skills & Extensions ({resources.length})</span></h2>
-    {resources.length?(
-     <div className="card-grid">
-      {resources.map((r:Item)=>(
-       <article key={r.id} className="card padded agent-card">
-        <div className="agent-card-top">
-         <div className="row-title-line">
-          <FileCode2 size={14}/>
-          <strong>{r.name}</strong>
-          <span className="tag">{label(r.kind)} · v{r.version}</span>
-         </div>
-         <Status value={r.active?'active':'draft'}/>
-        </div>
-        <pre className="code-snippet">{r.content.slice(0,260)}</pre>
-        {!r.active&&canEdit&&(
+         <pre className="code-snippet">{a.instructions}</pre>
          <div className="agent-card-foot">
-          <span className="muted-meta">{findProjectName(r.projectId)}</span>
-          <button type="button" className="btn btn-sm" onClick={()=>void run(()=>api(`/resources/${r.id}/activate`,'POST',{}),'Resource activated')}>
-           <span>Activate v{r.version}</span>
-          </button>
+          <small className="muted">Project-scoped file memory · explicit chat permissions</small>
+          {canEdit&&(
+           <button type="button" className="btn btn-sm btn-primary" onClick={()=>onStartWithAgent(a.id)}>
+            <Play size={12}/><span>Start chat</span>
+           </button>
+          )}
          </div>
-        )}
-       </article>
-      ))}
-     </div>
-    ):(
-     <Empty icon={FileCode2} title="No resources yet">
-      Save shared prompts, reusable skills, or Pi TypeScript extensions scoped to your projects or workspace-wide.
-     </Empty>
-    )}
-   </section>
+        </article>
+       ))}
+      </div>
+     ):(
+      <Empty icon={Bot} title="No custom agents defined">
+       Create a named collaborator with stable instructions. The built-in Orchestra identity is always available in chat.
+      </Empty>
+     )}
+    </section>
+   )}
 
-   </details>
+   {tab==='skills'&&(
+    <section className="stack-md">
+     <div className="section-bar" style={{flexWrap:'wrap',gap:8}}>
+      <div className="toolbar-actions" style={{flexWrap:'wrap'}}>
+       <Segmented
+        value={resFilter}
+        onChange={v=>setResFilter(v as any)}
+        options={[
+         {value:'all',label:`All (${resources.length})`},
+         {value:'skill',label:'Skills'},
+         {value:'prompt',label:'Prompts'},
+         {value:'extension',label:'Extensions'}
+        ]}
+       />
+       <input
+        className="filter-input"
+        aria-label="Filter skills and prompts"
+        placeholder="Search skills & prompts…"
+        value={resQuery}
+        onChange={e=>setResQuery(e.target.value)}
+       />
+      </div>
+      {canEdit&&(
+       <button type="button" className="btn btn-primary btn-sm" onClick={openResourceModal}>
+        <Plus size={13}/><span>New skill / prompt</span>
+       </button>
+      )}
+     </div>
+
+     {filteredResources.length?(
+      <div className="card-grid">
+       {filteredResources.map((r:Item)=>(
+        <article key={r.id} className="card padded agent-card">
+         <div className="agent-card-top">
+          <div>
+           <div className="row-title-line">
+            <FileCode2 size={14}/>
+            <strong>{r.name}</strong>
+            <span className="tag">{label(r.kind)} · v{r.version}</span>
+            <span className="tag">{findProjectName(r.projectId)}</span>
+           </div>
+           {r.description&&<p className="muted" style={{marginTop:4,fontSize:12}}>{r.description}</p>}
+          </div>
+          <Status value={r.active?'active':'draft'}/>
+         </div>
+         <pre className="code-snippet">{r.content.slice(0,260)}{r.contentTruncated?'…':''}</pre>
+         <div className="agent-card-foot">
+          <div className="toolbar-actions">
+           <button type="button" className="btn btn-xs" onClick={()=>void openResourcePreview(r)}>
+            <Eye size={11}/><span>Preview</span>
+           </button>
+          </div>
+          {canEdit&&(r.projectId||isAdmin)&&(
+           <div className="toolbar-actions">
+            {r.active?(
+             <button
+              type="button"
+              className="btn btn-xs"
+              onClick={()=>void run(()=>api(`/resources/${r.id}/deactivate`,'POST',{}),'Resource deactivated')}
+             >
+              Deactivate
+             </button>
+            ):(
+             <button
+              type="button"
+              className="btn btn-xs btn-primary"
+              onClick={()=>void run(()=>api(`/resources/${r.id}/activate`,'POST',{}),'Resource activated')}
+             >
+              Activate v{r.version}
+             </button>
+            )}
+            <button
+             type="button"
+             className="icon-btn"
+             title="Delete resource"
+             aria-label={`Delete ${r.name}`}
+             onClick={()=>void run(()=>api(`/resources/${r.id}`,'DELETE'),'Resource deleted')}
+            >
+             <Trash2 size={13}/>
+            </button>
+           </div>
+          )}
+         </div>
+        </article>
+       ))}
+      </div>
+     ):(
+      <Empty icon={FileCode2} title="No matching skills or prompts">
+       Active skills and prompts are injected into persistent chat turns and available in the composer Skills picker.
+      </Empty>
+     )}
+    </section>
+   )}
+
+   {tab==='mcp'&&(
+    <section className="stack-sm">
+     <div className="section-bar">
+      <h2 className="section-title"><Server size={14}/><span>Model Context Protocol (MCP) Servers ({mcpServers.length})</span></h2>
+      {isAdmin&&(
+       <button type="button" className="btn btn-sm" onClick={()=>modal(<McpServerModal onClose={close}/>)}>
+        <Plus size={13}/><span>Add MCP server</span>
+       </button>
+      )}
+     </div>
+     {mcpServers.length?(
+      <div className="card-grid">
+       {mcpServers.map((s:Item)=>(
+        <article key={s.id} className="card padded agent-card">
+         <div className="agent-card-top">
+          <div>
+           <div className="row-title-line">
+            <Server size={15}/>
+            <strong>{s.name}</strong>
+            <span className="tag">{s.type}</span>
+            <span className="tag">{findProjectName(s.projectId)}</span>
+           </div>
+           {s.description&&<p className="muted" style={{marginTop:4}}>{s.description}</p>}
+          </div>
+          {isAdmin&&(
+           <div className="toolbar-actions">
+            <button
+             type="button"
+             className="btn btn-xs"
+             onClick={()=>void run(()=>api(`/mcp-servers/${s.id}/sync`,'POST',{}),`Refreshed tools for ${s.name}`)}
+             title="Test connection and refresh tool list"
+            >
+             <RotateCw size={11}/><span>Sync</span>
+            </button>
+            <button
+             type="button"
+             className={cx('btn btn-xs',s.enabled?'btn-secondary':'btn-primary')}
+             onClick={()=>void run(()=>api(`/mcp-servers/${s.id}`,'PATCH',{enabled:!s.enabled}),s.enabled?'Disabled server':'Enabled server')}
+            >
+             {s.enabled?'Disable':'Enable'}
+            </button>
+            <button type="button" className="icon-btn" title="Edit server" onClick={()=>modal(<McpServerModal server={s} onClose={close}/>)}>
+             <Pencil size={13}/>
+            </button>
+            <button
+             type="button"
+             className="icon-btn"
+             title="Delete server"
+             onClick={()=>void run(()=>api(`/mcp-servers/${s.id}`,'DELETE'),'MCP server removed')}
+            >
+             <Trash2 size={13}/>
+            </button>
+           </div>
+          )}
+         </div>
+         <div style={{fontSize:12,margin:'8px 0'}}>
+          {!isAdmin?<span className="muted">Administrator-managed connection</span>:s.type==='stdio'?(
+           <code>{s.command} {Array.isArray(s.args)?s.args.join(' '):s.args}</code>
+          ):(
+           <code>{s.url}</code>
+          )}
+         </div>
+         {s.error&&<div className="tone-bad-text" style={{fontSize:12,margin:'4px 0'}}>Connection error: {s.error}</div>}
+         <div className="agent-card-foot">
+          <div className="agent-badges">
+           <span className={cx('tag',s.enabled?'tag-accent':'')}>{s.enabled?'Enabled':'Disabled'}</span>
+           {s.tools?.length!==undefined&&<span className="tag">{s.tools.length} tool{s.tools.length===1?'':'s'}</span>}
+           {s.lastSynced&&<span className="muted-meta">Synced {ago(s.lastSynced)}</span>}
+          </div>
+         </div>
+         {s.tools?.length>0&&(
+          <details style={{marginTop:8,fontSize:12}}>
+           <summary style={{cursor:'pointer',color:'var(--muted)'}}>View discovered tools ({s.tools.length})</summary>
+           <div style={{marginTop:6,display:'flex',flexDirection:'column',gap:4}}>
+            {s.tools.map((t:Item,idx:number)=>(
+             <div key={idx} style={{background:'var(--bg-card)',padding:'4px 8px',borderRadius:4,border:'1px solid var(--border)'}}>
+              <strong><code>{t.name}</code></strong>: <span className="muted">{t.description||'No description'}</span>
+             </div>
+            ))}
+           </div>
+          </details>
+         )}
+        </article>
+       ))}
+      </div>
+     ):(
+      <Empty icon={Server} title="No MCP servers configured">
+       Connect Model Context Protocol (MCP) servers (e.g. filesystem, database, github, web search) to provide custom tools to your agents.
+      </Empty>
+     )}
+    </section>
+   )}
+
+   {tab==='plugins'&&isAdmin&&(
+    <section className="stack-md">
+     {pluginProposalNotice&&(
+      <div className="note note-warn" role="status">
+       <span>{pluginProposalNotice}</span>
+       <div className="toolbar-actions">
+        <button type="button" className="btn btn-xs btn-primary" onClick={()=>go('settings',null,{tab:'approvals'})}>
+         <ShieldAlert size={12}/><span>Open Approvals</span>
+        </button>
+        <button type="button" className="icon-btn" aria-label="Dismiss notice" onClick={()=>setPluginProposalNotice('')}>
+         <X size={13}/>
+        </button>
+       </div>
+      </div>
+     )}
+
+     <div className="form-grid-2">
+      <form
+       className="card padded stack-xs"
+       onSubmit={e=>{
+        e.preventDefault();
+        if(!pkgSource.trim())return;
+        const src=pkgSource.trim();
+        setPkgSource('');
+        void proposePluginAction({kind:'plugin_install',source:src},`Install Pi package ${src}`);
+       }}
+      >
+       <h3 className="section-title"><Package size={14}/><span>Install Pi package</span></h3>
+       <p className="muted" style={{fontSize:12}}>Install an npm or git Pi package into the admin extension directory (approval required).</p>
+       <Field label="Package source">
+        <input required placeholder="npm:@scope/pkg or git:https://…" value={pkgSource} onChange={e=>setPkgSource(e.target.value)}/>
+       </Field>
+       <div>
+        <button type="submit" className="btn btn-primary btn-sm" disabled={pluginBusy||!pkgSource.trim()}>
+         <Plus size={13}/><span>Propose package install</span>
+        </button>
+       </div>
+      </form>
+
+      <form
+       className="card padded stack-xs"
+       onSubmit={async e=>{
+        e.preventDefault();
+        if(!extName.trim()||!extContent.trim())return;
+        setPluginBusy(true);
+        try{
+         await api('/workspace/plugins','POST',{name:extName.trim(),content:extContent});
+         setExtName('');
+         setExtContent('');
+         notify('Extension draft saved — enable via approval below');
+         await refresh();
+         await loadPlugins();
+        }catch(err){
+         notify((err as Error).message,'bad');
+        }finally{
+         setPluginBusy(false);
+        }
+       }}
+      >
+       <h3 className="section-title"><Sparkles size={14}/><span>Draft Pi TypeScript extension</span></h3>
+       <Field label="Extension name">
+        <input required placeholder="custom-provider-extension" value={extName} onChange={e=>setExtName(e.target.value)}/>
+       </Field>
+       <Field label="TypeScript source">
+        <textarea rows={3} required placeholder="export default function(pi) { … }" value={extContent} onChange={e=>setExtContent(e.target.value)}/>
+       </Field>
+       <div>
+        <button type="submit" className="btn btn-sm" disabled={pluginBusy||!extName.trim()||!extContent.trim()}>
+         <Plus size={13}/><span>Save extension draft</span>
+        </button>
+       </div>
+      </form>
+     </div>
+
+     <div className="section-bar">
+      <h2 className="section-title"><Package size={14}/><span>Installed Packages &amp; Extensions ({plugins.length})</span></h2>
+      <button type="button" className="btn btn-sm" disabled={pluginsLoading} onClick={()=>void loadPlugins()}>
+       <RotateCw size={12} className={pluginsLoading?'spin':''}/><span>Refresh</span>
+      </button>
+     </div>
+
+     {plugins.length?(
+      <div className="card">
+       <div className="list-divide">
+        {plugins.map((p:Item)=>(
+         <div key={p.id} className="row-item-static">
+          {p.kind==='package'?<Package size={15}/>:<Sparkles size={15}/>}
+          <div className="row-main">
+           <div className="row-title-line">
+            <strong>{p.name}</strong>
+            <span className="tag">{label(p.kind)}</span>
+            <Status value={p.status}/>
+           </div>
+           <small className="muted">
+            {p.source||`Digest ${short(p.digest)}`}
+            {p.contentLength?` · ${p.contentLength} chars`:''}
+           </small>
+          </div>
+          <div className="toolbar-actions">
+           {p.kind==='extension'?(
+            <button
+             type="button"
+             className={cx('btn btn-xs',p.status!=='enabled'&&'btn-primary')}
+             disabled={pluginBusy}
+             onClick={()=>void proposePluginAction(
+              {kind:p.status==='enabled'?'extension_disable':'extension_enable',pluginId:p.id,digest:p.digest},
+              `${p.status==='enabled'?'Disable':'Enable'} Pi extension ${p.name}`
+             )}
+            >
+             {p.status==='enabled'?'Propose disable':'Propose enable'}
+            </button>
+           ):(
+            <>
+             <button
+              type="button"
+              className="btn btn-xs"
+              disabled={pluginBusy||!p.source}
+              onClick={()=>void proposePluginAction({kind:'plugin_update',source:p.source},`Update Pi package ${p.name}`)}
+             >
+              Update
+             </button>
+             <button
+              type="button"
+              className="btn btn-xs"
+              disabled={pluginBusy||!p.source}
+              onClick={()=>void proposePluginAction({kind:'plugin_remove',source:p.source},`Remove Pi package ${p.name}`)}
+             >
+              Remove
+             </button>
+            </>
+           )}
+          </div>
+         </div>
+        ))}
+       </div>
+      </div>
+     ):(
+      <Empty icon={Package} title="No Pi packages or extensions yet">
+       Install a Pi package or draft a TypeScript extension above. Enabling, updating, or removing requires approval in Settings → Approvals.
+      </Empty>
+     )}
+    </section>
+   )}
+
+   {previewResource&&(
+    <Modal title={`${previewResource.name} · ${label(previewResource.kind)} v${previewResource.version}`} size="lg" onClose={()=>setPreviewResource(null)}>
+     {previewLoading?(
+      <div className="row-title-line"><Loader2 size={14} className="spin"/><span>Loading full content…</span></div>
+     ):previewResource.kind==='extension'?(
+      <pre className="code-snippet" style={{maxHeight:420,overflow:'auto'}}>{previewResource.content}</pre>
+     ):(
+      <div style={{maxHeight:420,overflow:'auto'}}>
+       <Markdown>{previewResource.content||''}</Markdown>
+      </div>
+     )}
+    </Modal>
+   )}
 
    {resourceModal&&(
     <Modal
-     title="New resource"
+     title="New skill or prompt"
      onClose={()=>setResourceModal(false)}
      footer={
       <>
@@ -1848,19 +2174,25 @@ export function AgentsPage({onStartWithAgent}:{onStartWithAgent:(agentId:string)
         className="btn btn-primary"
         disabled={resBusy||!resName.trim()||!resContent.trim()||(!isAdmin&&!resProjectId)}
         onClick={()=>void submitRes(async()=>{
-         await api('/resources','POST',{
-          projectId:resProjectId||undefined,
+         const created=await api('/resources','POST',{
+          projectId:realProjectId(resProjectId)||undefined,
           name:resName.trim(),
+          description:resDesc.trim()||undefined,
           kind:resKind,
           content:resContent
          });
+         if(resActivate&&created?.id&&(resKind!=='extension'||isAdmin)){
+          await api(`/resources/${encodeURIComponent(created.id)}/activate`,'POST',{});
+         }
+         await refresh();
          setResourceModal(false);
          setResName('');
+         setResDesc('');
          setResContent('');
         })}
        >
         {resBusy&&<RotateCw size={13} className="spin"/>}
-        <span>Save draft</span>
+        <span>{resActivate?'Create & activate':'Save draft'}</span>
        </button>
       </>
      }
@@ -1875,18 +2207,25 @@ export function AgentsPage({onStartWithAgent}:{onStartWithAgent:(agentId:string)
       </Field>
       <Field label="Type">
        <select value={resKind} onChange={e=>setResKind(e.target.value)}>
-        <option value="prompt">Prompt</option>
         <option value="skill">Skill</option>
-        <option value="extension">Pi TypeScript Extension</option>
+        <option value="prompt">Prompt</option>
+        {isAdmin&&<option value="extension">Pi TypeScript Extension</option>}
        </select>
       </Field>
      </div>
      <Field label="Name">
       <input required value={resName} onChange={e=>setResName(e.target.value)} placeholder="review-checklist"/>
      </Field>
-     <Field label="Content">
-      <textarea rows={6} required value={resContent} onChange={e=>setResContent(e.target.value)} placeholder="Instructions or TypeScript source…"/>
+     <Field label="Description (optional)">
+      <input value={resDesc} onChange={e=>setResDesc(e.target.value)} placeholder="Short summary shown in skill picker"/>
      </Field>
+     <Field label="Content">
+      <textarea rows={6} required value={resContent} onChange={e=>setResContent(e.target.value)} placeholder="Markdown instructions or TypeScript source…"/>
+     </Field>
+     <label style={{display:'inline-flex',alignItems:'center',gap:8,fontSize:13}}>
+      <input type="checkbox" checked={resActivate} onChange={e=>setResActivate(e.target.checked)}/>
+      <span>Activate immediately after saving</span>
+     </label>
     </Modal>
    )}
   </div>
@@ -1895,7 +2234,8 @@ export function AgentsPage({onStartWithAgent}:{onStartWithAgent:(agentId:string)
 
 export function AutomationsPage(){
  const {state,project,modal,close,run,canEdit}=useWorkspace();
- const workflows=state.workflows.filter((w:Item)=>project==='all'||w.projectId===project);
+ const filterProject=realProjectId(project);
+ const workflows=state.workflows.filter((w:Item)=>!filterProject||w.projectId===filterProject);
  const findRepo=(id:string)=>state.repos.find((r:Item)=>r.id===id);
  const findAgent=(id?:string)=>(state.agents||[]).find((a:Item)=>a.id===id);
 
@@ -1981,9 +2321,10 @@ export function DeploymentsPage({initialCategory}:{initialCategory?:'containers'
   }
  },[initialCategory]);
 
- const deployments=(state.deployments||state.previews||[]).filter((d:Item)=>project==='all'||d.projectId===project);
- const externalDeployments=(state.externalDeployments||[]).filter((d:Item)=>project==='all'||d.projectId===project);
- const repos=(state.repos||[]).filter((r:Item)=>project==='all'||r.projectId===project);
+ const filterProject=realProjectId(project);
+ const deployments=(state.deployments||state.previews||[]).filter((d:Item)=>!filterProject||d.projectId===filterProject);
+ const externalDeployments=(state.externalDeployments||[]).filter((d:Item)=>!filterProject||d.projectId===filterProject);
+ const repos=(state.repos||[]).filter((r:Item)=>!filterProject||r.projectId===filterProject);
  const findRepo=(id:string)=>(state.repos||[]).find((r:Item)=>r.id===id);
 
  const isActive=(d:Item)=>['running','starting'].includes(d.status);
@@ -2170,7 +2511,7 @@ export function DeploymentsPage({initialCategory}:{initialCategory?:'containers'
             danger
             action="Clear all stopped"
             onConfirm={async()=>{
-             await api('/deployments/cleanup','POST',{projectId:project==='all'?undefined:project});
+             await api('/deployments/cleanup','POST',{projectId:filterProject||undefined});
              await refresh();
              notify('Stopped deployments cleared');
             }}
@@ -2278,8 +2619,9 @@ export function RepositoriesPage({
 }){
  const {state,project,modal,close,refresh,notify,isAdmin,canEdit}=useWorkspace();
  const [syncingId,setSyncingId]=useState<string|null>(null);
- const repos=state.repos.filter((r:Item)=>project==='all'||r.projectId===project);
- const currentProject=project!=='all'?state.projects.find((p:Item)=>p.id===project):null;
+ const filterProject=realProjectId(project);
+ const repos=state.repos.filter((r:Item)=>!filterProject||r.projectId===filterProject);
+ const currentProject=filterProject?state.projects.find((p:Item)=>p.id===filterProject):null;
 
  const handleSync=async(r:Item)=>{
   if(syncingId)return;
@@ -2543,24 +2885,147 @@ function ProviderLoginModal({connection,provider,isNew=false,onClose}:{connectio
  );
 }
 
-export function SettingsPage({onTriggerReload,reloading}:{onTriggerReload:()=>void,reloading:boolean}){
- const {me,state,catalog,modal,close,refresh,notify,run,isAdmin}=useWorkspace();
+type ApprovalCategory = 'pending' | 'all' | 'host' | 'deploy' | 'plugins' | 'docker';
+
+function matchesApprovalCategory(a:Item,cat:ApprovalCategory):boolean{
+ const kind=a.action?.kind||a.kind;
+ if(cat==='pending')return a.status==='awaiting_approval';
+ if(cat==='all')return true;
+ if(cat==='host')return kind==='host'||kind==='merge'||kind==='repo_policy';
+ if(cat==='deploy')return kind==='deploy'||kind==='rollback';
+ if(cat==='plugins')return ['plugin_install','plugin_update','plugin_remove','extension_enable','extension_disable'].includes(kind);
+ if(cat==='docker')return kind==='docker_test';
+ return true;
+}
+
+export function SettingsPage({initialTab,onTriggerReload,reloading}:{initialTab?:string,onTriggerReload:()=>void,reloading:boolean}){
+ const {me,state,catalog,modal,close,refresh,notify,run,go,isAdmin}=useWorkspace();
+ const resolveTab=(candidate?:string)=>{
+  if(candidate==='system'&&isAdmin)return 'system';
+  if(candidate==='approvals'&&isAdmin)return 'approvals';
+  if(candidate==='access'||candidate==='devices'||candidate==='connections')return candidate;
+  return null;
+ };
  const [tab,setTab]=useState(()=>{
+  const fromProp=resolveTab(initialTab);
+  if(fromProp)return fromProp;
   try{
    const search=typeof window!=='undefined'?window.location.search:'';
-   const t=new URLSearchParams(search).get('tab');
-   if(t==='system'&&isAdmin)return 'system';
-   if(t==='access'||t==='devices'||t==='connections')return t;
+   const t=new URLSearchParams(search).get('tab')||undefined;
+   return resolveTab(t)||'connections';
   }catch{}
   return 'connections';
  });
  const [providers,setProviders]=useState<Item[]>(catalog||[]);
  const [access,setAccess]=useState<Item|null>(null);
 
+ const [actions,setActions]=useState<Item[]>(()=>state.admin?.actions||[]);
+ const [actionsLoaded,setActionsLoaded]=useState(false);
+ const [actionsLoading,setActionsLoading]=useState(false);
+ const [approvalCat,setApprovalCat]=useState<ApprovalCategory>('pending');
+ const [decidingId,setDecidingId]=useState<string|null>(null);
+ const [actionLogs,setActionLogs]=useState<Record<string,{loading?:boolean;log?:string;error?:string}>>({});
+ const [restartNotice,setRestartNotice]=useState<string|null>(null);
+ const stopRestartRef=useRef<(() => void) | null>(null);
+
+ useEffect(()=>{
+  const next=resolveTab(initialTab);
+  if(next)setTab(next);
+ },[initialTab,isAdmin]);
+
+ useEffect(()=>{
+  return ()=>{stopRestartRef.current?.();stopRestartRef.current=null;};
+ },[]);
+
+ const loadActions=async()=>{
+  if(!isAdmin)return;
+  setActionsLoading(true);
+  try{
+   const res=await api('/workspace/actions');
+   if(Array.isArray(res?.actions)){
+    setActions(res.actions);
+    setActionsLoaded(true);
+   }
+  }catch{}finally{
+   setActionsLoading(false);
+  }
+ };
+
  useEffect(()=>{
   api('/providers').then(setProviders).catch(()=>{});
   api('/access').then(setAccess).catch(()=>{});
  },[isAdmin]);
+
+ useEffect(()=>{
+  if(!isAdmin)return;
+  void loadActions();
+  return onInvalidate(['adminActions','releases'],()=>{void loadActions();});
+ },[isAdmin]);
+
+ const pendingApprovalsCount=useMemo(()=>{
+  if(actionsLoaded){
+   return actions.filter((a:Item)=>a.status==='awaiting_approval').length;
+  }
+  const list=actions.length?actions:(state.admin?.actions||[]);
+  if(list.length>0){
+   return list.filter((a:Item)=>a.status==='awaiting_approval').length;
+  }
+  return typeof state.adminPendingCount==='number'?state.adminPendingCount:0;
+ },[actionsLoaded,actions,state.admin?.actions,state.adminPendingCount]);
+
+ const filteredApprovals=useMemo(
+  ()=>actions.filter((a:Item)=>matchesApprovalCategory(a,approvalCat)),
+  [actions,approvalCat]
+ );
+
+ const decideApproval=async(actionId:string,decision:'approve'|'reject')=>{
+  const target=actions.find((a:Item)=>a.id===actionId);
+  const kind=target?.action?.kind||target?.kind;
+  const isRestartKind=decision==='approve'&&(kind==='deploy'||kind==='rollback');
+  setDecidingId(actionId);
+  try{
+   const updated=await api(`/workspace/actions/${encodeURIComponent(actionId)}/decision`,'POST',{decision});
+   if(updated?.id){
+    setActions(prev=>prev.map(a=>a.id===updated.id?{...a,...updated}:a));
+    setActionsLoaded(true);
+   }
+   if(isRestartKind&&updated?.status!=='failed'&&updated?.status!=='rejected'){
+    setRestartNotice(
+     kind==='deploy'
+      ?'Deployment approved — activating release and restarting Orchestra. This page will reload once the service responds.'
+      :'Rollback approved — reverting active release and restarting Orchestra. This page will reload once the service responds.'
+    );
+    stopRestartRef.current?.();
+    stopRestartRef.current=startRestartWatch(()=>setRestartNotice(null));
+   }
+   await Promise.all([loadActions().catch(()=>{}),refresh().catch(()=>{})]);
+  }catch(e){
+   notify((e as Error).message,'bad');
+  }finally{
+   setDecidingId(null);
+  }
+ };
+
+ const deleteApproval=async(actionId:string)=>{
+  try{
+   await api(`/workspace/actions/${encodeURIComponent(actionId)}`,'DELETE');
+   setActions(prev=>prev.filter(a=>a.id!==actionId));
+   setActionsLoaded(true);
+   await refresh().catch(()=>{});
+  }catch(e){
+   notify((e as Error).message,'bad');
+  }
+ };
+
+ const loadApprovalLog=async(actionId:string)=>{
+  setActionLogs(prev=>({...prev,[actionId]:{...prev[actionId],loading:true,error:''}}));
+  try{
+   const res=await api(`/workspace/actions/${encodeURIComponent(actionId)}/log`);
+   setActionLogs(prev=>({...prev,[actionId]:{loading:false,log:res?.log||'',error:res?.error||''}}));
+  }catch(e){
+   setActionLogs(prev=>({...prev,[actionId]:{loading:false,error:(e as Error).message||'Failed to load log'}}));
+  }
+ };
 
  const openLogin=(c:Item,isNew=false)=>{
   modal(<ProviderLoginModal connection={c} provider={providers.find(p=>p.id===c.provider)} isNew={isNew} onClose={close}/>);
@@ -2669,7 +3134,7 @@ export function SettingsPage({onTriggerReload,reloading}:{onTriggerReload:()=>vo
   <div className="page-body stack-md">
    <PageHeader
     title="Settings"
-    subtitle="Model connections, workspace members, trusted devices, and system releases."
+    subtitle="Model connections, workspace members, trusted devices, privileged approvals, and system releases."
    >
     <Tabs
      value={tab}
@@ -2678,7 +3143,10 @@ export function SettingsPage({onTriggerReload,reloading}:{onTriggerReload:()=>vo
       {id:'connections',label:'Connections',count:state.connections.length},
       {id:'access',label:'Members'},
       {id:'devices',label:'Devices'},
-      ...(isAdmin?[{id:'system',label:'System'}]:[])
+      ...(isAdmin?[
+       {id:'approvals',label:'Approvals',count:pendingApprovalsCount},
+       {id:'system',label:'System'}
+      ]:[])
      ]}
     />
    </PageHeader>
@@ -2792,6 +3260,81 @@ export function SettingsPage({onTriggerReload,reloading}:{onTriggerReload:()=>vo
        ))}
       </div>
      </section>
+    </div>
+   )}
+
+   {tab==='approvals'&&isAdmin&&(
+    <div className="stack-md">
+     {restartNotice&&(
+      <div className="note note-warn" role="status">
+       <span style={{display:'inline-flex',alignItems:'center',gap:8}}>
+        <Loader2 size={14} className="spin"/>
+        <span>{restartNotice}</span>
+       </span>
+       <div className="toolbar-actions">
+        <button type="button" className="btn btn-xs" onClick={()=>window.location.reload()}>
+         <RotateCw size={12}/><span>Reload now</span>
+        </button>
+        <button
+         type="button"
+         className="icon-btn"
+         aria-label="Dismiss restart notice"
+         onClick={()=>{stopRestartRef.current?.();stopRestartRef.current=null;setRestartNotice(null);}}
+        >
+         <X size={13}/>
+        </button>
+       </div>
+      </div>
+     )}
+
+     <div className="section-bar" style={{flexWrap:'wrap',gap:8}}>
+      <div>
+       <h2 className="section-title"><ShieldAlert size={14}/><span>Approvals Center</span></h2>
+       <p className="muted" style={{fontSize:12,margin:'2px 0 0'}}>
+        Review and approve privileged host commands, release activations, rollbacks, Pi extensions/packages, and Docker test verifications.
+       </p>
+      </div>
+      <button type="button" className="btn btn-sm" disabled={actionsLoading} onClick={()=>void loadActions()}>
+       <RotateCw size={12} className={actionsLoading?'spin':''}/><span>Refresh</span>
+      </button>
+     </div>
+
+     <Segmented
+      value={approvalCat}
+      onChange={v=>setApprovalCat(v as ApprovalCategory)}
+      options={[
+       {value:'pending',label:`Pending (${actions.filter((a:Item)=>a.status==='awaiting_approval').length})`},
+       {value:'all',label:`All (${actions.length})`},
+       {value:'host',label:'Host'},
+       {value:'deploy',label:'Deploys & Rollbacks'},
+       {value:'plugins',label:'Extensions & Plugins'},
+       {value:'docker',label:'Docker Tests'}
+      ]}
+     />
+
+     {filteredApprovals.length?(
+      <div className="stack-sm">
+       {filteredApprovals.map((a:Item)=>(
+        <AdminActionCard
+         key={a.id}
+         action={a}
+         variant="list"
+         isAdmin={isAdmin}
+         busy={actionsLoading}
+         deciding={decidingId===a.id}
+         actionLog={actionLogs[a.id]}
+         onDecide={(id,dec)=>void decideApproval(id,dec)}
+         onDelete={id=>void deleteApproval(id)}
+         onOpenSession={(sid,pid)=>go('chat',sid,{...(pid?{project:pid}:{})})}
+         onLoadLog={id=>void loadApprovalLog(id)}
+        />
+       ))}
+      </div>
+     ):(
+      <Empty icon={CheckCircle2} title={approvalCat==='pending'?'No pending approvals':'No matching approvals'}>
+       Privileged actions proposed in Project Assistant or Agents will appear here for review.
+      </Empty>
+     )}
     </div>
    )}
 

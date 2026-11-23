@@ -389,13 +389,10 @@ export function openSseStream(
 }
 
 const ADMIN_ONLY_KINDS = new Set([
- 'adminThreads',
  'adminActions',
  'adminPlugins',
  'releases',
- 'selfAutomation',
- 'adminMessages',
- 'adminRuns'
+ 'selfAutomation'
 ]);
 
 const WORKSPACE_SCOPED_KINDS = new Set([
@@ -413,13 +410,6 @@ export function isChangeVisibleToUser(ev: any, userId: string): Row | undefined 
  if (!u || u.disabled) return undefined;
  if (ADMIN_ONLY_KINDS.has(ev.kind)) {
   if (!admin(u)) return undefined;
-  if ((ev.kind === 'adminThreads' || ev.kind === 'adminRuns') && ev.authorId && ev.authorId !== u.id) {
-   return undefined;
-  }
-  if (ev.kind === 'adminMessages' && ev.threadId) {
-   const thread = get('adminThreads', ev.threadId);
-   if (thread?.authorId && thread.authorId !== u.id) return undefined;
-  }
   return u;
  }
  if (WORKSPACE_SCOPED_KINDS.has(ev.kind)) {

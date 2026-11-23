@@ -15,7 +15,7 @@ const { createApp } = await import('../src/server/app.js');
 const jobsMod = await import('../src/server/jobs.js');
 const selfMod = await import('../src/server/self.js');
 const externalMod = await import('../src/server/external.js');
-const adminAgent = await import('../src/server/admin-agent.js');
+const workspaceRuntime = await import('../src/server/workspace-runtime.js');
 const { planProjectChange } = await import('../src/server/planned-change.js');
 const { adminDir } = await import('../src/server/admin-control.js');
 const { memoryRoot } = await import('../src/server/workspace-data.js');
@@ -187,35 +187,60 @@ test('cascading delete fixes clean pipelines, triggers, project/admin threads, e
   await git.git(repo.path, 'worktree', 'remove', '--force', wt);
   await git.git(repo.path, 'branch', '-D', 'relay/cascade-chg').catch(() => {});
 
-  // Admin thread & message cascade
-  const admThread = adminAgent.createAdminThread(owner.id);
-  const sfDir = join(adminDir, 'sessions', admThread.id);
+  // Global admin workspace session & turn cascade (preserves adminActions & adminPlugins)
+  const dev = store.put('devices', { userId: owner.id });
+  const wsSess1 = workspaceRuntime.createSession(owner.id, dev.id, store.GLOBAL_WORKSPACE_PROJECT_ID, { title: 'Global cascade' });
+  const sfDir = join(store.dataDir, 'workspace-sessions', wsSess1.id);
   await mkdir(sfDir, { recursive: true });
   const sf = join(sfDir, 'session.jsonl');
   writeFileSync(
     sf,
     [
       JSON.stringify({ id: 'm1', parentId: null, type: 'message', message: { role: 'user', content: 'first prompt' } }),
-      JSON.stringify({ id: 'm2', parentId: 'm1', type: 'message', message: { role: 'assistant', content: 'first answer' } })
+      JSON.stringify({ id: 'm2', parentId: 'm1', type: 'message', message: { role: 'assistant', content: 'first answer' } }),
+      JSON.stringify({ id: 'm3', parentId: 'm2', type: 'message', message: { role: 'user', content: 'second prompt' } }),
+      JSON.stringify({ id: 'm4', parentId: 'm3', type: 'message', message: { role: 'assistant', content: 'second answer' } })
     ].join('\n') + '\n'
   );
-  store.put('adminThreads', { id: admThread.id, sessionFile: sf });
-  const admRun1 = store.put('adminRuns', { threadId: admThread.id, authorId: owner.id, status: 'completed' });
-  store.event(admRun1.id, 'text', 'chunk1');
-  const admMsg1 = store.put('adminMessages', { threadId: admThread.id, role: 'assistant', text: 'first answer', runId: admRun1.id });
-  const admRun2 = store.put('adminRuns', { threadId: admThread.id, authorId: owner.id, status: 'completed' });
-  store.event(admRun2.id, 'text', 'chunk2');
-  store.put('adminActions', { threadId: admThread.id, status: 'completed', reason: 'test' });
+  store.put('workspaceSessions', { id: wsSess1.id, sessionFile: sf });
+  const wsTurn1 = store.put('workspaceTurns', {
+    sessionId: wsSess1.id,
+    projectId: store.GLOBAL_WORKSPACE_PROJECT_ID,
+    authorId: owner.id,
+    deviceId: dev.id,
+    message: 'first prompt',
+    promptPersisted: true,
+    status: 'completed'
+  });
+  store.event(wsSess1.id, 'text', { turnId: wsTurn1.id, text: 'chunk1' });
+  const wsTurn2 = store.put('workspaceTurns', {
+    sessionId: wsSess1.id,
+    projectId: store.GLOBAL_WORKSPACE_PROJECT_ID,
+    authorId: owner.id,
+    deviceId: dev.id,
+    message: 'second prompt',
+    promptPersisted: true,
+    status: 'completed'
+  });
+  store.event(wsSess1.id, 'text', { turnId: wsTurn2.id, text: 'chunk2' });
+  const keptAction = store.put('adminActions', { workspaceSessionId: wsSess1.id, workspaceTurnId: wsTurn1.id, status: 'completed', reason: 'test' });
+  const keptPlugin = store.put('adminPlugins', { name: 'kept-ext', kind: 'extension', status: 'enabled' });
 
-  adminAgent.deleteAdminMessage(admThread.id, admMsg1.id, owner.id);
-  assert.equal(store.get('adminRuns', admRun1.id), undefined);
-  assert.equal(store.allEvents(admRun1.id).length, 0);
+  workspaceRuntime.deleteTurn(owner.id, dev.id, wsSess1.id, wsTurn1.id);
+  assert.equal(store.get('workspaceTurns', wsTurn1.id), undefined);
+  assert.ok(!store.allEvents(wsSess1.id).some((e) => e.data?.turnId === wsTurn1.id));
+  assert.ok(store.allEvents(wsSess1.id).some((e) => e.data?.turnId === wsTurn2.id));
+  assert.equal(store.get('adminActions', keptAction.id)?.workspaceTurnId, null);
 
-  adminAgent.deleteAdminThread(admThread.id, owner.id);
-  assert.equal(store.get('adminThreads', admThread.id), undefined);
-  assert.equal(store.get('adminRuns', admRun2.id), undefined);
-  assert.equal(store.allEvents(admRun2.id).length, 0);
+  await workspaceRuntime.deleteSession(owner.id, dev.id, wsSess1.id);
+  assert.equal(store.get('workspaceSessions', wsSess1.id), undefined);
+  assert.equal(store.get('workspaceTurns', wsTurn2.id), undefined);
+  assert.equal(store.allEvents(wsSess1.id).length, 0);
   assert.ok(!existsSync(sfDir));
+  assert.equal(store.get('adminActions', keptAction.id)?.workspaceSessionId, null);
+  assert.equal(store.get('adminPlugins', keptPlugin.id)?.name, 'kept-ext');
+  store.del('adminActions', keptAction.id);
+  store.del('adminPlugins', keptPlugin.id);
 
   // Project + Repo cascade
   const p2 = store.put('projects', { name: 'TempProjCascade', description: 'temp' });

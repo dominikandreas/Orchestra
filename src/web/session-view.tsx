@@ -1052,10 +1052,10 @@ export function SessionView({id}:{id:string}){
              </div>
              {isAdmin && !act.isDecided && item.status === 'running' && (
               <div style={{ display: 'flex', gap: 8 }}>
-               <button type="button" className="btn btn-sm btn-primary" onClick={() => void api(`/admin/actions/${act.actionId}/decision`, 'POST', { decision: 'approve' })}>
+               <button type="button" className="btn btn-sm btn-primary" onClick={() => void api(`/workspace/actions/${act.actionId}/decision`, 'POST', { decision: 'approve' })}>
                 Approve
                </button>
-               <button type="button" className="btn btn-sm" onClick={() => void api(`/admin/actions/${act.actionId}/decision`, 'POST', { decision: 'reject' })}>
+               <button type="button" className="btn btn-sm" onClick={() => void api(`/workspace/actions/${act.actionId}/decision`, 'POST', { decision: 'reject' })}>
                 Reject
                </button>
               </div>

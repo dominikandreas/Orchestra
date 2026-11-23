@@ -3,6 +3,8 @@ import {
   ArrowRight,
   Bot,
   FolderGit2,
+  GitFork,
+  Globe,
   Layers,
   Loader2,
   MessageSquarePlus,
@@ -25,6 +27,7 @@ interface WorkspaceLaunchpadProps {
   projectState: 'loading' | 'ready' | 'error';
   workspace: WorkspaceProjectPayload;
   canEdit: boolean;
+  isAdmin?: boolean;
   busy: boolean;
   scope: string;
   onScopeChange: (id: string) => void;
@@ -33,6 +36,7 @@ interface WorkspaceLaunchpadProps {
   mode: string;
   onModeChange: (m: string) => void;
   modelSelection: ModelSelectionProps;
+  onProjectChange?: (id: string) => void;
   onSelectSession: (id: string) => void;
   onQuickStart: (openingPrompt?: string) => Promise<boolean> | void;
   onOpenProject?: () => void;
@@ -46,6 +50,7 @@ export function WorkspaceLaunchpad({
   projectState,
   workspace,
   canEdit,
+  isAdmin = false,
   busy,
   scope,
   onScopeChange,
@@ -54,11 +59,13 @@ export function WorkspaceLaunchpad({
   mode,
   onModeChange,
   modelSelection,
+  onProjectChange,
   onSelectSession,
   onQuickStart,
   onOpenProject
 }: WorkspaceLaunchpadProps) {
   const [openingPrompt, setOpeningPrompt] = useState('');
+  const isGlobalProject = project === '__global__';
 
   const scopeMap = useMemo(() => {
     const m = new Map<string, WorkspaceScope>();
@@ -101,6 +108,17 @@ export function WorkspaceLaunchpad({
           Select a project in the sidebar to inspect persistent agent conversations, curated file
           memory, and scoped working changes.
         </p>
+        {isAdmin && onProjectChange && (
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            style={{ marginTop: 10 }}
+            onClick={() => onProjectChange('__global__')}
+          >
+            <Globe size={13} aria-hidden="true" />
+            <span>Open Global Admin Workspace</span>
+          </button>
+        )}
       </div>
     );
   }
@@ -109,7 +127,9 @@ export function WorkspaceLaunchpad({
     {
       id: 'orchestra',
       name: 'Orchestra',
-      description: 'Default workspace coordinator for code, memory, and delegation.'
+      description: isGlobalProject
+        ? 'Global administrator coordinator for host operations, Pi plugins, releases, and cross-project orchestration.'
+        : 'Default workspace coordinator for code, memory, and delegation.'
     },
     ...(workspace.agents || [])
   ];
@@ -121,22 +141,36 @@ export function WorkspaceLaunchpad({
       <div className="ws-launchpad-inner">
         <div className="chat-welcome ws-launchpad-hero">
           <span className="chat-eyebrow">
-            YOUR WORKSPACE{projectName ? ` · ${projectName.toUpperCase()}` : ''}
+            {isGlobalProject
+              ? 'GLOBAL ADMIN WORKSPACE'
+              : `YOUR WORKSPACE${projectName ? ` · ${projectName.toUpperCase()}` : ''}`}
           </span>
           <h2>{canEdit ? 'Select or start a conversation' : 'Select a conversation'}</h2>
           <p>
-            {canEdit
-              ? 'Choose a conversation from the list, or launch a persistent workspace session with an agent identity and optional subproject scope.'
-              : 'Choose a conversation from the list to read its history, curated memory, and scoped files.'}
+            {isGlobalProject
+              ? 'Cross-project administrator workspace for host diagnostics, Pi extensions & packages, self-releases, and multi-project orchestration.'
+              : canEdit
+                ? 'Choose a conversation from the list, or launch a persistent workspace session with an agent identity and optional subproject scope.'
+                : 'Choose a conversation from the list to read its history, curated memory, and scoped files.'}
           </p>
-          {onOpenProject && (
-            <div style={{ marginTop: 6 }}>
+          <div className="ws-launchpad-hero-actions">
+            {onOpenProject && !isGlobalProject && (
               <button type="button" className="btn btn-sm" onClick={onOpenProject}>
                 <Layers size={13} aria-hidden="true" />
                 <span>Project page &amp; knowledge</span>
               </button>
-            </div>
-          )}
+            )}
+            {isAdmin && onProjectChange && !isGlobalProject && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => onProjectChange('__global__')}
+              >
+                <Globe size={13} aria-hidden="true" />
+                <span>Switch to Global Admin Workspace</span>
+              </button>
+            )}
+          </div>
         </div>
 
         {canEdit && projectState === 'ready' && (
@@ -175,32 +209,34 @@ export function WorkspaceLaunchpad({
             </div>
 
             <div className="ws-quickstart-row">
-              <div className="ws-quickstart-section ws-grow">
-                <span className="ws-quickstart-label">Subproject scope</span>
-                <div className="ws-pill-wrap">
-                  <button
-                    type="button"
-                    aria-pressed={!scope}
-                    className={cx('ws-scope-pill', !scope && 'selected')}
-                    onClick={() => onScopeChange('')}
-                  >
-                    <Bot size={12} aria-hidden="true" />
-                    Project only
-                  </button>
-                  {workspace.scopes.map((sc) => (
+              {!isGlobalProject && (
+                <div className="ws-quickstart-section ws-grow">
+                  <span className="ws-quickstart-label">Subproject scope</span>
+                  <div className="ws-pill-wrap">
                     <button
-                      key={sc.id}
                       type="button"
-                      aria-pressed={scope === sc.id}
-                      className={cx('ws-scope-pill', scope === sc.id && 'selected')}
-                      onClick={() => onScopeChange(sc.id)}
+                      aria-pressed={!scope}
+                      className={cx('ws-scope-pill', !scope && 'selected')}
+                      onClick={() => onScopeChange('')}
                     >
-                      <FolderGit2 size={12} aria-hidden="true" />
-                      {sc.name}
+                      <Bot size={12} aria-hidden="true" />
+                      Project only
                     </button>
-                  ))}
+                    {workspace.scopes.map((sc) => (
+                      <button
+                        key={sc.id}
+                        type="button"
+                        aria-pressed={scope === sc.id}
+                        className={cx('ws-scope-pill', scope === sc.id && 'selected')}
+                        onClick={() => onScopeChange(sc.id)}
+                      >
+                        <FolderGit2 size={12} aria-hidden="true" />
+                        {sc.name}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )}
 
               <div className="ws-quickstart-section">
                 <span className="ws-quickstart-label">Execution mode</span>
@@ -295,6 +331,9 @@ export function WorkspaceLaunchpad({
                         <strong>{s.title}</strong>
                         <small>{s.agentName}</small>
                       </div>
+                      {s.forkedFromSessionId && (
+                        <GitFork size={12} className="ws-pin-mark" aria-hidden="true" />
+                      )}
                       {s.pinned && <Pin size={12} className="ws-pin-mark" aria-hidden="true" />}
                       <ArrowRight size={14} className="ws-recent-arrow" aria-hidden="true" />
                     </div>

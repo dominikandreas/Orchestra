@@ -243,7 +243,7 @@ test('Host terminal in system mode proposes action requiring admin approval', as
   // Verify approval decision executes the action
   const decideRes = await app.inject({
     method: 'POST',
-    url: `/api/admin/actions/${action.id}/decision`,
+    url: `/api/workspace/actions/${action.id}/decision`,
     headers: { authorization: `Bearer ${adminDeviceToken}` },
     payload: { decision: 'approve' }
   });

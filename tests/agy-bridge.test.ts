@@ -17,11 +17,12 @@ const {
   getAgyBridge,
   normalizeMcpSchema,
 } = await import('../src/server/agy-bridge.js');
-const { adminTools, createAdminThread, startAdminTurn } = await import('../src/server/admin-agent.js');
+const { createSession, startTurn, workspaceTools, shutdownWorkspace } = await import('../src/server/workspace-runtime.js');
 const { projectTools, projectThread } = await import('../src/server/project-agent.js');
 const { bindAgyBridgeConfig, invalidateExtensionProvidersCache, wrapAgyProviderConfig } = await import('../src/server/providers.js');
 
 let adminUser: any;
+let adminDevice: any;
 let operatorUser: any;
 let project: any;
 let release: any;
@@ -29,6 +30,7 @@ let release: any;
 before(() => {
   const adminInvite = s.issueInvite(undefined, 'owner');
   adminUser = s.redeemInvite(adminInvite.token, 'Bridge Owner').user;
+  adminDevice = s.put('devices', { userId: adminUser.id });
 
   project = s.put('projects', { name: 'Scoped Bridge Project' });
   const opInvite = s.issueInvite(undefined, 'operator', [project.id]);
@@ -45,6 +47,7 @@ before(() => {
 });
 
 after(async () => {
+  await shutdownWorkspace();
   s.db.close();
   await rm(dataRoot, { recursive: true, force: true }).catch(() => {});
 });
@@ -94,17 +97,35 @@ test('normalizeMcpSchema flattens TypeBox string literal unions and ensures obje
   assert.equal(normalized.properties.mode.anyOf, undefined);
 });
 
-test('createAgyToolBridge exposes adminTools over MCP JSON-RPC 2.0, validates deploy proposals, redacts secrets, and cleans up', async () => {
-  const thread = createAdminThread(adminUser.id);
-  const run = s.put('adminRuns', {
-    threadId: thread.id,
+test('createAgyToolBridge exposes admin workspace tools over MCP JSON-RPC 2.0, validates deploy proposals, redacts secrets, and cleans up', async () => {
+  s.put('connections', {
+    id: 'conn-agy',
+    name: 'Agy',
+    provider: 'agy',
+    ownerId: adminUser.id,
+    status: 'connected',
+  });
+  const session = createSession(adminUser.id, adminDevice.id, s.GLOBAL_WORKSPACE_PROJECT_ID, {
+    mode: 'host',
+    permissionMode: 'manual',
+    connectionId: 'conn-agy',
+    model: 'gemini-3.8-flash-low',
+  });
+  const turn = s.put('workspaceTurns', {
+    sessionId: session.id,
+    projectId: s.GLOBAL_WORKSPACE_PROJECT_ID,
     authorId: adminUser.id,
+    deviceId: adminDevice.id,
+    connectionId: 'conn-agy',
+    model: 'gemini-3.8-flash-low',
+    allowEdits: false,
+    allowCommands: false,
     status: 'running',
   });
 
   const started: any[] = [];
   const ended: any[] = [];
-  const tools = adminTools(run, { connectionId: 'conn-agy', model: 'gemini-3.8-flash-low' });
+  const tools = workspaceTools(turn, undefined, new AbortController().signal);
   const secretValue = 'sk-super-secret-bridge-token-999999';
   const leakyConn = s.put('connections', {
     name: 'Secret Provider',
@@ -212,16 +233,16 @@ test('createAgyToolBridge exposes adminTools over MCP JSON-RPC 2.0, validates de
     const listedNames = byId.get(2).result.tools.map((t: any) => t.name);
     assert.ok(listedNames.includes('request_admin_action'));
     assert.ok(listedNames.includes('self_status'));
-    const terminalSchema = byId.get(2).result.tools.find((t: any) => t.name === 'terminal').inputSchema;
-    assert.equal(terminalSchema.type, 'object');
+    const reqSchema = byId.get(2).result.tools.find((t: any) => t.name === 'request_admin_action').inputSchema;
+    assert.equal(reqSchema.type, 'object');
 
-    // Valid deploy request persisted an awaiting_approval action bound to thread + run
+    // Valid deploy request persisted an awaiting_approval action bound to session + turn
     const deployCall = byId.get(3).result;
     assert.ok(!deployCall.isError, JSON.stringify(deployCall));
     const createdAction = JSON.parse(deployCall.content[0].text);
     assert.equal(createdAction.status, 'awaiting_approval');
-    assert.equal(createdAction.threadId, thread.id);
-    assert.equal(createdAction.runId, run.id);
+    assert.equal(createdAction.workspaceSessionId, session.id);
+    assert.equal(createdAction.workspaceTurnId, turn.id);
     assert.equal(createdAction.action.kind, 'deploy');
     assert.equal(createdAction.action.deploymentId, release.id);
 
@@ -426,27 +447,31 @@ export default function (pi) {
   invalidateExtensionProvidersCache();
 
   try {
-    const thread = createAdminThread(adminUser.id);
-    const run = startAdminTurn(thread.id, adminUser.id, {
-      message: 'Check admin MCP bridge',
+    const session = createSession(adminUser.id, adminDevice.id, s.GLOBAL_WORKSPACE_PROJECT_ID, {
+      mode: 'host',
+      permissionMode: 'manual',
+    });
+    const turn = startTurn(adminUser.id, adminDevice.id, session.id, {
+      message: 'Check workspace admin MCP bridge',
       connectionId: agyConn.id,
       model: 'gemini-4-hydrogen',
       thinkingLevel: 'off',
-      context: { page: 'assistant' },
+      allowEdits: false,
+      allowCommands: false,
     });
     let finished: any;
     for (let n = 0; n < 300; n++) {
-      finished = s.get('adminRuns', run.id);
-      if (finished && finished.status !== 'running') break;
+      finished = s.get('workspaceTurns', turn.id);
+      if (finished && !['queued', 'running'].includes(finished.status)) break;
       await new Promise((r) => setTimeout(r, 20));
     }
     assert.equal(finished?.status, 'completed', finished?.error);
     const observed = JSON.parse(await readFile(observedPath, 'utf8'));
     assert.ok(observed.cwd, 'Expected agy streamSimple to receive bridge cwd');
     assert.equal(observed.hasMcp, true);
-    assert.match(observed.rules, /Orchestra Admin MCP Tools/);
+    assert.match(observed.rules, /Orchestra Project Assistant MCP Tools/);
     assert.match(observed.rules, /request_admin_action/);
-    assert.equal(existsSync(observed.cwd), false, 'Bridge dir must be cleaned up after admin turn');
+    assert.equal(existsSync(observed.cwd), false, 'Bridge dir must be cleaned up after admin workspace turn');
   } finally {
     s.del('adminPlugins', plugin.id);
     s.del('connections', agyConn.id);

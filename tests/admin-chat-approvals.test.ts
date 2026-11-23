@@ -11,11 +11,16 @@ process.env.RELAY_DATA_DIR = dataRoot;
 
 const s = await import('../src/server/store.js');
 const { createApp } = await import('../src/server/app.js');
-const { adminTools, createAdminThread, adminThread } = await import('../src/server/admin-agent.js');
+const {
+  createSession,
+  workspaceTools,
+  shutdownWorkspace
+} = await import('../src/server/workspace-runtime.js');
 const { proposeAction, decideAction } = await import('../src/server/admin-control.js');
 
 let app: any;
 let owner: any;
+let ownerDevice: any;
 let ownerToken = '';
 let mockConn: any;
 let mockServer: http.Server;
@@ -25,6 +30,7 @@ before(async () => {
   const redeemed = s.redeemInvite(invite.token, 'Owner Admin');
   owner = redeemed.user;
   ownerToken = redeemed.token;
+  ownerDevice = s.all('devices').find((d: any) => d.userId === owner.id)!;
 
   mockServer = http.createServer(async (req, res) => {
     let body = '';
@@ -80,6 +86,7 @@ before(async () => {
 });
 
 after(async () => {
+  await shutdownWorkspace();
   await app?.close();
   await new Promise<void>((resolve) => mockServer?.close(() => resolve()));
   s.db.close();
@@ -96,9 +103,22 @@ function api(url: string, method = 'GET', payload?: any, headers: Record<string,
 }
 
 test('request_admin_action validates releases, deduplicates pending deploys, and preserves direct proposeAction compatibility', async () => {
-  const thread = createAdminThread(owner.id);
-  const run = s.put('adminRuns', { threadId: thread.id, authorId: owner.id, status: 'running' });
-  const tools = adminTools(run, { connectionId: mockConn.id, model: 'fixture' });
+  const session = createSession(owner.id, ownerDevice.id, s.GLOBAL_WORKSPACE_PROJECT_ID, {
+    mode: 'host',
+    permissionMode: 'manual'
+  });
+  const turn = s.put('workspaceTurns', {
+    sessionId: session.id,
+    projectId: s.GLOBAL_WORKSPACE_PROJECT_ID,
+    authorId: owner.id,
+    deviceId: ownerDevice.id,
+    connectionId: mockConn.id,
+    model: 'fixture',
+    allowEdits: false,
+    allowCommands: false,
+    status: 'running'
+  });
+  const tools = workspaceTools(turn, undefined, new AbortController().signal);
   const requestTool = tools.find((t: any) => t.name === 'request_admin_action')!;
   const rollbackTool = tools.find((t: any) => t.name === 'request_rollback')!;
 
@@ -119,14 +139,14 @@ test('request_admin_action validates releases, deduplicates pending deploys, and
     /Release SHA does not match/
   );
 
-  // Accepts both object and JSON string, and deduplicates pending identical deploy on same thread
+  // Accepts both object and JSON string, and deduplicates pending identical deploy on same session
   const firstRes = await requestTool.execute('c4', {
     reason: 'Deploy ready release',
     action: { kind: 'deploy', deploymentId: ready.id, sha } as any,
   });
   const firstAction = JSON.parse(firstRes.content[0].text);
-  assert.equal(firstAction.threadId, thread.id);
-  assert.equal(firstAction.runId, run.id);
+  assert.equal(firstAction.workspaceSessionId, session.id);
+  assert.equal(firstAction.workspaceTurnId, turn.id);
   assert.equal(firstAction.status, 'awaiting_approval');
 
   const dupRes = await requestTool.execute('c5', {
@@ -136,89 +156,97 @@ test('request_admin_action validates releases, deduplicates pending deploys, and
   const dupAction = JSON.parse(dupRes.content[0].text);
   assert.equal(dupAction.id, firstAction.id);
 
-  // Rejects even in YOLO mode unless human approves; and request_rollback also binds runId
+  // Request rollback also binds workspaceSessionId & workspaceTurnId
   await writeFile(join(dataRoot, 'active-release.json'), JSON.stringify({ id: ready.id, sha: ready.sha }));
   const rollbackRes = await rollbackTool.execute('c6', { reason: 'Rollback check' });
   const rbAction = JSON.parse(rollbackRes.content[0].text);
-  assert.equal(rbAction.runId, run.id);
-  assert.equal(rbAction.threadId, thread.id);
+  assert.equal(rbAction.workspaceTurnId, turn.id);
+  assert.equal(rbAction.workspaceSessionId, session.id);
   assert.equal(rbAction.status, 'awaiting_approval');
 
   // Direct proposeAction without releases table row remains backwards-compatible
   const legacyDeploy = proposeAction(owner.id, 'Legacy test deploy', { kind: 'deploy', deploymentId: randomUUID(), sha });
   assert.equal(legacyDeploy.status, 'awaiting_approval');
+
+  s.put('workspaceTurns', { id: turn.id, status: 'completed' });
 });
 
-test('GET /api/admin/threads/:id includes enriched actions and invalidates ETag on action or linked release changes', async () => {
+test('GET /api/workspace/sessions/:id includes enriched actions and invalidates ETag on action or linked release changes', async () => {
   const sha = 'd'.repeat(40);
   const rel = s.put('releases', { sha, source: 'main', status: 'ready', health: 'passed', verifiedAt: '2026-11-20T12:30:00.000Z' });
-  const thread = createAdminThread(owner.id);
-  const run = s.put('adminRuns', { threadId: thread.id, authorId: owner.id, status: 'completed' });
+  const session = createSession(owner.id, ownerDevice.id, s.GLOBAL_WORKSPACE_PROJECT_ID, { mode: 'host' });
+  const turn = s.put('workspaceTurns', {
+    sessionId: session.id,
+    projectId: s.GLOBAL_WORKSPACE_PROJECT_ID,
+    authorId: owner.id,
+    deviceId: ownerDevice.id,
+    status: 'completed'
+  });
 
-  const initialRes = await api(`/api/admin/threads/${thread.id}?view=summary&coalesce=1`);
+  const initialRes = await api(`/api/workspace/sessions/${session.id}?after=0`);
   assert.equal(initialRes.statusCode, 200);
   assert.deepEqual(initialRes.json().actions, []);
   const etag0 = initialRes.headers.etag as string;
   assert.ok(etag0);
 
-  // POST /api/admin/actions accepts optional threadId
-  const createRes = await api('/api/admin/actions', 'POST', {
+  // POST /api/workspace/actions accepts optional workspaceSessionId
+  const createRes = await api('/api/workspace/actions', 'POST', {
     reason: 'Run diagnostic host check',
     action: { kind: 'host', command: 'uptime', cwd: '/tmp' },
-    threadId: thread.id,
+    workspaceSessionId: session.id,
+    projectId: s.GLOBAL_WORKSPACE_PROJECT_ID,
   });
   assert.equal(createRes.statusCode, 200);
   const hostAction = createRes.json();
-  assert.equal(hostAction.threadId, thread.id);
+  assert.equal(hostAction.workspaceSessionId, session.id);
 
-  const deployAction = proposeAction(owner.id, 'Deploy SHA dddd', { kind: 'deploy', deploymentId: rel.id, sha }, thread.id, run.id);
+  const deployAction = proposeAction(owner.id, 'Deploy SHA dddd', { kind: 'deploy', deploymentId: rel.id, sha }, {
+    workspaceSessionId: session.id,
+    workspaceTurnId: turn.id,
+    projectId: s.GLOBAL_WORKSPACE_PROJECT_ID
+  });
 
-  const notModifiedCheck0 = await api(`/api/admin/threads/${thread.id}?view=summary&coalesce=1`, 'GET', undefined, { 'if-none-match': etag0 });
-  assert.equal(notModifiedCheck0.statusCode, 200, 'Adding thread actions must bust ETag');
+  const notModifiedCheck0 = await api(`/api/workspace/sessions/${session.id}?after=0`, 'GET', undefined, { 'if-none-match': etag0 });
+  assert.equal(notModifiedCheck0.statusCode, 200, 'Adding session actions must bust ETag');
   const body1 = notModifiedCheck0.json();
   assert.equal(body1.actions.length, 2);
   const deploySummary = body1.actions.find((a: any) => a.id === deployAction.id);
-  assert.equal(deploySummary.runId, run.id);
+  assert.equal(deploySummary.workspaceTurnId, turn.id);
   assert.equal(deploySummary.releaseSummary.id, rel.id);
   assert.equal(deploySummary.releaseSummary.health, 'passed');
   const etag1 = notModifiedCheck0.headers.etag as string;
   assert.notEqual(etag1, etag0);
 
   // Unchanged fetch hits 304
-  const cachedRes = await api(`/api/admin/threads/${thread.id}?view=summary&coalesce=1`, 'GET', undefined, { 'if-none-match': etag1 });
+  const cachedRes = await api(`/api/workspace/sessions/${session.id}?after=0`, 'GET', undefined, { 'if-none-match': etag1 });
   assert.equal(cachedRes.statusCode, 304);
 
   // Updating linked release busts ETag
   s.put('releases', { id: rel.id, health: 'failed' });
-  const afterRelUpdate = await api(`/api/admin/threads/${thread.id}?view=summary&coalesce=1`, 'GET', undefined, { 'if-none-match': etag1 });
+  const afterRelUpdate = await api(`/api/workspace/sessions/${session.id}?after=0`, 'GET', undefined, { 'if-none-match': etag1 });
   assert.equal(afterRelUpdate.statusCode, 200);
-  // Wait: health vs status in ETag - make sure ETag checks status or release update! Let's check status transition too:
   s.put('releases', { id: rel.id, status: 'superseded' });
-  const afterRelStatusUpdate = await api(`/api/admin/threads/${thread.id}?view=summary&coalesce=1`, 'GET', undefined, { 'if-none-match': afterRelUpdate.headers.etag as string });
+  const afterRelStatusUpdate = await api(`/api/workspace/sessions/${session.id}?after=0`, 'GET', undefined, { 'if-none-match': afterRelUpdate.headers.etag as string });
   assert.equal(afterRelStatusUpdate.statusCode, 200);
   assert.equal(afterRelStatusUpdate.json().actions.find((a: any) => a.id === deployAction.id).releaseSummary.status, 'superseded');
 
   // Deciding an action updates status and busts ETag
   await decideAction(deployAction.id, 'reject', owner.id);
-  const afterDecision = await api(`/api/admin/threads/${thread.id}?view=summary&coalesce=1`, 'GET', undefined, { 'if-none-match': afterRelStatusUpdate.headers.etag as string });
+  const afterDecision = await api(`/api/workspace/sessions/${session.id}?after=0`, 'GET', undefined, { 'if-none-match': afterRelStatusUpdate.headers.etag as string });
   assert.equal(afterDecision.statusCode, 200);
   assert.equal(afterDecision.json().actions.find((a: any) => a.id === deployAction.id).status, 'rejected');
-
-  // Direct helper adminThread also includes actions
-  const full = adminThread(thread.id, owner.id);
-  assert.equal(full.actions.length, 2);
 });
 
-test('turn run binds runId onto tool-created deploy approval and thread SSE emits thread_update for adminActions', async () => {
+test('turn run binds workspaceTurnId onto tool-created deploy approval and session SSE emits session_update for adminActions', async () => {
   const sha = 'e'.repeat(40);
   const rel = s.put('releases', { sha, source: 'main', status: 'ready', health: 'passed', verifiedAt: '2026-11-20T13:00:00.000Z' });
-  const thread = createAdminThread(owner.id);
-  const otherThread = createAdminThread(owner.id);
+  const session = createSession(owner.id, ownerDevice.id, s.GLOBAL_WORKSPACE_PROJECT_ID, { mode: 'host' });
+  const otherSession = createSession(owner.id, ownerDevice.id, s.GLOBAL_WORKSPACE_PROJECT_ID, { mode: 'host' });
 
   // Start real HTTP listener on ephemeral localhost port for SSE check
   const address = await app.listen({ port: 0, host: '127.0.0.1' });
   const ac = new AbortController();
-  const sseRes = await fetch(`${address}/api/admin/threads/${thread.id}/events`, {
+  const sseRes = await fetch(`${address}/api/workspace/sessions/${session.id}/stream?after=0`, {
     headers: { authorization: `Bearer ${ownerToken}` },
     signal: ac.signal,
   });
@@ -239,31 +267,33 @@ test('turn run binds runId onto tool-created deploy approval and thread SSE emit
   try {
     await readUntil((t) => t.includes('event: ready'));
 
-    // Action on another thread must NOT notify this thread
-    proposeAction(owner.id, 'Other thread action', { kind: 'host', command: 'echo other', cwd: '/tmp' }, otherThread.id);
+    // Action on another session must NOT notify this session
+    proposeAction(owner.id, 'Other session action', { kind: 'host', command: 'echo other', cwd: '/tmp' }, { workspaceSessionId: otherSession.id });
     // Start a real turn that calls request_admin_action(kind=deploy)
-    const turnRes = await api(`/api/admin/threads/${thread.id}/messages`, 'POST', {
+    const turnRes = await api(`/api/workspace/sessions/${session.id}/messages`, 'POST', {
       message: 'Please propose deploy now',
       connectionId: mockConn.id,
       model: 'fixture',
       thinkingLevel: 'off',
+      allowEdits: false,
+      allowCommands: false,
     });
     assert.equal(turnRes.statusCode, 200);
-    const run = turnRes.json();
+    const turn = turnRes.json();
 
-    await readUntil((t) => t.includes('event: thread_update') && t.includes('"kind":"adminActions"'));
-    assert.equal(sseText.includes(otherThread.id), false);
+    await readUntil((t) => t.includes('event: session_update') && t.includes(rel.id) && t.includes('awaiting_approval'));
+    assert.equal(sseText.includes(otherSession.id), false);
 
     // Wait for turn completion
     for (let i = 0; i < 200; i++) {
-      const current = s.get('adminRuns', run.id);
-      if (current && current.status !== 'running') break;
+      const current = s.get('workspaceTurns', turn.id);
+      if (current && !['queued', 'running'].includes(current.status)) break;
       await new Promise((r) => setTimeout(r, 20));
     }
 
-    const threadSnap = (await api(`/api/admin/threads/${thread.id}?view=summary&coalesce=1`)).json();
-    const linked = threadSnap.actions.find((a: any) => a.runId === run.id);
-    assert.ok(linked, 'Expected tool-proposed deploy action linked to runId');
+    const snap = (await api(`/api/workspace/sessions/${session.id}?after=0`)).json();
+    const linked = snap.actions.find((a: any) => a.workspaceTurnId === turn.id);
+    assert.ok(linked, 'Expected tool-proposed deploy action linked to workspaceTurnId');
     assert.equal(linked.action.deploymentId, rel.id);
     assert.equal(linked.status, 'awaiting_approval');
   } finally {

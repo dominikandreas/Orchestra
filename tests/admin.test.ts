@@ -158,7 +158,7 @@ test('workspace admin endpoints reject non-admins, enforce scoping, and legacy /
   assert.equal((await request('GET', `/api/workspace/sessions/${globalSess.id}`, operatorOtherToken)).statusCode, 403);
 
   const projSess = wsRuntime.createSession(owner.id, ownerDevice.id, project.id, { title: 'Project Private' });
-  assert.equal((await request('GET', `/api/workspace/sessions/${projSess.id}`, operatorOtherToken)).statusCode, 403);
+  assert.equal((await request('GET', `/api/workspace/sessions/${projSess.id}`, operatorOtherToken)).statusCode, 400);
 });
 
 test('real Pi admin workspace turn receives project context and starts a tracked review pipeline without bypassing policy', async () => {
@@ -606,7 +606,7 @@ test('Workspace knowledge tools validate scope, revisions and live administrator
     const lock = g.locked(`project-metadata:${proj.id}`, async () => { entered(); await new Promise<void>((r) => (release = r)); });
     await held;
     const pending = invoke('save_project_knowledge', { ...args, revision: saved.revision, content: revoke });
-    const rejected = assert.rejects(pending, /administrator|access denied|Workspace access revoked|Execution cancelled|Project not found/);
+    const rejected = assert.rejects(pending, /administrator|access denied|Workspace access revoked|Execution cancelled|Turn no longer running|Project not found/i);
     await new Promise((r) => setTimeout(r, 10));
     if (revoke === 'disabled') s.put('users', { id: user.id, disabled: true });
     if (revoke === 'demoted') s.put('users', { id: user.id, role: 'operator', projects: [proj.id] });

@@ -310,8 +310,8 @@ test('workspace_state, inspect_job, inspect_record, request_admin_action, and pr
 
  // inspect_record paginates large action results without duplicating log/result
  const recAction = await callTool('inspect_record', { kind: 'action', id: action.id, offset: 0, limit: 500 });
- assert.ok(recAction.log.text.includes('BUILD_LOG_LINE'));
- assert.equal(recAction.log.hasMoreAfter, true);
+ assert.ok(recAction.output.text.includes('ACTION_OUT_'));
+ assert.equal(recAction.output.hasMoreAfter, true);
 
  s.put('workspaceTurns', { id: run.id, status: 'completed' });
  s.del('jobs', job.id);

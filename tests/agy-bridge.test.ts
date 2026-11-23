@@ -98,6 +98,13 @@ test('normalizeMcpSchema flattens TypeBox string literal unions and ensures obje
 });
 
 test('createAgyToolBridge exposes admin workspace tools over MCP JSON-RPC 2.0, validates deploy proposals, redacts secrets, and cleans up', async () => {
+  s.put('connections', {
+    id: 'conn-agy',
+    name: 'Agy',
+    provider: 'agy',
+    ownerId: adminUser.id,
+    status: 'connected',
+  });
   const session = createSession(adminUser.id, adminDevice.id, s.GLOBAL_WORKSPACE_PROJECT_ID, {
     mode: 'host',
     permissionMode: 'manual',

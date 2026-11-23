@@ -202,7 +202,7 @@ export function createProjectAssistantTools(ctx: ProjectAssistantToolContext) {
   };
 
   const repoReadScope = isGlobal
-    ? ({ kind: 'admin' } as const)
+    ? ({ kind: 'global' } as const)
     : ({ kind: 'project', projectId: session.projectId, allowSelf: initialIsAdmin && projectHasSelfRepo() } as const);
 
   const tools = [
@@ -280,6 +280,7 @@ export function createProjectAssistantTools(ctx: ProjectAssistantToolContext) {
         const project = resolveKnowledgeProject(a?.projectId);
         return saveProjectKnowledge(project, a.path, a.content, user, a.revision, () => {
           guardFn();
+          resolveKnowledgeProject(a?.projectId);
         });
       }
     ),

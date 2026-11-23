@@ -1122,10 +1122,10 @@ type RepoToolWrap = (
 ) => any;
 
 export function createRepoReadTools(
- scope: { kind: 'admin' } | { kind: 'project'; projectId: string; allowSelf?: boolean },
+ scope: { kind: 'global' } | { kind: 'project'; projectId: string; allowSelf?: boolean },
  wrapTool: RepoToolWrap
 ) {
- const isAdmin = scope.kind === 'admin';
+ const isAdmin = scope.kind === 'global';
  const allowSelf = isAdmin || (scope.kind === 'project' && Boolean(scope.allowSelf));
  const targetFields: Record<string, any> = allowSelf
   ? { repoId: Type.Optional(Type.String()), self: Type.Optional(Type.Boolean()) }

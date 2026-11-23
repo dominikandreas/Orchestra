@@ -213,21 +213,23 @@ test('ChatWorkspace renders global __global__ scope, inline & dock admin approva
     await act(async () => { jobPill.click(); });
     assert.ok(opened.includes('job:job-1'));
 
-    // Unscoped host Commands toggle enables when Edits is ON even without scopeId
-    const editsBtn = [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Edits') as HTMLButtonElement;
-    const cmdBtn = [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Commands') as HTMLButtonElement;
-    assert.equal(cmdBtn.disabled, true);
-    await act(async () => { editsBtn.click(); });
-    assert.equal(cmdBtn.disabled, false, 'Admin unscoped host Commands must enable when Edits is ON');
-    await act(async () => { editsBtn.click(); });
-    assert.equal(cmdBtn.disabled, true);
+    // Unscoped host Commands toggle enables when File edits is ON even without scopeId
+    const permPills = [...host.querySelectorAll('label.ws-perm-pill')];
+    const editsCheckbox = permPills.find((l) => l.textContent?.includes('File edits'))?.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    const cmdCheckbox = permPills.find((l) => l.textContent?.includes('Commands'))?.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    assert.ok(editsCheckbox && cmdCheckbox);
+    assert.equal(cmdCheckbox.disabled, true);
+    await act(async () => { editsCheckbox.click(); });
+    assert.equal(cmdCheckbox.disabled, false, 'Admin unscoped host Commands must enable when Edits is ON');
+    await act(async () => { editsCheckbox.click(); });
+    assert.equal(cmdCheckbox.disabled, true);
 
     // Approve & Deploy triggers /workspace/actions/:id/decision & restart notice banner
     const approveBtn = [...dock.querySelectorAll('button')].find((b) => b.textContent?.includes('Approve & Deploy')) as HTMLButtonElement;
     assert.ok(approveBtn);
     await act(async () => { approveBtn.click(); });
     assert.ok(calls.some((c) => c.path === '/workspace/actions/act-deploy-1/decision' && c.data?.decision === 'approve'));
-    assert.match(host.textContent!, /Restart initiated/);
+    assert.match(host.textContent!, /Deployment approved.*restarting Orchestra/i);
 
     // Dismiss restart banner cleanly cancels watcher
     const dismissRestart = host.querySelector('button[aria-label="Dismiss restart notice"]') as HTMLButtonElement;
@@ -249,11 +251,13 @@ test('ChatWorkspace supports running turn inline approvals, sidebar fork/subagen
   const calls: Array<{ path: string; method: string; data?: any }> = [];
 
   const todayIso = new Date().toISOString();
-  const sessions = [
+  let sessionRunning = true;
+  const baseSessions = [
     { id: 'root-sess', projectId: 'proj-1', title: 'Main Branch', agentName: 'Orchestra', mode: 'host', permissionMode: 'manual', status: 'running', connectionId: 'conn-1', model: 'fixture', created: todayIso, lastActivity: todayIso },
     { id: 'fork-sess', projectId: 'proj-1', forkedFromSessionId: 'root-sess', title: 'Alt Fork', agentName: 'Orchestra', mode: 'host', permissionMode: 'manual', status: 'idle', connectionId: 'conn-1', model: 'fixture', created: todayIso, lastActivity: todayIso },
     { id: 'child-sess', projectId: 'proj-1', parentSessionId: 'root-sess', title: 'Child Worker', agentName: 'Ada', mode: 'host', permissionMode: 'manual', status: 'idle', connectionId: 'conn-1', model: 'fixture', created: todayIso, lastActivity: todayIso }
   ];
+  const currentRootSession = () => ({ ...baseSessions[0], status: sessionRunning ? 'running' : 'idle' });
 
   const api = async (path: string, method = 'GET', data?: any) => {
     calls.push({ path, method, data });
@@ -261,7 +265,7 @@ test('ChatWorkspace supports running turn inline approvals, sidebar fork/subagen
       return {
         project: { id: 'proj-1', name: 'Alpha Project' },
         scopes: [],
-        sessions,
+        sessions: [currentRootSession(), ...baseSessions.slice(1)],
         agents: [{ id: 'default', name: 'Orchestra' }],
         skills: [{ id: 'sk-deploy', name: 'deploy-checklist', description: 'Deployment checklist', kind: 'skill', content: 'CHECKLIST_BODY', active: true }],
         sandbox: { available: false, reason: 'No docker' },
@@ -274,10 +278,10 @@ test('ChatWorkspace supports running turn inline approvals, sidebar fork/subagen
     if (path.endsWith('/connections')) return [{ id: 'conn-1', name: 'Fixture' }];
     if (path.includes('/sessions/root-sess?')) {
       return {
-        session: sessions[0],
+        session: currentRootSession(),
         turns: [
           { id: 't-done', sessionId: 'root-sess', message: 'First turn', status: 'completed', attachments: [{ name: 'spec.txt', size: 12 }], created: todayIso },
-          { id: 't-run', sessionId: 'root-sess', message: 'Deploy live', status: 'running', created: todayIso }
+          { id: 't-run', sessionId: 'root-sess', message: 'Deploy live', status: sessionRunning ? 'running' : 'completed', created: todayIso }
         ],
         events: [
           { seq: 1, type: 'user', data: { turnId: 't-done', text: 'First turn', attachments: [{ name: 'spec.txt', size: 12 }] }, created: todayIso },
@@ -340,6 +344,13 @@ test('ChatWorkspace supports running turn inline approvals, sidebar fork/subagen
 
     // User attachment filename rendered on turn
     assert.match(host.textContent!, /spec\.txt/);
+    assert.equal(host.querySelector('button[aria-label="Edit turn"]'), null, 'Edit turn must stay hidden while running');
+    assert.equal((host.querySelector('textarea[aria-label="Message"]') as HTMLTextAreaElement).disabled, true);
+
+    // Transition mock session/turn to idle/completed and wait for poll refresh
+    sessionRunning = false;
+    await act(async () => { await new Promise((r) => setTimeout(r, 760)); });
+    assert.equal((host.querySelector('textarea[aria-label="Message"]') as HTMLTextAreaElement).disabled, false);
 
     // Turn actions: Edit, Fork from here, header Fork
     const forkTurnBtn = host.querySelector('button[aria-label="Fork from here"]') as HTMLButtonElement;
@@ -361,7 +372,7 @@ test('ChatWorkspace supports running turn inline approvals, sidebar fork/subagen
     setControlValue(dom, composer, '/deploy');
     const skillListbox = host.querySelector('[role="listbox"][aria-label="Active skills"]');
     assert.ok(skillListbox, 'Expected slash command Skills autocomplete listbox');
-    const skillOpt = skillListbox.querySelector('button') as HTMLButtonElement;
+    const skillOpt = skillListbox.querySelector('[role="option"]') as HTMLButtonElement;
     await act(async () => { skillOpt.click(); });
     assert.match(composer.value, /deploy-checklist|CHECKLIST_BODY/);
 
@@ -372,8 +383,11 @@ test('ChatWorkspace supports running turn inline approvals, sidebar fork/subagen
     Object.defineProperty(fileInput, 'files', { value: [textFile], configurable: true });
     await act(async () => {
       fileInput.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
-      await new Promise((r) => setTimeout(r, 30));
     });
+    for (let i = 0; i < 30 && !host.querySelector('.attachment-chip'); i++) {
+      await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    }
+    assert.ok(host.querySelector('.attachment-chip'), 'Expected attachment chip to render before submit');
     const form = composer.closest('form')!;
     await act(async () => {
       form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
@@ -441,6 +455,7 @@ test('AgentsPage renders crisp top-level tabs without legacy box, SettingsPage r
             action: { kind: 'host', command: 'echo ok', cwd: '/tmp' },
             workspaceSessionId: 'sess-global-1',
             projectId: '__global__',
+            hasLog: true,
             created: '2026-11-22T10:00:00.000Z'
           }
         ]
@@ -486,12 +501,17 @@ test('AgentsPage renders crisp top-level tabs without legacy box, SettingsPage r
     });
     assert.match(host.textContent!, /Approvals Center/);
     assert.match(host.textContent!, /Verify host command approval/);
-    const viewLogBtn = [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('View Log')) as HTMLButtonElement;
-    assert.ok(viewLogBtn);
-    await act(async () => { viewLogBtn.click(); });
+    const logSummary = [...host.querySelectorAll('summary')].find((s) => s.textContent?.includes('Show execution output'));
+    assert.ok(logSummary, 'Expected Show execution output summary when hasLog is true');
+    const logDetails = logSummary.closest('details') as HTMLDetailsElement;
+    await act(async () => {
+      logDetails.open = true;
+      logDetails.dispatchEvent(new dom.window.Event('toggle'));
+    });
     assert.ok(fetchCalls.some((c) => c.url.includes('/api/workspace/actions/act-1/log')));
     assert.match(host.textContent!, /lazy loaded log line/);
-    const approveBtn = [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Approve') as HTMLButtonElement;
+    const approveBtn = [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('Approve & Run')) as HTMLButtonElement;
+    assert.ok(approveBtn);
     await act(async () => { approveBtn.click(); });
     assert.ok(fetchCalls.some((c) => c.url.includes('/api/workspace/actions/act-1/decision') && c.body?.decision === 'approve'));
 

@@ -227,7 +227,9 @@ export async function importPiSession(sourcePath, options = {}) {
       projectId,
       title: derivedTitle,
       destFile,
+      sessionFile: destFile,
       turnsCount: parsed.turns.length,
+      turnsImported: parsed.turns.length,
       dryRun: true
     };
   }
@@ -293,6 +295,36 @@ export async function importPiSession(sourcePath, options = {}) {
       JSON.stringify(sessionRecord)
     );
 
+    const compactionsByTurn = new Map();
+    let seenTurnIdx = -1;
+    for (const entry of parsed.entries) {
+      if (entry?.type === 'message' && entry.message?.role === 'user') {
+        seenTurnIdx += 1;
+      } else if (entry?.type === 'compaction') {
+        const list = compactionsByTurn.get(seenTurnIdx) || [];
+        list.push(entry);
+        compactionsByTurn.set(seenTurnIdx, list);
+      }
+    }
+
+    const insertCompaction = (comp, fallbackTs) => {
+      db.prepare('INSERT INTO events(job, type, data, created) VALUES(?, ?, ?, ?)').run(
+        sessionId,
+        'compaction',
+        JSON.stringify({
+          ...(comp.id ? { id: comp.id } : {}),
+          summary: comp.summary || '',
+          ...(comp.tokensBefore !== undefined ? { tokensBefore: comp.tokensBefore } : {}),
+          ...(comp.firstKeptEntryId ? { firstKeptEntryId: comp.firstKeptEntryId } : {})
+        }),
+        comp.timestamp || fallbackTs
+      );
+    };
+
+    for (const comp of compactionsByTurn.get(-1) || []) {
+      insertCompaction(comp, sessionCreated);
+    }
+
     let seq = 0;
     for (let i = 0; i < parsed.turns.length; i++) {
       const turn = parsed.turns[i];
@@ -300,6 +332,7 @@ export async function importPiSession(sourcePath, options = {}) {
       const turnId = uuidv7(uTime, seq++);
 
       const thinkingParts = [];
+      const toolCalls = [];
       const textEntries = [];
       for (const a of turn.assistantEntries) {
         const content = Array.isArray(a.message?.content)
@@ -310,6 +343,14 @@ export async function importPiSession(sourcePath, options = {}) {
           if (c.type === 'thinking' && c.thinking) {
             thinkingParts.push({
               text: c.thinking,
+              timestamp: a.timestamp || a.message?.timestamp
+            });
+          }
+          if ((c.type === 'toolCall' || c.type === 'tool_use') && c.name) {
+            toolCalls.push({
+              id: c.id || uuidv7(uTime, seq++),
+              name: c.name,
+              args: c.arguments ?? c.input ?? {},
               timestamp: a.timestamp || a.message?.timestamp
             });
           }
@@ -367,6 +408,22 @@ export async function importPiSession(sourcePath, options = {}) {
         );
       }
 
+      for (const tc of toolCalls) {
+        db.prepare('INSERT INTO events(job, type, data, created) VALUES(?, ?, ?, ?)').run(
+          sessionId,
+          'tool',
+          JSON.stringify({
+            turnId,
+            id: tc.id,
+            name: tc.name,
+            args: tc.args,
+            agentId: 'orchestra',
+            agentName: 'Orchestra'
+          }),
+          tc.timestamp || firstA
+        );
+      }
+
       if (textEntries.length > 0) {
         const combinedText = textEntries.map((t) => t.text).join('\n\n');
         const lastTextTs = textEntries[textEntries.length - 1].timestamp || lastA;
@@ -381,6 +438,10 @@ export async function importPiSession(sourcePath, options = {}) {
           }),
           lastTextTs
         );
+      }
+
+      for (const comp of compactionsByTurn.get(i) || []) {
+        insertCompaction(comp, lastA);
       }
     }
 
@@ -405,8 +466,10 @@ export async function importPiSession(sourcePath, options = {}) {
     sessionId,
     projectId,
     title: derivedTitle,
+    destFile,
     sessionFile: destFile,
     turnsCount: parsed.turns.length,
+    turnsImported: parsed.turns.length,
     dryRun: false
   };
 }

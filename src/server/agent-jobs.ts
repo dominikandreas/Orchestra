@@ -462,7 +462,7 @@ export function checkAgentJobs(scope: AgentScope, rawArgs: unknown) {
   const scopeProjectId = scopedProjectIdOf(scope);
   const allowAdminTargets = canUseAdminTargets(scope);
   const canCrossProject = isGlobalWorkspaceScope(scope);
-  const defaultScope = scope.kind === 'workspace' ? (isGlobalWorkspaceScope(scope) ? 'all' : 'project') : 'thread';
+  const defaultScope = scope.kind === 'workspace' && !isGlobalWorkspaceScope(scope) ? 'project' : 'thread';
   let effectiveScope = args.scope || defaultScope;
   if (scopeProjectId && effectiveScope === 'all') effectiveScope = 'project';
   if (scopeProjectId && args.projectId && args.projectId !== scopeProjectId) {

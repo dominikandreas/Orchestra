@@ -263,10 +263,11 @@ test('Global Admin Workspace session automatically continues interrupted turns a
 
   const lastWire = wireRequests.at(-1);
   const lastPrompt = wireText(lastWire.messages.filter((m: any) => m.role === 'user').at(-1));
-  assert.ok(lastPrompt.includes('System continuation:'));
+  assert.ok(lastPrompt.includes('[Automatic continuation after service restart]'));
   assert.ok(lastPrompt.includes(interruptedAction.id));
   assert.ok(lastPrompt.includes(pendingApproval.id));
-  assert.ok(lastPrompt.includes('Approval updates'));
+  assert.ok(lastPrompt.includes('Pending approval action(s)'));
+  assert.ok(lastPrompt.includes('Interrupted action(s)'));
   // Original user prompt must still be in Pi transcript.
   assert.ok(JSON.stringify(lastWire.messages).includes('Deploy and verify live service'));
 });

@@ -421,9 +421,7 @@ test('knowledge lazy loading, change summary, admin summary/thread SSE, and proj
  const pluginsRes = await req('GET', '/api/workspace/plugins');
  assert.equal(pluginsRes.statusCode, 200);
  assert.equal(pluginsRes.json().plugins.find((p: any) => p.id === plugin.id).content, undefined);
- const resList = await req('GET', '/api/resources');
- assert.equal(resList.statusCode, 200);
- assert.equal(resList.json().find((r: any) => r.id === skill.id).contentTruncated, true);
+ assert.equal(stateSnap.resources.find((r: any) => r.id === skill.id).contentTruncated, true);
  const fullSkillRes = await req('GET', `/api/resources/${skill.id}`);
  assert.equal(fullSkillRes.statusCode, 200);
  assert.equal(fullSkillRes.json().content, skill.content);

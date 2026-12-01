@@ -24,6 +24,13 @@ function ChangePipeline({id,repo,pipeline,open,onChange}:{id:string,repo?:Item,p
  const [busy,setBusy]=useState(false),[error,setError]=useState('');
  const request=useRef(0);
  const [evidenceDetails,setEvidenceDetails]=useState<Record<string,{loading?:boolean;result?:string;error?:string}>>({});
+ const evidenceStatusRef=useRef<Record<string,'loading'|'loaded'>>({});
+ const pipelineIdRef=useRef(id);
+ useEffect(()=>{
+  pipelineIdRef.current=id;
+  evidenceStatusRef.current={};
+  setEvidenceDetails({});
+ },[id]);
  useEffect(()=>{
   if(pipeline!==undefined)return;
   let disposed=false;
@@ -33,14 +40,18 @@ function ChangePipeline({id,repo,pipeline,open,onChange}:{id:string,repo?:Item,p
   return ()=>{disposed=true;++request.current;off();};
  },[id,pipeline]);
  const loadEvidence=useCallback(async(jobId:string)=>{
-  setEvidenceDetails(prev=>{
-   if(prev[jobId]?.result!==undefined||prev[jobId]?.loading)return prev;
-   return {...prev,[jobId]:{loading:true}};
-  });
+  if(evidenceStatusRef.current[jobId])return;
+  evidenceStatusRef.current[jobId]='loading';
+  const targetId=id;
+  setEvidenceDetails(prev=>({...prev,[jobId]:{loading:true}}));
   try{
-   const ev=await api(`/changes/${id}/pipeline/evidence/${jobId}`);
+   const ev=await api(`/changes/${targetId}/pipeline/evidence/${jobId}`);
+   if(pipelineIdRef.current!==targetId)return;
+   evidenceStatusRef.current[jobId]='loaded';
    setEvidenceDetails(prev=>({...prev,[jobId]:{result:ev.error||ev.result||'',loading:false}}));
   }catch(e){
+   if(pipelineIdRef.current!==targetId)return;
+   delete evidenceStatusRef.current[jobId];
    setEvidenceDetails(prev=>({...prev,[jobId]:{error:(e as Error).message,loading:false}}));
   }
  },[id]);
@@ -98,22 +109,33 @@ function ChangeWorkspace({
  const [forceReason,setForceReason]=useState('');
  const [deleteModal,setDeleteModal]=useState(false);
  const commentAttachments=useAttachmentState();
- const {busy:commentBusy,submit:submitComment}=useSubmit();
- const {busy:reviewBusy,submit:submitReview}=useSubmit();
+ const {busy:commentBusy,error:commentError,submit:submitComment}=useSubmit();
+ const {busy:reviewBusy,error:reviewError,submit:submitReview}=useSubmit();
  const [checkLogs,setCheckLogs]=useState<Record<string,{loading?:boolean;log?:string;error?:string}>>({});
+ const checkLogStatusRef=useRef<Record<string,'loading'|'loaded'>>({});
+ const changeIdRef=useRef(id);
+ useEffect(()=>{
+  changeIdRef.current=id;
+  checkLogStatusRef.current={};
+  setCheckLogs({});
+ },[id]);
 
  const loadCheckLog=useCallback(async(checkId:string)=>{
-  setCheckLogs(prev=>{
-   if(prev[checkId]?.log!==undefined||prev[checkId]?.loading)return prev;
-   return {...prev,[checkId]:{loading:true}};
-  });
+  if(checkLogStatusRef.current[checkId])return;
+  checkLogStatusRef.current[checkId]='loading';
+  const targetId=id;
+  setCheckLogs(prev=>({...prev,[checkId]:{loading:true}}));
   try{
    const res=await api(`/checks/${checkId}/log`);
+   if(changeIdRef.current!==targetId)return;
+   checkLogStatusRef.current[checkId]='loaded';
    setCheckLogs(prev=>({...prev,[checkId]:{log:res.log||'',loading:false}}));
   }catch(e){
+   if(changeIdRef.current!==targetId)return;
+   delete checkLogStatusRef.current[checkId];
    setCheckLogs(prev=>({...prev,[checkId]:{error:(e as Error).message,loading:false}}));
   }
- },[]);
+ },[id]);
 
  const load=useCallback(async()=>{
   const request=++generation.current;
@@ -325,7 +347,7 @@ function ChangeWorkspace({
     </div>
 
      <div className="stack-md" hidden={tab!=='discussion'}>
-      <ProjectConversation projectId={item.projectId||repo?.projectId} changeId={id}/>
+      <ProjectConversation projectId={item.projectId||repo?.projectId} changeId={id} active={tab==='discussion'}/>
       <details className="card padded change-task-evidence"><summary>Task evidence ({linkedJobs.length})</summary>
        <p className="muted">Execution transcripts are supporting evidence, not separate change conversations.</p>
        {linkedJobs.map((j:Item)=><details key={j.id}><summary>{j.title} · {kindLabel(j.kind)} · <Status value={j.status}/></summary><p>{j.error||j.summary||'Open the task for its transcript and artifacts.'}</p><button type="button" className="btn btn-sm" onClick={()=>go('sessions',j.id)}>Open task evidence <ArrowRight size={13}/></button></details>)}
@@ -379,6 +401,7 @@ function ChangeWorkspace({
           value={commentText}
           onChange={e=>setCommentText(e.target.value)}
          />
+         <ErrorNote>{commentError}</ErrorNote>
          <div className="composer-toolbar">
           <div className="composer-chips"/>
           <div className="composer-right">
@@ -456,6 +479,7 @@ function ChangeWorkspace({
          <Field label="Summary">
           <textarea rows={4} required value={reviewBody} onChange={e=>setReviewBody(e.target.value)} placeholder="Review notes and findings…"/>
          </Field>
+         <ErrorNote>{reviewError}</ErrorNote>
          <div className="form-actions">
           <button type="submit" className="btn btn-primary btn-sm" disabled={reviewBusy||!reviewBody.trim()}>
            {reviewBusy&&<Spinner/>}

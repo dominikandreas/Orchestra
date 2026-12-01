@@ -5,41 +5,20 @@ import {ErrorNote,Spinner} from './ui';
 
 type DiffLine={text:string,kind:'context'|'add'|'delete'|'meta',oldLine?:number,newLine?:number};
 type DiffFile={path:string,oldPath:string,lines:DiffLine[],binary:boolean};
-const unquote=(s:string)=>{try{return s.startsWith('"')?JSON.parse(s):s;}catch{return s;}};
-const cleanPath=(s:string)=>unquote(s.replace(/\t.*$/,'')).replace(/^[ab]\//,'');
 
-// Legacy parser kept for callers/tests; the workspace itself fetches only structured lazy endpoints.
-export function parseChangeDiff(raw:string):DiffFile[]{
- const files:DiffFile[]=[];
- let file:DiffFile|undefined,oldLine=0,newLine=0,inHunk=false;
- for(const text of raw.split('\n')){
-  if(text.startsWith('diff --git ')){
-   const paths=text.slice(11).match(/"(?:[^"\\]|\\.)*"|\S+/g)||[];
-   file={path:cleanPath(paths[1]||paths[0]||'Unknown file'),oldPath:cleanPath(paths[0]||''),lines:[],binary:false};
-   files.push(file);inHunk=false;continue;
-  }
-  if(!file)continue;
-  if(!inHunk&&/^(rename|copy) from /.test(text))file.oldPath=unquote(text.replace(/^(rename|copy) from /,''));
-  if(!inHunk&&/^(rename|copy) to /.test(text))file.path=unquote(text.replace(/^(rename|copy) to /,''));
-  if(!inHunk&&text.startsWith('--- ')){file.oldPath=cleanPath(text.slice(4));continue;}
-  if(!inHunk&&text.startsWith('+++ ')){const path=cleanPath(text.slice(4));file.path=path==='/dev/null'?file.oldPath:path;continue;}
-  const hunk=text.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
-  if(hunk){oldLine=+hunk[1];newLine=+hunk[2];inHunk=true;file.lines.push({text,kind:'meta'});continue;}
-  if(inHunk&&text.startsWith('+'))file.lines.push({text:text.slice(1),kind:'add',newLine:newLine++});
-  else if(inHunk&&text.startsWith('-'))file.lines.push({text:text.slice(1),kind:'delete',oldLine:oldLine++});
-  else if(inHunk&&text.startsWith(' '))file.lines.push({text:text.slice(1),kind:'context',oldLine:oldLine++,newLine:newLine++});
-  else if(text){file.lines.push({text,kind:'meta'});if(/^(Binary files|GIT binary patch)/.test(text))file.binary=true;}
- }
- return files;
-}
-
-export function normalizeChangeDiff(diff:string|Item|undefined):DiffFile[]{
- if(typeof diff==='string')return parseChangeDiff(diff);
- if(!diff)return [];
- if(Array.isArray(diff.files)&&diff.files.every((f:Item)=>Array.isArray(f.hunks)||Array.isArray(f.lines))){
-  return diff.files.map((f:Item)=>({path:f.path,oldPath:f.oldPath||f.path,binary:Boolean(f.binary),lines:(f.hunks?f.hunks.flatMap((h:Item)=>[{kind:'meta',text:h.header},...h.lines]):f.lines).map((l:Item)=>({text:l.text||'',kind:l.kind==='addition'?'add':l.kind==='deletion'?'delete':l.kind,oldLine:l.oldLine??undefined,newLine:l.newLine??undefined}))}));
- }
- return parseChangeDiff(diff.patch||diff.raw||diff.diff||'');
+function normalizeChangeDiff(diff:{files?:Item[]}|undefined):DiffFile[]{
+ if(!diff||!Array.isArray(diff.files))return [];
+ return diff.files.map((f:Item)=>({
+  path:f.path,
+  oldPath:f.oldPath||f.path,
+  binary:Boolean(f.binary),
+  lines:(f.hunks?f.hunks.flatMap((h:Item)=>[{kind:'meta',text:h.header},...h.lines]):f.lines||[]).map((l:Item)=>({
+   text:l.text||'',
+   kind:l.kind==='addition'?'add':l.kind==='deletion'?'delete':l.kind,
+   oldLine:l.oldLine??undefined,
+   newLine:l.newLine??undefined
+  }))
+ }));
 }
 
 export function ChangeDiff({id,active,sourceSha,targetSha,comments,canEdit,onComment}:{id:string,active:boolean,sourceSha:string,targetSha:string,comments:Item[],canEdit:boolean,onComment:()=>Promise<void>}){

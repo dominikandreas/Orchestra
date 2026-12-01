@@ -6,11 +6,17 @@ export function ExternalDeployments({api,deployments,repos,jobs,admin,refresh,op
  const [selected,select]=useState(''),[detail,setDetail]=useState<Item|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[repo,setRepo]=useState(''),[name,setName]=useState(''),[prompt,setPrompt]=useState(''),[revision,setRevision]=useState(''),[lines,setLines]=useState(100),[revisionPrompt,setRevisionPrompt]=useState(''),[reviewedDigest,setReviewedDigest]=useState<string|null>(null);
  const [opLogs,setOpLogs]=useState<Record<string,{loading?:boolean;log?:string;error?:string}>>({});
  const [versionContents,setVersionContents]=useState<Record<string,{loading?:boolean;content?:string;error?:string}>>({});
+ const opLogStatusRef=useRef<Record<string,'loading'|'loaded'>>({});
+ const versionStatusRef=useRef<Record<string,'loading'|'loaded'>>({});
+ const selectionSeqRef=useRef(0);
  // Polls and post-action refreshes share one generation-checked loader. A response
  // from an old selection (or an older poll) must never replace the reviewed target.
  const reload=useRef<()=>Promise<void>>(async()=>{});
  useEffect(()=>{
   let alive=true,sequence=0;
+  selectionSeqRef.current++;
+  opLogStatusRef.current={};
+  versionStatusRef.current={};
   setDetail(null);setReviewedDigest(null);setError('');setRevision('');setRevisionPrompt('');setOpLogs({});setVersionContents({});
   const update=async()=>{
    const request=++sequence;
@@ -24,15 +30,36 @@ export function ExternalDeployments({api,deployments,repos,jobs,admin,refresh,op
   return()=>{alive=false;off();clearInterval(timer);reload.current=async()=>{}};
  },[selected,api]);
  const loadOpLog=async(opId:string)=>{
-  setOpLogs(prev=>prev[opId]?.log!==undefined||prev[opId]?.loading?prev:{...prev,[opId]:{loading:true}});
-  try{const res=await api(`/external-operations/${opId}/log`);setOpLogs(prev=>({...prev,[opId]:{log:res.log||'',loading:false}}));}
-  catch(e){setOpLogs(prev=>({...prev,[opId]:{error:(e as Error).message,loading:false}}));}
+  if(opLogStatusRef.current[opId])return;
+  opLogStatusRef.current[opId]='loading';
+  const seq=selectionSeqRef.current;
+  setOpLogs(prev=>({...prev,[opId]:{loading:true}}));
+  try{
+   const res=await api(`/external-operations/${opId}/log`);
+   if(seq!==selectionSeqRef.current)return;
+   opLogStatusRef.current[opId]='loaded';
+   setOpLogs(prev=>({...prev,[opId]:{log:res.log||'',loading:false}}));
+  }catch(e){
+   if(seq!==selectionSeqRef.current)return;
+   delete opLogStatusRef.current[opId];
+   setOpLogs(prev=>({...prev,[opId]:{error:(e as Error).message,loading:false}}));
+  }
  };
  const loadVersionContent=async(versionId:string)=>{
-  if(!selected)return;
-  setVersionContents(prev=>prev[versionId]?.content!==undefined||prev[versionId]?.loading?prev:{...prev,[versionId]:{loading:true}});
-  try{const res=await api(`/external-deployments/${selected}/versions/${versionId}`);setVersionContents(prev=>({...prev,[versionId]:{content:res.content||'',loading:false}}));}
-  catch(e){setVersionContents(prev=>({...prev,[versionId]:{error:(e as Error).message,loading:false}}));}
+  if(!selected||versionStatusRef.current[versionId])return;
+  versionStatusRef.current[versionId]='loading';
+  const seq=selectionSeqRef.current;
+  setVersionContents(prev=>({...prev,[versionId]:{loading:true}}));
+  try{
+   const res=await api(`/external-deployments/${selected}/versions/${versionId}`);
+   if(seq!==selectionSeqRef.current)return;
+   versionStatusRef.current[versionId]='loaded';
+   setVersionContents(prev=>({...prev,[versionId]:{content:res.content||'',loading:false}}));
+  }catch(e){
+   if(seq!==selectionSeqRef.current)return;
+   delete versionStatusRef.current[versionId];
+   setVersionContents(prev=>({...prev,[versionId]:{error:(e as Error).message,loading:false}}));
+  }
  };
  useEffect(()=>setReviewedDigest(null),[detail?.connection?.digest]);
  const run=async(fn:()=>Promise<void>)=>{setBusy(true);setError('');try{await fn();await refresh();await reload.current()}catch(e){setError((e as Error).message)}finally{setBusy(false)}};

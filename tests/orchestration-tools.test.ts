@@ -4,7 +4,7 @@ import { mkdir, writeFile, readFile, rm, realpath } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createTempRoot, cleanupTempRoot } from './helpers/temp-dir.js';
-import { createGitRepoFixture } from './helpers/git-fixture.js';
+import { createGitRepoFixture, initGitSourceRepo } from './helpers/git-fixture.js';
 import { startOpenAISseMock } from './helpers/openai-sse-mock.js';
 
 const { root } = await createTempRoot('orchestra-orch-tools-');
@@ -235,6 +235,29 @@ test('repo_tree, repo_file, repo_search, and repo_commits work read-only and enf
   assert.ok(selfTree.entries.some((e: any) => e.name === 'admin-agent.ts'));
   assert.equal(s.all('repos').length, reposBefore);
  } finally {
+  if (prevOrchestraInstallation === undefined) delete process.env.ORCHESTRA_INSTALLATION;
+  else process.env.ORCHESTRA_INSTALLATION = prevOrchestraInstallation;
+ }
+
+ // ORCHESTRA_INSTALLATION takes precedence over cwd even when cwd is a valid git repo
+ const cwdGitRepo = join(root, 'cwd-git-repo');
+ await initGitSourceRepo(cwdGitRepo, {
+  files: { 'src/server/cwd-only.ts': '// cwd repo\n' },
+  commitMessage: 'CWD repo fixture'
+ });
+ const prevCwd = process.cwd();
+ process.chdir(cwdGitRepo);
+ process.env.ORCHESTRA_INSTALLATION = fallbackSelf;
+ try {
+  const precedenceTree = await callAdmin('repo_tree', { self: true, path: 'src/server' });
+  assert.ok(precedenceTree.entries.some((e: any) => e.name === 'admin-agent.ts'));
+  assert.ok(!precedenceTree.entries.some((e: any) => e.name === 'cwd-only.ts'));
+
+  delete process.env.ORCHESTRA_INSTALLATION;
+  const cwdFallbackTree = await callAdmin('repo_tree', { self: true, path: 'src/server' });
+  assert.ok(cwdFallbackTree.entries.some((e: any) => e.name === 'cwd-only.ts'));
+ } finally {
+  process.chdir(prevCwd);
   if (prevOrchestraInstallation === undefined) delete process.env.ORCHESTRA_INSTALLATION;
   else process.env.ORCHESTRA_INSTALLATION = prevOrchestraInstallation;
  }

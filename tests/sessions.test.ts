@@ -71,7 +71,7 @@ test('agent CRUD, permissions, audit logs, and /api/state visibility including a
   description:'Global',
   instructions:'Follow workspace standards.'
  });
- assert.equal(deniedGlobal.statusCode,400);
+ assert.equal(deniedGlobal.statusCode,403);
 
  // Admin creates workspace-wide agent
  const globalRes=await request('POST','/api/agents',ownerToken,{
@@ -110,7 +110,7 @@ test('agent CRUD, permissions, audit logs, and /api/state visibility including a
   name:'No',
   instructions:'No',
   projectId:project.id
- })).statusCode,400);
+ })).statusCode,403);
 
  // Verify /api/state exposes admin actions, plugins & adminPendingCount only to admins and omits legacy threads
  const act=store.put('adminActions',{authorId:owner.id,status:'awaiting_approval',reason:'Approve check',action:{kind:'host',command:'true',cwd:'/tmp'}});
@@ -140,10 +140,10 @@ test('agent CRUD, permissions, audit logs, and /api/state visibility including a
  assert.equal(patchRes.json().thinkingLevel,'xhigh');
 
  // Operator cannot convert project agent to workspace-wide
- assert.equal((await request('PATCH',`/api/agents/${projAgent.id}`,operatorToken,{projectId:null})).statusCode,400);
+ assert.equal((await request('PATCH',`/api/agents/${projAgent.id}`,operatorToken,{projectId:null})).statusCode,403);
 
  // Delete global agent requires admin
- assert.equal((await request('DELETE',`/api/agents/${globalAgent.id}`,operatorToken)).statusCode,400);
+ assert.equal((await request('DELETE',`/api/agents/${globalAgent.id}`,operatorToken)).statusCode,403);
  const delRes=await request('DELETE',`/api/agents/${globalAgent.id}`,ownerToken);
  assert.equal(delRes.statusCode,200);
  assert.equal(store.get('agents',globalAgent.id),undefined);

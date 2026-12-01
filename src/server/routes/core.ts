@@ -12,7 +12,7 @@ import {
   summarizePlugin,
   summarizeResource
 } from '../protocol.js';
-import { runtime, safeConnection } from '../providers.js';
+import { hasHostConfiguredAuth, isCliProvider, runtime, safeConnection } from '../providers.js';
 import {
   admin,
   all,
@@ -69,19 +69,22 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
     if (sendNotModifiedIfMatch(req, reply, etag)) return;
     const visible = (x: Row) => !x.projectId || canProject(u, x.projectId);
     const r = includeProviders ? await runtime() : undefined;
+    const isAdmin = admin(u);
     const providers = r
-      ? r.getProviders().map((p) => ({
-          id: p.id,
-          name: p.name,
-          methods: r.hasConfiguredAuth(p.id) || (p as any).baseUrl?.startsWith('cli:')
-            ? []
-            : [...(p.auth.apiKey?.login ? ['api_key'] : []), ...(p.auth.oauth ? ['oauth'] : [])],
-          models: r.getModels(p.id).map((m) => ({ id: m.id, name: m.name }))
-        }))
+      ? await Promise.all(
+          r.getProviders().map(async (p) => ({
+            id: p.id,
+            name: p.name,
+            methods: (isAdmin && (await hasHostConfiguredAuth(r, p.id))) || isCliProvider(r, p.id)
+              ? []
+              : [...(p.auth.apiKey?.login ? ['api_key'] : []), ...(p.auth.oauth ? ['oauth'] : [])],
+            models: r.getModels(p.id).map((m) => ({ id: m.id, name: m.name }))
+          }))
+        )
       : undefined;
     const rawJobs = all('jobs').filter(visible);
     const rawResources = all('resources').filter(visible);
-    const rawDeployments = all('deployments').concat(all('previews')).filter(visible);
+    const rawDeployments = all('deployments').filter(visible);
     const rawMcp = all('mcpServers').filter((s) => !s.projectId || canProject(u, s.projectId)).map((s) => safeMcpServer(s, u));
     const rawConnections = all('connections')
       .filter((c) => c.ownerId === u.id || admin(u) || (c.shared && (c.projects || []).some((p: string) => canProject(u, p))))

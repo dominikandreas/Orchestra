@@ -148,7 +148,7 @@ test('workspace admin endpoints reject non-admins, enforce scoping, and legacy /
   assert.equal((await request('GET', `/api/workspace/sessions/${globalSess.id}`, operatorOtherToken)).statusCode, 403);
 
   const projSess = wsRuntime.createSession(owner.id, ownerDevice.id, project.id, { title: 'Project Private' });
-  assert.equal((await request('GET', `/api/workspace/sessions/${projSess.id}`, operatorOtherToken)).statusCode, 400);
+  assert.equal((await request('GET', `/api/workspace/sessions/${projSess.id}`, operatorOtherToken)).statusCode, 403);
 });
 
 test('real Pi admin workspace turn receives project context and starts a tracked review pipeline without bypassing policy', async () => {
@@ -265,6 +265,7 @@ test('admin approval executes merge action with admin authorization', async () =
   await git.git(wt, 'add', '.');
   await git.git(wt, 'commit', '-m', 'feature commit');
   const c = await git.createChange(r, 'relay/admin-merge', 'main', 'Admin merge feature', owner.id);
+  s.put('reviews', { changeId: c.id, authorId: owner.id, sourceSha: c.sourceSha, targetSha: c.targetSha, verdict: 'approved' });
   const a = control.proposeAction(owner.id, 'Admin requested merge', { kind: 'merge', changeId: c.id, sourceSha: c.sourceSha, targetSha: c.targetSha });
   assert.equal(a.status, 'awaiting_approval');
   await control.decideAction(a.id, 'approve', owner.id);

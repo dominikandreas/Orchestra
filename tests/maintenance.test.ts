@@ -803,9 +803,9 @@ test('awaiting_approval does not stall repo/VACUUM, pipelineId protects open pla
 
 test('maintenance REST endpoints enforce admin access, update policy, run sweeps, and scheduler stops cleanly', async () => {
   assert.equal((await req('GET', '/api/self/maintenance')).statusCode, 401);
-  assert.equal((await req('GET', '/api/self/maintenance', viewerToken)).statusCode, 400);
-  assert.equal((await req('PUT', '/api/self/maintenance', viewerToken, { enabled: false })).statusCode, 400);
-  assert.equal((await req('POST', '/api/self/maintenance/run', viewerToken, {})).statusCode, 400);
+  assert.equal((await req('GET', '/api/self/maintenance', viewerToken)).statusCode, 403);
+  assert.equal((await req('PUT', '/api/self/maintenance', viewerToken, { enabled: false })).statusCode, 403);
+  assert.equal((await req('POST', '/api/self/maintenance/run', viewerToken, {})).statusCode, 403);
 
   const getRes = await req('GET', '/api/self/maintenance', ownerToken);
   assert.equal(getRes.statusCode, 200);

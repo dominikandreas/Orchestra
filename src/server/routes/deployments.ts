@@ -27,15 +27,16 @@ import { command } from '../git.js';
 import { enqueue } from '../jobs.js';
 import { makeEtag, sendNotModifiedIfMatch } from '../protocol.js';
 import { audit, canOperate, canProject, get, put, storeRevision } from '../store.js';
+import { httpError } from '../http-error.js';
 import { id, str, type AppContext } from './context.js';
 
 export function registerDeploymentRoutes(app: FastifyInstance, ctx: AppContext): void {
   const getDeploymentEntity = (req: any, deployId: string, write = false) => {
-    const p = get('deployments', deployId) || get('previews', deployId);
-    if (!p) throw Error('Deployment not found');
+    const p = get('deployments', deployId);
+    if (!p) throw httpError(404, 'Deployment not found');
     const projectId = p.projectId;
     if (!(write ? canOperate(ctx.user(req), projectId) : canProject(ctx.user(req), projectId))) {
-      throw Error('Project access denied');
+      throw httpError(403, 'Project access denied');
     }
     return p;
   };

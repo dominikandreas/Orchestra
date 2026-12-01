@@ -36,13 +36,11 @@ export async function pruneJobWorktreesPass(
 
   const activeDeployPaths = normalizePathSet(
     all('deployments')
-      .concat(all('previews'))
       .filter((d) => ['starting', 'running'].includes(d.status))
       .map((d) => d.path)
   );
   const activeDeployJobIds = new Set(
     all('deployments')
-      .concat(all('previews'))
       .filter((d) => ['starting', 'running'].includes(d.status) && d.jobId)
       .map((d) => d.jobId)
   );
@@ -141,16 +139,12 @@ export async function pruneOrphanDirsPass(
   );
   const referencedJobIds = new Set(all('jobs').map((j) => j.id));
   const referencedReleaseIds = new Set(all('releases').map((r) => r.id));
-  const referencedDeployIds = new Set(
-    all('deployments')
-      .concat(all('previews'))
-      .map((d) => d.id)
-  );
+  const referencedDeployIds = new Set(all('deployments').map((d) => d.id));
   const referencedPaths = normalizePathSet([
     ...protectedPaths,
     ...all('jobs').map((j) => j.path),
     ...all('releases').map((r) => r.path),
-    ...all('deployments').concat(all('previews')).map((d) => d.path)
+    ...all('deployments').map((d) => d.path)
   ]);
 
   const removeIfOld = async (dirPath: string): Promise<boolean> => {
@@ -279,9 +273,7 @@ export async function pruneDeploymentsPass(
   counts: MaintenanceCounts
 ): Promise<void> {
   const cutoffMs = policy.stoppedDeploymentHours * HOUR_MS;
-  const targets = all('deployments')
-    .concat(all('previews'))
-    .filter((d) => ['stopped', 'failed'].includes(d.status));
+  const targets = all('deployments').filter((d) => ['stopped', 'failed'].includes(d.status));
   for (const dep of targets) {
     if (nowMs - rowTimestampMs(dep, nowMs) < cutoffMs) continue;
     const owningJob = dep.jobId ? get('jobs', dep.jobId) : undefined;
@@ -425,7 +417,7 @@ export async function pruneGitReposPass(
           protectedBranches.add(`relay/${j.id}`);
         }
       }
-      for (const d of all('deployments').concat(all('previews')).filter((x) => x.repoId === repo.id)) {
+      for (const d of all('deployments').filter((x) => x.repoId === repo.id)) {
         protectedBranches.add(`relay/deploy-${d.id}`);
       }
       for (const rel of all('releases')) {
@@ -470,7 +462,7 @@ export async function pruneGitReposPass(
           }
         } else if (branch.startsWith('relay/deploy-')) {
           const depId = branch.slice('relay/deploy-'.length);
-          if (!get('deployments', depId) && !get('previews', depId)) {
+          if (!get('deployments', depId)) {
             shouldPrune = commitAgeMs >= orphanMs;
           }
         } else if (mergedIntoBase.has(branch)) {

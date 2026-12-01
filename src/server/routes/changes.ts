@@ -7,6 +7,7 @@ import { emitAutomation, maybeAutoMerge } from '../jobs.js';
 import { makeEtag, sendNotModifiedIfMatch, summarizeCheck, summarizeComment, summarizePipeline } from '../protocol.js';
 import { admin, all, audit, canProject, get, put } from '../store.js';
 import { structuredChangeDiff, structuredChangeFileDiff } from '../structured-diff.js';
+import { httpError } from '../http-error.js';
 import { assertNoActiveExecution, attachmentSchema, id, imageSchema, str, type AppContext } from './context.js';
 
 export function registerChangeRoutes(app: FastifyInstance, ctx: AppContext): void {
@@ -70,16 +71,16 @@ export function registerChangeRoutes(app: FastifyInstance, ctx: AppContext): voi
     const c = ctx.entity(req, 'changes', req.params.id);
     const pipeline = getChangePipeline(c.id);
     const ev = (pipeline?.evidence || []).find((e: any) => e.jobId === req.params.jobId);
-    if (!ev) throw Error('Evidence not found');
+    if (!ev) throw httpError(404, 'Evidence not found');
     if (sendNotModifiedIfMatch(req, reply, makeEtag('evidence', c.id, ev.jobId, pipeline?.updated))) return;
     return ev;
   });
 
   app.get('/api/checks/:id/log', (req: any, reply) => {
     const ck = get('checks', req.params.id);
-    if (!ck) throw Error('Check not found');
+    if (!ck) throw httpError(404, 'Check not found');
     const projectId = get('jobs', ck.jobId)?.projectId || get('changes', ck.changeId)?.projectId;
-    if (!projectId || !canProject(ctx.user(req), projectId)) throw Error('Project access denied');
+    if (!projectId || !canProject(ctx.user(req), projectId)) throw httpError(403, 'Project access denied');
     if (sendNotModifiedIfMatch(req, reply, makeEtag('check-log', ck.id, ck.updated, ck.status))) return;
     return { id: ck.id, status: ck.status, exitCode: ck.exitCode, log: ck.log || '' };
   });
@@ -137,7 +138,7 @@ export function registerChangeRoutes(app: FastifyInstance, ctx: AppContext): voi
   app.delete('/api/changes/:id', async (req: any) => {
     const c = ctx.entity(req, 'changes', req.params.id, true);
     const u = ctx.user(req);
-    if (!admin(u) && c.authorId !== u.id) throw Error('Only administrators or the author can delete a change request');
+    if (!admin(u) && c.authorId !== u.id) throw httpError(403, 'Only administrators or the author can delete a change request');
     assertNoActiveExecution({ changeId: c.id });
     await deleteChangeCascade(c);
     ctx.changeRefreshAt.delete(c.id);
@@ -167,7 +168,7 @@ export function registerChangeRoutes(app: FastifyInstance, ctx: AppContext): voi
     if ((b.side || b.sourceSha || b.targetSha) && !file) throw Error('Revision anchors require an inline comment');
     if (file) {
       const repo = get('repos', c.repoId);
-      if (!repo) throw Error('Repository not found');
+      if (!repo) throw httpError(404, 'Repository not found');
       const sourceSha = await revision(repo, c.source);
       const targetSha = await revision(repo, c.target);
       if (sourceSha !== c.sourceSha || targetSha !== c.targetSha || (b.sourceSha && b.sourceSha !== sourceSha) || (b.targetSha && b.targetSha !== targetSha)) {

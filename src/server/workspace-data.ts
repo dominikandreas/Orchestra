@@ -13,6 +13,7 @@ export function virtualGlobalProject(): Row {
   updated: ''
  };
 }
+import { httpError } from './http-error.js';
 import { projectKnowledge } from './project-metadata.js';
 import { locked } from './git.js';
 import { gitOutput, spawnGit } from './git-process.js';
@@ -43,15 +44,16 @@ export function isProtectedRelPath(relPath: string): boolean {
 
 export function access(userId:string,deviceId:string,projectId:string,write=false){
  const user=get('users',userId),device=get('devices',deviceId);
- if(!user||user.disabled||device?.userId!==userId)throw Error('Workspace access revoked');
+ if(!user||user.disabled||device?.userId!==userId)throw httpError(403,'Workspace access revoked');
  if(projectId===GLOBAL_WORKSPACE_PROJECT_ID){
-  if(!admin(user))throw Object.assign(Error('Administrator access required for global workspace'),{statusCode:403});
+  if(!admin(user))throw httpError(403,'Administrator access required for global workspace');
   return user;
  }
- if(!get('projects',projectId)||!(write?canOperate(user,projectId):canProject(user,projectId)))throw Error('Workspace access revoked');
+ if(!get('projects',projectId))throw httpError(404,'Project not found');
+ if(!(write?canOperate(user,projectId):canProject(user,projectId)))throw httpError(403,'Workspace access revoked');
  return user;
 }
-export function scoped(kind:string,id:string,projectId:string){const row=get(kind,id);if(!row||row.projectId!==projectId)throw Error('Workspace resource outside project');return row;}
+export function scoped(kind:string,id:string,projectId:string){const row=get(kind,id);if(!row)throw httpError(404,'Not found');if(row.projectId!==projectId)throw httpError(403,'Workspace resource outside project');return row;}
 export function inside(root:string,path:string){const rel=relative(root,path);return rel===''||(!rel.startsWith('..'+sep)&&rel!=='..'&&!rel.startsWith(sep));}
 export function safeId(id:string){if(!/^[a-zA-Z0-9_-]{1,160}$/.test(id))throw Error('Invalid workspace ID');return id;}
 export const checkoutPath=(repoId:string)=>join(dataDir,'workspace-checkouts',safeId(repoId));

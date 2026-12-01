@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { httpError } from './http-error.js';
 import { randomUUID } from 'node:crypto';
 import { enqueue, signalJob } from './jobs.js';
 import { DEFAULT_CHECK_LOG_TAIL, formatPipelineContext, truncateText } from './agent-context.js';
@@ -26,7 +27,7 @@ export function pipelineStageDefaults(): Record<string, { connectionId?: string 
   return get('system', STAGE_DEFAULTS_ID)?.stages || {};
 }
 export async function savePipelineStageDefaults(input: unknown, user: Row) {
-  if (!user || user.disabled || !admin(user)) throw Error('Active administrator access required');
+  if (!user || user.disabled || !admin(user)) throw httpError(403, 'Active administrator access required');
   const parsed = stageDefaultsSchema.parse(input ?? {});
   const stages: Record<string, any> = {};
   for (const [stage, value] of Object.entries(parsed.stages)) {
@@ -91,9 +92,9 @@ export function getChangePipeline(changeId: string): Row | undefined {
 function access(changeId: string, user: Row, write = true) {
   const change = get('changes', changeId);
   const repo = change && get('repos', change.repoId);
-  if (!change || !repo) throw Error('Change request not found');
+  if (!change || !repo) throw httpError(404, 'Change request not found');
   if (!user || user.disabled || !(write ? canOperate(user, repo.projectId) : canProject(user, repo.projectId)))
-    throw Error('Project access denied');
+    throw httpError(403, 'Project access denied');
   return { change, repo };
 }
 function pause(p: Row, reason: string, status = 'paused') {
@@ -129,7 +130,7 @@ export function stopChangePipeline(changeId: string, user: Row, dependencies: Pi
   return transaction(() => {
     access(changeId, user);
     const p = getChangePipeline(changeId);
-    if (!p) throw Error('Pipeline not found');
+    if (!p) throw httpError(404, 'Pipeline not found');
     if (p.status === 'stopped') return p;
     const stopped = put('changePipelines', { id: p.id, status: 'stopped', reason: 'Stopped by user', finished: new Date().toISOString() });
     const job = p.currentJobId && get('jobs', p.currentJobId);
@@ -339,7 +340,7 @@ export function resumeChangePipeline(changeId: string, input: unknown, user: Row
   return transaction(() => {
     const { change } = access(changeId, user);
     const p = getChangePipeline(changeId);
-    if (!p) throw Error('Pipeline not found');
+    if (!p) throw httpError(404, 'Pipeline not found');
     if (change.status !== 'open') throw Error('Change request is closed');
     if (!['paused', 'blocked', 'finished', 'ready'].includes(p.status)) throw Error('Only a paused, blocked, finished or ready pipeline can be resumed');
     if (p.currentJobId && activeStatuses.includes(get('jobs', p.currentJobId)?.status)) throw Error('The current pipeline task is still active');
@@ -392,7 +393,7 @@ export function registerChangePipelineRoutes(app: FastifyInstance, dependencies:
   app.post('/api/changes/:id/pipeline/stop', (req: any) => stopChangePipeline(req.params.id, req.user, dependencies));
   app.post('/api/changes/:id/pipeline/resume', (req: any) => resumeChangePipeline(req.params.id, req.body, req.user));
   app.get('/api/pipeline-stage-defaults', (req: any) => {
-    if (!req.user || req.user.disabled) throw Error('Access denied');
+    if (!req.user || req.user.disabled) throw httpError(403, 'Access denied');
     return { stages: pipelineStageDefaults(), order: PIPELINE_STAGES };
   });
   app.put('/api/pipeline-stage-defaults', async(req: any) => ({ stages: await savePipelineStageDefaults(req.body, req.user), order: PIPELINE_STAGES }));

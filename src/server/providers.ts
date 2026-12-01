@@ -573,6 +573,30 @@ export function safeConnection(c:any,r?:any){
  return safe;
 }
 
+export async function hasHostConfiguredAuth(r: ModelRuntime, providerId: string): Promise<boolean> {
+ if (r.hasConfiguredAuth(providerId)) return true;
+ try {
+  return Boolean(await r.checkAuth(providerId));
+ } catch {
+  return false;
+ }
+}
+
+export function isCliProvider(r: ModelRuntime, providerId: string): boolean {
+ const provider = r.getProvider(providerId) as any;
+ if (
+  (typeof provider?.baseUrl === "string" && provider.baseUrl.startsWith("cli:")) ||
+  provider?.api === "agy-runner"
+ ) {
+  return true;
+ }
+ return r.getModels(providerId).some(
+  (m: any) =>
+   (typeof m?.baseUrl === "string" && m.baseUrl.startsWith("cli:")) ||
+   m?.api === "agy-runner"
+ );
+}
+
 export function isAllowedWorkspaceModel(connection: Record<string, any>, model: any): boolean {
  if (!model) return false;
  if (typeof model.baseUrl === 'string' && /^https?:\/\//.test(model.baseUrl)) return true;

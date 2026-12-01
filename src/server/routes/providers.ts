@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { runtime, safeConnection } from '../providers.js';
+import { hasHostConfiguredAuth, isCliProvider, runtime, safeConnection } from '../providers.js';
+import { httpError } from '../http-error.js';
 import { admin, del, get, installationDeviceId, put } from '../store.js';
 import { id, isHttpUrl, str, type AppContext } from './context.js';
 
@@ -35,16 +36,19 @@ export function registerProviderRoutes(app: FastifyInstance, ctx: AppContext): v
     }
   };
 
-  app.get('/api/providers', async () => {
+  app.get('/api/providers', async (req: any) => {
     const r = await runtime();
-    return r.getProviders().map((p) => ({
-      id: p.id,
-      name: p.name,
-      methods: r.hasConfiguredAuth(p.id) || (p as any).baseUrl?.startsWith('cli:')
-        ? []
-        : [...(p.auth.apiKey?.login ? ['api_key'] : []), ...(p.auth.oauth ? ['oauth'] : [])],
-      models: r.getModels(p.id).map((m) => ({ id: m.id, name: m.name, reasoning: Boolean(m.reasoning) }))
-    }));
+    const isAdmin = admin(ctx.user(req));
+    return Promise.all(
+      r.getProviders().map(async (p) => ({
+        id: p.id,
+        name: p.name,
+        methods: (isAdmin && (await hasHostConfiguredAuth(r, p.id))) || isCliProvider(r, p.id)
+          ? []
+          : [...(p.auth.apiKey?.login ? ['api_key'] : []), ...(p.auth.oauth ? ['oauth'] : [])],
+        models: r.getModels(p.id).map((m) => ({ id: m.id, name: m.name, reasoning: Boolean(m.reasoning) }))
+      }))
+    );
   });
 
   app.post('/api/connections', async (req) => {
@@ -83,13 +87,16 @@ export function registerProviderRoutes(app: FastifyInstance, ctx: AppContext): v
     if (b.shared) ctx.needAdmin(req);
     for (const p of b.projects) ctx.entity(req, 'projects', p, true);
     const r = await runtime();
-    const isAutoConnected = r.hasConfiguredAuth(b.provider) || (!b.config && (r.getProvider(b.provider) as any)?.baseUrl?.startsWith('cli:'));
+    const isCli = !b.config && isCliProvider(r, b.provider);
+    if (isCli) ctx.needAdmin(req);
+    const isAutoConnected = admin(ctx.user(req)) && (isCli || (await hasHostConfiguredAuth(r, b.provider)));
     return safeConnection(put('connections', { ...b, ownerId: ctx.user(req).id, status: isAutoConnected ? 'connected' : 'disconnected' }), r);
   });
 
   const connection = (req: any) => {
     const c = get('connections', req.params.id);
-    if (!c || (c.ownerId !== ctx.user(req).id && !admin(ctx.user(req)))) throw Error('Connection access denied');
+    if (!c) throw httpError(404, 'Connection not found');
+    if (c.ownerId !== ctx.user(req).id && !admin(ctx.user(req))) throw httpError(403, 'Connection access denied');
     return c;
   };
 
@@ -121,11 +128,18 @@ export function registerProviderRoutes(app: FastifyInstance, ctx: AppContext): v
   app.post('/api/connections/:id/login', async (req: any) => {
     const c = connection(req);
     const b = ctx.body(req, z.object({ method: z.enum(['api_key', 'oauth', 'ambient']) }));
-    const r = await runtime(c.id);
-    if (b.method === 'ambient' || r.hasConfiguredAuth(c.provider) || (r.getProvider(c.provider) as any)?.baseUrl?.startsWith('cli:')) {
+    const hostRuntime = await runtime();
+    const isCli = !c.config && isCliProvider(hostRuntime, c.provider);
+    if (b.method === 'ambient' || isCli) {
+      ctx.needAdmin(req);
       put('connections', { ...c, status: 'connected' });
       return { ok: true, status: 'connected' };
     }
+    if (admin(ctx.user(req)) && (await hasHostConfiguredAuth(hostRuntime, c.provider))) {
+      put('connections', { ...c, status: 'connected' });
+      return { ok: true, status: 'connected' };
+    }
+    const r = await runtime(c.id);
     connection(req);
     const now = Date.now();
     pruneSettledLogins(now);

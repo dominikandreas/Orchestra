@@ -939,6 +939,7 @@ test('Area 4: adminActions YOLO vs manual enforcement, agent-jobs includeActions
   const alwaysManualPayloads = [
     { kind: 'deploy', deploymentId: readyRel.id, sha: dummySha },
     { kind: 'rollback', selection: 'sel' },
+    { kind: 'merge', changeId: '11111111-1111-4111-8111-111111111111', sourceSha: 'a'.repeat(40), targetSha: 'b'.repeat(40) },
     { kind: 'plugin_install', source: 'npm:example-pkg@1.0.0' },
     { kind: 'plugin_update', source: 'npm:example-pkg@1.0.0' },
     { kind: 'plugin_remove', source: 'npm:example-pkg@1.0.0' },

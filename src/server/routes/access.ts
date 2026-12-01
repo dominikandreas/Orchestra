@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { admin, all, audit, del, get, GLOBAL_WORKSPACE_PROJECT_ID, issueInvite, put } from '../store.js';
+import { httpError } from '../http-error.js';
 import { id, type AppContext } from './context.js';
 
 export function registerAccessRoutes(app: FastifyInstance, ctx: AppContext): void {
@@ -19,12 +20,12 @@ export function registerAccessRoutes(app: FastifyInstance, ctx: AppContext): voi
     let inv;
     if (b.userId) {
       const target = get('users', b.userId);
-      if (!target) throw Error('User not found');
+      if (!target) throw httpError(404, 'User not found');
       if (target.disabled) throw Error('Cannot issue an invite for a disabled user');
       inv = issueInvite(b.userId, target.role, target.projects || []);
     } else {
       for (const p of b.projects) {
-        if (p === GLOBAL_WORKSPACE_PROJECT_ID || !get('projects', p)) throw Error('Project not found');
+        if (p === GLOBAL_WORKSPACE_PROJECT_ID) throw httpError(400, 'Project not found'); if (!get('projects', p)) throw httpError(404, 'Project not found');
       }
       inv = issueInvite(undefined, b.role, b.projects);
     }
@@ -35,7 +36,7 @@ export function registerAccessRoutes(app: FastifyInstance, ctx: AppContext): voi
   app.delete('/api/invites/:id', (req: any) => {
     ctx.needAdmin(req);
     const inv = get('invites', req.params.id);
-    if (!inv) throw Error('Invite not found');
+    if (!inv) throw httpError(404, 'Invite not found');
     del('invites', inv.id);
     audit(ctx.user(req).id, 'invite.delete', inv.id);
     return { ok: true };
@@ -43,7 +44,7 @@ export function registerAccessRoutes(app: FastifyInstance, ctx: AppContext): voi
 
   app.delete('/api/devices/:id', (req: any) => {
     const d = get('devices', req.params.id);
-    if (!d) throw Error('Device not found');
+    if (!d) throw httpError(404, 'Device not found');
     if (d.userId !== ctx.user(req).id) ctx.needAdmin(req);
     del('devices', d.id);
     audit(ctx.user(req).id, 'device.delete', d.id);
@@ -54,9 +55,9 @@ export function registerAccessRoutes(app: FastifyInstance, ctx: AppContext): voi
     ctx.needAdmin(req);
     const b = ctx.body(req, z.object({ role: z.enum(['owner', 'admin', 'operator', 'viewer']).optional(), projects: z.array(id).optional(), disabled: z.boolean().optional() }));
     const target = get('users', req.params.id);
-    if (!target) throw Error('User not found');
+    if (!target) throw httpError(404, 'User not found');
     if ((target.role === 'owner' || b.role === 'owner') && ctx.user(req).role !== 'owner') {
-      throw Error('Only an owner can manage owners');
+      throw httpError(403, 'Only an owner can manage owners');
     }
     if (
       target.role === 'owner' &&
@@ -67,7 +68,7 @@ export function registerAccessRoutes(app: FastifyInstance, ctx: AppContext): voi
     }
     if (b.projects !== undefined) {
       for (const p of b.projects) {
-        if (p === GLOBAL_WORKSPACE_PROJECT_ID || !get('projects', p)) throw Error('Project not found');
+        if (p === GLOBAL_WORKSPACE_PROJECT_ID) throw httpError(400, 'Project not found'); if (!get('projects', p)) throw httpError(404, 'Project not found');
       }
     }
     const updated = put('users', { id: target.id, ...b });

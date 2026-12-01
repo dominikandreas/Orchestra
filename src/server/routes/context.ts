@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { httpError } from '../http-error.js';
 import {
   admin,
   all,
@@ -109,26 +110,26 @@ export interface AppContext {
 export function createAppContext(): AppContext {
   const user = (req: any): Row => req.user;
   const needAdmin = (req: any) => {
-    if (!admin(user(req))) throw Error('Administrator access required');
+    if (!admin(user(req))) throw httpError(403, 'Administrator access required');
   };
   const entity = (req: any, type: string, key: string, write = false): Row => {
     if (type === 'projects' && key === GLOBAL_WORKSPACE_PROJECT_ID) {
       throw Object.assign(Error('__global__ is a virtual workspace scope only'), { statusCode: 400 });
     }
     const r = get(type, key);
-    if (!r) throw Error('Not found');
+    if (!r) throw httpError(404, 'Not found');
     const projectId = type === 'projects' ? r.id : r.projectId;
     const allowed = !projectId
       ? (write ? admin(user(req)) : true)
       : (write ? canOperate(user(req), projectId) : canProject(user(req), projectId));
-    if (!allowed) throw Error('Project access denied');
+    if (!allowed) throw httpError(403, 'Project access denied');
     return r;
   };
   const guardProjectWrite = (req: any, projectId: string) => {
     const actor = get('users', user(req).id);
-    if (!actor || actor.disabled || !get('projects', projectId) || !canOperate(actor, projectId)) {
-      throw Error('Project access denied');
-    }
+    if (!actor || actor.disabled) throw httpError(403, 'Project access denied');
+    if (!get('projects', projectId)) throw httpError(404, 'Project not found');
+    if (!canOperate(actor, projectId)) throw httpError(403, 'Project access denied');
   };
   const base = (req: any) =>
     process.env.RELAY_BASE_URL || `${process.env.RELAY_TLS_CERT ? 'https' : 'http'}://${req.headers.host}`;

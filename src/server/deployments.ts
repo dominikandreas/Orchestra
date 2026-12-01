@@ -1,5 +1,6 @@
 import http from 'node:http';
 import https from 'node:https';
+import { randomBytes } from 'node:crypto';
 import { readFileSync, existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import httpProxy from 'http-proxy';
@@ -7,6 +8,8 @@ import { all, get, put, del, token, hash, type Row } from './store.js';
 import { command, createWorktree, revision, locked, branches, git, onBranchUpdated } from './git.js';
 
 export const IMAGE_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._/:@-]+$/;
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const LAST_USED_THROTTLE_MS = 60_000;
 
 export type DeploymentOptions = {
   branch?: string;
@@ -14,15 +17,40 @@ export type DeploymentOptions = {
   customName?: string | null;
 };
 
-function putDeployment(record: { id?: string } & Partial<Row>) {
-  if (record.id && get('deployments', record.id)) {
-    return put('deployments', record);
-  }
-  if (record.id && get('previews', record.id)) {
-    return put('previews', record);
-  }
-  return put('deployments', record);
+const lastUsedSeenAt = new Map<string, number>();
+const lastUsedPersistedAt = new Map<string, number>();
+
+function recordDeploymentLastUsed(id: string, now = Date.now()) {
+  lastUsedSeenAt.set(id, now);
+  lastUsedPersistedAt.set(id, now);
 }
+
+function clearDeploymentLastUsed(id: string) {
+  lastUsedSeenAt.delete(id);
+  lastUsedPersistedAt.delete(id);
+}
+
+function touchDeploymentLastUsed(p: Row, now = Date.now()) {
+  lastUsedSeenAt.set(p.id, now);
+  const lastPersisted = lastUsedPersistedAt.get(p.id) ?? (typeof p.lastUsed === 'number' ? p.lastUsed : 0);
+  if (now - lastPersisted >= LAST_USED_THROTTLE_MS) {
+    lastUsedPersistedAt.set(p.id, now);
+    put('deployments', { id: p.id, lastUsed: now });
+  }
+}
+
+function getPreviewOriginUrl(): string | undefined {
+  const raw = (process.env.RELAY_PREVIEW_URL || process.env.ORCHESTRA_PREVIEW_URL || '').trim();
+  return raw ? raw.replace(/\/+$/, '') : undefined;
+}
+
+function isSameOriginPreviewAllowed(): boolean {
+  const val = process.env.RELAY_ALLOW_SAME_ORIGIN_PREVIEW ?? process.env.ORCHESTRA_ALLOW_SAME_ORIGIN_PREVIEW;
+  return val === '1' || val === 'true';
+}
+
+const SAME_ORIGIN_BLOCKED_MESSAGE =
+  'Same-origin deployment proxying is disabled to protect the Orchestra origin. Configure RELAY_PREVIEW_URL for an isolated preview origin, or set RELAY_ALLOW_SAME_ORIGIN_PREVIEW=1 to explicitly opt in.';
 
 async function runAndWaitForDeploymentContainer(params: {
   deploymentId: string;
@@ -110,7 +138,8 @@ export async function prepareDeploymentStart(
   }
   if (!targetSha) throw Error(`Branch "${targetBranch}" not found in repository`);
 
-  const p = putDeployment({
+  const now = Date.now();
+  const p = put('deployments', {
     ...(existingId ? { id: existingId } : {}),
     repoId: repo.id,
     projectId: repo.projectId,
@@ -122,8 +151,9 @@ export async function prepareDeploymentStart(
     lifetimeMinutes,
     customName: customName ?? (existingId ? null : undefined),
     error: null,
-    lastUsed: Date.now()
+    lastUsed: now
   });
+  recordDeploymentLastUsed(p.id, now);
 
   return { deployment: p, image, containerPort };
 }
@@ -150,7 +180,7 @@ export async function launchDeploymentContainer(
       previewCommand: repo.previewCommand,
       timeoutMessage: 'Deployment did not become ready within 60 seconds. Check container logs.'
     });
-    return putDeployment({
+    return put('deployments', {
       id: deployment.id,
       status: 'running',
       port,
@@ -161,7 +191,7 @@ export async function launchDeploymentContainer(
       error: null
     });
   } catch (e) {
-    putDeployment({ id: deployment.id, status: 'failed', name, error: String(e) });
+    put('deployments', { id: deployment.id, status: 'failed', name, error: String(e) });
     throw e;
   }
 }
@@ -184,7 +214,7 @@ export async function startDeployment(
 export const startPreview = startDeployment;
 
 export async function updateDeployment(deploymentId: string, newSha?: string) {
-  const d = get('deployments', deploymentId) || get('previews', deploymentId);
+  const d = get('deployments', deploymentId);
   if (!d || !d.path || !d.branch) return;
   if (['stopped'].includes(d.status)) return;
   const repo = get('repos', d.repoId);
@@ -193,7 +223,7 @@ export async function updateDeployment(deploymentId: string, newSha?: string) {
   const currentSha = newSha || await revision(repo, d.branch).catch(() => undefined);
   if (!currentSha || currentSha === d.sha) return;
 
-  putDeployment({ id: d.id, status: 'starting', error: null });
+  put('deployments', { id: d.id, status: 'starting', error: null });
   try {
     if (!repo.previewCommand) throw Error('Set a deployment/preview command in repository settings first.');
     const image = repo.image || 'node:24-bookworm';
@@ -204,11 +234,11 @@ export async function updateDeployment(deploymentId: string, newSha?: string) {
     await locked(repo.id, async () => {
       if (!existsSync(wtPath)) {
         wtPath = await createWorktree(repo, `deploy-${d.id}`, d.branch);
-        putDeployment({ id: d.id, path: wtPath });
+        put('deployments', { id: d.id, path: wtPath });
       }
       await git(wtPath, 'reset', '--hard', currentSha);
       await git(wtPath, 'clean', '-fd');
-      putDeployment({ id: d.id, sha: currentSha });
+      put('deployments', { id: d.id, sha: currentSha });
     });
 
     if (d.name) {
@@ -226,15 +256,17 @@ export async function updateDeployment(deploymentId: string, newSha?: string) {
       previewCommand: repo.previewCommand,
       timeoutMessage: 'Deployment did not become ready within 60 seconds after branch update.'
     });
-    return putDeployment({ id: d.id, status: 'running', port, name, path: wtPath, branch: d.branch, sha: currentSha, error: null, lastUsed: Date.now() });
+    const now = Date.now();
+    recordDeploymentLastUsed(d.id, now);
+    return put('deployments', { id: d.id, status: 'running', port, name, path: wtPath, branch: d.branch, sha: currentSha, error: null, lastUsed: now });
   } catch (e) {
-    putDeployment({ id: d.id, status: 'failed', error: String(e) });
+    put('deployments', { id: d.id, status: 'failed', error: String(e) });
   }
 }
 
 export function notifyBranchUpdated(repoId: string, branchName: string) {
   const repo = get('repos', repoId);
-  const matching = all('deployments').concat(all('previews')).filter(d =>
+  const matching = all('deployments').filter(d =>
     d.repoId === repoId &&
     (d.branch === branchName || (!d.branch && branchName === repo?.base)) &&
     ['running', 'starting'].includes(d.status)
@@ -246,7 +278,7 @@ export function notifyBranchUpdated(repoId: string, branchName: string) {
 onBranchUpdated(notifyBranchUpdated);
 
 export async function syncDeployments() {
-  const active = all('deployments').concat(all('previews')).filter(d => d.status === 'running' && d.branch);
+  const active = all('deployments').filter(d => d.status === 'running' && d.branch);
   for (const d of active) {
     const repo = get('repos', d.repoId);
     if (!repo) continue;
@@ -260,14 +292,15 @@ export async function syncDeployments() {
 }
 
 export async function stopDeployment(id: string) {
-  const p = get('deployments', id) || get('previews', id);
+  const p = get('deployments', id);
   if (p?.name) await command('docker', ['rm', '-f', p.name]).catch(() => {});
-  return putDeployment({ id, status: 'stopped' });
+  clearDeploymentLastUsed(id);
+  return put('deployments', { id, status: 'stopped' });
 }
 export const stopPreview = stopDeployment;
 
 export async function prepareDeploymentRestart(id: string) {
-  const p = get('deployments', id) || get('previews', id);
+  const p = get('deployments', id);
   if (!p) throw Error('Deployment not found');
   const repo = get('repos', p.repoId);
   if (!repo) throw Error('Repository not found');
@@ -299,7 +332,7 @@ export async function restartDeployment(id: string) {
 }
 
 export async function configureDeployment(id: string, config: { branch?: string; lifetimeMinutes?: number; customName?: string | null }) {
-  const d = get('deployments', id) || get('previews', id);
+  const d = get('deployments', id);
   if (!d) throw Error('Deployment not found');
   const repo = get('repos', d.repoId);
   if (!repo) throw Error('Repository not found');
@@ -313,25 +346,29 @@ export async function configureDeployment(id: string, config: { branch?: string;
   }
 
   let branchChanged = false;
+  let targetSha: string | undefined;
   if (config.branch && config.branch !== d.branch) {
-    const targetSha = await revision(repo, config.branch).catch(() => undefined);
+    targetSha = await revision(repo, config.branch).catch(() => undefined);
     if (!targetSha) throw Error(`Branch "${config.branch}" not found in repository`);
     patch.branch = config.branch;
-    patch.sha = targetSha;
     branchChanged = true;
+    // Do not pre-overwrite d.sha when updateDeployment will run and compare SHAs.
+    if (d.status !== 'running' || !d.path) {
+      patch.sha = targetSha;
+    }
   }
 
-  putDeployment(patch);
+  put('deployments', patch);
 
-  if (branchChanged && d.status === 'running') {
-    void updateDeployment(d.id, patch.sha).catch(() => {});
+  if (branchChanged && d.status === 'running' && d.path) {
+    void updateDeployment(d.id, targetSha).catch(() => {});
   }
 
-  return get('deployments', id) || get('previews', id);
+  return get('deployments', id);
 }
 
 export async function removeDeployment(id: string) {
-  const p = get('deployments', id) || get('previews', id);
+  const p = get('deployments', id);
   if (!p) return { ok: true };
   if (p.name) {
     await command('docker', ['rm', '-f', p.name]).catch(() => {});
@@ -352,8 +389,8 @@ export async function removeDeployment(id: string) {
   } else if (worktreePath && existsSync(worktreePath)) {
     await rm(worktreePath, { recursive: true, force: true }).catch(() => {});
   }
+  clearDeploymentLastUsed(id);
   del('deployments', id);
-  del('previews', id);
   for (const g of all('previewGrants').filter(g => g.deploymentId === id || g.previewId === id)) {
     del('previewGrants', g.id);
   }
@@ -361,8 +398,7 @@ export async function removeDeployment(id: string) {
 }
 
 export async function cleanupStoppedDeployments(projectId?: string) {
-  const allList = all('deployments').concat(all('previews'));
-  const target = allList.filter(d =>
+  const target = all('deployments').filter(d =>
     (!projectId || projectId === 'all' || d.projectId === projectId) &&
     ['stopped', 'failed'].includes(d.status)
   );
@@ -375,12 +411,45 @@ export async function cleanupStoppedDeployments(projectId?: string) {
 }
 
 export function deploymentLink(p: Row, userId: string, baseUrlOrHost: string, prefix = 'deployment') {
-  const raw = token();
-  put('previewGrants', { hash: hash(raw), previewId: p.id, deploymentId: p.id, userId, expires: Date.now() + 10 * 60000 });
-  if (process.env.RELAY_PREVIEW_URL) return `${process.env.RELAY_PREVIEW_URL}/open#${raw}`;
+  const previewUrl = getPreviewOriginUrl();
   const root = baseUrlOrHost.startsWith('http://') || baseUrlOrHost.startsWith('https://')
     ? baseUrlOrHost
     : `${process.env.RELAY_TLS_CERT ? 'https' : 'http'}://${baseUrlOrHost}`;
+  const sameOriginAllowed = isSameOriginPreviewAllowed();
+
+  if (previewUrl) {
+    let parsedPreview: URL;
+    try {
+      parsedPreview = new URL(previewUrl);
+    } catch {
+      throw Object.assign(Error(`Invalid RELAY_PREVIEW_URL: ${previewUrl}`), { statusCode: 400 });
+    }
+    if (!sameOriginAllowed) {
+      let parsedRoot: URL | undefined;
+      try {
+        parsedRoot = new URL(root);
+      } catch {}
+      if (parsedRoot && parsedPreview.origin === parsedRoot.origin) {
+        throw Object.assign(
+          Error('RELAY_PREVIEW_URL must use a separate origin from the Orchestra dashboard unless RELAY_ALLOW_SAME_ORIGIN_PREVIEW=1 is explicitly enabled.'),
+          { statusCode: 400 }
+        );
+      }
+    }
+    const raw = token();
+    put('previewGrants', { hash: hash(raw), previewId: p.id, deploymentId: p.id, userId, expires: Date.now() + 10 * 60000 });
+    return `${previewUrl}/open#${raw}`;
+  }
+
+  if (!sameOriginAllowed) {
+    throw Object.assign(
+      Error('Isolated preview origin is not configured. Set RELAY_PREVIEW_URL to a dedicated preview origin (for example http://localhost:4311), or set RELAY_ALLOW_SAME_ORIGIN_PREVIEW=1 to explicitly allow unsafe same-origin proxying.'),
+      { statusCode: 400 }
+    );
+  }
+
+  const raw = token();
+  put('previewGrants', { hash: hash(raw), previewId: p.id, deploymentId: p.id, userId, expires: Date.now() + 10 * 60000 });
   return `${root.replace(/\/+$/, '')}/${prefix}/${p.id}/open#${raw}`;
 }
 export function previewLink(p: Row, userId: string, baseUrlOrHost: string) {
@@ -399,14 +468,34 @@ function parseCookies(header?: string): Record<string, string> {
 
 function stripOrchestraCookies(header?: string): string | undefined {
   if (!header) return undefined;
-  const kept = header.split(';').map(c => c.trim()).filter(c => !c.startsWith('relay_') && !c.startsWith('orchestra_'));
+  const kept = header
+    .split(';')
+    .map(c => c.trim())
+    .filter(c => c && !c.toLowerCase().startsWith('relay_') && !c.toLowerCase().startsWith('orchestra_'));
   return kept.length ? kept.join('; ') : undefined;
 }
 
-export function authorizeDeployment(req: http.IncomingMessage, deploymentId: string): Row | null {
-  const p = get('deployments', deploymentId) || get('previews', deploymentId);
-  if (!p || p.status !== 'running') return null;
+function isAuthorizedForDeploymentUser(u: Row | undefined, p: Row): boolean {
+  return Boolean(u && !u.disabled && (['owner', 'admin'].includes(u.role) || (u.projects || []).includes(p.projectId)));
+}
+
+function authorizeDeploymentRequest(req: http.IncomingMessage, deploymentId?: string): Row | null {
   const cookies = parseCookies(req.headers.cookie);
+
+  if (!deploymentId) {
+    const secret = cookies['relay_deployment'] || cookies['relay_preview'];
+    const grant = secret ? all('previewGrants').find(g => g.hash === hash(secret) && g.expires > Date.now()) : undefined;
+    const id = grant ? (grant.deploymentId || grant.previewId) : undefined;
+    const p = id ? get('deployments', id) : undefined;
+    const u = grant ? get('users', grant.userId) : undefined;
+    if (!p || p.status !== 'running' || !isAuthorizedForDeploymentUser(u, p)) return null;
+    touchDeploymentLastUsed(p);
+    return p;
+  }
+
+  const p = get('deployments', deploymentId);
+  if (!p || p.status !== 'running') return null;
+
   const secret = cookies[`relay_deployment_${deploymentId}`] || cookies[`relay_preview_${deploymentId}`] || cookies['relay_preview'];
   if (secret) {
     const g = all('previewGrants').find(g =>
@@ -415,8 +504,8 @@ export function authorizeDeployment(req: http.IncomingMessage, deploymentId: str
       g.expires > Date.now()
     );
     const u = g && get('users', g.userId);
-    if (u && !u.disabled && (['owner', 'admin'].includes(u.role) || (u.projects || []).includes(p.projectId))) {
-      putDeployment({ id: p.id, lastUsed: Date.now() });
+    if (isAuthorizedForDeploymentUser(u, p)) {
+      touchDeploymentLastUsed(p);
       return p;
     }
   }
@@ -424,18 +513,23 @@ export function authorizeDeployment(req: http.IncomingMessage, deploymentId: str
   if (rawAuth) {
     const d = all('devices').find(d => d.hash === hash(rawAuth));
     const u = d && get('users', d.userId);
-    if (u && !u.disabled && (['owner', 'admin'].includes(u.role) || (u.projects || []).includes(p.projectId))) {
-      putDeployment({ id: p.id, lastUsed: Date.now() });
+    if (isAuthorizedForDeploymentUser(u, p)) {
+      touchDeploymentLastUsed(p);
       return p;
     }
   }
   return null;
 }
+
+export function authorizeDeployment(req: http.IncomingMessage, deploymentId: string): Row | null {
+  return authorizeDeploymentRequest(req, deploymentId);
+}
 export const authorizePreview = authorizeDeployment;
 
-export function claimGrantToken(deploymentId: string, rawToken: string, isSecure = false): string[] | null {
+function claimGrant(deploymentId: string | undefined, rawToken: string, isSecure = false): string[] | null {
+  if (!rawToken) return null;
   const g = all('previewGrants').find(g =>
-    (g.deploymentId === deploymentId || g.previewId === deploymentId) &&
+    (!deploymentId || g.deploymentId === deploymentId || g.previewId === deploymentId) &&
     g.hash === hash(rawToken) &&
     g.expires > Date.now() &&
     !g.claimed
@@ -444,24 +538,40 @@ export function claimGrantToken(deploymentId: string, rawToken: string, isSecure
   const secret = token();
   put('previewGrants', { ...g, hash: hash(secret), claimed: true, expires: Date.now() + 8 * 3600000 });
   const sec = isSecure ? '; Secure' : '';
+  if (deploymentId) {
+    return [
+      `relay_deployment_${deploymentId}=${secret}; Path=/; HttpOnly; SameSite=Lax${sec}`,
+      `relay_preview_${deploymentId}=${secret}; Path=/; HttpOnly; SameSite=Lax${sec}`,
+      `relay_active_deployment=${deploymentId}; Path=/; SameSite=Lax${sec}`,
+      `relay_active_preview=${deploymentId}; Path=/; SameSite=Lax${sec}`
+    ];
+  }
   return [
-    `relay_deployment_${deploymentId}=${secret}; Path=/; HttpOnly; SameSite=Lax${sec}`,
-    `relay_preview_${deploymentId}=${secret}; Path=/; HttpOnly; SameSite=Lax${sec}`,
-    `relay_active_deployment=${deploymentId}; Path=/; SameSite=Lax${sec}`,
-    `relay_active_preview=${deploymentId}; Path=/; SameSite=Lax${sec}`
+    `relay_deployment=${secret}; HttpOnly; SameSite=Strict; Path=/${sec}`,
+    `relay_preview=${secret}; HttpOnly; SameSite=Strict; Path=/${sec}`
   ];
 }
 
-function renderOpenPage(deploymentId: string, kind = 'deployment'): string {
+export function claimGrantToken(deploymentId: string, rawToken: string, isSecure = false): string[] | null {
+  return claimGrant(deploymentId, rawToken, isSecure);
+}
+
+function renderOpenPage(deploymentId: string | undefined, kind: 'deployment' | 'preview' = 'deployment', nonce: string): string {
+  if (deploymentId !== undefined && !UUID_REGEX.test(deploymentId)) {
+    throw new Error('Invalid deployment ID');
+  }
   const labelName = kind === 'preview' ? 'preview' : 'deployment';
   const capLabel = kind === 'preview' ? 'Preview' : 'Deployment';
+  const claimUrl = deploymentId ? `/${labelName}/${deploymentId}/claim` : '/claim';
+  const targetUrl = deploymentId ? `/${labelName}/${deploymentId}/` : '/';
+
   return `<!doctype html>
 <html>
 <head>
  <meta charset="utf-8">
  <meta name="viewport" content="width=device-width, initial-scale=1">
  <title>Opening ${labelName} · Orchestra</title>
- <style>
+ <style nonce="${nonce}">
   body { font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0f141c; color: #f0f6fc; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; }
   .card { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 32px; max-width: 400px; text-align: center; }
   h1 { font-size: 18px; margin: 0 0 8px; font-weight: 600; }
@@ -471,31 +581,142 @@ function renderOpenPage(deploymentId: string, kind = 'deployment'): string {
  </style>
 </head>
 <body>
- <div class="card">
+ <div class="card" id="open-card" data-claim-url="${claimUrl}" data-target-url="${targetUrl}" data-missing-msg="Missing ${labelName} token. Open a fresh link from the Orchestra dashboard." data-expired-msg="${capLabel} link expired or unauthorized. Open a fresh link from Orchestra.">
   <div class="spinner" id="sp"></div>
   <h1>Opening ${labelName}</h1>
   <p id="msg">Connecting to your ${labelName} container…</p>
  </div>
- <script>
-  const t = location.hash.slice(1);
-  if (!t) {
-   document.getElementById('sp').style.display = 'none';
-   document.getElementById('msg').textContent = 'Missing ${labelName} token. Open a fresh link from the Orchestra dashboard.';
-  } else {
-   fetch('/${kind}/${deploymentId}/claim', { method: 'POST', body: t }).then(r => {
-    if (r.ok) location.replace('/${kind}/${deploymentId}/');
+ <script nonce="${nonce}">
+  (function () {
+   var card = document.getElementById('open-card');
+   var sp = document.getElementById('sp');
+   var msg = document.getElementById('msg');
+   var t = location.hash.slice(1);
+   if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+   if (!t) {
+    sp.style.display = 'none';
+    msg.textContent = card.dataset.missingMsg || '';
+    return;
+   }
+   fetch(card.dataset.claimUrl, { method: 'POST', body: t }).then(function (r) {
+    if (r.ok) location.replace(card.dataset.targetUrl);
     else {
-     document.getElementById('sp').style.display = 'none';
-     document.getElementById('msg').textContent = '${capLabel} link expired or unauthorized. Open a fresh link from Orchestra.';
+     sp.style.display = 'none';
+     msg.textContent = card.dataset.expiredMsg || '';
     }
-   }).catch(() => {
-    document.getElementById('sp').style.display = 'none';
-    document.getElementById('msg').textContent = 'Could not reach Orchestra server.';
+   }).catch(function () {
+    sp.style.display = 'none';
+    msg.textContent = 'Could not reach Orchestra server.';
    });
-  }
+  })();
  </script>
 </body>
 </html>`;
+}
+
+function sendOpenPageResponse(
+  res: http.ServerResponse,
+  options: { deploymentId?: string; kind?: 'deployment' | 'preview' }
+) {
+  const nonce = randomBytes(16).toString('base64');
+  const html = renderOpenPage(options.deploymentId, options.kind || 'deployment', nonce);
+  res.writeHead(200, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Referrer-Policy': 'no-referrer',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`
+  });
+  res.end(html);
+}
+
+function sendPlainError(res: http.ServerResponse, statusCode: number, message: string) {
+  res.writeHead(statusCode, {
+    'Content-Type': 'text/plain; charset=utf-8',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'"
+  });
+  res.end(message);
+}
+
+async function handleClaimRequest(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  deploymentId: string | undefined,
+  isSecure: boolean
+) {
+  let body = '';
+  for await (const chunk of req) {
+    body += chunk;
+    if (body.length > 512) {
+      res.writeHead(400);
+      res.end();
+      return;
+    }
+  }
+  const cookies = claimGrant(deploymentId, body.trim(), isSecure);
+  if (!cookies) {
+    res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Unauthorized or expired');
+    return;
+  }
+  res.setHeader('Set-Cookie', cookies);
+  res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+  res.end('ok');
+}
+
+function createDeploymentProxy() {
+  const proxy = httpProxy.createProxyServer({ ws: true });
+  proxy.on('error', (_err, _req, res: any) => {
+    if (res && res.writeHead && !res.headersSent) {
+      res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end('Deployment is not available');
+    } else if (res && res.destroy) {
+      res.destroy();
+    }
+  });
+
+  const prepareHeaders = (
+    req: http.IncomingMessage,
+    options?: { isSecure?: boolean; forwardedPrefix?: string }
+  ) => {
+    delete req.headers.authorization;
+    const cleanCookies = stripOrchestraCookies(req.headers.cookie);
+    if (cleanCookies) req.headers.cookie = cleanCookies;
+    else delete req.headers.cookie;
+    if (req.headers.host) req.headers['x-forwarded-host'] = req.headers.host;
+    if (options?.isSecure !== undefined) {
+      req.headers['x-forwarded-proto'] = options.isSecure ? 'https' : 'http';
+    }
+    if (options?.forwardedPrefix) {
+      req.headers['x-forwarded-prefix'] = options.forwardedPrefix;
+    }
+  };
+
+  return {
+    web(
+      req: http.IncomingMessage,
+      res: http.ServerResponse,
+      port: number,
+      options?: { isSecure?: boolean; forwardedPrefix?: string }
+    ) {
+      prepareHeaders(req, options);
+      proxy.web(req, res, { target: `http://127.0.0.1:${port}` });
+    },
+    ws(
+      req: http.IncomingMessage,
+      socket: any,
+      head: Buffer,
+      port: number,
+      options?: { isSecure?: boolean; forwardedPrefix?: string }
+    ) {
+      prepareHeaders(req, options);
+      proxy.ws(req, socket, head, { target: `http://127.0.0.1:${port}` });
+    },
+    close() {
+      proxy.close();
+    }
+  };
 }
 
 const ORCHESTRA_DASHBOARD_PAGES = new Set([
@@ -506,6 +727,7 @@ const ORCHESTRA_DASHBOARD_PAGES = new Set([
   '/jobs',
   '/previews',
   '/home',
+  '/chat',
   '/project',
   '/projects',
   '/sessions',
@@ -513,13 +735,14 @@ const ORCHESTRA_DASHBOARD_PAGES = new Set([
   '/automations',
   '/agents',
   '/deployments',
+  '/external-deployments',
   '/repositories',
   '/settings',
   '/onboarding'
 ]);
 
 function isOrchestraDashboardPath(pathname: string): boolean {
-  const clean = pathname.split('?')[0].replace(/\/+$/, '') || '/';
+  const clean = pathname.split(/[?#]/)[0].replace(/\/+$/, '') || '/';
   if (ORCHESTRA_DASHBOARD_PAGES.has(clean)) return true;
   const segments = clean.split('/').filter(Boolean);
   if (segments.length > 0 && ORCHESTRA_DASHBOARD_PAGES.has('/' + segments[0])) {
@@ -566,15 +789,7 @@ function resolveDeploymentForPath(refPath: string): string | undefined {
 }
 
 export function registerDeploymentIngress(app: any) {
-  const proxy = httpProxy.createProxyServer({ ws: true });
-  proxy.on('error', (_err, _req, res: any) => {
-    if (res && res.writeHead && !res.headersSent) {
-      res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' });
-      res.end('Deployment is not available');
-    } else if (res && res.destroy) {
-      res.destroy();
-    }
-  });
+  const proxy = createDeploymentProxy();
 
   app.addHook('onRequest', async (req: any, reply: any) => {
     const rawReq: http.IncomingMessage = req.raw;
@@ -588,33 +803,30 @@ export function registerDeploymentIngress(app: any) {
       const rest = match[2] || '';
       const prefix = url.startsWith('/deployment') ? '/deployment' : '/preview';
 
+      if (!UUID_REGEX.test(deploymentId)) {
+        reply.hijack();
+        sendPlainError(rawRes, 400, 'Invalid deployment ID');
+        return;
+      }
+
+      if (!isSameOriginPreviewAllowed()) {
+        reply.hijack();
+        sendPlainError(rawRes, 403, SAME_ORIGIN_BLOCKED_MESSAGE);
+        return;
+      }
+
       if (rest === '/open' || rest.startsWith('/open?')) {
         reply.hijack();
-        rawRes.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Referrer-Policy': 'same-origin' });
-        rawRes.end(renderOpenPage(deploymentId, prefix === '/preview' ? 'preview' : 'deployment'));
+        sendOpenPageResponse(rawRes, {
+          deploymentId,
+          kind: prefix === '/preview' ? 'preview' : 'deployment'
+        });
         return;
       }
 
       if (rest === '/claim' && req.method === 'POST') {
         reply.hijack();
-        let body = '';
-        for await (const chunk of rawReq) {
-          body += chunk;
-          if (body.length > 512) {
-            rawRes.writeHead(400);
-            rawRes.end();
-            return;
-          }
-        }
-        const cookies = claimGrantToken(deploymentId, body.trim(), isSecure);
-        if (!cookies) {
-          rawRes.writeHead(401, { 'Content-Type': 'text/plain' });
-          rawRes.end('Unauthorized or expired');
-          return;
-        }
-        rawRes.setHeader('Set-Cookie', cookies);
-        rawRes.writeHead(200, { 'Content-Type': 'text/plain' });
-        rawRes.end('ok');
+        await handleClaimRequest(rawReq, rawRes, deploymentId, isSecure);
         return;
       }
 
@@ -623,7 +835,7 @@ export function registerDeploymentIngress(app: any) {
         const params = new URLSearchParams(url.slice(qIdx + 1));
         const directToken = params.get('token') || params.get('grant');
         if (directToken) {
-          const cookies = claimGrantToken(deploymentId, directToken, isSecure);
+          const cookies = claimGrant(deploymentId, directToken, isSecure);
           if (cookies) {
             params.delete('token');
             params.delete('grant');
@@ -659,14 +871,10 @@ export function registerDeploymentIngress(app: any) {
       if (!targetPath) targetPath = '/';
       rawReq.url = targetPath;
       trackDeploymentPath(targetPath, deploymentId);
-      delete rawReq.headers.authorization;
-      const cleanCookies = stripOrchestraCookies(rawReq.headers.cookie);
-      if (cleanCookies) rawReq.headers.cookie = cleanCookies;
-      else delete rawReq.headers.cookie;
-      rawReq.headers['x-forwarded-host'] = rawReq.headers.host;
-      rawReq.headers['x-forwarded-proto'] = isSecure ? 'https' : 'http';
-      rawReq.headers['x-forwarded-prefix'] = `${prefix}/${deploymentId}`;
-      proxy.web(rawReq, rawRes, { target: `http://127.0.0.1:${p.port}` });
+      proxy.web(rawReq, rawRes, p.port, {
+        isSecure,
+        forwardedPrefix: `${prefix}/${deploymentId}`
+      });
       return;
     }
 
@@ -688,25 +896,27 @@ export function registerDeploymentIngress(app: any) {
         deploymentId = cookies['relay_active_deployment'] || cookies['relay_active_preview'];
       }
 
-      if (deploymentId) {
+      if (deploymentId && UUID_REGEX.test(deploymentId)) {
         const isOrchestraDashboard = isOrchestraDashboardPath(url);
         const refIsOrchestraDashboard = refPath ? isOrchestraDashboardPath(refPath) : false;
         const isOrchestraAsset = url.startsWith('/assets/') && (refIsOrchestraDashboard || !refPath);
 
         // Only proxy if this is NOT an internal Orchestra dashboard navigation or bundle asset request
         if (!isOrchestraDashboard && !isOrchestraAsset) {
+          if (!isSameOriginPreviewAllowed()) {
+            if (refMatch || authorizeDeployment(rawReq, deploymentId)) {
+              reply.hijack();
+              sendPlainError(rawRes, 403, SAME_ORIGIN_BLOCKED_MESSAGE);
+              return;
+            }
+            return;
+          }
           const p = authorizeDeployment(rawReq, deploymentId);
           if (p) {
             reply.hijack();
             trackDeploymentPath(url, p.id);
             if (refPath) trackDeploymentPath(refPath, p.id);
-            delete rawReq.headers.authorization;
-            const cleanCookies = stripOrchestraCookies(rawReq.headers.cookie);
-            if (cleanCookies) rawReq.headers.cookie = cleanCookies;
-            else delete rawReq.headers.cookie;
-            rawReq.headers['x-forwarded-host'] = rawReq.headers.host;
-            rawReq.headers['x-forwarded-proto'] = isSecure ? 'https' : 'http';
-            proxy.web(rawReq, rawRes, { target: `http://127.0.0.1:${p.port}` });
+            proxy.web(rawReq, rawRes, p.port, { isSecure });
             return;
           }
         }
@@ -716,6 +926,11 @@ export function registerDeploymentIngress(app: any) {
 
   if (app.server) {
     app.server.on('upgrade', (req: http.IncomingMessage, socket: any, head: Buffer) => {
+      if (!isSameOriginPreviewAllowed()) {
+        socket.write(`HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n${SAME_ORIGIN_BLOCKED_MESSAGE}\n`);
+        socket.destroy();
+        return;
+      }
       let deploymentId: string | undefined;
       const match = req.url?.match(/^\/(?:deployment|preview)\/([^/?#]+)(?:[/?#]|$)/);
       if (match) {
@@ -735,7 +950,7 @@ export function registerDeploymentIngress(app: any) {
           deploymentId = cookies['relay_active_deployment'] || cookies['relay_active_preview'];
         }
       }
-      if (!deploymentId) {
+      if (!deploymentId || !UUID_REGEX.test(deploymentId)) {
         socket.destroy();
         return;
       }
@@ -744,11 +959,8 @@ export function registerDeploymentIngress(app: any) {
         socket.destroy();
         return;
       }
-      delete req.headers.authorization;
-      const cleanCookies = stripOrchestraCookies(req.headers.cookie);
-      if (cleanCookies) req.headers.cookie = cleanCookies;
-      else delete req.headers.cookie;
-      proxy.ws(req, socket, head, { target: `http://127.0.0.1:${p.port}` });
+      const isSecure = Boolean(process.env.RELAY_TLS_CERT || req.headers['x-forwarded-proto'] === 'https');
+      proxy.ws(req, socket, head, p.port, { isSecure });
     });
   }
 
@@ -759,68 +971,28 @@ export function registerDeploymentIngress(app: any) {
 export const registerPreviewIngress = registerDeploymentIngress;
 
 export function serveDeployments(host: string) {
-  const proxy = httpProxy.createProxyServer({ ws: true });
-  proxy.on('error', (_err, _req, res: any) => {
-    if (res.writeHead) {
-      res.writeHead(502);
-      res.end('Deployment is not available');
-    } else res.destroy();
-  });
-
-  const authorize = (req: http.IncomingMessage) => {
-    const cookies = parseCookies(req.headers.cookie);
-    const secret = cookies['relay_deployment'] || cookies['relay_preview'];
-    const grant = secret && all('previewGrants').find(g => g.hash === hash(secret) && g.expires > Date.now());
-    const id = grant && (grant.deploymentId || grant.previewId);
-    const p = id && (get('deployments', id) || get('previews', id));
-    const u = grant && get('users', grant.userId);
-    if (!p || p.status !== 'running' || !u || u.disabled || !(['owner', 'admin'].includes(u.role) || (u.projects || []).includes(p.projectId))) return;
-    putDeployment({ id: p.id, lastUsed: Date.now() });
-    return p;
-  };
+  const proxy = createDeploymentProxy();
 
   const handler = async (req: http.IncomingMessage, res: http.ServerResponse) => {
     res.setHeader('Referrer-Policy', 'no-referrer');
-    if (req.url === '/open') {
-      res.setHeader('Content-Type', 'text/html');
-      res.end('<title>Opening deployment</title><p>Opening your deployment…</p><script>const t=location.hash.slice(1);history.replaceState(null,"","/open");fetch("/claim",{method:"POST",body:t}).then(r=>{if(r.ok)location.replace("/");else document.body.textContent="Deployment link expired. Open a fresh link in Orchestra."})</script>');
+    const isSecure = Boolean(process.env.RELAY_TLS_CERT || req.headers['x-forwarded-proto'] === 'https');
+    const reqPath = (req.url || '/').split('?')[0];
+
+    if (reqPath === '/open') {
+      sendOpenPageResponse(res, { kind: 'deployment' });
       return;
     }
-    if (req.url === '/claim' && req.method === 'POST') {
-      let body = '';
-      for await (const chunk of req) {
-        body += chunk;
-        if (body.length > 256) {
-          res.writeHead(400);
-          res.end();
-          return;
-        }
-      }
-      const g = all('previewGrants').find(g => g.hash === hash(body) && g.expires > Date.now() && !g.claimed);
-      if (!g) {
-        res.writeHead(401);
-        res.end();
-        return;
-      }
-      const secret = token();
-      put('previewGrants', { ...g, hash: hash(secret), claimed: true, expires: Date.now() + 8 * 3600000 });
-      const sec = process.env.RELAY_TLS_CERT ? '; Secure' : '';
-      res.setHeader('Set-Cookie', [
-        `relay_deployment=${secret}; HttpOnly; SameSite=Strict; Path=/${sec}`,
-        `relay_preview=${secret}; HttpOnly; SameSite=Strict; Path=/${sec}`
-      ]);
-      res.end('ok');
+    if (reqPath === '/claim' && req.method === 'POST') {
+      await handleClaimRequest(req, res, undefined, isSecure);
       return;
     }
-    const p = authorize(req);
+    const p = authorizeDeploymentRequest(req);
     if (!p) {
-      res.writeHead(401);
+      res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Open this deployment from Orchestra.');
       return;
     }
-    delete req.headers.cookie;
-    delete req.headers.authorization;
-    proxy.web(req, res, { target: `http://127.0.0.1:${p.port}` });
+    proxy.web(req, res, p.port, { isSecure });
   };
 
   const server = process.env.RELAY_TLS_CERT
@@ -828,28 +1000,34 @@ export function serveDeployments(host: string) {
     : http.createServer(handler);
 
   server.on('upgrade', (req, socket, head) => {
-    const p = authorize(req);
+    const p = authorizeDeploymentRequest(req);
     if (!p) {
       socket.destroy();
       return;
     }
-    delete req.headers.cookie;
-    delete req.headers.authorization;
-    proxy.ws(req, socket, head, { target: `http://127.0.0.1:${p.port}` });
+    const isSecure = Boolean(process.env.RELAY_TLS_CERT || req.headers['x-forwarded-proto'] === 'https');
+    proxy.ws(req, socket, head, p.port, { isSecure });
   });
 
   server.listen(Number(process.env.RELAY_PREVIEW_PORT || 4311), host);
 
-  setInterval(() => {
-    for (const p of all('deployments').concat(all('previews'))) {
+  const timer = setInterval(() => {
+    for (const p of all('deployments')) {
       if (p.status !== 'running') continue;
       const timeout = p.lifetimeMinutes !== undefined ? p.lifetimeMinutes : 30;
+      const effectiveLastUsed = lastUsedSeenAt.get(p.id) ?? (typeof p.lastUsed === 'number' ? p.lastUsed : undefined);
       // timeout <= 0 means infinite lifetime / never auto-stop
-      if (timeout > 0 && p.lastUsed < Date.now() - timeout * 60000) {
+      if (timeout > 0 && effectiveLastUsed !== undefined && effectiveLastUsed < Date.now() - timeout * 60000) {
         void stopDeployment(p.id);
       }
     }
-  }, 60000).unref();
+  }, 60000);
+  timer.unref();
+
+  server.on('close', () => {
+    clearInterval(timer);
+    proxy.close();
+  });
 
   return server;
 }

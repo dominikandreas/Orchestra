@@ -1,5 +1,6 @@
 import { fork,type ChildProcess } from 'node:child_process';
 import { requireExternalAdmin } from './external.js';
+import { httpError } from './http-error.js';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdtemp,mkdir,rm,stat,cp,copyFile,readFile } from 'node:fs/promises';
@@ -28,7 +29,8 @@ export function visibleAgent(user:Row,agentId:string,projectId:string){const a=g
 export function enqueue(input:any,user:Row){
   if(input.kind==='deployment_connection')requireExternalAdmin(user);
   const r=get('repos',input.repoId);
-  if(!r||!canOperate(user,r.projectId))throw Error('Repository access denied');
+  if(!r)throw httpError(404,'Repository not found');
+  if(!canOperate(user,r.projectId))throw httpError(403,'Repository access denied');
   const c=input.changeId?get('changes',input.changeId):undefined;
   if(input.changeId&&(!c||c.repoId!==r.id||c.status!=='open'))throw Error('Invalid change request');
   // Precedence: explicit input, then agent definition, then repository defaults.

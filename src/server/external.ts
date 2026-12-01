@@ -4,15 +4,17 @@ import { join,isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { all,get,put,hash,admin,canProject,audit,redact,dataDir,transaction,type Row } from './store.js';
+import { httpError } from './http-error.js';
 import { git } from './git.js';
 export const draftSchema=z.object({content:z.string().min(1).max(200000),notes:z.string().min(1).max(20000),checkoutPaths:z.array(z.string().max(4096).refine(isAbsolute,'Absolute checkout path required')).max(20)}).strict();
 export const operationSchema=z.object({operation:z.enum(['status','logs','inspect','deploy']),revision:z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/).optional(),lines:z.number().int().min(1).max(500).default(100)}).strict();
 export function externalAccess(user:Row,deploymentId:string,write=false):Row {
  const current=get('users',user.id),d=get('externalDeployments',deploymentId);
- if(!current||current.disabled||!d||!canProject(current,d.projectId)||write&&!admin(current))throw Error('External deployment access denied');
+ if(!d)throw httpError(404,'External deployment not found');
+ if(!current||current.disabled||!canProject(current,d.projectId)||write&&!admin(current))throw httpError(403,'External deployment access denied');
  return d;
 }
-export function requireExternalAdmin(user:Row):void {const u=get('users',user.id);if(!u||u.disabled||!admin(u))throw Error('Administrator access required')}
+export function requireExternalAdmin(user:Row):void {const u=get('users',user.id);if(!u||u.disabled||!admin(u))throw httpError(403,'Administrator access required')}
 export function saveConnectionDraft(deploymentId:string,input:unknown,user:Row,jobId?:string):Row {
  const spec=draftSchema.parse(input);
  return transaction(()=>{
@@ -48,12 +50,12 @@ export function externalDetail(user:Row,id:string,options:{summary?:boolean}={})
 export function externalVersionDetail(user:Row,deploymentId:string,versionId:string) {
  externalAccess(user,deploymentId);
  const v=get('externalConnections',versionId);
- if(!v||v.deploymentId!==deploymentId)throw Error('Connection version not found');
+ if(!v||v.deploymentId!==deploymentId)throw httpError(404,'Connection version not found');
  return v;
 }
 export function externalOperationLog(user:Row,operationId:string) {
  const o=get('externalOperations',operationId);
- if(!o)throw Error('Operation not found');
+ if(!o)throw httpError(404,'Operation not found');
  externalAccess(user,o.deploymentId);
  return {id:o.id,log:o.log||'',error:o.error||'',truncated:Boolean(o.truncated)};
 }
@@ -77,7 +79,7 @@ export async function requestExternalOperation(id:string,input:unknown,user:Row)
  return op;
 }
 export function approveExternalOperation(id:string,digest:string,revision:string,user:Row):Row {
- const op=get('externalOperations',id);if(!op)throw Error('Operation not found');
+ const op=get('externalOperations',id);if(!op)throw httpError(404,'Operation not found');
  const d=externalAccess(user,op.deploymentId,true),c=approvedConnection(d);
  if(op.status!=='awaiting_approval'||op.digest!==digest||op.revision!==revision||c.id!==op.connectionId)throw Error('Operation or connection changed; request a new operation');
  audit(user.id,'external.operation.approve',`${id}:${digest}:${revision}`);

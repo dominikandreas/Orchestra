@@ -204,12 +204,12 @@ test('real enqueue keeps repository approval gates without running agents', asyn
 test('routes expose persistent pipeline, enforce write access, and stop cancels without further dispatch', async () => {
   const f = fixture();
   const app = Fastify();
-  app.setErrorHandler((error: any, _req, reply) => reply.code(400).send({ error: error.message }));
+  app.setErrorHandler((error: any, _req, reply) => reply.code(error.statusCode || 400).send({ error: error.message }));
   app.addHook('preHandler', async (req: any) => { req.user = req.headers['x-viewer'] ? { ...f.user, role: 'viewer' } : f.user; });
   pipeline.registerChangePipelineRoutes(app, f.dependencies);
   try {
     const url = `/api/changes/${f.change.id}/pipeline`;
-    assert.equal((await app.inject({ method: 'POST', url, payload: {}, headers: { 'x-viewer': 'yes' } })).statusCode, 400);
+    assert.equal((await app.inject({ method: 'POST', url, payload: {}, headers: { 'x-viewer': 'yes' } })).statusCode, 403);
     assert.equal((await app.inject({ method: 'POST', url, payload: { model: 'test' } })).statusCode, 200);
     f.tick();
     const id = f.job().id;

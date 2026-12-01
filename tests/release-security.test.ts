@@ -21,7 +21,7 @@ test('MCP host execution configuration is admin-only and project reads omit secr
    ['PATCH',`/api/mcp-servers/${server.id}`,{enabled:true}],
    ['POST',`/api/mcp-servers/${server.id}/sync`,{}],
    ['DELETE',`/api/mcp-servers/${server.id}`,undefined]
-  ] as const){const result=await app.inject({method,url,headers:member.headers,payload});assert.equal(result.statusCode,400);assert.match(result.json().error,/Administrator/);}
+  ] as const){const result=await app.inject({method,url,headers:member.headers,payload});assert.equal(result.statusCode,403);assert.match(result.json().error,/Administrator/);}
   for(const url of ['/api/state','/api/mcp-servers']){const result=await app.inject({method:'GET',url,headers:member.headers});assert.equal(result.statusCode,200);assert.doesNotMatch(result.body,/release-secret-value|private-script|\/private|private.invalid/);}
  }
  const adminRead=await app.inject({method:'GET',url:'/api/mcp-servers',headers:owner.headers});assert.match(adminRead.body,/release-secret-value/);

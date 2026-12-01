@@ -8,6 +8,7 @@ import { safeMcpServer, syncMcpServerTools } from '../mcp.js';
 import { ensureProjectKnowledge, projectKnowledge, projectMetadataHistory, readProjectMetadata, saveProjectKnowledge, updateProjectMetadata } from '../project-metadata.js';
 import { makeEtag, sendNotModifiedIfMatch } from '../protocol.js';
 import { admin, all, audit, canProject, dataDir, del, get, put } from '../store.js';
+import { httpError } from '../http-error.js';
 import { assertNoActiveExecution, id, isHttpUrl, kind, optId, optMode, optThinking, str, type AppContext } from './context.js';
 
 async function syncExtensionFile(resourceId: string, content: string): Promise<string> {
@@ -74,7 +75,7 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
     await updateProjectMetadata(p.id, b, metadata.revision, ctx.user(req), () => {
       ctx.guardProjectWrite(req, p.id);
       const actor = get('users', ctx.user(req).id)!;
-      if (!admin(actor)) throw Error('Administrator access required');
+      if (!admin(actor)) throw httpError(403, 'Administrator access required');
     });
     audit(ctx.user(req).id, 'project.update', p.id);
     return put('projects', { id: p.id, ...b });
@@ -134,7 +135,7 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
 
   app.patch('/api/agents/:id', (req: any) => {
     const a = get('agents', req.params.id);
-    if (!a) throw Error('Not found');
+    if (!a) throw httpError(404, 'Not found');
     if (a.projectId) ctx.entity(req, 'projects', a.projectId, true);
     else ctx.needAdmin(req);
     const b = ctx.body(
@@ -168,7 +169,7 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
 
   app.delete('/api/agents/:id', (req: any) => {
     const a = get('agents', req.params.id);
-    if (!a) throw Error('Not found');
+    if (!a) throw httpError(404, 'Not found');
     if (a.projectId) ctx.entity(req, 'projects', a.projectId, true);
     else ctx.needAdmin(req);
     del('agents', a.id);
@@ -225,7 +226,7 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
   app.patch('/api/mcp-servers/:id', async (req: any) => {
     ctx.needAdmin(req);
     const s = get('mcpServers', req.params.id);
-    if (!s) throw Error('MCP server not found');
+    if (!s) throw httpError(404, 'MCP server not found');
     if (s.projectId) ctx.entity(req, 'projects', s.projectId, true);
     else ctx.needAdmin(req);
     const b = ctx.body(
@@ -265,7 +266,7 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
   app.delete('/api/mcp-servers/:id', (req: any) => {
     ctx.needAdmin(req);
     const s = get('mcpServers', req.params.id);
-    if (!s) throw Error('MCP server not found');
+    if (!s) throw httpError(404, 'MCP server not found');
     if (s.projectId) ctx.entity(req, 'projects', s.projectId, true);
     else ctx.needAdmin(req);
     del('mcpServers', s.id);
@@ -276,7 +277,7 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
   app.post('/api/mcp-servers/:id/sync', async (req: any) => {
     ctx.needAdmin(req);
     const s = get('mcpServers', req.params.id);
-    if (!s) throw Error('MCP server not found');
+    if (!s) throw httpError(404, 'MCP server not found');
     if (s.projectId) ctx.entity(req, 'projects', s.projectId, true);
     else ctx.needAdmin(req);
     const tools = await syncMcpServerTools(s);

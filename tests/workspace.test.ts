@@ -100,8 +100,8 @@ test('host commands need exact initiating-device admin approval; no implicit she
 });
 
 test('permissions are revalidated at routes and tools, device removal and provider revocation deny',async()=>{
- const chat=create();assert.equal((await request('POST',`/sessions/${chat.id}/messages`,input('forbidden'),viewer,viewerDevice)).statusCode,400);
- assert.equal((await request('GET',`/projects/${foreign.id}`,undefined,operator,operatorDevice)).statusCode,400);
+ const chat=create();assert.equal((await request('POST',`/sessions/${chat.id}/messages`,input('forbidden'),viewer,viewerDevice)).statusCode,403);
+ assert.equal((await request('GET',`/projects/${foreign.id}`,undefined,operator,operatorDevice)).statusCode,403);
  const turn=s.put('workspaceTurns',{sessionId:chat.id,projectId:p.id,authorId:owner.id,deviceId:device.id,status:'running',scopeRevision:scope.revision,connectionId:connection.id});
  const tools=w.workspaceTools(turn,await d.resolveScope(p.id,scope.id),new AbortController().signal);
  s.put('connections',{id:connection.id,status:'disconnected'});await assert.rejects(()=>tools[0].execute('fixture',{}),/Provider access revoked/);s.put('connections',{id:connection.id,status:'connected'});
@@ -278,8 +278,8 @@ test('PATCH /api/workspace/sessions/:id manages metadata, locks explicit titles,
  assert.equal(archived.json().title,'Architecture review');
 
  // Viewer denied; cross-project operator denied
- assert.equal((await request('PATCH',`/sessions/${chat.id}`,{pinned:false},viewer,viewerDevice)).statusCode,400);
- assert.equal((await request('PATCH',`/sessions/${chat.id}`,{pinned:false},foreignOperator,foreignDevice)).statusCode,400);
+ assert.equal((await request('PATCH',`/sessions/${chat.id}`,{pinned:false},viewer,viewerDevice)).statusCode,403);
+ assert.equal((await request('PATCH',`/sessions/${chat.id}`,{pinned:false},foreignOperator,foreignDevice)).statusCode,403);
 
  // Explicitly renamed session (even if renamed back to 'New conversation') is NOT auto-titled on first turn
  const renamedBack=await request('PATCH',`/sessions/${chat.id}`,{title:'New conversation',archived:false});
@@ -400,7 +400,7 @@ test('GET /api/workspace/sessions/:id/stream delivers live events and session up
   const deniedRes=await fetch(`${baseUrl}/api/workspace/sessions/${chat.id}/stream`,{
    headers:{'x-user':outsider.id,'x-device':outsiderDevice.id}
   });
-  assert.equal(deniedRes.status,400);
+  assert.equal(deniedRes.status,403);
 
   // Authorized user opens stream after firstSeq
   const ctl=new AbortController();
@@ -638,9 +638,9 @@ test('scoped workspace inspection routes list files, read bounded content, compu
  assert.equal((await request('GET',`/sessions/${subChat.id}/file?path=../README.md`)).statusCode,400);
 
  // Cross-project access denied on all inspection routes
- assert.equal((await request('GET',`/sessions/${chat.id}/files`,undefined,outsider,outsiderDevice)).statusCode,400);
- assert.equal((await request('GET',`/sessions/${chat.id}/file?path=README.md`,undefined,outsider,outsiderDevice)).statusCode,400);
- assert.equal((await request('GET',`/sessions/${chat.id}/diff`,undefined,outsider,outsiderDevice)).statusCode,400);
+ assert.equal((await request('GET',`/sessions/${chat.id}/files`,undefined,outsider,outsiderDevice)).statusCode,403);
+ assert.equal((await request('GET',`/sessions/${chat.id}/file?path=README.md`,undefined,outsider,outsiderDevice)).statusCode,403);
+ assert.equal((await request('GET',`/sessions/${chat.id}/diff`,undefined,outsider,outsiderDevice)).statusCode,403);
 
  // Stale scopeRevision rejected after scope remap
  s.put('workspaceScopes',{id:subScope.id,revision:'remapped-revision'});
@@ -872,10 +872,10 @@ test('round 2 security & edge cases: deleted/unborn AM diff, FIFO/symlink reject
  const memRes=await request('GET',`/sessions/${r2Chat.id}/memory`,undefined,viewer,viewerDevice);
  assert.equal(memRes.statusCode,200,memRes.body);
  const memRev=memRes.json().find((f:any)=>f.path==='MEMORY.md').revision;
- assert.equal((await request('PUT',`/sessions/${r2Chat.id}/memory`,{path:'MEMORY.md',content:'blocked',revision:memRev},viewer,viewerDevice)).statusCode,400);
- assert.equal((await request('POST',`/projects/${p.id}/scopes`,{repoId:r2Repo.id,name:'Bad',directory:'.'},viewer,viewerDevice)).statusCode,400);
- assert.equal((await request('POST',`/sessions/${r2Chat.id}/cancel`,{subtree:false},viewer,viewerDevice)).statusCode,400);
- assert.equal((await request('POST',`/sessions/${r2Chat.id}/communicate`,{toSessionId:r2Chat.id,text:'hi'},viewer,viewerDevice)).statusCode,400);
+ assert.equal((await request('PUT',`/sessions/${r2Chat.id}/memory`,{path:'MEMORY.md',content:'blocked',revision:memRev},viewer,viewerDevice)).statusCode,403);
+ assert.equal((await request('POST',`/projects/${p.id}/scopes`,{repoId:r2Repo.id,name:'Bad',directory:'.'},viewer,viewerDevice)).statusCode,403);
+ assert.equal((await request('POST',`/sessions/${r2Chat.id}/cancel`,{subtree:false},viewer,viewerDevice)).statusCode,403);
+ assert.equal((await request('POST',`/sessions/${r2Chat.id}/communicate`,{toSessionId:r2Chat.id,text:'hi'},viewer,viewerDevice)).statusCode,403);
 
  // 5. Longest-first secret redaction & PUT /memory redaction parity
  s.put('connections',{name:'PrefixShort',provider:'workspace-fixture',ownerId:owner.id,status:'connected',secret:s.encrypt({type:'api_key',key:'sk-shared-prefix'}),config:{name:'P1',api:'openai-completions',baseUrl:'http://127.0.0.1:9/v1',models:[]}});
@@ -1134,7 +1134,7 @@ export default function(pi) {
 
 test('host YOLO mode executes commands without approval for admins, rejects operators, removes 50-tool limit, and persists turn error dismissal',async()=>{
  // Non-admin operator cannot create or switch to YOLO mode
- assert.equal((await request('POST',`/projects/${p.id}/sessions`,{scopeId:scope.id,mode:'host',permissionMode:'yolo'},operator,operatorDevice)).statusCode,400);
+ assert.equal((await request('POST',`/projects/${p.id}/sessions`,{scopeId:scope.id,mode:'host',permissionMode:'yolo'},operator,operatorDevice)).statusCode,403);
  const opSession=(await request('POST',`/projects/${p.id}/sessions`,{scopeId:scope.id,mode:'host'},operator,operatorDevice)).json();
  assert.equal((await request('PATCH',`/sessions/${opSession.id}`,{permissionMode:'yolo'},operator,operatorDevice)).statusCode,403);
 
@@ -1170,7 +1170,7 @@ test('host YOLO mode executes commands without approval for admins, rejects oper
 
  // Turn error dismissal persists on the turn and denies unauthorized viewers
  const errTurn=s.put('workspaceTurns',{sessionId:adminSession.id,projectId:p.id,status:'failed',error:'Transient failure'});
- assert.equal((await request('PATCH',`/turns/${errTurn.id}`,{errorDismissed:true},viewer,viewerDevice)).statusCode,400);
+ assert.equal((await request('PATCH',`/turns/${errTurn.id}`,{errorDismissed:true},viewer,viewerDevice)).statusCode,403);
  const dismissRes=await request('PATCH',`/turns/${errTurn.id}`,{errorDismissed:true});
  assert.equal(dismissRes.statusCode,200,dismissRes.body);
  assert.equal(dismissRes.json().errorDismissed,true);

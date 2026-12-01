@@ -159,7 +159,7 @@ export function createProjectToolRuntime(ctx: ProjectAssistantToolContext) {
   };
 
   const getProjectDeployment = (deploymentId: string): { deployment: Row; repo: Row } => {
-    const deployment = get('deployments', deploymentId) || get('previews', deploymentId);
+    const deployment = get('deployments', deploymentId);
     if (!deployment) throw Error('Deployment not found');
     if (isGlobal) {
       requireAdminActor('global deployment access');

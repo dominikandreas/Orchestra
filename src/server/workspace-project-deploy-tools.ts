@@ -41,7 +41,6 @@ export function createProjectDeployTools(rt: ProjectToolRuntime) {
         if (a?.repoId) resolveScopedRepo(a.repoId);
         if (isGlobal) requireAdminActor('global deployment listing');
         const dockerDeployments = all('deployments')
-          .concat(all('previews'))
           .filter((d) => (isGlobal || d.projectId === session.projectId) && (!a?.repoId || d.repoId === a.repoId))
           .sort((x, y) => String(y.updated || y.created || '').localeCompare(String(x.updated || x.created || '')))
           .map((d) => ({
@@ -124,7 +123,7 @@ export function createProjectDeployTools(rt: ProjectToolRuntime) {
         const currentSha = await revision(repo, targetBranch);
         if (!a.forceRestart && d.status === 'running' && d.path && (!a.branch || a.branch === d.branch) && currentSha !== d.sha) {
           await updateDeployment(d.id, currentSha);
-          const fresh = get('deployments', d.id) || get('previews', d.id);
+          const fresh = get('deployments', d.id);
           if (!fresh || fresh.status === 'failed') {
             throw Error(fresh?.error || 'Redeployment failed');
           }

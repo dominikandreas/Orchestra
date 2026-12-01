@@ -70,7 +70,7 @@ export async function createApp() {
     if (!route.startsWith('/api/') || ['/api/health', '/api/setup', '/api/redeem'].includes(route)) return;
     const auth = req.headers.authorization;
     const bearer = typeof auth === 'string' && /^Bearer\s+/i.test(auth) ? auth.replace(/^Bearer\s+/i, '').trim() : undefined;
-    const raw = bearer || (typeof req.query?.token === 'string' ? req.query.token.trim() : undefined);
+    const raw = bearer;
     const d = raw ? findDeviceByHash(hash(raw)) : undefined;
     const u = d && get('users', d.userId);
     if (!u || u.disabled) return reply.code(401).send({ error: 'Sign in with a device invitation.' });

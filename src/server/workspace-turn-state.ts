@@ -141,7 +141,7 @@ export function createSession(
   }
   const permissionMode = input.permissionMode || parent?.permissionMode || 'manual';
   if (!['manual', 'yolo'].includes(permissionMode)) throw Error('Invalid permission mode');
-  if (permissionMode === 'yolo' && !admin(user)) throw Error('Only administrators can enable YOLO mode');
+  if (permissionMode === 'yolo' && !admin(user)) throw Object.assign(Error('Only administrators can enable YOLO mode'), { statusCode: 403 });
   if (input.connectionId && !usable(input.connectionId, userId, projectId)) {
     throw Error('Choose a connected provider available to this project');
   }

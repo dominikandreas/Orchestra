@@ -154,9 +154,9 @@ test('project and change conversations are canonical workspace sessions across o
   assert.notEqual(first.json().thread.id, c1.json().thread.id);
   assert.equal(s.all('workspaceSessions').length, 2);
   assert.equal((await request('GET', `/projects/${project.id}/conversation`, viewer)).statusCode, 200);
-  assert.equal((await request('POST', `/projects/${project.id}/conversation`, viewer, body('not allowed'))).statusCode, 400);
-  assert.equal((await request('GET', `/projects/${project.id}/conversation`, outsider)).statusCode, 400);
-  assert.equal((await request('GET', `/changes/${otherChange.id}/conversation`)).statusCode, 400);
+  assert.equal((await request('POST', `/projects/${project.id}/conversation`, viewer, body('not allowed'))).statusCode, 403);
+  assert.equal((await request('GET', `/projects/${project.id}/conversation`, outsider)).statusCode, 403);
+  assert.equal((await request('GET', `/changes/${otherChange.id}/conversation`)).statusCode, 403);
   assert.throws(() => conv.projectConversationSession(operator.id, devicesByUser.get(operator.id).id, project.id, otherChange.id), /outside project|access/i);
   const anonymous = await app.inject({ url: `/api/projects/${project.id}/conversation` });
   assert.equal(anonymous.statusCode, 401);
@@ -286,7 +286,7 @@ test('POST rejects foreign project-shared connections; only project operators ca
     status: 'running'
   });
   assert.equal((await request('POST', `/projects/${project.id}/conversation`, operator, body('Concurrent'))).statusCode, 400);
-  assert.equal((await request('POST', `/projects/${project.id}/conversation/stop`, viewer, {})).statusCode, 400);
+  assert.equal((await request('POST', `/projects/${project.id}/conversation/stop`, viewer, {})).statusCode, 403);
   assert.equal((await request('POST', `/projects/${project.id}/conversation/stop`, colleague, {})).statusCode, 200);
   assert.equal(s.get('workspaceTurns', run.id)?.status, 'cancelled');
   const interrupted = s.put('workspaceTurns', {

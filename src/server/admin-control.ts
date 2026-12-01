@@ -25,7 +25,7 @@ export const actionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.enum(['extension_enable', 'extension_disable']), pluginId: z.string().uuid(), digest: text }),
   z.object({ kind: z.literal('deploy'), deploymentId: z.string().uuid(), sha: text }),
   z.object({ kind: z.literal('rollback'), selection: text }),
-  z.object({ kind: z.literal('merge'), changeId: z.string().uuid(), sourceSha: text, targetSha: text, force: z.boolean().default(true) }),
+  z.object({ kind: z.literal('merge'), changeId: z.string().uuid(), sourceSha: text, targetSha: text, force: z.boolean().default(false) }),
   z.object({ kind: z.literal('repo_policy'), repoId: z.string().uuid(), autonomy: z.enum(['approve', 'prepare', 'auto']) }),
   z.object({ kind: z.literal('docker_test'), sha: text.regex(/^[0-9a-f]{40}$/, 'Use an exact 40-character commit SHA'), releaseId: z.string().uuid().optional(), changeId: z.string().uuid().optional(), suite: z.enum(['docker', 'all']).default('docker'), testFiles: z.array(text.regex(/^tests\/[a-zA-Z0-9._-]+\.test\.ts$/, 'Use a test file path under tests/')).max(30).optional(), timeout: z.number().int().min(10).max(1800).default(600) })
 ]);
@@ -34,7 +34,7 @@ export function packageManager() {
   return new DefaultPackageManager({ cwd: adminDir, agentDir: adminDir, settingsManager: SettingsManager.create(adminDir, adminDir) });
 }
 
-export const ALWAYS_APPROVAL_KINDS = new Set(['deploy', 'rollback', 'plugin_install', 'plugin_update', 'plugin_remove', 'extension_enable', 'extension_disable', 'repo_policy']);
+export const ALWAYS_APPROVAL_KINDS = new Set(['deploy', 'rollback', 'merge', 'plugin_install', 'plugin_update', 'plugin_remove', 'extension_enable', 'extension_disable', 'repo_policy']);
 
 export type ActionOrigin = { workspaceSessionId?: string; workspaceTurnId?: string; projectId?: string };
 
@@ -231,7 +231,7 @@ async function performAction(row: Row) {
       result = await mergeChange(c.id, {
         sourceSha: a.sourceSha,
         targetSha: a.targetSha,
-        ...(a.force !== false ? { force: { actorId: row.approvedBy, reason: row.reason } } : {})
+        ...(a.force ? { force: { actorId: row.approvedBy, reason: row.reason } } : {})
       });
     } else if (a.kind === 'repo_policy') {
       const repo = get('repos', a.repoId);

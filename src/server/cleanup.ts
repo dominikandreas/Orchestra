@@ -100,9 +100,7 @@ export async function deleteJobCascade(job: Row, options?: { skipGitCleanup?: bo
     stopSandbox(`relay-test-${job.id}`),
   ]);
 
-  const linkedDeployments = all('deployments')
-    .concat(all('previews'))
-    .filter((d) => d.jobId === job.id);
+  const linkedDeployments = all('deployments').filter((d) => d.jobId === job.id);
   for (const dep of linkedDeployments) {
     await removeDeployment(dep.id).catch(() => {});
   }
@@ -128,9 +126,9 @@ export async function deleteJobCascade(job: Row, options?: { skipGitCleanup?: bo
           const referencedByChange = all('changes').some(
             (c) => c.repoId === repo.id && (c.source === branch || c.target === branch)
           );
-          const referencedByDeployment = all('deployments')
-            .concat(all('previews'))
-            .some((d) => d.repoId === repo.id && d.branch === branch);
+          const referencedByDeployment = all('deployments').some(
+            (d) => d.repoId === repo.id && d.branch === branch
+          );
           if (referencedByChange || referencedByDeployment) continue;
           await detachWorktreesOnBranch(repo.path, branch).catch(() => {});
           await git(repo.path, 'branch', '-D', '--end-of-options', branch).catch(() => {});
@@ -185,9 +183,9 @@ export async function deleteChangeCascade(change: Row): Promise<void> {
       const referencedByChange = all('changes').some(
         (c) => c.id !== change.id && c.repoId === repo.id && (c.source === change.source || c.target === change.source)
       );
-      const referencedByDeployment = all('deployments')
-        .concat(all('previews'))
-        .some((d) => d.repoId === repo.id && d.branch === change.source);
+      const referencedByDeployment = all('deployments').some(
+        (d) => d.repoId === repo.id && d.branch === change.source
+      );
       if (!referencedByChange && !referencedByDeployment) {
         await detachWorktreesOnBranch(repo.path, change.source).catch(() => {});
         await git(repo.path, 'branch', '-D', '--end-of-options', change.source).catch(() => {});
@@ -218,7 +216,7 @@ async function deleteExternalDeploymentCascade(ext: Row): Promise<void> {
 
 /** Delete a repository and all associated changes, jobs, deployments, workflows, workspace checkouts, and caches. */
 export async function deleteRepoCascade(repo: Row): Promise<void> {
-  for (const dep of all('deployments').concat(all('previews')).filter((d) => d.repoId === repo.id)) {
+  for (const dep of all('deployments').filter((d) => d.repoId === repo.id)) {
     await removeDeployment(dep.id).catch(() => {});
   }
   for (const ext of all('externalDeployments').filter((x) => x.repoId === repo.id)) {
@@ -306,11 +304,11 @@ export async function deleteProjectCascade(project: Row): Promise<void> {
   for (const s of all('workspaceScopes').filter((x) => x.projectId === project.id)) del('workspaceScopes', s.id);
   for (const m of all('workspaceMigrations').filter((x) => x.id === project.id || x.projectId === project.id)) del('workspaceMigrations', m.id);
   for (const w of all('agentWatches').filter((x) => x.projectId === project.id)) del('agentWatches', w.id);
-  for (const dep of all('deployments').concat(all('previews')).filter((d) => d.projectId === project.id)) {
+  for (const dep of all('deployments').filter((d) => d.projectId === project.id)) {
     await removeDeployment(dep.id).catch(() => {});
   }
   for (const g of all('previewGrants')) {
-    const dep = g.deploymentId ? get('deployments', g.deploymentId) || get('previews', g.deploymentId) : undefined;
+    const dep = g.deploymentId ? get('deployments', g.deploymentId) : undefined;
     if (g.projectId === project.id || (!dep && g.deploymentProjectId === project.id)) del('previewGrants', g.id);
   }
   for (const ext of all('externalDeployments').filter((x) => x.projectId === project.id)) {

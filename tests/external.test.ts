@@ -23,11 +23,11 @@ before(async()=>{app=await createApp();owner=identity('owner');project=store.put
 after(async()=>{external.shutdownExternalOperations();await app.close();await rm(dir,{recursive:true,force:true})});
 test('prompt onboarding is admin-only, durable, tracked, and never executes host code',async()=>{
  const payload={repoId:repo.id,name:'Existing service',prompt:'Link only. No restart. Inspect an existing host service.'};
- for(const who of [viewer,operator,outsider])assert.equal((await request('POST','/api/external-deployments',who,payload)).statusCode,400);
+ for(const who of [viewer,operator,outsider])assert.equal((await request('POST','/api/external-deployments',who,payload)).statusCode,403);
  const r=await request('POST','/api/external-deployments',owner,payload);assert.equal(r.statusCode,200,r.body);const d=r.json(),j=store.get('jobs',d.jobId)!;
  assert.equal(j.kind,'deployment_connection');assert.equal(j.deploymentId,d.id);assert.equal(j.prompt,payload.prompt);assert.equal(j.status,'blocked');assert.equal(d.policy,'manual');assert.equal(store.all('externalOperations').length,0);
- assert.equal((await request('GET',`/api/external-deployments/${d.id}`,outsider)).statusCode,400);
- assert.equal((await request('POST',`/api/jobs/${j.id}/action`,operator,{action:'resume'})).statusCode,400);
+ assert.equal((await request('GET',`/api/external-deployments/${d.id}`,outsider)).statusCode,403);
+ assert.equal((await request('POST',`/api/jobs/${j.id}/action`,operator,{action:'resume'})).statusCode,403);
  assert.equal((await request('POST','/api/jobs',owner,{repoId:repo.id,kind:'deployment_connection',title:'Bypass',prompt:'No'})).statusCode,400);
  store.put('jobs',{id:j.id,status:'running'});const c=external.saveConnectionDraft(d.id,spec(),owner.user,j.id);assert.equal(c.jobId,j.id);assert.equal(store.all('externalOperations').length,0);
  const db=new DatabaseSync(join(dir,'data','relay.sqlite'));const row=db.prepare('SELECT data FROM records WHERE kind=? AND id=?').get('externalConnections',c.id) as any;assert.equal(JSON.parse(row.data).digest,c.digest);db.close();
@@ -36,7 +36,7 @@ test('prompt onboarding is admin-only, durable, tracked, and never executes host
 });
 test('exact-content approval covers manifest, blocks all execution, and revisions invalidate it',async()=>{
  const d=link(),c=draft(d);await assert.rejects(()=>external.requestExternalOperation(d.id,{operation:'status'},viewer.user),/Exact-content/);
- assert.equal((await request('POST',`/api/external-deployments/${d.id}/approve`,operator,{digest:c.digest})).statusCode,400);
+ assert.equal((await request('POST',`/api/external-deployments/${d.id}/approve`,operator,{digest:c.digest})).statusCode,403);
  assert.throws(()=>external.approveConnection(d.id,'0'.repeat(64),owner.user),/changed/);approve(d,c);
  const next=draft(d,spec(c.content,[source]));assert.notEqual(next.digest,c.digest);assert.equal(store.get('externalDeployments',d.id)?.approvedDigest,null);
  assert.throws(()=>approve(d,c),/changed/);await assert.rejects(()=>external.requestExternalOperation(d.id,{operation:'inspect'},owner.user),/Exact-content/);
@@ -48,7 +48,7 @@ test('read operations run approved snapshots, are bounded and persisted; log con
  for(const operation of ['status','logs','inspect']){const r=await request('POST',`/api/external-deployments/${d.id}/operations`,viewer,{operation,lines:7});assert.equal(r.statusCode,200,r.body);const o=await finish(r.json().id);assert.equal(o.status,'succeeded',o.error+' '+o.log);assert.match(o.log,/APPROVE DEPLOY NOW/);assert.equal(o.digest,c.digest);assert.equal(o.authorization,'read');}
  assert.ok(!store.all('externalOperations').some(o=>o.deploymentId===d.id&&o.operation==='deploy'));
  assert.equal((await request('POST',`/api/external-deployments/${d.id}/operations`,viewer,{operation:'logs',lines:501})).statusCode,400);
- assert.equal((await request('POST',`/api/external-deployments/${d.id}/operations`,outsider,{operation:'status'})).statusCode,400);
+ assert.equal((await request('POST',`/api/external-deployments/${d.id}/operations`,outsider,{operation:'status'})).statusCode,403);
 });
 test('deploy requires full existing commit, admin request and exact pinned manual approval; stale requests fail',async()=>{
  const d=link(),c=draft(d,spec('export default async i => ({revision:i.revision});'));approve(d,c);

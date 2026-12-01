@@ -1,56 +1,21 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import {
-  AlertTriangle,
-  ArrowDown,
-  ArrowUpLeft,
-  BookOpen,
-  Check,
-  CheckCircle2,
-  FileDiff,
-  GitFork,
-  Globe,
-  Hash,
-  Loader2,
-  Menu,
-  PanelRightClose,
-  PanelRightOpen,
-  Pencil,
-  Plus,
-  RotateCw,
-  ShieldCheck,
-  Square,
-  Terminal,
-  X,
-  Zap
-} from 'lucide-react';
-import { cx, GLOBAL_WORKSPACE_PROJECT_ID, imagePayload, onInvalidate, type Item } from './lib';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, ArrowDown, CheckCircle2, Loader2, Menu, RotateCw, X } from 'lucide-react';
+import { cx, GLOBAL_WORKSPACE_PROJECT_ID, onInvalidate, type Item } from './lib';
 import { useAttachmentState } from './attachments';
 import type {
   InspectorTab,
-  ThinkingLevel,
-  WorkspaceConnectionChoice,
-  WorkspaceMemoryFile,
-  WorkspaceModelChoice,
   WorkspaceProjectPayload,
   WorkspaceSession,
   WorkspaceSkill
 } from './workspace/types';
 import {
-  agentTone,
-  formatTokenCount,
   groupTranscriptEvents,
-  isValidThinkingLevel,
   readDismissedHostNotice,
   readDismissedTurnErrors,
-  readStoredModelPref,
   readStoredPermissions,
   scheduleFrame,
-  writeDismissedHostNotice,
-  writeDismissedTurnErrors,
-  writeStoredModelPref,
-  writeStoredPermissions
+  writeDismissedHostNotice
 } from './workspace/utils';
-import { startRestartWatch } from './workspace/restart-watch';
 import { SessionSidebar } from './workspace/SessionSidebar';
 import { TranscriptTimeline } from './workspace/TranscriptTimeline';
 import { ApprovalGate } from './workspace/ApprovalGate';
@@ -61,7 +26,12 @@ import { LinkedWorkBar } from './workspace/LinkedWorkBar';
 import { WorkspaceLaunchpad } from './workspace/WorkspaceLaunchpad';
 import { useWorkspaceStream } from './workspace/useWorkspaceStream';
 import { CompactSessionModal, DeleteSessionModal } from './workspace/WorkspaceModals';
-import type { ModelSelectionProps } from './workspace/ModelThinkingPickers';
+import { useModelSelection } from './workspace/useModelSelection';
+import { useTranscriptScroll } from './workspace/useTranscriptScroll';
+import { useWorkspaceMemory } from './workspace/useWorkspaceMemory';
+import { useAdminActionControls } from './workspace/useAdminActionControls';
+import { useWorkspaceSessionActions } from './workspace/useWorkspaceSessionActions';
+import { WorkspaceSessionHeader } from './workspace/WorkspaceSessionHeader';
 
 type Props = {
   api: (path: string, method?: string, data?: any) => Promise<any>;
@@ -84,22 +54,6 @@ type Props = {
   onOpenSystemSettings?: () => void;
   liveStream?: boolean;
 };
-
-function computeAllowCommands(
-  edits: boolean,
-  commands: boolean,
-  mode: string | undefined,
-  scopeId: string | undefined,
-  isAdmin: boolean
-): boolean {
-  const allowHostCmds = mode === 'host' && isAdmin;
-  return (
-    commands &&
-    edits &&
-    (Boolean(scopeId) || allowHostCmds) &&
-    (mode !== 'host' || isAdmin)
-  );
-}
 
 export function ChatWorkspace({
   api,
@@ -140,13 +94,6 @@ export function ChatWorkspace({
   const [agent, setAgent] = useState(initialAgentId || 'orchestra');
   const [mode, setMode] = useState('host');
   const [newTitle, setNewTitle] = useState('');
-
-  const [connection, setConnection] = useState('');
-  const [model, setModel] = useState('');
-  const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>(() => {
-    const stored = readStoredModelPref(project);
-    return isValidThinkingLevel(stored?.thinkingLevel) ? stored.thinkingLevel : 'off';
-  });
   const [message, setMessage] = useState('');
   const attachmentState = useAttachmentState();
   const [edits, setEdits] = useState(() => readStoredPermissions(project).allowEdits);
@@ -159,24 +106,10 @@ export function ChatWorkspace({
   const [error, setError] = useState('');
   const [successNotice, setSuccessNotice] = useState('');
 
-  const [globalPendingActions, setGlobalPendingActions] = useState<Item[]>([]);
-  const [decidingActionId, setDecidingActionId] = useState<string | null>(null);
-  const [actionLogs, setActionLogs] = useState<
-    Record<string, { loading?: boolean; log?: string; error?: string }>
-  >({});
-  const [restartNotice, setRestartNotice] = useState<string | null>(null);
-  const stopRestartWatchRef = useRef<(() => void) | null>(null);
-
   const [compactModalOpen, setCompactModalOpen] = useState(false);
   const [compactInstructions, setCompactInstructions] = useState('');
   const [compacting, setCompacting] = useState(false);
   const [deleteConfirmSession, setDeleteConfirmSession] = useState<WorkspaceSession | null>(null);
-
-  const [memory, setMemory] = useState<WorkspaceMemoryFile[] | null>(null);
-  const [memoryPath, setMemoryPath] = useState('MEMORY.md');
-  const [memoryDrafts, setMemoryDrafts] = useState<Record<string, string>>({});
-  const [memoryLoading, setMemoryLoading] = useState(false);
-  const [memoryError, setMemoryError] = useState('');
 
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('memory');
@@ -185,18 +118,11 @@ export function ChatWorkspace({
   const [headerRenameDraft, setHeaderRenameDraft] = useState('');
 
   const [navOpen, setNavOpen] = useState(false);
-  const [isMobile, setIsMobile] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth <= 820 : false
-  );
+  const [isMobile, setIsMobile] = useState(() => (typeof window !== 'undefined' ? window.innerWidth <= 820 : false));
   const [projectState, setProjectState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [projectError, setProjectError] = useState('');
-  const [following, setFollowing] = useState(true);
 
-  const transcriptRef = useRef<HTMLDivElement>(null);
-  const transcriptEndRef = useRef<HTMLDivElement>(null);
   const conversationRef = useRef<HTMLDivElement>(null);
-  const followRef = useRef(true);
-  const resumeAfterSendRef = useRef(false);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const navButtonRef = useRef<HTMLButtonElement>(null);
   const headerEditBtnRef = useRef<HTMLButtonElement>(null);
@@ -204,27 +130,13 @@ export function ChatWorkspace({
   const pendingFocus = useRef<string | null>(null);
   const pendingOpeningDraft = useRef<{ sessionId: string; text: string } | null>(null);
   const pendingSessionError = useRef<{ sessionId: string; message: string } | null>(null);
-  const lastConnProjectRef = useRef(project);
-  const syncedSessionPrefRef = useRef<string | null>(null);
-  const sessionPrefRef = useRef<{
-    sessionId: string;
-    connectionId?: string;
-    model?: string;
-    thinkingLevel?: ThinkingLevel;
-  } | null>(null);
+  const projectGeneration = useRef(0);
 
   const [target, setTarget] = useState('');
   const [communication, setCommunication] = useState('');
   const [scopeRepo, setScopeRepo] = useState('');
   const [scopeName, setScopeName] = useState('');
   const [directory, setDirectory] = useState('');
-
-  useEffect(() => {
-    return () => {
-      stopRestartWatchRef.current?.();
-      stopRestartWatchRef.current = null;
-    };
-  }, []);
 
   useEffect(() => {
     if (initialAgentId) setAgent(initialAgentId);
@@ -253,244 +165,61 @@ export function ChatWorkspace({
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  const {
-    snapshot,
-    setSnapshot,
-    stream,
-    activity,
-    generation,
-    reloadFullSnapshot
-  } = useWorkspaceStream({
+  const { snapshot, setSnapshot, stream, activity, generation, reloadFullSnapshot } = useWorkspaceStream({
     api,
     project,
     sessionId,
     liveStream,
     onError: setError
   });
-  const projectGeneration = useRef(0);
-  const memoryGeneration = useRef(0);
-  const memoryPathRef = useRef(memoryPath);
-  memoryPathRef.current = memoryPath;
 
   const session = snapshot?.session;
 
-  const [providerChoices, setProviderChoices] = useState<WorkspaceConnectionChoice[]>([]);
-  const [connectionState, setConnectionState] = useState('loading');
-  const [modelState, setModelState] = useState('idle');
-  const [modelError, setModelError] = useState('');
-  const [catalog, setCatalog] = useState<{
-    project: string;
-    connection: string;
-    models: WorkspaceModelChoice[];
-  } | null>(null);
-  const [retry, setRetry] = useState(0);
-
-  const connectionRevision = JSON.stringify(
-    connections.map((c) => [c.id, c.name, c.status, c.ownerId, c.shared, c.projects, c.config])
-  );
-
-  // Discover usable connections for the active project (including __global__)
-  useEffect(() => {
-    let stopped = false;
-    const projectSwitched = lastConnProjectRef.current !== project;
-    lastConnProjectRef.current = project;
-    setProviderChoices([]);
-    setConnectionState('loading');
-    const stored = readStoredModelPref(project);
-    if (projectSwitched) {
-      const sessPref = sessionPrefRef.current?.sessionId === sessionId ? sessionPrefRef.current : null;
-      if (!sessPref?.thinkingLevel) {
-        setThinkingLevel(isValidThinkingLevel(stored?.thinkingLevel) ? stored.thinkingLevel : 'off');
-      }
-    }
-    if (!project) {
-      setConnectionState('empty');
-      return;
-    }
-    api(`/workspace/projects/${encodeURIComponent(project)}/connections`)
-      .then((list: WorkspaceConnectionChoice[]) => {
-        if (stopped) return;
-        setProviderChoices(list);
-        setConnectionState(list.length ? 'ready' : 'empty');
-        const currentStored = readStoredModelPref(project);
-        const sessPref = sessionPrefRef.current?.sessionId === sessionId ? sessionPrefRef.current : null;
-        setConnection((old) => {
-          if (sessPref?.connectionId && list.some((c) => c.id === sessPref.connectionId)) {
-            return sessPref.connectionId;
-          }
-          if (projectSwitched && currentStored?.connectionId && list.some((c) => c.id === currentStored.connectionId)) {
-            return currentStored.connectionId;
-          }
-          if (list.some((c) => c.id === old)) return old;
-          if (currentStored?.connectionId && list.some((c) => c.id === currentStored.connectionId)) {
-            return currentStored.connectionId;
-          }
-          return list[0]?.id || '';
-        });
-      })
-      .catch(() => {
-        if (!stopped) setConnectionState('error');
-      });
-    return () => {
-      stopped = true;
-    };
-  }, [project, connectionRevision, retry]);
-
-  // Discover network models for the active (project, connection)
-  useEffect(() => {
-    let stopped = false;
-    setCatalog(null);
-    setModelError('');
-    if (!project || !connection) {
-      setModelState('idle');
-      return;
-    }
-    setModelState('loading');
-    api(
-      `/workspace/projects/${encodeURIComponent(project)}/connections/${encodeURIComponent(connection)}/models`
-    )
-      .then((result) => {
-        if (stopped) return;
-        const models = (result?.models || []) as WorkspaceModelChoice[];
-        setCatalog({ project, connection, models });
-        const stored = readStoredModelPref(project);
-        const sessPref = sessionPrefRef.current?.sessionId === sessionId ? sessionPrefRef.current : null;
-        setModel((old) => {
-          if (
-            sessPref &&
-            (!sessPref.connectionId || sessPref.connectionId === connection) &&
-            sessPref.model &&
-            models.some((m) => m.id === sessPref.model)
-          ) {
-            return sessPref.model;
-          }
-          if (models.some((m) => m.id === old)) return old;
-          if (
-            stored?.connectionId === connection &&
-            stored?.model &&
-            models.some((m) => m.id === stored.model)
-          ) {
-            return stored.model;
-          }
-          return models[0]?.id || '';
-        });
-        setModelState(models.length ? 'ready' : 'empty');
-      })
-      .catch((e) => {
-        if (!stopped) {
-          setModelState('error');
-          setModelError(
-            (e as Error).message || 'Model discovery failed. Check the connection and retry.'
-          );
-        }
-      });
-    return () => {
-      stopped = true;
-    };
-  }, [project, connection, connectionRevision, retry]);
-
-  const validModels =
-    catalog && catalog.project === project && catalog.connection === connection
-      ? catalog.models
-      : [];
-  const validModel =
-    connectionState === 'ready' &&
-    providerChoices.some((c) => c.id === connection) &&
-    validModels.some((m) => m.id === model);
-
-  // Sync persisted connection, model, and thinking effort once when switching to a saved session
-  useEffect(() => {
-    if (!session?.id || syncedSessionPrefRef.current === session.id) return;
-    syncedSessionPrefRef.current = session.id;
-    const nextThinking = isValidThinkingLevel(session.thinkingLevel)
-      ? session.thinkingLevel
-      : undefined;
-    const nextConn =
-      typeof session.connectionId === 'string' && session.connectionId
-        ? session.connectionId
-        : undefined;
-    const nextModel =
-      typeof session.model === 'string' && session.model ? session.model : undefined;
-    if (!nextConn && !nextModel && !nextThinking) {
-      sessionPrefRef.current = null;
-      return;
-    }
-    sessionPrefRef.current = {
-      sessionId: session.id,
-      connectionId: nextConn,
-      model: nextModel,
-      thinkingLevel: nextThinking
-    };
-    if (nextThinking) {
-      setThinkingLevel(nextThinking);
-    }
-    if (nextConn && providerChoices.some((c) => c.id === nextConn)) {
-      setConnection(nextConn);
-      if (
-        nextModel &&
-        catalog?.project === project &&
-        catalog?.connection === nextConn &&
-        catalog.models.some((m) => m.id === nextModel)
-      ) {
-        setModel(nextModel);
-      }
-    } else if (
-      !nextConn &&
-      nextModel &&
-      catalog?.project === project &&
-      catalog?.connection === connection &&
-      catalog.models.some((m) => m.id === nextModel)
-    ) {
-      setModel(nextModel);
-    }
-  }, [
-    session?.id,
-    session?.connectionId,
-    session?.model,
-    session?.thinkingLevel,
-    providerChoices,
-    catalog,
+  const { connection, model, thinkingLevel, validModel, modelSelection, resetSessionPrefSync } = useModelSelection({
+    api,
     project,
-    connection
-  ]);
+    sessionId,
+    session,
+    connections
+  });
 
-  const handleConnectionChange = (nextConn: string) => {
-    sessionPrefRef.current = null;
-    if (sessionId) syncedSessionPrefRef.current = sessionId;
-    setConnection(nextConn);
-    writeStoredModelPref(project, nextConn, '', thinkingLevel);
-  };
+  const {
+    following,
+    transcriptRef,
+    transcriptEndRef,
+    onTranscriptScroll,
+    jumpToLatest,
+    resetScroll,
+    prepareForSend,
+    pauseResumeAfterSend
+  } = useTranscriptScroll({
+    stream,
+    sessionId,
+    activeSessionId: session?.id,
+    approvalsCount: snapshot?.approvals?.length,
+    actionsCount: snapshot?.actions?.length,
+    inspectorOpen,
+    conversationRef
+  });
 
-  const handleModelChange = (nextModel: string) => {
-    sessionPrefRef.current = null;
-    if (sessionId) syncedSessionPrefRef.current = sessionId;
-    setModel(nextModel);
-    writeStoredModelPref(project, connection, nextModel, thinkingLevel);
-  };
-
-  const handleThinkingLevelChange = (nextThinking: ThinkingLevel) => {
-    sessionPrefRef.current = null;
-    if (sessionId) syncedSessionPrefRef.current = sessionId;
-    setThinkingLevel(nextThinking);
-    writeStoredModelPref(project, connection, model, nextThinking);
-  };
-
-  const modelSelection: ModelSelectionProps = {
-    project,
-    providerChoices,
-    connectionState,
-    connection,
-    onConnectionChange: handleConnectionChange,
-    validModels,
-    modelState,
-    modelError,
-    model,
-    onModelChange: handleModelChange,
-    validModel,
-    thinkingLevel,
-    onThinkingLevelChange: handleThinkingLevelChange,
-    onRetryDiscovery: () => setRetry((n) => n + 1)
-  };
+  const {
+    memory,
+    memoryPath,
+    setMemoryPath,
+    memoryDraft,
+    setMemoryDraft,
+    memoryLoading,
+    memoryError,
+    loadMemory,
+    resetMemory
+  } = useWorkspaceMemory({
+    api,
+    sessionId,
+    activeSessionId: session?.id,
+    inspectorOpen,
+    inspectorTab,
+    generation
+  });
 
   // Load & refresh project workspace payload
   useEffect(() => {
@@ -526,9 +255,7 @@ export function ChatWorkspace({
       }
       loading = true;
       try {
-        const next = (await api(
-          `/workspace/projects/${encodeURIComponent(project)}`
-        )) as WorkspaceProjectPayload;
+        const next = (await api(`/workspace/projects/${encodeURIComponent(project)}`)) as WorkspaceProjectPayload;
         if (!stopped && epoch === projectGeneration.current) {
           setWorkspace(next);
           setProjectState('ready');
@@ -576,46 +303,12 @@ export function ChatWorkspace({
     };
   }, [project, liveStream]);
 
-  // Admin: load global pending approvals for PendingApprovalsDock
-  const refreshGlobalPending = useCallback(async () => {
-    if (!isAdmin) {
-      setGlobalPendingActions([]);
-      return;
-    }
-    try {
-      const res = await api('/workspace/actions?status=awaiting_approval&limit=50');
-      if (Array.isArray(res?.actions)) {
-        setGlobalPendingActions(res.actions);
-      }
-    } catch {}
-  }, [api, isAdmin]);
-
-  useEffect(() => {
-    if (!isAdmin) {
-      setGlobalPendingActions([]);
-      return;
-    }
-    void refreshGlobalPending();
-    if (!liveStream) return;
-    return onInvalidate(['adminActions', 'releases'], () => {
-      void refreshGlobalPending();
-    });
-  }, [isAdmin, liveStream, refreshGlobalPending]);
-
   // Reset composer and transient UI state when switching sessions or projects
   useEffect(() => {
-    memoryGeneration.current++;
-    syncedSessionPrefRef.current = null;
-    sessionPrefRef.current = null;
-    followRef.current = true;
-    resumeAfterSendRef.current = false;
-    setFollowing(true);
+    resetMemory();
+    resetSessionPrefSync();
+    resetScroll();
     setBusy(false);
-    setMemory(null);
-    setMemoryPath('MEMORY.md');
-    setMemoryDrafts({});
-    setMemoryLoading(false);
-    setMemoryError('');
     setHeaderRenaming(false);
     setCompactModalOpen(false);
     setCompactInstructions('');
@@ -641,7 +334,7 @@ export function ChatWorkspace({
     if (!sessionId || !project) {
       setInspectorOpen(false);
     }
-  }, [sessionId, project]);
+  }, [sessionId, project, resetMemory, resetSessionPrefSync, resetScroll]);
 
   // If current session has no scope, keep inspector off the Files tab
   useEffect(() => {
@@ -649,90 +342,6 @@ export function ChatWorkspace({
       setInspectorTab('memory');
     }
   }, [session?.id, session?.scopeId, inspectorTab]);
-
-  // Dedicated transcript scrollport tracking
-  const scrollFramePendingRef = useRef(false);
-  const scrollUnmountedRef = useRef(false);
-
-  useEffect(() => {
-    scrollUnmountedRef.current = false;
-    return () => {
-      scrollUnmountedRef.current = true;
-      scrollFramePendingRef.current = false;
-    };
-  }, []);
-
-  const scrollToLatest = () => {
-    const el = transcriptRef.current;
-    const end = transcriptEndRef.current;
-    if (!el || !end) return;
-    const viewport = el.getBoundingClientRect();
-    const marker = end.getBoundingClientRect();
-    el.scrollTop += marker.bottom - (viewport.top + el.clientTop + el.clientHeight) + 12;
-  };
-
-  const scheduleScrollToLatest = () => {
-    if (scrollFramePendingRef.current) return;
-    scrollFramePendingRef.current = true;
-    scheduleFrame(() => {
-      scrollFramePendingRef.current = false;
-      if (scrollUnmountedRef.current || !followRef.current) return;
-      if (composerEngaged() && !resumeAfterSendRef.current) {
-        followRef.current = false;
-        setFollowing(false);
-        return;
-      }
-      scrollToLatest();
-    });
-  };
-
-  const composerEngaged = () =>
-    Boolean(conversationRef.current?.querySelector('.chat-composer')?.contains(document.activeElement));
-
-  useLayoutEffect(() => {
-    if (followRef.current) {
-      if (composerEngaged() && !resumeAfterSendRef.current) {
-        followRef.current = false;
-        setFollowing(false);
-      } else {
-        scheduleScrollToLatest();
-      }
-    }
-  }, [stream, sessionId, session?.id, snapshot?.approvals?.length, snapshot?.actions?.length, inspectorOpen]);
-
-  useEffect(() => {
-    const el = transcriptRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(() => {
-      if (followRef.current && (!composerEngaged() || resumeAfterSendRef.current)) {
-        scheduleScrollToLatest();
-      }
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [session?.id]);
-
-  const onTranscriptScroll = () => {
-    const el = transcriptRef.current;
-    const end = transcriptEndRef.current;
-    if (!el || !end) return;
-    const viewport = el.getBoundingClientRect();
-    const marker = end.getBoundingClientRect();
-    const top = viewport.top + el.clientTop;
-    const bottom = top + el.clientHeight;
-    const visible = marker.bottom >= top && marker.bottom <= bottom + 48;
-    if (!visible) resumeAfterSendRef.current = false;
-    followRef.current = visible;
-    setFollowing(visible);
-  };
-
-  const jumpToLatest = () => {
-    followRef.current = true;
-    resumeAfterSendRef.current = false;
-    setFollowing(true);
-    scrollToLatest();
-    transcriptRef.current?.focus({ preventScroll: true });
-  };
 
   useEffect(() => {
     if (session && pendingFocus.current === session.id) {
@@ -751,207 +360,88 @@ export function ChatWorkspace({
     onSession(id, targetProjectId);
   };
 
-  const action = async (fn: () => Promise<void>) => {
-    const epoch = generation.current;
-    setBusy(true);
-    setError('');
-    try {
-      await fn();
-    } catch (e) {
-      if (epoch === generation.current) setError((e as Error).message);
-    } finally {
-      if (epoch === generation.current) setBusy(false);
-    }
-  };
+  const {
+    action,
+    create,
+    handleQuickStart,
+    handleEditsChange,
+    handleCommandsChange,
+    send,
+    patchSessionMeta,
+    handlePermissionModeChange,
+    handleDeleteSessionConfirmed,
+    handleForkSession,
+    handleEditTurn,
+    handleDeleteTurn,
+    handleCompactSession,
+    handleDismissTurnError
+  } = useWorkspaceSessionActions({
+    api,
+    project,
+    sessionId,
+    session,
+    isGlobalProject,
+    isAdmin,
+    canEdit,
+    scope,
+    agent,
+    mode,
+    newTitle,
+    setNewTitle,
+    connection,
+    model,
+    thinkingLevel,
+    validModel,
+    message,
+    setMessage,
+    attachmentState,
+    edits,
+    setEdits,
+    commands,
+    setCommands,
+    compactInstructions,
+    setCompactInstructions,
+    setCompactModalOpen,
+    setCompacting,
+    setDeleteConfirmSession,
+    setWorkspace,
+    setSnapshot,
+    setBusy,
+    setError,
+    setSuccessNotice,
+    setDismissedErrorIds,
+    generation,
+    projectGeneration,
+    pendingOpeningDraft,
+    pendingSessionError,
+    navigateSession,
+    onSession,
+    reloadFullSnapshot,
+    prepareForSend
+  });
 
-  const create = async (
-    parent?: string,
-    customTitle?: string,
-    opts?: { navigate?: boolean }
-  ): Promise<WorkspaceSession | null> => {
-    const epoch = projectGeneration.current;
-    const sessionEpoch = generation.current;
-    const title = parent ? 'Child conversation' : customTitle?.trim() || 'New conversation';
-    const created = (await api(
-      `/workspace/projects/${encodeURIComponent(project)}/sessions`,
-      'POST',
-      {
-        title,
-        scopeId: parent ? session?.scopeId : scope || undefined,
-        agentId: parent ? session?.agentId : agent,
-        mode: parent ? session?.mode : isGlobalProject ? 'host' : mode,
-        parentSessionId: parent,
-        ...(!parent && connection ? { connectionId: connection } : {}),
-        ...(!parent && model ? { model } : {}),
-        ...(!parent && thinkingLevel !== 'off' ? { thinkingLevel } : {})
-      }
-    )) as WorkspaceSession;
-    if (epoch !== projectGeneration.current || sessionEpoch !== generation.current) return null;
-    setWorkspace((w) => ({
-      ...w,
-      sessions: w.sessions.some((x) => x.id === created.id) ? w.sessions : [...w.sessions, created]
-    }));
-    if (!parent) setNewTitle('');
-    if (opts?.navigate !== false) {
-      navigateSession(created.id);
-    }
-    return created;
-  };
-
-  const handleQuickStart = async (openingPrompt?: string): Promise<boolean> => {
-    const epoch = generation.current;
-    setBusy(true);
-    setError('');
-    try {
-      const created = await create(undefined, newTitle.trim() || undefined, { navigate: false });
-      if (!created) return false;
-      if (!openingPrompt) {
-        navigateSession(created.id);
-        return true;
-      }
-      if (validModel && connection) {
-        const allowHostCmds = computeAllowCommands(
-          edits,
-          commands,
-          created.mode,
-          created.scopeId ?? (scope || undefined),
-          isAdmin
-        );
-        try {
-          await api(`/workspace/sessions/${encodeURIComponent(created.id)}/messages`, 'POST', {
-            message: openingPrompt,
-            connectionId: connection,
-            model,
-            thinkingLevel,
-            allowEdits: edits,
-            allowCommands: allowHostCmds
-          });
-        } catch (e) {
-          if (epoch !== generation.current) return false;
-          pendingOpeningDraft.current = { sessionId: created.id, text: openingPrompt };
-          pendingSessionError.current = {
-            sessionId: created.id,
-            message: (e as Error).message || 'Could not send opening message'
-          };
-          navigateSession(created.id);
-          return false;
-        }
-        if (epoch !== generation.current) return false;
-        navigateSession(created.id);
-        return true;
-      }
-      pendingOpeningDraft.current = { sessionId: created.id, text: openingPrompt };
-      navigateSession(created.id);
-      return true;
-    } catch (e) {
-      if (epoch === generation.current) setError((e as Error).message);
-      return false;
-    } finally {
-      if (epoch === generation.current) setBusy(false);
-    }
-  };
-
-  const handleEditsChange = useCallback(
-    (checked: boolean) => {
-      setEdits(checked);
-      setCommands((prev) => {
-        const nextCommands = checked ? prev : false;
-        writeStoredPermissions(project, { allowEdits: checked, allowCommands: nextCommands });
-        return nextCommands;
-      });
-    },
-    [project]
-  );
-
-  const handleCommandsChange = useCallback(
-    (checked: boolean) => {
-      setCommands(checked);
-      writeStoredPermissions(project, { allowEdits: edits, allowCommands: checked });
-    },
-    [project, edits]
-  );
-
-  const send = async () => {
-    if (!session || !validModel) return;
-    const epoch = generation.current;
-    followRef.current = true;
-    resumeAfterSendRef.current = true;
-    setFollowing(true);
-    scrollToLatest();
-    const effectiveCommands = computeAllowCommands(
-      edits,
-      commands,
-      session.mode,
-      session.scopeId,
-      isAdmin
-    );
-    const imagesPayload = attachmentState.images.length
-      ? imagePayload(attachmentState.images)
-      : undefined;
-    const attachmentsPayload = attachmentState.attachments.length
-      ? attachmentState.attachments
-      : undefined;
-    await api(`/workspace/sessions/${encodeURIComponent(session.id)}/messages`, 'POST', {
-      message,
-      connectionId: connection,
-      model,
-      thinkingLevel,
-      allowEdits: edits,
-      allowCommands: effectiveCommands,
-      ...(imagesPayload ? { images: imagesPayload } : {}),
-      ...(attachmentsPayload ? { attachments: attachmentsPayload } : {})
-    });
-    if (epoch === generation.current) {
-      setMessage('');
-      attachmentState.clear();
-    }
-  };
-
-  const loadMemory = useCallback(
-    async (opts?: { resetDrafts?: boolean; clearPath?: string }) => {
-      if (!sessionId) return;
-      const epoch = generation.current;
-      const memEpoch = ++memoryGeneration.current;
-      setMemoryLoading(true);
-      setMemoryError('');
-      try {
-        const result = (await api(
-          `/workspace/sessions/${encodeURIComponent(sessionId)}/memory`
-        )) as WorkspaceMemoryFile[];
-        if (epoch !== generation.current || memEpoch !== memoryGeneration.current) return;
-        setMemory(result);
-        const preferred = result.some((f) => f.path === memoryPathRef.current)
-          ? memoryPathRef.current
-          : result.find((f) => f.path === 'MEMORY.md')?.path || result[0]?.path || 'MEMORY.md';
-        setMemoryPath(preferred);
-        if (opts?.resetDrafts) {
-          setMemoryDrafts({});
-        } else if (opts?.clearPath) {
-          const cleared = opts.clearPath;
-          setMemoryDrafts((prev) => {
-            if (!Object.prototype.hasOwnProperty.call(prev, cleared)) return prev;
-            const next = { ...prev };
-            delete next[cleared];
-            return next;
-          });
-        }
-      } catch (e) {
-        if (epoch === generation.current && memEpoch === memoryGeneration.current) {
-          setMemoryError((e as Error).message || 'Could not load curated memory');
-        }
-      } finally {
-        if (memEpoch === memoryGeneration.current) setMemoryLoading(false);
-      }
-    },
-    [api, sessionId]
-  );
-
-  // Auto-load memory whenever the inspector is open on the Memory tab
-  useEffect(() => {
-    if (session?.id && inspectorOpen && inspectorTab === 'memory' && memory === null && !memoryLoading && !memoryError) {
-      void loadMemory();
-    }
-  }, [session?.id, inspectorOpen, inspectorTab, memory, memoryLoading, memoryError, loadMemory]);
+  const {
+    decidingActionId,
+    actionLogs,
+    restartNotice,
+    dismissRestartNotice,
+    pendingAdminApprovals,
+    handleDecideAdminAction,
+    handleDeleteAdminAction,
+    handleLoadActionLog
+  } = useAdminActionControls({
+    api,
+    isAdmin,
+    liveStream,
+    sessionId,
+    workspaceActions: workspace.actions,
+    snapshotActions: snapshot?.actions,
+    setSnapshot,
+    setBusy,
+    setError,
+    reloadFullSnapshot,
+    runAction: action
+  });
 
   const closeInspector = useCallback(() => {
     setInspectorOpen(false);
@@ -977,238 +467,9 @@ export function ChatWorkspace({
     }
   };
 
-  const memoryDraft = Object.prototype.hasOwnProperty.call(memoryDrafts, memoryPath)
-    ? memoryDrafts[memoryPath]
-    : memory?.find((f) => f.path === memoryPath)?.content || '';
-
-  const patchSessionMeta = async (
-    targetId: string,
-    patch: { title?: string; pinned?: boolean; archived?: boolean; permissionMode?: 'manual' | 'yolo' }
-  ) => {
-    const updated = (await api(
-      `/workspace/sessions/${encodeURIComponent(targetId)}`,
-      'PATCH',
-      patch
-    )) as WorkspaceSession;
-    setWorkspace((w) => ({
-      ...w,
-      sessions: w.sessions.map((s) => (s.id === targetId ? { ...s, ...updated } : s))
-    }));
-    setSnapshot((prev) =>
-      prev && prev.session.id === targetId
-        ? { ...prev, session: { ...prev.session, ...updated } }
-        : prev
-    );
-  };
-
-  const handlePermissionModeChange = (nextMode: 'manual' | 'yolo') => {
-    if (!session) return;
-    void action(async () => {
-      await patchSessionMeta(session.id, { permissionMode: nextMode });
-      if (nextMode === 'yolo') {
-        const nextCommands = Boolean(session.scopeId) || (session.mode === 'host' && isAdmin);
-        setEdits(true);
-        setCommands(nextCommands);
-        writeStoredPermissions(project, { allowEdits: true, allowCommands: nextCommands });
-      }
-    });
-  };
-
-  const handleDeleteSessionConfirmed = async (target: WorkspaceSession) => {
-    await action(async () => {
-      await api(`/workspace/sessions/${encodeURIComponent(target.id)}`, 'DELETE');
-      setDeleteConfirmSession(null);
-      setWorkspace((w) => ({
-        ...w,
-        sessions: w.sessions
-          .filter((s) => s.id !== target.id)
-          .map((s) => ({
-            ...s,
-            ...(s.parentSessionId === target.id ? { parentSessionId: undefined } : {}),
-            ...(s.forkedFromSessionId === target.id ? { forkedFromSessionId: undefined } : {})
-          }))
-      }));
-      if (sessionId === target.id) {
-        onSession('');
-      }
-    });
-  };
-
-  const handleForkSession = async (upToTurnId?: string) => {
-    if (!session) return;
-    await action(async () => {
-      const forked = (await api(
-        `/workspace/sessions/${encodeURIComponent(session.id)}/fork`,
-        'POST',
-        upToTurnId ? { upToTurnId } : {}
-      )) as WorkspaceSession;
-      setWorkspace((w) => ({
-        ...w,
-        sessions: w.sessions.some((x) => x.id === forked.id) ? w.sessions : [...w.sessions, forked]
-      }));
-      navigateSession(forked.id);
-    });
-  };
-
-  const handleEditTurn = async (turnId: string, nextText: string) => {
-    if (!session) return;
-    await action(async () => {
-      await api(
-        `/workspace/sessions/${encodeURIComponent(session.id)}/turns/${encodeURIComponent(turnId)}`,
-        'PATCH',
-        { message: nextText }
-      );
-      await reloadFullSnapshot();
-    });
-  };
-
-  const handleDeleteTurn = async (turnId: string) => {
-    if (!session) return;
-    await action(async () => {
-      await api(
-        `/workspace/sessions/${encodeURIComponent(session.id)}/turns/${encodeURIComponent(turnId)}`,
-        'DELETE'
-      );
-      await reloadFullSnapshot();
-    });
-  };
-
-  const handleCompactSession = async () => {
-    if (!session) return;
-    setCompacting(true);
-    setError('');
-    try {
-      const res = await api(
-        `/workspace/sessions/${encodeURIComponent(session.id)}/compact`,
-        'POST',
-        {
-          instructions: compactInstructions.trim() || undefined,
-          connectionId: connection || undefined,
-          model: model || undefined
-        }
-      );
-      setCompactModalOpen(false);
-      setCompactInstructions('');
-      const beforeStr =
-        typeof res?.tokensBefore === 'number'
-          ? `${formatTokenCount(res.tokensBefore)} tokens summarized`
-          : 'History compacted';
-      setSuccessNotice(`Context compacted (${beforeStr}).`);
-      await reloadFullSnapshot();
-    } catch (e) {
-      setError((e as Error).message || 'Failed to compact conversation');
-    } finally {
-      setCompacting(false);
-    }
-  };
-
-  const handleDecideAdminAction = async (actionId: string, decision: 'approve' | 'reject') => {
-    const target =
-      snapshot?.actions?.find((a) => a.id === actionId) ||
-      globalPendingActions.find((a) => a.id === actionId) ||
-      workspace.actions?.find((a) => a.id === actionId);
-    const kind = target?.action?.kind || target?.kind;
-    const isRestartKind = decision === 'approve' && (kind === 'deploy' || kind === 'rollback');
-
-    setDecidingActionId(actionId);
-    setBusy(true);
-    setError('');
-    try {
-      const result = await api(`/workspace/actions/${encodeURIComponent(actionId)}/decision`, 'POST', {
-        decision
-      });
-      if (result?.id) {
-        setSnapshot((prev) =>
-          prev
-            ? {
-                ...prev,
-                actions: (prev.actions || []).map((a) => (a.id === result.id ? { ...a, ...result } : a))
-              }
-            : prev
-        );
-        setGlobalPendingActions((prev) =>
-          prev
-            .map((a) => (a.id === result.id ? { ...a, ...result } : a))
-            .filter((a) => a.status === 'awaiting_approval')
-        );
-      }
-      if (isRestartKind && result?.status !== 'failed' && result?.status !== 'rejected') {
-        setRestartNotice(
-          kind === 'deploy'
-            ? 'Deployment approved — activating the tested release and restarting Orchestra. This view will reload once the new build responds.'
-            : 'Rollback approved — reverting active release and restarting Orchestra. This view will reload once the service responds.'
-        );
-        stopRestartWatchRef.current?.();
-        stopRestartWatchRef.current = startRestartWatch(() => setRestartNotice(null));
-      }
-      void refreshGlobalPending();
-      if (sessionId) void reloadFullSnapshot().catch(() => {});
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setDecidingActionId(null);
-      setBusy(false);
-    }
-  };
-
-  const handleDeleteAdminAction = async (actionId: string) => {
-    await action(async () => {
-      await api(`/workspace/actions/${encodeURIComponent(actionId)}`, 'DELETE');
-      setSnapshot((prev) =>
-        prev
-          ? { ...prev, actions: (prev.actions || []).filter((a) => a.id !== actionId) }
-          : prev
-      );
-      setGlobalPendingActions((prev) => prev.filter((a) => a.id !== actionId));
-    });
-  };
-
-  const handleLoadActionLog = async (actionId: string) => {
-    setActionLogs((prev) => ({ ...prev, [actionId]: { ...prev[actionId], loading: true, error: '' } }));
-    try {
-      const res = await api(`/workspace/actions/${encodeURIComponent(actionId)}/log`);
-      setActionLogs((prev) => ({
-        ...prev,
-        [actionId]: { loading: false, log: res?.log || '', error: res?.error || '' }
-      }));
-    } catch (e) {
-      setActionLogs((prev) => ({
-        ...prev,
-        [actionId]: { loading: false, error: (e as Error).message || 'Could not load log' }
-      }));
-    }
-  };
-
-  const handleDismissTurnError = (turnId: string, itemId?: string) => {
-    if (!session) return;
-    const idsToAdd = itemId && itemId !== turnId ? [turnId, itemId] : [turnId];
-    setDismissedErrorIds((prev) => {
-      const next = new Set(prev);
-      for (const id of idsToAdd) next.add(id);
-      writeDismissedTurnErrors(session.id, [...next]);
-      return next;
-    });
-    setSnapshot((prev) =>
-      prev
-        ? {
-            ...prev,
-            turns: prev.turns.map((t) => (t.id === turnId ? { ...t, errorDismissed: true } : t))
-          }
-        : prev
-    );
-    if (canEdit && !itemId) {
-      void api(`/workspace/turns/${encodeURIComponent(turnId)}`, 'PATCH', {
-        errorDismissed: true
-      }).catch(() => {});
-    }
-  };
-
   const active = Boolean(snapshot?.turns?.some((t) => ['running', 'queued'].includes(t.status)));
   const related = useMemo(
-    () =>
-      workspace.sessions.filter(
-        (s) => s.id === session?.parentSessionId || s.parentSessionId === session?.id
-      ),
+    () => workspace.sessions.filter((s) => s.id === session?.parentSessionId || s.parentSessionId === session?.id),
     [workspace.sessions, session?.id, session?.parentSessionId]
   );
 
@@ -1217,7 +478,6 @@ export function ChatWorkspace({
     [workspace.scopes, session?.scopeId]
   );
 
-  // Active project + global skills
   const activeSkills = useMemo<WorkspaceSkill[]>(() => {
     const merged = new Map<string, WorkspaceSkill>();
     for (const r of resources || []) {
@@ -1241,26 +501,6 @@ export function ChatWorkspace({
     return [...merged.values()].sort((a, b) => a.name.localeCompare(b.name));
   }, [resources, workspace.skills, project, isGlobalProject]);
 
-  // Deduplicated pending admin approvals for the dock
-  const pendingAdminApprovals = useMemo(() => {
-    if (!isAdmin) return [];
-    const byId = new Map<string, Item>();
-    for (const a of globalPendingActions) {
-      if (a.status === 'awaiting_approval') byId.set(a.id, a);
-    }
-    for (const a of workspace.actions || []) {
-      if (a.status === 'awaiting_approval') byId.set(a.id, a);
-      else byId.delete(a.id);
-    }
-    for (const a of snapshot?.actions || []) {
-      if (a.status === 'awaiting_approval') byId.set(a.id, a);
-      else byId.delete(a.id);
-    }
-    return [...byId.values()].sort((a, b) =>
-      String(b.created || '').localeCompare(String(a.created || ''))
-    );
-  }, [isAdmin, globalPendingActions, workspace.actions, snapshot?.actions]);
-
   const { items: transcriptItems, contextSnapshots } = useMemo(
     () =>
       groupTranscriptEvents(
@@ -1273,7 +513,6 @@ export function ChatWorkspace({
     [stream, workspace.sessions, session?.agentName, snapshot?.turns, active]
   );
 
-  const sessionTone = agentTone(session?.agentName || 'Orchestra');
   const tokens = snapshot?.tokens;
   const ctxPct =
     tokens?.contextWindow && tokens.contextWindow > 0 && tokens.lastInputTokens > 0
@@ -1296,11 +535,8 @@ export function ChatWorkspace({
       closeInspector();
     } else if ((e.metaKey || e.ctrlKey) && e.key === '.' && session) {
       e.preventDefault();
-      if (inspectorOpen) {
-        closeInspector();
-      } else {
-        openInspectorTab(inspectorTab);
-      }
+      if (inspectorOpen) closeInspector();
+      else openInspectorTab(inspectorTab);
     }
   };
 
@@ -1381,9 +617,7 @@ export function ChatWorkspace({
               name: scopeName,
               directory
             });
-            const next = (await api(
-              `/workspace/projects/${encodeURIComponent(project)}`
-            )) as WorkspaceProjectPayload;
+            const next = (await api(`/workspace/projects/${encodeURIComponent(project)}`)) as WorkspaceProjectPayload;
             if (epoch === projectGeneration.current) {
               setWorkspace(next);
               setScopeName('');
@@ -1393,12 +627,8 @@ export function ChatWorkspace({
         }
         onExportLegacy={() =>
           void action(async () => {
-            const data = await api(
-              `/workspace/projects/${encodeURIComponent(project)}/legacy-export`
-            );
-            const url = URL.createObjectURL(
-              new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
-            );
+            const data = await api(`/workspace/projects/${encodeURIComponent(project)}/legacy-export`);
+            const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
             const a = document.createElement('a');
             a.href = url;
             a.download = `orchestra-legacy-${project}.json`;
@@ -1426,11 +656,7 @@ export function ChatWorkspace({
               <span>{restartNotice}</span>
             </span>
             <span className="ws-restart-banner-actions">
-              <button
-                type="button"
-                className="btn btn-xs"
-                onClick={() => window.location.reload()}
-              >
+              <button type="button" className="btn btn-xs" onClick={() => window.location.reload()}>
                 <RotateCw size={12} aria-hidden="true" />
                 <span>Reload now</span>
               </button>
@@ -1438,11 +664,7 @@ export function ChatWorkspace({
                 type="button"
                 className="ws-dismiss-btn"
                 aria-label="Dismiss restart notice"
-                onClick={() => {
-                  stopRestartWatchRef.current?.();
-                  stopRestartWatchRef.current = null;
-                  setRestartNotice(null);
-                }}
+                onClick={dismissRestartNotice}
               >
                 <X size={13} aria-hidden="true" />
               </button>
@@ -1455,12 +677,7 @@ export function ChatWorkspace({
             <span className="ws-banner-text">
               <CheckCircle2 size={14} aria-hidden="true" /> {successNotice}
             </span>
-            <button
-              type="button"
-              className="ws-dismiss-btn"
-              aria-label="Dismiss notice"
-              onClick={() => setSuccessNotice('')}
-            >
+            <button type="button" className="ws-dismiss-btn" aria-label="Dismiss notice" onClick={() => setSuccessNotice('')}>
               <X size={13} aria-hidden="true" />
             </button>
           </div>
@@ -1522,296 +739,56 @@ export function ChatWorkspace({
           </>
         ) : (
           <>
-            <header className="chat-session-header ws-session-header">
-              <div className="ws-session-identity">
-                <span className={cx('ws-header-avatar', `ws-tone-${sessionTone.tone}`, active && 'live')}>
-                  {sessionTone.initials}
-                </span>
-                <div className="ws-session-title-block">
-                  <div className="ws-session-title-row">
-                    {headerRenaming ? (
-                      <form
-                        className="ws-header-rename-form"
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          const next = headerRenameDraft.trim();
-                          if (next) {
-                            void action(async () => {
-                              await patchSessionMeta(session.id, { title: next });
-                              setHeaderRenaming(false);
-                            });
-                          } else {
-                            setHeaderRenaming(false);
-                          }
-                        }}
-                      >
-                        <input
-                          aria-label="Edit conversation title"
-                          autoFocus
-                          value={headerRenameDraft}
-                          onChange={(e) => setHeaderRenameDraft(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Escape') {
-                              e.stopPropagation();
-                              setHeaderRenaming(false);
-                              scheduleFrame(() => headerEditBtnRef.current?.focus());
-                            }
-                          }}
-                        />
-                        <button type="submit" className="ws-row-icon-btn" aria-label="Save title">
-                          <Check size={14} />
-                        </button>
-                        <button
-                          type="button"
-                          className="ws-row-icon-btn"
-                          aria-label="Cancel edit"
-                          onClick={() => {
-                            setHeaderRenaming(false);
-                            scheduleFrame(() => headerEditBtnRef.current?.focus());
-                          }}
-                        >
-                          <X size={14} />
-                        </button>
-                      </form>
-                    ) : (
-                      <>
-                        <h2 ref={headingRef} tabIndex={-1}>
-                          {session.agentName} · {session.title}
-                        </h2>
-                        {canEdit && (
-                          <button
-                            ref={headerEditBtnRef}
-                            type="button"
-                            className="ws-row-icon-btn ws-header-edit-btn"
-                            title="Rename conversation"
-                            aria-label="Rename current conversation"
-                            onClick={() => {
-                              setHeaderRenameDraft(session.title);
-                              setHeaderRenaming(true);
-                            }}
-                          >
-                            <Pencil size={13} />
-                          </button>
-                        )}
-                      </>
-                    )}
-                  </div>
-
-                  <small className="ws-session-meta">
-                    {active && <span className="ws-status-chip live">{session.status}</span>}
-                    {isGlobalProject && (
-                      <span className="ws-meta-chip ok">
-                        <Globe size={11} aria-hidden="true" />
-                        Global Admin
-                      </span>
-                    )}
-                    {session.mode === 'sandbox' ? (
-                      <span className="ws-meta-chip ok">
-                        <ShieldCheck size={11} aria-hidden="true" />
-                        sandbox
-                      </span>
-                    ) : (
-                      <span className={cx('ws-meta-chip', session.permissionMode === 'yolo' ? 'yolo' : 'muted')}>
-                        {session.permissionMode === 'yolo' ? (
-                          <Zap size={11} aria-hidden="true" />
-                        ) : (
-                          <Terminal size={11} aria-hidden="true" />
-                        )}
-                        {session.permissionMode === 'yolo' ? 'host · YOLO' : 'host'}
-                      </span>
-                    )}
-                    <span className="ws-meta-chip">
-                      {isGlobalProject ? 'Cross-project' : currentScope ? currentScope.name : 'Project chat'}
-                    </span>
-                  </small>
-                </div>
-              </div>
-
-              <div className="ws-session-actions">
-                {tokens && (
-                  <button
-                    type="button"
-                    className={cx('ws-tokens-pill', ctxPct !== null && ctxPct >= 75 && 'warn')}
-                    disabled={!canEdit || busy || compacting || active || !(snapshot?.turns?.length)}
-                    title={`Tokens: ${(tokens.total || 0).toLocaleString()} (In: ${(tokens.input || 0).toLocaleString()}, Out: ${(tokens.output || 0).toLocaleString()})${ctxPct !== null ? ` · Context ${ctxPct}%` : ''}. Click to compact.`}
-                    onClick={() => setCompactModalOpen(true)}
-                  >
-                    {compacting ? (
-                      <Loader2 size={11} className="spin" aria-hidden="true" />
-                    ) : (
-                      <Hash size={11} aria-hidden="true" />
-                    )}
-                    <span>{formatTokenCount(tokens.total)} tok</span>
-                    {ctxPct !== null && (
-                      <span className="ws-ctx-pct">{ctxPct}% ctx</span>
-                    )}
-                    {canEdit && (
-                      <span className="ws-tokens-compact-hint">Compact</span>
-                    )}
-                  </button>
-                )}
-
-                {session.parentSessionId && (
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => navigateSession(session.parentSessionId!)}
-                  >
-                    <ArrowUpLeft size={13} aria-hidden="true" />Return to parent
-                  </button>
-                )}
-
-                {session.forkedFromSessionId && (
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    title="Open source conversation this fork branched from"
-                    onClick={() => navigateSession(session.forkedFromSessionId!)}
-                  >
-                    <GitFork size={13} aria-hidden="true" />Parent fork
-                  </button>
-                )}
-
-                {canEdit && (
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    disabled={busy || active}
-                    title="Fork conversation into a new branch"
-                    onClick={() => void handleForkSession()}
-                  >
-                    <GitFork size={13} aria-hidden="true" />Fork
-                  </button>
-                )}
-
-                {canEdit && (
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    disabled={busy}
-                    onClick={() => void action(async () => { await create(session.id); })}
-                  >
-                    <Plus size={13} aria-hidden="true" />New child
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  aria-pressed={inspectorOpen && inspectorTab === 'memory'}
-                  className={cx(
-                    'btn btn-sm',
-                    inspectorOpen && inspectorTab === 'memory' && 'ws-btn-active'
-                  )}
-                  onClick={() => openInspectorTab('memory', true)}
-                >
-                  <BookOpen size={13} aria-hidden="true" />File memory
-                </button>
-
-                {session.scopeId && (
-                  <button
-                    type="button"
-                    aria-pressed={inspectorOpen && inspectorTab === 'files'}
-                    className={cx(
-                      'btn btn-sm',
-                      inspectorOpen && inspectorTab === 'files' && 'ws-btn-active'
-                    )}
-                    onClick={() => openInspectorTab('files', true)}
-                  >
-                    <FileDiff size={13} aria-hidden="true" />Files
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  aria-pressed={inspectorOpen && inspectorTab === 'agents'}
-                  className={cx(
-                    'btn btn-sm',
-                    inspectorOpen && inspectorTab === 'agents' && 'ws-btn-active'
-                  )}
-                  onClick={() => openInspectorTab('agents', true)}
-                >
-                  <GitFork size={13} aria-hidden="true" />Agents
-                  {related.length > 0 && <span className="ws-btn-count">{related.length}</span>}
-                </button>
-
-                {canEdit && active && (
-                  <>
-                    <button
-                      type="button"
-                      className="btn btn-sm ws-btn-danger-ghost"
-                      disabled={busy}
-                      onClick={() =>
-                        void action(async () => {
-                          await api(
-                            `/workspace/sessions/${encodeURIComponent(session.id)}/cancel`,
-                            'POST',
-                            {}
-                          );
-                        })
-                      }
-                    >
-                      <Square size={12} aria-hidden="true" />Stop session
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm ws-btn-danger-ghost"
-                      disabled={busy}
-                      onClick={() =>
-                        void action(async () => {
-                          await api(
-                            `/workspace/sessions/${encodeURIComponent(session.id)}/cancel`,
-                            'POST',
-                            {
-                              subtree: true
-                            }
-                          );
-                        })
-                      }
-                    >
-                      Stop subtree
-                    </button>
-                  </>
-                )}
-
-                <button
-                  type="button"
-                  className="ws-row-icon-btn ws-inspector-toggle"
-                  title={inspectorOpen ? 'Hide inspector (⌘.)' : 'Show inspector (⌘.)'}
-                  aria-label={inspectorOpen ? 'Hide inspector' : 'Show inspector'}
-                  aria-expanded={inspectorOpen}
-                  onClick={() => {
-                    if (inspectorOpen) closeInspector();
-                    else openInspectorTab(inspectorTab);
-                  }}
-                >
-                  {inspectorOpen ? <PanelRightClose size={15} /> : <PanelRightOpen size={15} />}
-                </button>
-              </div>
-            </header>
-
-            {session.mode === 'host' && !hostNoticeDismissed && (
-              <div className="chat-warning ws-host-notice">
-                <AlertTriangle size={13} aria-hidden="true" />
-                <span className="ws-banner-text">
-                  Host mode is not an OS sandbox.{' '}
-                  {session.permissionMode === 'yolo'
-                    ? 'YOLO mode is active: host commands run automatically.'
-                    : 'Scoped file tools check paths; host commands need approval (or enable YOLO).'}
-                </span>
-                <button
-                  type="button"
-                  className="ws-dismiss-btn"
-                  aria-label="Dismiss host mode notice"
-                  title="Dismiss"
-                  onClick={() => {
-                    setHostNoticeDismissed(true);
-                    writeDismissedHostNotice(true);
-                  }}
-                >
-                  <X size={13} aria-hidden="true" />
-                </button>
-              </div>
-            )}
+            <WorkspaceSessionHeader
+              session={session}
+              isGlobalProject={isGlobalProject}
+              currentScope={currentScope}
+              active={active}
+              canEdit={canEdit}
+              busy={busy}
+              compacting={compacting}
+              tokens={tokens}
+              ctxPct={ctxPct}
+              turnsCount={snapshot?.turns?.length || 0}
+              relatedCount={related.length}
+              inspectorOpen={inspectorOpen}
+              inspectorTab={inspectorTab}
+              headingRef={headingRef}
+              headerRenaming={headerRenaming}
+              headerRenameDraft={headerRenameDraft}
+              setHeaderRenaming={setHeaderRenaming}
+              setHeaderRenameDraft={setHeaderRenameDraft}
+              headerEditBtnRef={headerEditBtnRef}
+              hostNoticeDismissed={hostNoticeDismissed}
+              onDismissHostNotice={() => {
+                setHostNoticeDismissed(true);
+                writeDismissedHostNotice(true);
+              }}
+              onRenameSession={(next) =>
+                void action(async () => {
+                  await patchSessionMeta(session.id, { title: next });
+                  setHeaderRenaming(false);
+                })
+              }
+              onOpenCompactModal={() => setCompactModalOpen(true)}
+              onNavigateSession={(id) => navigateSession(id)}
+              onForkSession={() => void handleForkSession()}
+              onCreateChild={() => void action(async () => { await create(session.id); })}
+              onToggleInspectorTab={(tab) => openInspectorTab(tab, true)}
+              onToggleInspector={() => {
+                if (inspectorOpen) closeInspector();
+                else openInspectorTab(inspectorTab);
+              }}
+              onCancelSession={(subtree) =>
+                void action(async () => {
+                  await api(
+                    `/workspace/sessions/${encodeURIComponent(session.id)}/cancel`,
+                    'POST',
+                    subtree ? { subtree: true } : {}
+                  );
+                })
+              }
+            />
 
             <LinkedWorkBar
               sessionId={session.id}
@@ -1852,19 +829,13 @@ export function ChatWorkspace({
                 onUseStarterPrompt={(prompt) => {
                   setMessage(prompt);
                   scheduleFrame(() => {
-                    conversationRef.current
-                      ?.querySelector<HTMLTextAreaElement>('.ws-composer-input')
-                      ?.focus();
+                    conversationRef.current?.querySelector<HTMLTextAreaElement>('.ws-composer-input')?.focus();
                   });
                 }}
               />
 
               {!following && (
-                <button
-                  type="button"
-                  className="btn chat-jump-latest ws-jump-latest"
-                  onClick={jumpToLatest}
-                >
+                <button type="button" className="btn chat-jump-latest ws-jump-latest" onClick={jumpToLatest}>
                   <ArrowDown size={13} aria-hidden="true" />Jump to latest
                 </button>
               )}
@@ -1877,11 +848,7 @@ export function ChatWorkspace({
               busy={busy}
               onDecide={(approvalId, approve) =>
                 void action(async () => {
-                  await api(
-                    `/workspace/approvals/${encodeURIComponent(approvalId)}`,
-                    'POST',
-                    { approve }
-                  );
+                  await api(`/workspace/approvals/${encodeURIComponent(approvalId)}`, 'POST', { approve });
                 })
               }
             />
@@ -1908,7 +875,7 @@ export function ChatWorkspace({
                   {...modelSelection}
                   message={message}
                   onMessageChange={(next) => {
-                    if (next.trim().length > 0) resumeAfterSendRef.current = false;
+                    if (next.trim().length > 0) pauseResumeAfterSend();
                     setMessage(next);
                   }}
                   edits={edits}
@@ -1927,11 +894,7 @@ export function ChatWorkspace({
                   onSend={() => void action(send)}
                   onCancel={() =>
                     void action(async () => {
-                      await api(
-                        `/workspace/sessions/${encodeURIComponent(session.id)}/cancel`,
-                        'POST',
-                        {}
-                      );
+                      await api(`/workspace/sessions/${encodeURIComponent(session.id)}/cancel`, 'POST', {});
                     })
                   }
                 />
@@ -1972,9 +935,7 @@ export function ChatWorkspace({
           onSelectMemoryPath={(nextPath) => {
             setMemoryPath(nextPath);
           }}
-          onMemoryDraftChange={(nextDraft) => {
-            setMemoryDrafts((prev) => ({ ...prev, [memoryPath]: nextDraft }));
-          }}
+          onMemoryDraftChange={setMemoryDraft}
           onReloadMemory={() => void loadMemory({ resetDrafts: true })}
           onSaveMemory={() =>
             void action(async () => {
@@ -1995,14 +956,10 @@ export function ChatWorkspace({
           onCommunicationChange={setCommunication}
           onCommunicate={() =>
             void action(async () => {
-              await api(
-                `/workspace/sessions/${encodeURIComponent(session.id)}/communicate`,
-                'POST',
-                {
-                  toSessionId: target,
-                  text: communication
-                }
-              );
+              await api(`/workspace/sessions/${encodeURIComponent(session.id)}/communicate`, 'POST', {
+                toSessionId: target,
+                text: communication
+              });
               setCommunication('');
             })
           }

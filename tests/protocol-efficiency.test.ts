@@ -385,7 +385,7 @@ test('job detail summary, coalescing >500 events, lazy check logs, structured jo
  assert.equal(metaRes.json().maxSeq, sum.maxSeq);
 
  // Lazy check log authorization & 304 ETag
- assert.equal((await req('GET', `/api/checks/${check.id}/log`, outsiderB.token)).statusCode, 400);
+ assert.equal((await req('GET', `/api/checks/${check.id}/log`, outsiderB.token)).statusCode, 403);
  const ckRes = await req('GET', `/api/checks/${check.id}/log`, operatorA.token);
  assert.equal(ckRes.statusCode, 200);
  assert.equal(ckRes.json().log, checkLogBody);

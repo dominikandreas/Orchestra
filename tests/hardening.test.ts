@@ -71,12 +71,12 @@ test('POST /api/deployments/cleanup & /api/previews/cleanup enforce admin/operat
 
   // Viewer and non-admin operator cannot run global cleanup (omitted or 'all')
   for (const endpoint of ['/api/deployments/cleanup', '/api/previews/cleanup']) {
-    assert.equal((await req('POST', endpoint, viewerToken, {})).statusCode, 400);
-    assert.equal((await req('POST', endpoint, viewerToken, { projectId: 'all' })).statusCode, 400);
-    assert.equal((await req('POST', endpoint, operatorToken, {})).statusCode, 400);
-    assert.equal((await req('POST', endpoint, operatorToken, { projectId: 'all' })).statusCode, 400);
-    assert.equal((await req('POST', endpoint, viewerToken, { projectId: project.id })).statusCode, 400);
-    assert.equal((await req('POST', endpoint, operatorToken, { projectId: otherProject.id })).statusCode, 400);
+    assert.equal((await req('POST', endpoint, viewerToken, {})).statusCode, 403);
+    assert.equal((await req('POST', endpoint, viewerToken, { projectId: 'all' })).statusCode, 403);
+    assert.equal((await req('POST', endpoint, operatorToken, {})).statusCode, 403);
+    assert.equal((await req('POST', endpoint, operatorToken, { projectId: 'all' })).statusCode, 403);
+    assert.equal((await req('POST', endpoint, viewerToken, { projectId: project.id })).statusCode, 403);
+    assert.equal((await req('POST', endpoint, operatorToken, { projectId: otherProject.id })).statusCode, 403);
     assert.equal((await req('POST', endpoint, ownerToken, { projectId: s.GLOBAL_WORKSPACE_PROJECT_ID })).statusCode, 400);
   }
   assert.ok(s.get('deployments', depProj.id));
@@ -169,10 +169,10 @@ test('Core API validation, state, audit, and active-execution delete guards', as
   assert.equal(invRow.role, 'operator');
   assert.deepEqual(invRow.projects, [project.id]);
   assert.equal((await req('DELETE', `/api/invites/${invRow.id}`, ownerToken)).statusCode, 200);
-  assert.equal((await req('DELETE', `/api/invites/${invRow.id}`, ownerToken)).statusCode, 400);
+  assert.equal((await req('DELETE', `/api/invites/${invRow.id}`, ownerToken)).statusCode, 404);
   assert.ok(s.all('audit').some((a) => a.action === 'invite.delete' && a.target === invRow.id));
 
-  assert.equal((await req('DELETE', `/api/devices/${randomUUID()}`, ownerToken)).statusCode, 400);
+  assert.equal((await req('DELETE', `/api/devices/${randomUUID()}`, ownerToken)).statusCode, 404);
   assert.equal((await req('PATCH', `/api/users/${operator.id}`, ownerToken, { projects: [s.GLOBAL_WORKSPACE_PROJECT_ID] })).statusCode, 400);
   assert.equal((await req('PATCH', `/api/users/${operator.id}`, ownerToken, { projects: [project.id] })).statusCode, 200);
   assert.ok(s.all('audit').some((a) => a.action === 'user.update' && a.target === operator.id));
@@ -442,4 +442,179 @@ test('shutdownAdminActions interrupts running hostCommand and GET /api/jobs/:id/
   assert.equal(next.done, true);
   ac.abort();
   await sseApp.close();
+});
+
+test('Round 3 security: ?token= rejected on /api/*, ambient/CLI providers require admin, and merge defaults force=false', async () => {
+  // 1a. /api/* rejects ?token= query auth while accepting Authorization: Bearer
+  const qRes = await app.inject({ method: 'GET', url: `/api/state?token=${encodeURIComponent(ownerToken)}` });
+  assert.equal(qRes.statusCode, 401);
+  const bRes = await req('GET', '/api/state', ownerToken);
+  assert.equal(bRes.statusCode, 200);
+
+  // 1b. CLI provider and ambient auth admin gates
+  const { invalidateExtensionProvidersCache } = await import('../src/server/providers.js');
+  const cliExtPath = join(root, 'cli-provider-fixture.mjs');
+  await writeFile(cliExtPath, `
+export default function(pi) {
+  pi.registerProvider('cli-fixture', {
+    name: 'CLI Fixture',
+    baseUrl: 'cli:fixture',
+    apiKey: 'cli-fixture-key',
+    api: 'agy-runner',
+    models: [{
+      id: 'cli-model',
+      name: 'CLI Model',
+      reasoning: false,
+      input: ['text'],
+      contextWindow: 32000,
+      maxTokens: 4096,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+    }]
+  });
+}
+`);
+  const cliPlugin = s.put('adminPlugins', { name: 'cli-fixture', kind: 'extension', status: 'enabled', path: cliExtPath });
+  invalidateExtensionProvidersCache();
+
+  const beforeOpenAiKey = process.env.OPENAI_API_KEY;
+  process.env.OPENAI_API_KEY = 'sk-host-ambient-test-only';
+  try {
+    // Non-admin cannot create cli: connection; admin can
+    const opCli = await req('POST', '/api/connections', operatorToken, {
+      name: 'Op CLI',
+      provider: 'cli-fixture',
+      projects: [project.id]
+    });
+    assert.equal(opCli.statusCode, 403);
+
+    const adminCli = await req('POST', '/api/connections', ownerToken, {
+      name: 'Admin CLI',
+      provider: 'cli-fixture',
+      projects: [project.id]
+    });
+    assert.equal(adminCli.statusCode, 200, adminCli.body);
+    assert.equal(adminCli.json().status, 'connected');
+    s.del('connections', adminCli.json().id);
+
+    // Even if a cli: connection row exists owned by non-admin, /login is forbidden (403)
+    const rogueCli = s.put('connections', { name: 'Rogue CLI', provider: 'cli-fixture', ownerId: operator.id, status: 'disconnected', projects: [] });
+    assert.equal((await req('POST', `/api/connections/${rogueCli.id}/login`, operatorToken, { method: 'api_key' })).statusCode, 403);
+    s.del('connections', rogueCli.id);
+
+    // GET /api/providers & /api/state keep non-empty methods for non-admin on normal providers despite host env auth
+    const opProviders = await req('GET', '/api/providers', operatorToken);
+    assert.equal(opProviders.statusCode, 200);
+    const opOpenAi = opProviders.json().find((p: any) => p.id === 'openai');
+    assert.ok(opOpenAi && opOpenAi.methods.includes('api_key'));
+    const opCliProv = opProviders.json().find((p: any) => p.id === 'cli-fixture');
+    assert.ok(opCliProv);
+    assert.deepEqual(opCliProv.methods, []);
+
+    const adminProviders = await req('GET', '/api/providers', ownerToken);
+    assert.equal(adminProviders.statusCode, 200);
+    assert.deepEqual(adminProviders.json().find((p: any) => p.id === 'openai')?.methods, []);
+
+    const opState = await req('GET', '/api/state', operatorToken);
+    assert.equal(opState.statusCode, 200);
+    assert.ok(opState.json().providers.find((p: any) => p.id === 'openai')?.methods.includes('api_key'));
+
+    // Non-admin POST /api/connections for openai creates disconnected (does not piggyback on host env)
+    const opConnRes = await req('POST', '/api/connections', operatorToken, {
+      name: 'Op OpenAI',
+      provider: 'openai',
+      projects: []
+    });
+    assert.equal(opConnRes.statusCode, 200, opConnRes.body);
+    assert.equal(opConnRes.json().status, 'disconnected');
+    const opConnId = opConnRes.json().id;
+
+    // Non-admin ambient login -> 403
+    assert.equal((await req('POST', `/api/connections/${opConnId}/login`, operatorToken, { method: 'ambient' })).statusCode, 403);
+
+    // Non-admin api_key login enters explicit pending login (not short-circuited by host env)
+    const opKeyLogin = await req('POST', `/api/connections/${opConnId}/login`, operatorToken, { method: 'api_key' });
+    assert.equal(opKeyLogin.statusCode, 200, opKeyLogin.body);
+    assert.equal(opKeyLogin.json().status, undefined);
+    assert.equal((await req('GET', `/api/connections/${opConnId}/login`, operatorToken)).json().status, 'pending');
+    assert.equal((await req('POST', `/api/connections/${opConnId}/cancel-login`, operatorToken, { discard: true })).statusCode, 200);
+
+    // Non-admin re-authenticating an already-connected stored connection is not short-circuited by its own stored secret
+    const opStoredConn = s.put('connections', {
+      name: 'Op Stored OpenAI',
+      provider: 'openai',
+      ownerId: operator.id,
+      status: 'connected',
+      secret: s.encrypt({ type: 'api_key', key: 'sk-op-existing' }),
+      projects: []
+    });
+    const reAuthRes = await req('POST', `/api/connections/${opStoredConn.id}/login`, operatorToken, { method: 'api_key' });
+    assert.equal(reAuthRes.statusCode, 200, reAuthRes.body);
+    assert.equal(reAuthRes.json().status, undefined);
+    assert.equal((await req('GET', `/api/connections/${opStoredConn.id}/login`, operatorToken)).json().status, 'pending');
+    assert.equal((await req('POST', `/api/connections/${opStoredConn.id}/cancel-login`, operatorToken, { discard: false })).statusCode, 200);
+    s.del('connections', opStoredConn.id);
+
+    // Admin ambient connection and login succeed
+    const adminConnRes = await req('POST', '/api/connections', ownerToken, {
+      name: 'Admin OpenAI',
+      provider: 'openai',
+      projects: []
+    });
+    assert.equal(adminConnRes.statusCode, 200, adminConnRes.body);
+    assert.equal(adminConnRes.json().status, 'connected');
+    const adminLoginRes = await req('POST', `/api/connections/${adminConnRes.json().id}/login`, ownerToken, { method: 'ambient' });
+    assert.equal(adminLoginRes.statusCode, 200, adminLoginRes.body);
+    assert.equal(adminLoginRes.json().status, 'connected');
+    s.del('connections', adminConnRes.json().id);
+  } finally {
+    if (beforeOpenAiKey === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = beforeOpenAiKey;
+    s.del('adminPlugins', cliPlugin.id);
+    invalidateExtensionProvidersCache();
+  }
+
+  // 1c. admin-control.ts merge defaults force=false and requires explicit force=true to bypass gates
+  const wt = await git.createWorktree(repo, 'merge-force-default', repo.base);
+  await writeFile(join(wt, 'merge-default.txt'), 'merge default content\n');
+  await git.git(wt, 'add', '.');
+  await git.git(wt, 'commit', '-m', 'merge force default');
+  const chg = await git.createChange(repo, 'relay/merge-force-default', 'main', 'Merge force default test', owner.id);
+  const prevRequireReview = repo.requireReview;
+  s.put('repos', { id: repo.id, requireReview: true });
+  try {
+    const defaultMerge = control.proposeAction(owner.id, 'Merge without force', {
+      kind: 'merge',
+      changeId: chg.id,
+      sourceSha: chg.sourceSha,
+      targetSha: chg.targetSha
+    });
+    assert.equal(defaultMerge.action.force, false);
+    assert.equal(defaultMerge.status, 'awaiting_approval');
+    await control.decideAction(defaultMerge.id, 'approve', owner.id);
+    await control.waitForAdminActions();
+    assert.equal(s.get('adminActions', defaultMerge.id)?.status, 'failed');
+    assert.equal(s.get('changes', chg.id)?.status, 'open');
+    s.del('adminActions', defaultMerge.id);
+
+    const forcedMerge = control.proposeAction(owner.id, 'Explicit emergency force merge', {
+      kind: 'merge',
+      changeId: chg.id,
+      sourceSha: chg.sourceSha,
+      targetSha: chg.targetSha,
+      force: true
+    });
+    assert.equal(forcedMerge.action.force, true);
+    await control.decideAction(forcedMerge.id, 'approve', owner.id);
+    await control.waitForAdminActions();
+    assert.equal(s.get('adminActions', forcedMerge.id)?.status, 'completed');
+    assert.equal(s.get('changes', chg.id)?.status, 'merged');
+    const forceAudit = s.all('audit').find((a) => a.action === 'change.force_merge' && a.target === chg.id);
+    assert.ok(forceAudit);
+    assert.equal(forceAudit.actor, owner.id);
+    assert.equal(forceAudit.reason, 'Explicit emergency force merge');
+    s.del('adminActions', forcedMerge.id);
+  } finally {
+    s.put('repos', { id: repo.id, requireReview: prevRequireReview });
+    s.del('changes', chg.id);
+  }
 });

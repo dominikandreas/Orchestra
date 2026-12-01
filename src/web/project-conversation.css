@@ -8,8 +8,22 @@
 .project-conversation .turn{margin:0}
 .project-conversation .trace-tools-list{display:flex;flex-direction:column;gap:8px;margin:8px 0}
 .project-conversation .trace-tool pre.terminal{background:#090b10;color:#d7deea;font-family:var(--font-mono);padding:10px 12px;border-radius:6px;font-size:11.5px;white-space:pre-wrap;word-break:break-all;max-height:280px;overflow:auto}
-.project-conversation .conversation-jobs{display:flex;flex-wrap:wrap;gap:8px;padding:12px 0}
-.project-conversation .conversation-jobs h4{flex-basis:100%;margin:0 0 4px;font-size:12px}
+.project-conversation .conversation-jobs{display:flex;flex-direction:column;gap:8px;padding:10px 0;min-width:0}
+.project-conversation .conversation-jobs-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.project-conversation .conversation-jobs-title{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
+.project-conversation .conversation-jobs h4{margin:0;font-size:12px}
+.project-conversation .conversation-jobs-strip{display:flex;align-items:center;gap:6px;flex-wrap:nowrap;overflow-x:auto;min-width:0;padding-bottom:2px}
+.project-conversation .conversation-jobs-list{display:flex;flex-wrap:wrap;align-items:flex-start;gap:6px;max-height:180px;overflow-y:auto;overscroll-behavior:contain;padding:2px 0}
+.project-conversation .conversation-job-chip{display:inline-flex;align-items:center;gap:6px;flex-shrink:0;max-width:260px}
+.project-conversation .conversation-job-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.project-conversation .conversation-jobs-toggle{display:inline-flex;align-items:center;gap:4px;padding:3px 8px;border-radius:6px;border:1px solid var(--line);background:var(--bg-elevated);color:var(--text-secondary);font-size:11px;font-weight:550;cursor:pointer;white-space:nowrap}
+.project-conversation .conversation-jobs-toggle:hover{border-color:var(--line-strong);background:var(--bg-hover);color:var(--text)}
+.project-conversation .conversation-jobs-toggle svg.rotated{transform:rotate(90deg)}
+.project-conversation .conversation-jobs-controls{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
+.project-conversation .conversation-jobs-pills{display:flex;flex-wrap:wrap;gap:4px}
+.project-conversation .conversation-jobs-search{position:relative;display:inline-flex;align-items:center;min-width:160px;flex:0 1 220px}
+.project-conversation .conversation-jobs-search>svg:first-child{position:absolute;left:8px;color:var(--muted);pointer-events:none}
+.project-conversation .conversation-jobs-search input{width:100%;padding:4px 24px 4px 26px;font-size:11.5px;border:1px solid var(--line);border-radius:6px;background:var(--bg-elevated);color:var(--text)}
 .project-conversation .section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .project-conversation .section-head h3{margin:0;font-size:14px}
 .project-conversation .section-head p{font-size:12px;margin:6px 0}

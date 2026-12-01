@@ -14,9 +14,7 @@ import {
   FolderOpen,
   GitBranch,
   GitFork,
-  GitPullRequest,
   History,
-  Rocket,
   Loader2,
   Lock,
   Mail,
@@ -50,8 +48,19 @@ import {
   utf8ByteLength
 } from './utils';
 import { WorkspaceMarkdown } from './WorkspaceMarkdown';
+import {
+  LinkedWorkCategoryIcon,
+  LinkedWorkFilterControls,
+  openLinkedWorkItem
+} from './LinkedWorkBar';
+import {
+  filterLinkedWorkItems,
+  normalizeLinkedWork,
+  type LinkedWorkFilter
+} from './linked-work';
 
 const MAX_MEMORY_BYTES = 65536;
+const INSPECTOR_LINKED_PREVIEW_LIMIT = 5;
 
 interface ContextInspectorProps {
   api: (path: string, method?: string, data?: any) => Promise<any>;
@@ -143,6 +152,29 @@ export function ContextInspector({
   onCommunicate
 }: ContextInspectorProps) {
   const [memoryPreview, setMemoryPreview] = useState(false);
+  const [linkedExpanded, setLinkedExpanded] = useState(false);
+  const [linkedFilter, setLinkedFilter] = useState<LinkedWorkFilter>('all');
+  const [linkedSearch, setLinkedSearch] = useState('');
+
+  useEffect(() => {
+    setLinkedExpanded(false);
+    setLinkedFilter('all');
+    setLinkedSearch('');
+  }, [session.id]);
+
+  const { items: linkedItems, counts: linkedCounts } = useMemo(
+    () => normalizeLinkedWork(linkedJobs),
+    [linkedJobs]
+  );
+  const filteredLinkedItems = useMemo(
+    () => filterLinkedWorkItems(linkedItems, linkedFilter, linkedSearch),
+    [linkedItems, linkedFilter, linkedSearch]
+  );
+  const hasLinkedOverflow = linkedCounts.total > INSPECTOR_LINKED_PREVIEW_LIMIT;
+  const visibleLinkedItems =
+    linkedExpanded || !hasLinkedOverflow
+      ? filteredLinkedItems
+      : linkedItems.slice(0, INSPECTOR_LINKED_PREVIEW_LIMIT);
 
   // Files & Diff inspector state
   const [filesMode, setFilesMode] = useState<'diff' | 'browse'>('diff');
@@ -1130,54 +1162,103 @@ export function ContextInspector({
             </div>
           </div>
 
-          {linkedJobs && (linkedJobs.jobs.length > 0 || linkedJobs.pipelines.length > 0 || linkedJobs.releases.length > 0) && (
-            <section className="ws-activity-section">
-              <div className="ws-lineage-group-label">
-                <GitBranch size={12} aria-hidden="true" /> Linked work ({linkedJobs.jobs.length + linkedJobs.pipelines.length + linkedJobs.releases.length})
+          {linkedCounts.total > 0 && (
+            <section className="ws-activity-section" aria-label="Inspector linked work">
+              <div className="ws-inspector-section-head">
+                <div className="ws-lineage-group-label">
+                  <GitBranch size={12} aria-hidden="true" /> Linked work ({linkedCounts.total})
+                </div>
+                <div className="ws-linked-bar-actions">
+                  {linkedCounts.active > 0 && (
+                    <span className="ws-status-chip live ws-linked-summary-pill">
+                      {linkedCounts.active} active
+                    </span>
+                  )}
+                  {linkedCounts.attention > 0 && (
+                    <span className="ws-status-chip bad ws-linked-summary-pill">
+                      {linkedCounts.attention} attention
+                    </span>
+                  )}
+                  {hasLinkedOverflow && (
+                    <button
+                      type="button"
+                      className="ws-linked-toggle"
+                      aria-expanded={linkedExpanded}
+                      aria-controls="ws-inspector-linked-list"
+                      onClick={() => setLinkedExpanded((v) => !v)}
+                    >
+                      <ChevronRight
+                        size={12}
+                        className={cx(linkedExpanded && 'rotated')}
+                        aria-hidden="true"
+                      />
+                      <span>{linkedExpanded ? 'Collapse' : `Show all (${linkedCounts.total})`}</span>
+                    </button>
+                  )}
+                </div>
               </div>
-              <div className="ws-turn-list">
-                {linkedJobs.pipelines.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className="ws-lineage-item"
-                    onClick={() => p.changeId && onOpenChange?.(p.changeId)}
-                  >
-                    <GitPullRequest size={14} aria-hidden="true" />
-                    <div className="ws-lineage-info">
-                      <strong>Pipeline · {p.stage}</strong>
-                      <small>{p.status} · {p.mode}</small>
-                    </div>
-                  </button>
-                ))}
-                {linkedJobs.jobs.map((j) => (
-                  <button
-                    key={j.id}
-                    type="button"
-                    className="ws-lineage-item"
-                    onClick={() => onOpenJob?.(j.id)}
-                  >
-                    <Activity size={14} aria-hidden="true" />
-                    <div className="ws-lineage-info">
-                      <strong>{j.title || j.kind}</strong>
-                      <small>{j.kind} · {j.status}</small>
-                    </div>
-                  </button>
-                ))}
-                {linkedJobs.releases.map((r) => (
-                  <button
-                    key={r.id}
-                    type="button"
-                    className="ws-lineage-item"
-                    onClick={() => onOpenSystemSettings?.()}
-                  >
-                    <Rocket size={14} aria-hidden="true" />
-                    <div className="ws-lineage-info">
-                      <strong>Release {r.sha ? r.sha.slice(0, 7) : r.id.slice(0, 7)}</strong>
-                      <small>{r.status}{r.health ? ` · ${r.health}` : ""}</small>
-                    </div>
-                  </button>
-                ))}
+
+              {linkedExpanded && hasLinkedOverflow && (
+                <LinkedWorkFilterControls
+                  counts={linkedCounts}
+                  filter={linkedFilter}
+                  onFilterChange={setLinkedFilter}
+                  search={linkedSearch}
+                  onSearchChange={setLinkedSearch}
+                  showSearch={linkedCounts.total >= 6}
+                  compact
+                />
+              )}
+
+              <div
+                id="ws-inspector-linked-list"
+                className={cx('ws-turn-list', linkedExpanded && 'ws-inspector-linked-list')}
+              >
+                {visibleLinkedItems.length === 0 ? (
+                  <div className="ws-linked-empty">
+                    <span>No linked work matches the current filter.</span>
+                    <button
+                      type="button"
+                      className="btn btn-xs"
+                      onClick={() => {
+                        setLinkedFilter('all');
+                        setLinkedSearch('');
+                      }}
+                    >
+                      Reset filters
+                    </button>
+                  </div>
+                ) : (
+                  visibleLinkedItems.map((item) => {
+                    const relTime = item.timestamp ? formatRelativeTime(item.timestamp) : '';
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        className="ws-lineage-item"
+                        title={item.tooltip}
+                        onClick={() =>
+                          openLinkedWorkItem(item, {
+                            onOpenJob,
+                            onOpenChange,
+                            onOpenSystemSettings
+                          })
+                        }
+                      >
+                        <LinkedWorkCategoryIcon category={item.category} size={14} />
+                        <div className="ws-lineage-info">
+                          <strong>{item.title}</strong>
+                          <small>
+                            {[item.subtitle, relTime, item.error].filter(Boolean).join(' · ')}
+                          </small>
+                        </div>
+                        <span className={cx('ws-status-chip', item.tone !== 'neutral' && item.tone)}>
+                          {item.status}
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
               </div>
             </section>
           )}

@@ -1,5 +1,5 @@
-import React,{useEffect,useState,useRef} from 'react';
-import {Sparkles,Terminal,Check,AlertCircle,Brain,Loader2} from 'lucide-react';
+import React,{useEffect,useMemo,useState,useRef} from 'react';
+import {Sparkles,Terminal,Check,AlertCircle,Brain,Loader2,ChevronRight,Search,X} from 'lucide-react';
 import {api,thinkingLevels,ago,cx,subscribeSse,type Item} from './lib';
 import {ErrorNote,Spinner,Status,useWorkspace} from './ui';
 import {Markdown} from './markdown';
@@ -7,6 +7,7 @@ import {buildModelChoices} from './composer';
 import {ThinkingBlock} from './session-view';
 import {isSubagent,SubagentCard,formatToolData} from './subagent';
 import {useChatScroll} from './chat-scroll';
+import {classifyLinkedBucket,sortDelegatedJobs} from './workspace/linked-work';
 import './project-conversation.css';
 
 function correlateRunTools(events: Item[] = []): Item[] {
@@ -203,7 +204,30 @@ function Conversation({projectId,changeId,active=true}:{projectId:string,changeI
   setBusy(true);setError('');try{await api(endpoint+'/stop','POST',{});setData(await api(`${endpoint}?view=summary`));}catch(e){setError((e as Error).message);}finally{setBusy(false);}
  };
 
- const jobs=(state.jobs||[]).filter((j:Item)=>j.projectId===projectId&&(j.projectThreadId===data?.thread?.id||j.parentProjectThreadId===data?.thread?.id));
+ const [jobsExpanded,setJobsExpanded]=useState(false);
+ const [jobsFilter,setJobsFilter]=useState<'all'|'active'|'attention'>('all');
+ const [jobsSearch,setJobsSearch]=useState('');
+ useEffect(()=>{setJobsExpanded(false);setJobsFilter('all');setJobsSearch('');},[endpoint,data?.thread?.id]);
+ const rawJobs=(state.jobs||[]).filter((j:Item)=>j.projectId===projectId&&(j.projectThreadId===data?.thread?.id||j.parentProjectThreadId===data?.thread?.id));
+ const jobs=useMemo(()=>sortDelegatedJobs(rawJobs),[rawJobs]);
+ const activeJobsCount=useMemo(()=>jobs.filter((j:Item)=>classifyLinkedBucket(j.status)==='active').length,[jobs]);
+ const attentionJobsCount=useMemo(()=>jobs.filter((j:Item)=>classifyLinkedBucket(j.status)==='attention').length,[jobs]);
+ const DELEGATED_PREVIEW_LIMIT=6;
+ const hasJobsOverflow=jobs.length>DELEGATED_PREVIEW_LIMIT;
+ const filteredJobs=useMemo(()=>{
+  const q=jobsSearch.trim().toLowerCase();
+  return jobs.filter((j:Item)=>{
+   const bucket=classifyLinkedBucket(j.status);
+   if(jobsFilter==='active'&&bucket!=='active')return false;
+   if(jobsFilter==='attention'&&bucket!=='attention')return false;
+   if(q){
+    const hay=[j.title,j.kind,j.status,j.id].filter(Boolean).join(' ').toLowerCase();
+    if(!hay.includes(q))return false;
+   }
+   return true;
+  });
+ },[jobs,jobsFilter,jobsSearch]);
+ const visibleJobs=jobsExpanded||!hasJobsOverflow?filteredJobs:jobs.slice(0,DELEGATED_PREVIEW_LIMIT);
 
  const runIds=new Set((data?.runs||[]).map((r:Item)=>r.id));
  const messages=(data?.messages||[]).filter((m:Item)=>!m.runId||!runIds.has(m.runId));
@@ -341,7 +365,61 @@ function Conversation({projectId,changeId,active=true}:{projectId:string,changeI
    </div>
   </div>
   <ScrollToBottomButton />
-  {jobs.length?<div className="conversation-jobs"><h4>Delegated tasks</h4>{jobs.map((j:Item)=><button key={j.id} type="button" className="btn btn-sm" onClick={()=>go('sessions',j.id)}>{j.title} · <Status value={j.status}/></button>)}</div>:null}
+  {jobs.length?(
+   <div className="conversation-jobs" role="region" aria-label="Delegated tasks">
+    <div className="conversation-jobs-head">
+     <div className="conversation-jobs-title">
+      <h4>Delegated tasks ({jobs.length})</h4>
+      {activeJobsCount>0?<span className="ws-status-chip live ws-linked-summary-pill">{activeJobsCount} active</span>:null}
+      {attentionJobsCount>0?<span className="ws-status-chip bad ws-linked-summary-pill">{attentionJobsCount} attention</span>:null}
+     </div>
+     {hasJobsOverflow?(
+      <button
+       type="button"
+       className="conversation-jobs-toggle"
+       aria-expanded={jobsExpanded}
+       aria-controls="conversation-jobs-list"
+       onClick={()=>setJobsExpanded(v=>!v)}
+      >
+       <ChevronRight size={12} className={cx(jobsExpanded&&'rotated')} aria-hidden="true"/>
+       <span>{jobsExpanded?'Collapse':`Show all (${jobs.length})`}</span>
+      </button>
+     ):null}
+    </div>
+    {jobsExpanded&&hasJobsOverflow?(
+     <div className="conversation-jobs-controls">
+      <div className="conversation-jobs-pills" role="group" aria-label="Filter delegated tasks">
+       {([['all',`All (${jobs.length})`],['active',`Active (${activeJobsCount})`],['attention',`Attention (${attentionJobsCount})`]] as const).map(([key,label])=>(
+        <button key={key} type="button" aria-pressed={jobsFilter===key} className={cx('ws-filter-pill',jobsFilter===key&&'on')} onClick={()=>setJobsFilter(key)}>{label}</button>
+       ))}
+      </div>
+      <div className="conversation-jobs-search">
+       <Search size={12} aria-hidden="true"/>
+       <input type="text" aria-label="Search delegated tasks" placeholder="Search tasks…" value={jobsSearch} onChange={e=>setJobsSearch(e.target.value)}/>
+       {jobsSearch?(
+        <button type="button" className="ws-search-clear" aria-label="Clear delegated tasks search" onClick={()=>setJobsSearch('')}>
+         <X size={11} aria-hidden="true"/>
+        </button>
+       ):null}
+      </div>
+     </div>
+    ):null}
+    <div id="conversation-jobs-list" className={jobsExpanded?'conversation-jobs-list':'conversation-jobs-strip'}>
+     {visibleJobs.length===0?(
+      <div className="ws-linked-empty">
+       <span>No delegated tasks match the current filter.</span>
+       <button type="button" className="btn btn-sm" onClick={()=>{setJobsFilter('all');setJobsSearch('');}}>Reset filters</button>
+      </div>
+     ):visibleJobs.map((j:Item)=>(
+      <button key={j.id} type="button" className="btn btn-sm conversation-job-chip" title={`${j.title||j.kind||j.id} (${j.status||'unknown'})`} onClick={()=>go('sessions',j.id)}>
+       <span className="conversation-job-title">{j.title||j.kind||j.id}</span>
+       <span>·</span>
+       <Status value={j.status}/>
+      </button>
+     ))}
+    </div>
+   </div>
+  ):null}
   {canEdit?<form className="composer-card" onSubmit={send}>
    <textarea aria-label="Message project coordinator" className="composer-textarea" rows={3} value={draft} onChange={e=>setDraft(e.target.value)} placeholder="Discuss or delegate project work…" onKeyDown={e=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();e.currentTarget.form?.requestSubmit();}}}/>
    <div className="composer-toolbar">

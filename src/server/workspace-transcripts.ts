@@ -290,13 +290,17 @@ export async function deleteSession(userId: string, deviceId: string, id: string
   }
 }
 
-function resolveTurnJsonlTarget(sf: string, sessionId: string, turn: Row) {
+function readSessionJsonlLines(sf: string): any[] {
   const raw = readFileSync(sf, 'utf8');
-  const lines = raw
+  return raw
     .trim()
     .split('\n')
     .filter(Boolean)
     .map((l) => JSON.parse(l));
+}
+
+function resolveTurnJsonlTarget(sf: string, sessionId: string, turn: Row) {
+  const lines = readSessionJsonlLines(sf);
   const userIndices: number[] = [];
   lines.forEach((entry, idx) => {
     if (entry.type === 'message' && entry.message?.role === 'user') {
@@ -507,17 +511,14 @@ export async function forkSession(
 
     try {
       if (sf && existsSync(sf)) {
+        // Validate source JSONL strictly so corrupt transcript lines propagate rather than being skipped by SessionManager.
+        readSessionJsonlLines(sf);
         mkdirSync(targetDir, { recursive: true, mode: 0o700 });
         const sm = SessionManager.forkFrom(sf, targetDir, targetDir);
         forkSf = sm.getSessionFile();
         if (options.upToTurnId && forkSf && existsSync(forkSf)) {
           const persistedCount = turnsToCopy.filter((t) => t.promptPersisted).length;
-          const raw = readFileSync(forkSf, 'utf8');
-          const lines = raw
-            .trim()
-            .split('\n')
-            .filter(Boolean)
-            .map((l) => JSON.parse(l));
+          const lines = readSessionJsonlLines(forkSf);
           let seenUsers = 0;
           const kept: any[] = [];
           for (const entry of lines) {

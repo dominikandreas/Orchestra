@@ -1566,6 +1566,7 @@ test('Transcript mutations lock out concurrent turns/compactions, propagate JSON
     }
   });
 
+  let compacting: Promise<any> | undefined;
   try {
     const sessRes = await api('POST', `/api/workspace/projects/${projectA.id}/sessions`, adminToken, {
       title: 'Concurrency and Atomicity',
@@ -1575,7 +1576,7 @@ test('Transcript mutations lock out concurrent turns/compactions, propagate JSON
     assert.equal(sessRes.statusCode, 200);
     const sess = sessRes.json();
 
-    const filler = 'x'.repeat(2400);
+    const filler = Array.from({ length: 320 }, (_, i) => `seg${i}-alpha-beta-gamma-delta`).join(' ');
     for (let i = 1; i <= 2; i++) {
       const msgRes = await api('POST', `/api/workspace/sessions/${sess.id}/messages`, adminToken, {
         message: `Turn ${i} ${filler}`,
@@ -1587,11 +1588,11 @@ test('Transcript mutations lock out concurrent turns/compactions, propagate JSON
       assert.equal(done.status, 'completed', done.error);
     }
 
-    const turnsBefore = s.all('workspaceTurns').filter((t) => t.sessionId === sess.id);
+    const turnsBefore = s.all('workspaceTurns').filter((t) => t.sessionId === sess.id).sort((a, b) => String(a.created || '').localeCompare(String(b.created || '')) || a.id.localeCompare(b.id));
     assert.equal(turnsBefore.length, 2);
 
     // 1. Concurrent compactSession locks out startTurn, editTurn, deleteTurn, forkSession, deleteSession, and a 2nd compactSession
-    const compacting = w.compactSession(adminUser.id, adminDevice.id, sess.id, {
+    compacting = w.compactSession(adminUser.id, adminDevice.id, sess.id, {
       connectionId: slowConn.id,
       model: 'fixture',
       instructions: 'Slow compaction'
@@ -1601,7 +1602,7 @@ test('Transcript mutations lock out concurrent turns/compactions, propagate JSON
       () => w.compactSession(adminUser.id, adminDevice.id, sess.id, { connectionId: slowConn.id, model: 'fixture' }),
       (e: any) => e?.statusCode === 409
     );
-    await assert.rejects(
+    assert.throws(
       () =>
         w.startTurn(adminUser.id, adminDevice.id, sess.id, {
           message: 'Blocked during compaction',
@@ -1612,11 +1613,11 @@ test('Transcript mutations lock out concurrent turns/compactions, propagate JSON
         }),
       (e: any) => e?.statusCode === 409
     );
-    await assert.rejects(
+    assert.throws(
       () => w.editTurn(adminUser.id, adminDevice.id, sess.id, turnsBefore[0].id, 'Edited during compact'),
       (e: any) => e?.statusCode === 409
     );
-    await assert.rejects(
+    assert.throws(
       () => w.deleteTurn(adminUser.id, adminDevice.id, sess.id, turnsBefore[0].id),
       (e: any) => e?.statusCode === 409
     );
@@ -1653,10 +1654,10 @@ test('Transcript mutations lock out concurrent turns/compactions, propagate JSON
     const sessionCountBefore = s.all('workspaceSessions').length;
     const eventCountBefore = s.allEvents(sess.id).length;
 
-    await assert.rejects(() => w.editTurn(adminUser.id, adminDevice.id, sess.id, turnsBefore[0].id, 'Should fail cleanly'));
+    assert.throws(() => w.editTurn(adminUser.id, adminDevice.id, sess.id, turnsBefore[0].id, 'Should fail cleanly'));
     assert.equal(s.get('workspaceTurns', turnsBefore[0].id)?.message.startsWith('Turn 1'), true);
 
-    await assert.rejects(() => w.deleteTurn(adminUser.id, adminDevice.id, sess.id, turnsBefore[1].id));
+    assert.throws(() => w.deleteTurn(adminUser.id, adminDevice.id, sess.id, turnsBefore[1].id));
     assert.ok(s.get('workspaceTurns', turnsBefore[1].id));
     assert.equal(s.allEvents(sess.id).length, eventCountBefore);
 
@@ -1674,6 +1675,7 @@ test('Transcript mutations lock out concurrent turns/compactions, propagate JSON
     const edited = w.editTurn(adminUser.id, adminDevice.id, sess.id, turnsBefore[0].id, 'Cleanly edited after recovery');
     assert.equal(edited.message, 'Cleanly edited after recovery');
   } finally {
+    await compacting?.catch(() => {});
     s.del('connections', slowConn.id);
     await new Promise<void>((r) => slowServer.close(() => r()));
   }

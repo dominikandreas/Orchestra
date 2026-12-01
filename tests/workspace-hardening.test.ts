@@ -46,7 +46,7 @@ async function waitTurn(id: string) {
 
 before(async () => {
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
-  app = createApp({ registerRoutes: true });
+  app = await createApp();
   owner = s.put('users', { name: 'Owner', role: 'owner', projects: [] });
   ownerToken = s.token();
   ownerDevice = s.put('devices', { userId: owner.id, name: 'Test Browser', hash: s.hash(ownerToken) });
@@ -94,10 +94,10 @@ before(async () => {
 after(async () => {
   process.env.PATH = originalPath;
   w.resetSandboxAvailabilityCacheForTest();
-  await w.shutdownWorkspace();
-  await app.close();
+  await w.shutdownWorkspace().catch(() => {});
+  if (app?.close) await app.close().catch(() => {});
   await new Promise<void>((r) => server.close(() => r()));
-  s.db.close();
+  try { s.db.close(); } catch {}
   await rm(root, { recursive: true, force: true }).catch(() => {});
 });
 
@@ -203,22 +203,22 @@ if [ "$1" = "exec" ]; then
   # args: exec --workdir /workspace <container> bash --noprofile --norc -c <cmd>
   cmd="\${@: -1}"
   case "$cmd" in
+    *"EXIT_127"*)
+      echo "cmd-missing" >&2
+      exit 127
+      ;;
+    *"EXIT_125"*)
+      echo "docker exec daemon error" >&2
+      exit 125
+      ;;
     *"EXIT_1"*)
       echo "out-one"
       echo "err-one" >&2
       exit 1
       ;;
-    *"EXIT_127"*)
-      echo "cmd-missing" >&2
-      exit 127
-      ;;
     *"EXIT_OK"*)
       echo "still-alive"
       exit 0
-      ;;
-    *"EXIT_125"*)
-      echo "docker exec daemon error" >&2
-      exit 125
       ;;
     *"DAEMON_ERR"*)
       echo "Error response from daemon: Container xyz is not running" >&2

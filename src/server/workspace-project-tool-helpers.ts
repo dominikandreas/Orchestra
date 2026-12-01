@@ -13,8 +13,8 @@ export type ProjectAssistantToolContext = {
 };
 
 export const PIPELINE_MODES = ['fixed', 'adaptive'] as const;
-export const PIPELINE_STAGES = ['research', 'design', 'implement', 'test', 'review', 'address'] as const;
-export const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'] as const;
+import { PIPELINE_STAGES, THINKING_LEVELS } from '../shared/constants.js';
+export { PIPELINE_STAGES, THINKING_LEVELS };
 
 export function sortSkillsForLookup(skills: Row[], preferredProjectId?: string): Row[] {
   return [...skills].sort((a, b) => {

@@ -12,7 +12,6 @@ import {
   Hash,
   Loader2,
   Menu,
-  Minimize2,
   PanelRightClose,
   PanelRightOpen,
   Pencil,
@@ -21,22 +20,19 @@ import {
   ShieldCheck,
   Square,
   Terminal,
-  Trash2,
   X,
   Zap
 } from 'lucide-react';
-import { cx, imagePayload, onInvalidate, subscribeSse, type Item } from './lib';
+import { cx, GLOBAL_WORKSPACE_PROJECT_ID, imagePayload, onInvalidate, type Item } from './lib';
 import { useAttachmentState } from './attachments';
 import type {
   InspectorTab,
   ThinkingLevel,
   WorkspaceConnectionChoice,
-  WorkspaceEvent,
   WorkspaceMemoryFile,
   WorkspaceModelChoice,
   WorkspaceProjectPayload,
   WorkspaceSession,
-  WorkspaceSessionSnapshot,
   WorkspaceSkill
 } from './workspace/types';
 import {
@@ -63,6 +59,8 @@ import { WorkspaceComposer } from './workspace/WorkspaceComposer';
 import { ContextInspector } from './workspace/ContextInspector';
 import { LinkedWorkBar } from './workspace/LinkedWorkBar';
 import { WorkspaceLaunchpad } from './workspace/WorkspaceLaunchpad';
+import { useWorkspaceStream } from './workspace/useWorkspaceStream';
+import { CompactSessionModal, DeleteSessionModal } from './workspace/WorkspaceModals';
 import type { ModelSelectionProps } from './workspace/ModelThinkingPickers';
 
 type Props = {
@@ -124,12 +122,12 @@ export function ChatWorkspace({
   onOpenSystemSettings,
   liveStream = false
 }: Props) {
-  const effectiveProjectId = projectId === '__global__' && !isAdmin ? 'all' : projectId;
+  const effectiveProjectId = projectId === GLOBAL_WORKSPACE_PROJECT_ID && !isAdmin ? 'all' : projectId;
   const project =
-    effectiveProjectId === 'all' ? projects[0]?.id || (isAdmin ? '__global__' : '') : effectiveProjectId;
-  const isGlobalProject = project === '__global__';
+    effectiveProjectId === 'all' ? projects[0]?.id || (isAdmin ? GLOBAL_WORKSPACE_PROJECT_ID : '') : effectiveProjectId;
+  const isGlobalProject = project === GLOBAL_WORKSPACE_PROJECT_ID;
   const projectRecord = isGlobalProject
-    ? { id: '__global__', name: 'Global Admin Workspace' }
+    ? { id: GLOBAL_WORKSPACE_PROJECT_ID, name: 'Global Admin Workspace' }
     : projects.find((p) => p.id === project);
 
   const [workspace, setWorkspace] = useState<WorkspaceProjectPayload>({
@@ -137,8 +135,6 @@ export function ChatWorkspace({
     scopes: [],
     agents: []
   });
-  const [snapshot, setSnapshot] = useState<WorkspaceSessionSnapshot | null>(null);
-  const [stream, setStream] = useState<WorkspaceEvent[]>([]);
 
   const [scope, setScope] = useState(initialScopeId || '');
   const [agent, setAgent] = useState(initialAgentId || 'orchestra');
@@ -194,7 +190,6 @@ export function ChatWorkspace({
   );
   const [projectState, setProjectState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [projectError, setProjectError] = useState('');
-  const [activity, setActivity] = useState('');
   const [following, setFollowing] = useState(true);
 
   const transcriptRef = useRef<HTMLDivElement>(null);
@@ -202,7 +197,6 @@ export function ChatWorkspace({
   const conversationRef = useRef<HTMLDivElement>(null);
   const followRef = useRef(true);
   const resumeAfterSendRef = useRef(false);
-  const activityCount = useRef(0);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const navButtonRef = useRef<HTMLButtonElement>(null);
   const headerEditBtnRef = useRef<HTMLButtonElement>(null);
@@ -218,7 +212,6 @@ export function ChatWorkspace({
     model?: string;
     thinkingLevel?: ThinkingLevel;
   } | null>(null);
-  const streamCursorRef = useRef<number>(0);
 
   const [target, setTarget] = useState('');
   const [communication, setCommunication] = useState('');
@@ -260,7 +253,20 @@ export function ChatWorkspace({
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  const generation = useRef(0);
+  const {
+    snapshot,
+    setSnapshot,
+    stream,
+    activity,
+    generation,
+    reloadFullSnapshot
+  } = useWorkspaceStream({
+    api,
+    project,
+    sessionId,
+    liveStream,
+    onError: setError
+  });
   const projectGeneration = useRef(0);
   const memoryGeneration = useRef(0);
   const memoryPathRef = useRef(memoryPath);
@@ -596,86 +602,15 @@ export function ChatWorkspace({
     });
   }, [isAdmin, liveStream, refreshGlobalPending]);
 
-  // Announce polite live-region updates cleanly across polls and SSE
-  const emitActivityNotices = useCallback(
-    (events: WorkspaceEvent[], agentName: string, announcedTurns: Set<string>) => {
-      const notices: string[] = [];
-      for (const event of events) {
-        if (event.type === 'text' && !announcedTurns.has(event.data?.turnId)) {
-          announcedTurns.add(event.data?.turnId);
-          notices.push(`${agentName} is responding.`);
-        } else if (event.type === 'tool') {
-          notices.push(`Tool activity: ${event.data?.name || 'tool'} started.`);
-        } else if (event.type === 'result') {
-          notices.push(`${agentName} completed a response.`);
-        } else if (['communication', 'child_result', 'user'].includes(event.type)) {
-          notices.push('New conversation activity.');
-        } else if (
-          event.type === 'status' &&
-          ['failed', 'cancelled', 'interrupted'].includes(event.data?.status)
-        ) {
-          notices.push(`Turn ${event.data.status}.`);
-        }
-      }
-      if (notices.length) {
-        const counts = new Map<string, number>();
-        for (const notice of notices) {
-          counts.set(notice, (counts.get(notice) || 0) + 1);
-        }
-        setActivity(
-          `Update ${++activityCount.current}. ${[...counts]
-            .map(([notice, count]) => (count > 1 ? `${notice} (${count} events)` : notice))
-            .join(' ')}`
-        );
-      }
-    },
-    []
-  );
-
-  // Full `after=0` snapshot reload (crucial after turn edit, delete, or manual compaction)
-  const reloadFullSnapshot = useCallback(async () => {
-    if (!sessionId || !project) return;
-    const epoch = generation.current;
-    let cursor = 0;
-    let more = true;
-    const allEvents: WorkspaceEvent[] = [];
-    let latestSnap: WorkspaceSessionSnapshot | null = null;
-    while (more) {
-      const next = (await api(
-        `/workspace/sessions/${encodeURIComponent(sessionId)}?after=${cursor}`
-      )) as WorkspaceSessionSnapshot;
-      if (epoch !== generation.current) return;
-      latestSnap = next;
-      const batch = next.events || [];
-      allEvents.push(...batch);
-      if (typeof next.next === 'number' && next.next > cursor) {
-        cursor = next.next;
-      }
-      more = Boolean(next.hasMore);
-      if (!batch.length) break;
-    }
-    if (latestSnap && epoch === generation.current) {
-      streamCursorRef.current = cursor;
-      setSnapshot(latestSnap);
-      setStream(allEvents);
-    }
-  }, [api, sessionId, project]);
-
-  // Load & stream active session snapshot + events
+  // Reset composer and transient UI state when switching sessions or projects
   useEffect(() => {
-    const epoch = ++generation.current;
     memoryGeneration.current++;
     syncedSessionPrefRef.current = null;
     sessionPrefRef.current = null;
     followRef.current = true;
     resumeAfterSendRef.current = false;
-    streamCursorRef.current = 0;
     setFollowing(true);
-    activityCount.current = 0;
-    setActivity('');
     setBusy(false);
-    setSnapshot(null);
-    setStream([]);
     setMemory(null);
     setMemoryPath('MEMORY.md');
     setMemoryDrafts({});
@@ -705,183 +640,8 @@ export function ChatWorkspace({
 
     if (!sessionId || !project) {
       setInspectorOpen(false);
-      return;
     }
-
-    let stopped = false;
-    let maxNoticedSeq = 0;
-    let initialized = false;
-    let hasLoadedOnce = false;
-    let hadLoadError = false;
-    let sseConnected = false;
-    let latestAgentName = 'Agent';
-    const announcedTurns = new Set<string>();
-
-    const appendEvents = (incoming: WorkspaceEvent[]) => {
-      if (!incoming.length) return;
-      setStream((old) => {
-        const seen = new Set(old.map((e) => e.seq));
-        const added = incoming.filter((e) => {
-          if (seen.has(e.seq)) return false;
-          seen.add(e.seq);
-          return true;
-        });
-        if (!added.length) return old;
-        const combined = [...old, ...added];
-        let prevSeq = old.length ? old[old.length - 1].seq : -Infinity;
-        let outOfOrder = false;
-        for (const item of added) {
-          if (item.seq < prevSeq) {
-            outOfOrder = true;
-            break;
-          }
-          prevSeq = item.seq;
-        }
-        return outOfOrder ? combined.sort((a, b) => a.seq - b.seq) : combined;
-      });
-    };
-
-    const load = async () => {
-      try {
-        const notices: WorkspaceEvent[] = [];
-        let more = true;
-        while (more && !stopped) {
-          const next = (await api(
-            `/workspace/sessions/${encodeURIComponent(sessionId)}?after=${streamCursorRef.current}`
-          )) as WorkspaceSessionSnapshot;
-          if (stopped || epoch !== generation.current) return;
-          if (next.session.projectId !== project) {
-            stopped = true;
-            setError(
-              'This session belongs to another project. Select a conversation in this project.'
-            );
-            return;
-          }
-          latestAgentName = next.session.agentName || latestAgentName;
-          const batch = next.events || [];
-          for (const ev of batch) {
-            if (typeof ev.seq === 'number' && ev.seq > maxNoticedSeq) {
-              if (initialized) notices.push(ev);
-              maxNoticedSeq = ev.seq;
-            }
-            if (!initialized && ev.type === 'text') {
-              announcedTurns.add(ev.data?.turnId);
-            }
-          }
-          setSnapshot(next);
-          appendEvents(batch);
-          if (typeof next.next === 'number' && next.next > streamCursorRef.current) {
-            streamCursorRef.current = next.next;
-          }
-          more = Boolean(next.hasMore);
-          hasLoadedOnce = true;
-          if (hadLoadError) {
-            hadLoadError = false;
-            setError('');
-          }
-        }
-        if (notices.length) {
-          emitActivityNotices(notices, latestAgentName, announcedTurns);
-        }
-        initialized = true;
-      } catch (e) {
-        if (!stopped && epoch === generation.current) {
-          hadLoadError = true;
-          setError(String(e));
-        }
-      }
-    };
-
-    let loading = false;
-    const poll = async () => {
-      if (loading) return;
-      loading = true;
-      try {
-        await load();
-      } finally {
-        loading = false;
-      }
-    };
-
-    if (liveStream) {
-      let unsubscribeSse: (() => void) | null = null;
-      void poll().then(() => {
-        if (stopped || epoch !== generation.current) return;
-        unsubscribeSse = subscribeSse(
-          () => `/api/workspace/sessions/${encodeURIComponent(sessionId)}/stream?after=${streamCursorRef.current}`,
-          {
-            onStatusChange: (connected) => {
-              sseConnected = connected;
-            },
-            onEvent: (eventName, detail) => {
-              if (stopped || epoch !== generation.current) return;
-              if (eventName === 'ready') {
-                if (!hasLoadedOnce || hadLoadError) {
-                  void poll();
-                }
-                return;
-              }
-              if (eventName === 'event' && detail && typeof detail.seq === 'number') {
-                if (detail.seq > streamCursorRef.current) streamCursorRef.current = detail.seq;
-                appendEvents([detail as WorkspaceEvent]);
-                if (initialized && detail.seq > maxNoticedSeq) {
-                  maxNoticedSeq = detail.seq;
-                  emitActivityNotices([detail as WorkspaceEvent], latestAgentName, announcedTurns);
-                } else if (detail.seq > maxNoticedSeq) {
-                  maxNoticedSeq = detail.seq;
-                }
-              } else if (eventName === 'session_update' && detail?.session) {
-                if (detail.session.projectId !== project) {
-                  stopped = true;
-                  unsubscribeSse?.();
-                  return;
-                }
-                latestAgentName = detail.session.agentName || latestAgentName;
-                hasLoadedOnce = true;
-                if (hadLoadError) {
-                  hadLoadError = false;
-                  setError('');
-                }
-                setSnapshot((prev) => ({
-                  ...(prev || {}),
-                  session: detail.session,
-                  turns: Array.isArray(detail.turns) ? detail.turns : prev?.turns || [],
-                  approvals: Array.isArray(detail.approvals)
-                    ? detail.approvals
-                    : prev?.approvals || [],
-                  linkedJobs: detail.linkedJobs ?? prev?.linkedJobs,
-                  tokens: detail.tokens ?? prev?.tokens,
-                  compactions: Array.isArray(detail.compactions)
-                    ? detail.compactions
-                    : prev?.compactions,
-                  actions: Array.isArray(detail.actions) ? detail.actions : prev?.actions
-                }));
-              }
-            }
-          }
-        );
-      });
-
-      const fallbackTimer = setInterval(() => {
-        if ((!sseConnected || !hasLoadedOnce) && !stopped) {
-          void poll();
-        }
-      }, 2500);
-
-      return () => {
-        stopped = true;
-        unsubscribeSse?.();
-        clearInterval(fallbackTimer);
-      };
-    }
-
-    void poll();
-    const timer = setInterval(poll, 700);
-    return () => {
-      stopped = true;
-      clearInterval(timer);
-    };
-  }, [sessionId, project, liveStream, emitActivityNotices]);
+  }, [sessionId, project]);
 
   // If current session has no scope, keep inspector off the Files tab
   useEffect(() => {
@@ -891,6 +651,17 @@ export function ChatWorkspace({
   }, [session?.id, session?.scopeId, inspectorTab]);
 
   // Dedicated transcript scrollport tracking
+  const scrollFramePendingRef = useRef(false);
+  const scrollUnmountedRef = useRef(false);
+
+  useEffect(() => {
+    scrollUnmountedRef.current = false;
+    return () => {
+      scrollUnmountedRef.current = true;
+      scrollFramePendingRef.current = false;
+    };
+  }, []);
+
   const scrollToLatest = () => {
     const el = transcriptRef.current;
     const end = transcriptEndRef.current;
@@ -898,6 +669,21 @@ export function ChatWorkspace({
     const viewport = el.getBoundingClientRect();
     const marker = end.getBoundingClientRect();
     el.scrollTop += marker.bottom - (viewport.top + el.clientTop + el.clientHeight) + 12;
+  };
+
+  const scheduleScrollToLatest = () => {
+    if (scrollFramePendingRef.current) return;
+    scrollFramePendingRef.current = true;
+    scheduleFrame(() => {
+      scrollFramePendingRef.current = false;
+      if (scrollUnmountedRef.current || !followRef.current) return;
+      if (composerEngaged() && !resumeAfterSendRef.current) {
+        followRef.current = false;
+        setFollowing(false);
+        return;
+      }
+      scrollToLatest();
+    });
   };
 
   const composerEngaged = () =>
@@ -909,7 +695,7 @@ export function ChatWorkspace({
         followRef.current = false;
         setFollowing(false);
       } else {
-        scrollToLatest();
+        scheduleScrollToLatest();
       }
     }
   }, [stream, sessionId, session?.id, snapshot?.approvals?.length, snapshot?.actions?.length, inspectorOpen]);
@@ -919,7 +705,7 @@ export function ChatWorkspace({
     if (!el || typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(() => {
       if (followRef.current && (!composerEngaged() || resumeAfterSendRef.current)) {
-        scrollToLatest();
+        scheduleScrollToLatest();
       }
     });
     ro.observe(el);
@@ -2223,123 +2009,25 @@ export function ChatWorkspace({
         />
       )}
 
-      {compactModalOpen && session && (
-        <div className="overlay" role="presentation" onClick={() => !compacting && setCompactModalOpen(false)}>
-          <div
-            className="modal modal-md"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Compact conversation"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <header className="modal-head">
-              <h3>Compact conversation context</h3>
-              <button
-                type="button"
-                className="icon-btn"
-                aria-label="Close"
-                disabled={compacting}
-                onClick={() => setCompactModalOpen(false)}
-              >
-                <X size={15} />
-              </button>
-            </header>
-            <div className="modal-body stack-sm">
-              <p className="muted">
-                Summarize earlier conversation turns to free context window capacity while preserving key decisions and files.
-              </p>
-              {tokens && (
-                <div className="ws-compact-stats">
-                  <span>Total: <strong>{tokens.total.toLocaleString()}</strong></span>
-                  <span>Input: <strong>{tokens.input.toLocaleString()}</strong></span>
-                  <span>Output: <strong>{tokens.output.toLocaleString()}</strong></span>
-                  {ctxPct !== null && (
-                    <span>Context: <strong>{ctxPct}%</strong></span>
-                  )}
-                </div>
-              )}
-              <label className="field">
-                <span>Custom instructions (optional)</span>
-                <textarea
-                  rows={3}
-                  placeholder="E.g. Keep all deployment SHAs, exact file paths, and open blockers…"
-                  value={compactInstructions}
-                  onChange={(e) => setCompactInstructions(e.target.value)}
-                  disabled={compacting}
-                />
-              </label>
-              <div className="form-actions">
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={compacting}
-                  onClick={() => setCompactModalOpen(false)}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={compacting}
-                  onClick={() => void handleCompactSession()}
-                >
-                  {compacting ? <Loader2 size={13} className="spin" /> : <Minimize2 size={13} />}
-                  <span>{compacting ? 'Compacting…' : 'Compact conversation'}</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      <CompactSessionModal
+        open={Boolean(compactModalOpen && session)}
+        compacting={compacting}
+        instructions={compactInstructions}
+        onInstructionsChange={setCompactInstructions}
+        tokens={tokens}
+        ctxPct={ctxPct}
+        onCompact={() => void handleCompactSession()}
+        onClose={() => setCompactModalOpen(false)}
+      />
 
-      {deleteConfirmSession && (
-        <div className="overlay" role="presentation" onClick={() => !busy && setDeleteConfirmSession(null)}>
-          <div
-            className="modal modal-sm"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Delete conversation"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <header className="modal-head">
-              <h3>Delete conversation</h3>
-              <button
-                type="button"
-                className="icon-btn"
-                aria-label="Close"
-                disabled={busy}
-                onClick={() => setDeleteConfirmSession(null)}
-              >
-                <X size={15} />
-              </button>
-            </header>
-            <div className="modal-body stack-sm">
-              <p>
-                Delete <strong>{deleteConfirmSession.title}</strong>? This permanently removes the session, its turns, and transcript file.
-              </p>
-              <div className="form-actions">
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={busy}
-                  onClick={() => setDeleteConfirmSession(null)}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-danger"
-                  disabled={busy}
-                  onClick={() => void handleDeleteSessionConfirmed(deleteConfirmSession)}
-                >
-                  <Trash2 size={13} aria-hidden="true" />
-                  <span>Delete</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      <DeleteSessionModal
+        session={deleteConfirmSession}
+        busy={busy}
+        onConfirm={() => {
+          if (deleteConfirmSession) void handleDeleteSessionConfirmed(deleteConfirmSession);
+        }}
+        onClose={() => setDeleteConfirmSession(null)}
+      />
     </section>
   );
 }

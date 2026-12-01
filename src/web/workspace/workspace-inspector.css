@@ -1,0 +1,736 @@
+/* ============================================================================
+ * 6. Right Context Inspector (.ws-inspector)
+ * ========================================================================== */
+.ws-inspector {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--bg-elevated);
+  border-left: 1px solid var(--line);
+  overflow: hidden;
+}
+
+.ws-inspector-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 8px 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.ws-inspector-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.ws-inspector-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.ws-inspector-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 6px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 560;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ws-inspector-tab:hover {
+  background: var(--ws-surface-hover);
+  color: var(--text);
+}
+.ws-inspector-tab.active {
+  background: var(--bg-active);
+  color: var(--text);
+  font-weight: 630;
+}
+
+.ws-tab-badge {
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.ws-inspector-pane {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ws-pane-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ws-pane-top h3 {
+  font-family: var(--font-display, var(--font-sans));
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+}
+.ws-pane-sub {
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.ws-pane-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 6px;
+  padding: 28px 14px;
+  border-radius: 10px;
+  border: 1px dashed var(--line-strong);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+}
+.ws-pane-empty strong {
+  color: var(--text);
+}
+.ws-pane-empty p {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.ws-pane-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  background: var(--bad-soft);
+  color: var(--bad);
+  font-size: 12px;
+}
+
+.ws-pane-muted {
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+/* Memory Tab */
+.ws-memory-select-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ws-memory-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+  max-height: 196px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.ws-memory-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--ws-surface);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+.ws-memory-card:hover {
+  border-color: var(--line-strong);
+  background: var(--ws-surface-hover);
+}
+.ws-memory-card.selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.ws-memory-card-top {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.ws-memory-card-top strong {
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ws-memory-card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
+}
+.ws-memory-card-meta small {
+  font-size: 10px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.ws-memory-card-meta .ws-meta-chip {
+  font-size: 9.5px;
+  padding: 0 5px;
+  flex-shrink: 0;
+}
+
+.ws-memory-meta-box {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--ws-surface);
+}
+
+.ws-memory-active-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.ws-memory-active-head strong {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text);
+  white-space: nowrap;
+}
+.ws-memory-active-head code {
+  font-size: 10.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.ws-memory-meter-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+.ws-memory-mode-pills,
+.ws-files-subtabs {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--ws-surface-2);
+}
+
+.ws-mini-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+}
+.ws-mini-seg.on {
+  background: var(--ws-surface);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
+}
+
+.ws-byte-bar {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--ws-surface-2);
+  overflow: hidden;
+}
+.ws-byte-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.2s ease;
+}
+.ws-byte-bar-fill.tone-ok { background: var(--ok); }
+.ws-byte-bar-fill.tone-warn { background: var(--warn); }
+.ws-byte-bar-fill.tone-bad { background: var(--bad); }
+
+.ws-memory-trust-note {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.ws-memory-trust-note code {
+  font-size: 10.5px;
+}
+
+.ws-memory-editor {
+  min-height: 220px;
+  flex: 1 0 220px;
+  font-family: var(--font-mono) !important;
+  font-size: 12px !important;
+  line-height: 1.6;
+  resize: vertical;
+}
+
+.ws-memory-preview {
+  min-height: 220px;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--ws-surface);
+  overflow-y: auto;
+}
+
+.ws-memory-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.ws-readonly-note,
+.ws-dirty-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+/* Files & Git Diff Tab */
+.ws-diff-section,
+.ws-browse-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ws-diff-meta-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ws-branch-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--ws-surface);
+  border: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text);
+}
+
+.ws-diff-file-list,
+.ws-file-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--ws-surface);
+  padding: 4px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.ws-diff-file-row,
+.ws-file-entry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.ws-diff-file-row:hover,
+.ws-file-entry:hover {
+  background: var(--ws-surface-hover);
+}
+.ws-diff-file-row.selected {
+  background: var(--accent-soft);
+}
+
+.ws-git-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.ws-git-badge.tone-add { background: var(--ok-soft); color: var(--ok-fg, var(--ok)); }
+.ws-git-badge.tone-del { background: var(--bad-soft); color: var(--bad-fg, var(--bad)); }
+.ws-git-badge.tone-mod { background: var(--warn-soft); color: var(--warn-fg, var(--warn)); }
+
+.ws-diff-file-path,
+.ws-entry-name {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 1;
+  min-width: 0;
+}
+
+.ws-entry-folder { color: var(--accent); flex-shrink: 0; }
+.ws-entry-file { color: var(--muted); flex-shrink: 0; }
+
+.ws-diff-viewer-wrap,
+.ws-file-viewer {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--ws-code-bg);
+  overflow: hidden;
+}
+
+.ws-diff-viewer-head,
+.ws-file-viewer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  background: var(--ws-code-head);
+  border-bottom: 1px solid var(--line);
+  font-size: 11.5px;
+}
+
+.ws-diff-viewer-head code,
+.ws-file-viewer-path {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 1;
+}
+
+.ws-diff-truncated {
+  padding: 5px 10px;
+  background: var(--warn-soft);
+  color: var(--warn-fg, var(--warn));
+  font-size: 11px;
+  border-bottom: 1px solid var(--line);
+}
+
+.ws-diff-code {
+  margin: 0;
+  padding: 6px 0;
+  font-family: var(--font-mono);
+  font-size: 11.2px;
+  line-height: 1.55;
+  overflow: auto;
+  max-height: 400px;
+}
+.ws-diff-code > div {
+  padding: 0 10px;
+  white-space: pre;
+  width: max-content;
+  min-width: 100%;
+}
+.ws-diff-meta { color: var(--muted); }
+.ws-diff-hunk { background: var(--ws-diff-hunk-bg); color: var(--ws-diff-hunk-fg); }
+.ws-diff-add { background: var(--ws-diff-add-bg); color: var(--ws-diff-add-fg); }
+.ws-diff-del { background: var(--ws-diff-del-bg); color: var(--ws-diff-del-fg); }
+.ws-diff-ctx { color: var(--text-secondary); }
+
+.ws-breadcrumbs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.ws-crumb {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  padding: 2px 5px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.ws-crumb:hover {
+  background: var(--ws-surface-hover);
+  color: var(--text);
+}
+.ws-crumb.active {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.ws-file-code {
+  padding: 6px 0;
+  font-family: var(--font-mono);
+  font-size: 11.3px;
+  line-height: 1.58;
+  overflow: auto;
+  max-height: 460px;
+}
+
+.ws-code-line {
+  display: flex;
+  padding: 0 10px;
+  width: max-content;
+  min-width: 100%;
+}
+.ws-code-line:hover {
+  background: var(--ws-surface-hover);
+}
+
+.ws-line-no {
+  width: 38px;
+  flex-shrink: 0;
+  text-align: right;
+  padding-right: 10px;
+  color: var(--muted);
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.ws-line-text {
+  white-space: pre;
+  color: var(--text);
+}
+
+/* Agents Lineage & Mailbox Tab */
+.ws-lineage-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ws-lineage-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--ws-surface);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+button.ws-lineage-item:hover {
+  border-color: var(--line-strong);
+  background: var(--ws-surface-hover);
+}
+.ws-lineage-item.current {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  cursor: default;
+}
+.ws-lineage-item.child {
+  margin-left: 14px;
+  width: calc(100% - 14px);
+}
+
+.ws-lineage-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.ws-lineage-info strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ws-lineage-info small {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.ws-lineage-group-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  margin-top: 6px;
+}
+
+.ws-mailbox-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--ws-surface);
+  margin-top: 4px;
+}
+.ws-mailbox-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--text);
+}
+.ws-mailbox-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Activity & Provenance Tab */
+.ws-activity-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ws-turn-list,
+.ws-context-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.ws-turn-card,
+.ws-context-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--ws-surface);
+}
+
+.ws-turn-card-top,
+.ws-context-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.ws-turn-model-id {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ws-turn-grants {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.ws-grant-pill {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 550;
+  background: var(--ws-surface-2);
+  color: var(--muted);
+}
+.ws-grant-pill.granted {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.ws-grant-pill.warn {
+  background: var(--warn-soft);
+  color: var(--warn-fg, var(--warn));
+}
+
+.ws-turn-err-text {
+  font-size: 11.5px;
+  color: var(--bad-fg, var(--bad));
+  line-height: 1.45;
+}
+
+.ws-context-files {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ws-context-files li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+}
+.ws-context-files code {
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ws-hash-short {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--muted);
+}
+

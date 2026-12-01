@@ -1,5 +1,6 @@
 export type ExecutionMode = 'host' | 'sandbox';
-export type ThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+import type { ThinkingLevel } from '../../shared/constants';
+export type { ThinkingLevel };
 
 export interface WorkspaceSandboxInfo {
   available: boolean;

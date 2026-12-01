@@ -1,0 +1,389 @@
+/* ============================================================================
+ * Orchestra Studio — Persistent Agent Workbench Design System
+ * ========================================================================== */
+
+:root,
+[data-theme="dark"] {
+  --ws-sidebar-bg: #0e1118;
+  --ws-stage-bg: #0a0c11;
+  --ws-header-bg: rgba(13, 16, 23, 0.88);
+  --ws-dock-bg: rgba(11, 14, 20, 0.92);
+  --ws-surface: #131722;
+  --ws-surface-2: #181d2b;
+  --ws-surface-hover: #1d2435;
+  --ws-user-bg: rgba(94, 106, 210, 0.11);
+  --ws-user-line: rgba(116, 130, 245, 0.28);
+  --ws-code-bg: #0b0e15;
+  --ws-code-head: #111622;
+  --ws-terminal-bg: #090c12;
+  --ws-terminal-line: #1e2638;
+  --ws-diff-add-bg: rgba(34, 197, 94, 0.13);
+  --ws-diff-add-fg: #86efac;
+  --ws-diff-del-bg: rgba(239, 68, 68, 0.13);
+  --ws-diff-del-fg: #fca5a5;
+  --ws-diff-hunk-bg: rgba(99, 102, 241, 0.13);
+  --ws-diff-hunk-fg: #a5b4fc;
+  --ws-approval-bg: linear-gradient(180deg, rgba(245, 158, 11, 0.12), rgba(239, 68, 68, 0.08));
+  --ws-approval-line: rgba(245, 158, 11, 0.45);
+  --ws-host-bg: rgba(245, 158, 11, 0.07);
+  --ws-host-line: rgba(245, 158, 11, 0.22);
+  --ws-host-fg: #f3c46b;
+  --ws-glow-accent: radial-gradient(640px 260px at 50% -40px, rgba(94, 106, 210, 0.16), transparent 72%);
+  --ws-ring: 0 0 0 2px rgba(94, 106, 210, 0.35);
+}
+
+[data-theme="light"] {
+  --ws-sidebar-bg: #f4f6fa;
+  --ws-stage-bg: #fbfcfe;
+  --ws-header-bg: rgba(255, 255, 255, 0.9);
+  --ws-dock-bg: rgba(248, 250, 253, 0.94);
+  --ws-surface: #ffffff;
+  --ws-surface-2: #f4f6fa;
+  --ws-surface-hover: #ebeff6;
+  --ws-user-bg: rgba(79, 91, 213, 0.065);
+  --ws-user-line: rgba(79, 91, 213, 0.22);
+  --ws-code-bg: #f6f8fb;
+  --ws-code-head: #edf1f7;
+  --ws-terminal-bg: #10141e;
+  --ws-terminal-line: #232b3e;
+  --ws-diff-add-bg: rgba(22, 163, 74, 0.1);
+  --ws-diff-add-fg: #15803d;
+  --ws-diff-del-bg: rgba(220, 38, 38, 0.1);
+  --ws-diff-del-fg: #b91c1c;
+  --ws-diff-hunk-bg: rgba(79, 91, 213, 0.1);
+  --ws-diff-hunk-fg: #4338ca;
+  --ws-approval-bg: linear-gradient(180deg, rgba(245, 158, 11, 0.11), rgba(220, 38, 38, 0.06));
+  --ws-approval-line: rgba(217, 119, 6, 0.45);
+  --ws-host-bg: rgba(245, 158, 11, 0.09);
+  --ws-host-line: rgba(217, 119, 6, 0.26);
+  --ws-host-fg: #92400e;
+  --ws-glow-accent: radial-gradient(640px 260px at 50% -40px, rgba(79, 91, 213, 0.09), transparent 72%);
+  --ws-ring: 0 0 0 2px rgba(79, 91, 213, 0.28);
+}
+
+/* ---------- Workbench 3-Pane Grid ---------- */
+.ws-workbench {
+  position: relative;
+  display: grid;
+  grid-template-columns: 268px minmax(0, 1fr);
+  flex: 1;
+  height: 100%;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+  background: var(--ws-stage-bg);
+}
+
+.ws-workbench.ws-has-inspector {
+  grid-template-columns: 268px minmax(0, 1fr) 376px;
+}
+
+.ws-workbench :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.ws-workbench,
+.ws-sidebar,
+.ws-stage,
+.ws-inspector {
+  min-width: 0;
+  min-height: 0;
+}
+
+.chat-mobile-nav {
+  display: none;
+}
+
+.ws-mobile-backdrop,
+.ws-inspector-backdrop {
+  display: none;
+}
+
+.chat-live-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ---------- Shared Micro-Controls & Tones ---------- */
+.ws-row-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+.ws-row-icon-btn:hover:not(:disabled) {
+  background: var(--ws-surface-hover);
+  color: var(--text);
+}
+.ws-row-icon-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ws-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 550;
+  padding: 2px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.ws-link-btn:hover {
+  background: var(--accent-soft);
+}
+
+.ws-btn-full {
+  width: 100%;
+  justify-content: center;
+}
+
+.ws-btn-active {
+  background: var(--accent-soft) !important;
+  border-color: var(--accent) !important;
+  color: var(--text) !important;
+}
+
+.ws-btn-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  background: var(--ws-surface-2);
+  color: var(--text-secondary);
+}
+
+.ws-btn-danger-ghost {
+  color: var(--bad-fg, var(--bad)) !important;
+  border-color: rgba(239, 68, 68, 0.35) !important;
+  background: var(--bad-soft) !important;
+}
+.ws-btn-danger-ghost:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.22) !important;
+}
+
+.ws-copy-mini {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: var(--ws-surface);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+.ws-copy-mini:hover {
+  background: var(--ws-surface-hover);
+  color: var(--text);
+  border-color: var(--line-strong);
+}
+
+/* Deterministic Agent Avatar Tones */
+.ws-mini-avatar,
+.ws-header-avatar,
+.ws-msg-avatar,
+.ws-empty-avatar {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-display, var(--font-sans));
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.ws-mini-avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  font-size: 10px;
+}
+
+.ws-msg-avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  font-size: 10.5px;
+}
+
+.ws-header-avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  font-size: 12px;
+}
+
+.ws-empty-avatar {
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  font-size: 17px;
+  margin-bottom: 12px;
+}
+
+.ws-mini-avatar.live::after,
+.ws-header-avatar.live::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  border: 1.5px solid var(--live);
+  animation: ws-ring-pulse 1.8s ease-out infinite;
+  pointer-events: none;
+}
+
+@keyframes ws-ring-pulse {
+  0% { opacity: 0.9; transform: scale(1); }
+  70% { opacity: 0; transform: scale(1.22); }
+  100% { opacity: 0; transform: scale(1.22); }
+}
+
+.ws-tone-indigo { background: rgba(99, 102, 241, 0.18); color: #818cf8; border: 1px solid rgba(99, 102, 241, 0.3); }
+.ws-tone-emerald { background: rgba(16, 185, 129, 0.16); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.3); }
+.ws-tone-violet { background: rgba(168, 85, 247, 0.16); color: #c084fc; border: 1px solid rgba(168, 85, 247, 0.3); }
+.ws-tone-cyan { background: rgba(6, 182, 212, 0.16); color: #22d3ee; border: 1px solid rgba(6, 182, 212, 0.3); }
+.ws-tone-amber { background: rgba(245, 158, 11, 0.16); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.3); }
+.ws-tone-rose { background: rgba(244, 63, 94, 0.16); color: #fb7185; border: 1px solid rgba(244, 63, 94, 0.3); }
+
+[data-theme="light"] .ws-tone-indigo { background: rgba(79, 70, 229, 0.11); color: #4338ca; border-color: rgba(79, 70, 229, 0.24); }
+[data-theme="light"] .ws-tone-emerald { background: rgba(5, 150, 105, 0.11); color: #047857; border-color: rgba(5, 150, 105, 0.24); }
+[data-theme="light"] .ws-tone-violet { background: rgba(124, 58, 237, 0.11); color: #6d28d9; border-color: rgba(124, 58, 237, 0.24); }
+[data-theme="light"] .ws-tone-cyan { background: rgba(8, 145, 178, 0.11); color: #0e7490; border-color: rgba(8, 145, 178, 0.24); }
+[data-theme="light"] .ws-tone-amber { background: rgba(217, 119, 6, 0.12); color: #b45309; border-color: rgba(217, 119, 6, 0.25); }
+[data-theme="light"] .ws-tone-rose { background: rgba(225, 29, 72, 0.11); color: #be123c; border-color: rgba(225, 29, 72, 0.24); }
+
+.ws-avatar-alert-dot {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--warn);
+  border: 1.5px solid var(--ws-sidebar-bg);
+}
+
+/* Status & Meta Chips */
+.ws-status-chip,
+.ws-meta-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1.35;
+  background: var(--ws-surface-2);
+  border: 1px solid var(--line);
+  color: var(--text-secondary);
+}
+
+.ws-status-chip.live {
+  background: var(--live-soft);
+  border-color: rgba(96, 165, 250, 0.35);
+  color: var(--live);
+}
+
+.ws-status-chip.ok {
+  background: var(--ok-soft);
+  border-color: rgba(46, 204, 113, 0.3);
+  color: var(--ok-fg, var(--ok));
+}
+
+.ws-status-chip.warn {
+  background: var(--warn-soft);
+  border-color: rgba(245, 158, 11, 0.35);
+  color: var(--warn-fg, var(--warn));
+}
+
+.ws-status-chip.bad {
+  background: var(--bad-soft);
+  border-color: rgba(239, 68, 68, 0.35);
+  color: var(--bad-fg, var(--bad));
+}
+
+.ws-meta-chip.ok {
+  background: var(--ok-soft);
+  border-color: rgba(46, 204, 113, 0.3);
+  color: var(--ok-fg, var(--ok));
+}
+
+.ws-meta-chip.warn {
+  background: var(--warn-soft);
+  border-color: rgba(245, 158, 11, 0.35);
+  color: var(--warn-fg, var(--warn));
+}
+
+.ws-meta-chip.yolo {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.4);
+  color: var(--ws-host-fg);
+  font-weight: 650;
+}
+
+.ws-meta-chip.muted {
+  opacity: 0.8;
+}
+
+.ws-banner-text,
+.ws-turn-error-text,
+.ws-status-card-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.ws-dismiss-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  margin-left: auto;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: currentColor;
+  opacity: 0.7;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: opacity 0.12s ease, background 0.12s ease;
+}
+.ws-dismiss-btn:hover {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.1);
+}
+

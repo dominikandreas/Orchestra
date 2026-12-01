@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import path from 'node:path';
 import { register } from 'node:module';
 import { JSDOM } from 'jsdom';
 import React, { act } from 'react';
@@ -416,7 +417,7 @@ test('ProjectConversation bounds 25 delegated tasks with active-first prioritiza
 });
 
 test('CSS layout rules strictly bound linked drawers and protect transcript shell across viewports', () => {
-  const wsCss = fs.readFileSync('src/web/workspace/workspace.css', 'utf8');
+    const wsCss = fs.readFileSync('src/web/workspace/workspace.css', 'utf8').replace(/@import\s+['"](.+?)['"];/g, (_, rel) => fs.readFileSync(path.join('src/web/workspace', rel), 'utf8'));
   const convCss = fs.readFileSync('src/web/project-conversation.css', 'utf8');
   const pwCss = fs.readFileSync('src/web/project-workspace.css', 'utf8');
 

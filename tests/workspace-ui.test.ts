@@ -128,7 +128,7 @@ test('transcript end follows streaming and jump recovers from above or tall cont
   try{await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s',canEdit:true,isAdmin:false,onProject:()=>{},onSession:()=>{}})));
    const transcript=host.querySelector('.chat-transcript') as HTMLElement,scroller=transcript,end=host.querySelector('.chat-transcript-end') as HTMLElement;let endPosition=1500;
    Object.defineProperty(scroller,'clientHeight',{value:300});scroller.getBoundingClientRect=()=>({top:0,bottom:300} as DOMRect);end.getBoundingClientRect=()=>({bottom:endPosition-scroller.scrollTop} as DOMRect);
-   await act(async()=>{scroller.scrollTop=1212;scroller.dispatchEvent(new dom.window.Event('scroll'));endPosition=1900;await new Promise(r=>setTimeout(r,730));});assert.equal(scroller.scrollTop,1612);
+   await act(async()=>{scroller.scrollTop=1212;scroller.dispatchEvent(new dom.window.Event('scroll'));endPosition=1900;await new Promise(r=>setTimeout(r,730));});await act(async()=>{await new Promise(r=>setTimeout(r,25));});assert.equal(scroller.scrollTop,1612);
    await act(async()=>{scroller.scrollTop=100;scroller.dispatchEvent(new dom.window.Event('scroll'));});assert.ok(host.textContent!.includes('Jump to latest'));
    await act(async()=>{endPosition=2300;await new Promise(r=>setTimeout(r,730));});assert.equal(scroller.scrollTop,100);
    await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent?.includes('Jump to latest'))!.click();});assert.equal(scroller.scrollTop,2012);assert.equal(document.activeElement,transcript);
@@ -218,7 +218,7 @@ test('sending resumes following in the transcript scrollport with memory inspect
   await act(async()=>{scroller.scrollTop=100;scroller.dispatchEvent(new dom.window.Event('scroll'));});assert.ok(host.textContent!.includes('Jump to latest'));
   const input=host.querySelector('[aria-label="Message"]') as HTMLTextAreaElement;await act(async()=>{input.focus();Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype,'value')!.set!.call(input,'hello');input.dispatchEvent(new dom.window.Event('input',{bubbles:true}));});
   await act(async()=>host.querySelector('form.chat-composer')!.dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true})));assert.equal(scroller.scrollTop,2112);assert.ok(!host.textContent!.includes('Jump to latest'));
-  await act(async()=>{height=2800;await new Promise(r=>setTimeout(r,730));});assert.equal(scroller.scrollTop,2512);
+  await act(async()=>{height=2800;await new Promise(r=>setTimeout(r,730));});await act(async()=>{await new Promise(r=>setTimeout(r,25));});assert.equal(scroller.scrollTop,2512);
  }finally{await act(async()=>root.unmount());dom.window.close();}
 });
 

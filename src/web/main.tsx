@@ -1,4 +1,4 @@
-import React,{useState,useEffect,useCallback,useRef} from 'react';
+import React,{Suspense,lazy,useState,useEffect,useCallback,useMemo,useRef} from 'react';
 import {createRoot} from 'react-dom/client';
 import {
  Layers,GitPullRequest,Bot,Zap,Rocket,FolderGit2,
@@ -13,18 +13,30 @@ import './style.css';
 import './workspace/workspace.css';
 import './self-workflow.css';
 import {parseRoute,buildUrl} from './routes';
-import {api,token,label,cx,activeStatuses,attentionStatuses,subscribeSse,emitInvalidate,realProjectId,type Item} from './lib';
+import {api,token,label,cx,activeStatuses,attentionStatuses,subscribeSse,emitInvalidate,realProjectId,GLOBAL_WORKSPACE_PROJECT_ID,type Item} from './lib';
 import {WorkspaceContext,Dot,Spinner} from './ui';
-import {SessionView} from './session-view';
-import {ChangeView} from './change-view';
 import {ChatWorkspace} from './chat-workspace';
-import {ProjectWorkspace} from './project-workspace';
-import {
- SessionsPage,ChangesPage,AgentsPage,AutomationsPage,
- DeploymentsPage,RepositoriesPage,SettingsPage,WelcomeScreen,
- NewSessionModal,AgentModal,WorkflowModal,NewDeploymentModal,
- NewRepoModal,ConfigureRepoModal,ProjectModal,SearchCommandModal
-} from './pages';
+
+const SessionView=lazy(()=>import('./session-view').then(x=>({default:x.SessionView})));
+const ChangeView=lazy(()=>import('./change-view').then(x=>({default:x.ChangeView})));
+const ProjectWorkspace=lazy(()=>import('./project-workspace').then(x=>({default:x.ProjectWorkspace})));
+const SessionsPage=lazy(()=>import('./pages/sessions-page').then(x=>({default:x.SessionsPage})));
+const ChangesPage=lazy(()=>import('./pages/changes-page').then(x=>({default:x.ChangesPage})));
+const AgentsPage=lazy(()=>import('./pages/agents-page').then(x=>({default:x.AgentsPage})));
+const AutomationsPage=lazy(()=>import('./pages/automations-page').then(x=>({default:x.AutomationsPage})));
+const DeploymentsPage=lazy(()=>import('./pages/deployments-page').then(x=>({default:x.DeploymentsPage})));
+const RepositoriesPage=lazy(()=>import('./pages/repositories-page').then(x=>({default:x.RepositoriesPage})));
+const SettingsPage=lazy(()=>import('./pages/settings-page').then(x=>({default:x.SettingsPage})));
+const WelcomeScreen=lazy(()=>import('./pages/welcome').then(x=>({default:x.WelcomeScreen})));
+
+const NewSessionModal=lazy(()=>import('./pages/modals').then(x=>({default:x.NewSessionModal})));
+const AgentModal=lazy(()=>import('./pages/modals').then(x=>({default:x.AgentModal})));
+const WorkflowModal=lazy(()=>import('./pages/modals').then(x=>({default:x.WorkflowModal})));
+const NewDeploymentModal=lazy(()=>import('./pages/modals').then(x=>({default:x.NewDeploymentModal})));
+const NewRepoModal=lazy(()=>import('./pages/modals').then(x=>({default:x.NewRepoModal})));
+const ConfigureRepoModal=lazy(()=>import('./pages/modals').then(x=>({default:x.ConfigureRepoModal})));
+const ProjectModal=lazy(()=>import('./pages/modals').then(x=>({default:x.ProjectModal})));
+const SearchCommandModal=lazy(()=>import('./pages/modals').then(x=>({default:x.SearchCommandModal})));
 
 export type PrimaryNavItem={
  id:string;
@@ -43,7 +55,7 @@ export function buildPrimaryNav(opts:{
  const isStudioView=opts.isStudioView??['home','chat'].includes(page);
  return [
   {id:'home',name:'Workspace',icon:MessageSquare,active:isStudioView},
-  {id:'project',name:!project||project==='all'||project==='__global__'?'Projects':'Project',icon:Layers,active:page==='project'},
+  {id:'project',name:!project||project==='all'||project===GLOBAL_WORKSPACE_PROJECT_ID?'Projects':'Project',icon:Layers,active:page==='project'},
   {id:'changes',name:'Change Requests',icon:GitPullRequest,active:page==='changes'},
   {id:'automations',name:'Automations',icon:Zap,active:page==='automations'},
   {id:'repositories',name:'Repositories',icon:FolderGit2,active:page==='repositories'&&!entityId},
@@ -311,7 +323,7 @@ export function App(){
   setModalNode(
    <SearchCommandModal
     onClose={close}
-    onNewConversation={()=>navigate('chat',null,projectRef.current==='all'?(state.projects[0]?.id||(isAdmin?'__global__':'all')):projectRef.current)}
+    onNewConversation={()=>navigate('chat',null,projectRef.current==='all'?(state.projects[0]?.id||(isAdmin?GLOBAL_WORKSPACE_PROJECT_ID:'all')):projectRef.current)}
     onOpenWorkspaceSession={(sessionId,sessionProjectId)=>navigate('chat',sessionId,sessionProjectId||projectRef.current)}
     onNewSession={()=>openNewSession()}
     onNewAgent={()=>setModalNode(<AgentModal onClose={close}/>)}
@@ -359,24 +371,33 @@ export function App(){
 
  const handleOpenJob=useCallback((jobId:string)=>{
   const target=state.jobs.find((j:Item)=>j.id===jobId);
-  if(target&&target.projectId&&project!=='all'&&target.projectId!==project){
-   setProject(target.projectId);
-  }
-  go('sessions',jobId);
- },[state.jobs,project,setProject,go]);
+  const nextQuery:Record<string,string>=target?.projectId&&project!=='all'&&target.projectId!==project?{project:String(target.projectId)}:{};
+  go('sessions',jobId,nextQuery);
+ },[state.jobs,project,go]);
+
+ const workspaceValue=useMemo(()=>({
+  me:me as Item,state,catalog,refresh,
+  project,setProject,
+  go,notify,
+  modal:setModalNode,close,
+  run,isAdmin,canEdit,
+  theme,setTheme
+ }),[me,state,catalog,refresh,project,setProject,go,notify,close,run,isAdmin,canEdit,theme]);
 
  if(loading){
   return <div className="auth-screen"><Spinner size={20}/><span>Loading Orchestra…</span></div>;
  }
  if(!me){
   return (
-   <WelcomeScreen
-    onLogin={async u=>{
-     setMe(u);
-     await refresh();
-     navigate(pageRef.current,idRef.current,projectRef.current,{},true);
-    }}
-   />
+   <Suspense fallback={<div className="auth-screen"><Spinner size={20}/><span>Loading…</span></div>}>
+    <WelcomeScreen
+     onLogin={async u=>{
+      setMe(u);
+      await refresh();
+      navigate(pageRef.current,idRef.current,projectRef.current,{},true);
+     }}
+    />
+   </Suspense>
   );
  }
 
@@ -393,15 +414,6 @@ export function App(){
   .sort((a:Item,b:Item)=>(b.updated||b.created).localeCompare(a.updated||a.created))
   .slice(0,10);
  const runningDeploymentsCount=visibleDeployments.filter((d:Item)=>d.status==='running').length;
-
- const workspaceValue={
-  me,state,catalog,refresh,
-  project,setProject,
-  go,notify,
-  modal:setModalNode,close,
-  run,isAdmin,canEdit,
-  theme,setTheme
- };
 
  const isStudioView=['home','chat'].includes(page);
  const useIconRail=isStudioView&&isDesktop&&!railExpanded;
@@ -542,7 +554,7 @@ export function App(){
         onChange={e=>setProject(e.target.value)}
        >
         <option value="all">All projects ({state.projects.length})</option>
-        {isAdmin&&<option value="__global__">Global Admin Workspace</option>}
+        {isAdmin&&<option value={GLOBAL_WORKSPACE_PROJECT_ID}>Global Admin Workspace</option>}
         {state.projects.map((p:Item)=><option key={p.id} value={p.id}>{p.name}</option>)}
        </select>
        {isAdmin&&(
@@ -723,18 +735,20 @@ export function App(){
        )}
       </div>
      </header>
-     {page==='sessions'&&entityId?(
-      <SessionView id={entityId}/>
-     ):page==='changes'&&entityId?(
-      <ChangeView
-       id={entityId}
-       onStartJob={(repoId,changeId,kind)=>openNewSession(repoId,changeId,kind)}
-       onTriggerReload={triggerReload}
-       reloading={reloading}
-      />
-     ):page==='home'||page==='chat'?(
-      <ChatWorkspace api={api} projects={state.projects} repos={state.repos} connections={state.connections} resources={state.resources} projectId={project} sessionId={entityId} initialAgentId={routeQuery.agentId} initialScopeId={routeQuery.scopeId} canEdit={canEdit} isAdmin={isAdmin} onProject={p=>navigate('chat',null,p)} onSession={(id,targetProjectId)=>navigate('chat',id||null,targetProjectId||(projectRef.current==='all'?(state.projects[0]?.id||(isAdmin?'__global__':'all')):projectRef.current))} onOpenProject={()=>go('project')} onOpenJob={handleOpenJob} onOpenChange={id=>go('changes',id)} onOpenApprovals={()=>go('settings',null,{tab:'approvals'})} onOpenSystemSettings={()=>go('settings',null,{tab:'system'})} liveStream/>
-     ):page==='sessions'?(
+     {page==='home'||page==='chat'?(
+      <ChatWorkspace api={api} projects={state.projects} repos={state.repos} connections={state.connections} resources={state.resources} projectId={project} sessionId={entityId} initialAgentId={routeQuery.agentId} initialScopeId={routeQuery.scopeId} canEdit={canEdit} isAdmin={isAdmin} onProject={p=>navigate('chat',null,p)} onSession={(id,targetProjectId)=>navigate('chat',id||null,targetProjectId||(projectRef.current==='all'?(state.projects[0]?.id||(isAdmin?GLOBAL_WORKSPACE_PROJECT_ID:'all')):projectRef.current))} onOpenProject={()=>go('project')} onOpenJob={handleOpenJob} onOpenChange={id=>go('changes',id)} onOpenApprovals={()=>go('settings',null,{tab:'approvals'})} onOpenSystemSettings={()=>go('settings',null,{tab:'system'})} liveStream/>
+     ):(
+      <Suspense fallback={<div className="auth-screen"><Spinner size={20}/><span>Loading…</span></div>}>
+       {page==='sessions'&&entityId?(
+        <SessionView id={entityId}/>
+       ):page==='changes'&&entityId?(
+        <ChangeView
+         id={entityId}
+         onStartJob={(repoId,changeId,kind)=>openNewSession(repoId,changeId,kind)}
+         onTriggerReload={triggerReload}
+         reloading={reloading}
+        />
+       ):page==='sessions'?(
       <SessionsPage initialFilter={routeQuery.filter} onNewSession={()=>openNewSession()}/>
      ):page==='changes'?(
       <ChangesPage onNewSession={()=>openNewSession()}/>
@@ -753,17 +767,19 @@ export function App(){
      ):page==='settings'?(
       <SettingsPage initialTab={routeQuery.tab} onTriggerReload={triggerReload} reloading={reloading}/>
      ):(
-      <ProjectWorkspace
-       projectIdOverride={page==='project'?entityId||undefined:undefined}
-       onNewRepo={()=>openNewRepo((page==='project'&&realProjectId(entityId))||realProjectId(project)||undefined)}
-       onNewProject={openNewProject}
-       onConfigureRepo={r=>openConfigureRepo(r,false)}
-       onOpenWorkspace={(targetProjectId,scopeId)=>navigate(scopeId?'chat':'home',null,targetProjectId,scopeId?{scopeId}:{})}
-      />
+        <ProjectWorkspace
+         projectIdOverride={page==='project'?entityId||undefined:undefined}
+         onNewRepo={()=>openNewRepo((page==='project'&&realProjectId(entityId))||realProjectId(project)||undefined)}
+         onNewProject={openNewProject}
+         onConfigureRepo={r=>openConfigureRepo(r,false)}
+         onOpenWorkspace={(targetProjectId,scopeId)=>navigate(scopeId?'chat':'home',null,targetProjectId,scopeId?{scopeId}:{})}
+        />
+       )}
+      </Suspense>
      )}
     </main>
 
-    {modalNode}
+    <Suspense fallback={null}>{modalNode}</Suspense>
 
     {toast&&(
      <div className={cx('toast',toast.tone==='bad'&&'toast-bad')} role="status">

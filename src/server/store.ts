@@ -17,7 +17,8 @@ mkdirSync(dataDir, { recursive: true, mode: 0o700 });
 export const db = new DatabaseSync(join(dataDir, 'relay.sqlite'));
 db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS records(kind TEXT NOT NULL,id TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(kind,id)); CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,job TEXT NOT NULL,type TEXT NOT NULL,data TEXT NOT NULL,created TEXT NOT NULL); CREATE INDEX IF NOT EXISTS events_job ON events(job,seq); CREATE INDEX IF NOT EXISTS events_job_type ON events(job,type); PRAGMA user_version=1;`);
 
-export const GLOBAL_WORKSPACE_PROJECT_ID = '__global__';
+import { GLOBAL_WORKSPACE_PROJECT_ID } from '../shared/constants.js';
+export { GLOBAL_WORKSPACE_PROJECT_ID };
 export type Row = { id: string; created: string; updated: string; [key: string]: any };
 
 export const eventBus = new EventEmitter();

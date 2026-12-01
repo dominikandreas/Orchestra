@@ -1,8 +1,11 @@
-export const PIPELINE_STAGES = ['research', 'design', 'implement', 'test', 'review', 'address'] as const;
-export type PipelineStage = (typeof PIPELINE_STAGES)[number];
-/** Adaptive pipelines let the stage agent pick the follow-up; 'done' and 'stop' end the run. */
-export const PIPELINE_DECISIONS = [...PIPELINE_STAGES, 'done', 'stop'] as const;
-export type PipelineDecision = (typeof PIPELINE_DECISIONS)[number];
+import {
+  PIPELINE_STAGES,
+  PIPELINE_DECISIONS,
+  type PipelineStage,
+  type PipelineDecision,
+} from '../shared/constants.js';
+
+export { PIPELINE_STAGES, PIPELINE_DECISIONS, type PipelineStage, type PipelineDecision };
 
 const adaptiveGuide: Record<PipelineStage, string> = {
   design: 'Typical follow-ups: research (if the codebase still needs investigation) or implement.',

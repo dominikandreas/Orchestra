@@ -1,0 +1,279 @@
+/* ============================================================================
+ * 7. Responsive Breakpoints & Reduced Motion
+ * ========================================================================== */
+
+/* Medium laptop: keep center stage wide by overlaying inspector cleanly with scrim */
+@media (max-width: 1180px) and (min-width: 821px) {
+  .ws-workbench.ws-has-inspector {
+    grid-template-columns: 268px minmax(0, 1fr);
+  }
+  .ws-inspector-backdrop {
+    display: block;
+    position: absolute;
+    inset: 0;
+    z-index: 32;
+    background: rgba(0, 0, 0, 0.36);
+    backdrop-filter: blur(1px);
+  }
+  .ws-inspector {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(400px, 52vw);
+    z-index: 36;
+    box-shadow: var(--shadow-lg);
+  }
+}
+
+/* Short viewport guard: prevent approval gate + composer from ever clipping off-screen */
+@media (max-height: 640px) {
+  .ws-stage {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .ws-transcript-shell {
+    flex: 1 0 140px;
+    min-height: 140px;
+  }
+  .ws-linked-drawer {
+    max-height: min(160px, 26vh);
+  }
+}
+
+/* Mobile & narrow screens */
+@media (max-width: 820px) {
+  .ws-workbench,
+  .ws-workbench.ws-has-inspector {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .chat-mobile-nav {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+    margin: 4px 10px 2px;
+    padding: 4px 9px;
+    font-size: 12px;
+    align-self: flex-start;
+    z-index: 15;
+  }
+
+  .ws-mobile-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    background: rgba(0, 0, 0, 0.55);
+    backdrop-filter: blur(2px);
+  }
+
+  .ws-sidebar {
+    display: none;
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: min(312px, 88vw);
+    z-index: 65;
+    box-shadow: var(--shadow-lg);
+  }
+
+  .ws-sidebar.chat-sessions-open {
+    display: flex;
+  }
+
+  .ws-stage {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .ws-transcript-shell {
+    flex: 1 0 160px;
+    min-height: 160px;
+  }
+
+  .ws-session-header {
+    padding: 7px 10px;
+    gap: 6px;
+  }
+
+  .ws-session-header h2 {
+    font-size: 14px;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .ws-session-actions {
+    width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    gap: 4px;
+    padding-bottom: 1px;
+  }
+
+  .ws-session-actions .btn-sm {
+    padding: 3px 7px;
+    font-size: 11px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .ws-host-notice {
+    padding: 5px 12px;
+    font-size: 11px;
+  }
+
+  .ws-transcript {
+    padding: 14px 12px 24px;
+  }
+
+  .ws-approval-dock {
+    padding: 5px 10px 2px;
+    max-height: none;
+    overflow-y: visible;
+  }
+  .ws-approval-card {
+    padding: 9px 11px;
+    gap: 5px;
+    margin-bottom: 4px;
+  }
+  .ws-approval-copy {
+    font-size: 11.5px;
+    line-height: 1.38;
+  }
+  .ws-approval-cmd {
+    max-height: 68px;
+    font-size: 11.5px;
+  }
+  .ws-approval-meta code {
+    max-width: 195px;
+  }
+
+  .ws-composer-dock {
+    padding: 5px 8px 8px;
+  }
+
+  .ws-composer {
+    padding: 7px 9px;
+    gap: 5px;
+  }
+
+  .ws-composer-input {
+    min-height: 36px;
+    font-size: 13.5px;
+  }
+
+  .ws-model-pickers {
+    width: 100%;
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+  }
+  .ws-picker-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+  .ws-thinking-icon {
+    margin-left: 0;
+  }
+  .ws-model-pickers select,
+  .ws-model-pickers .ws-thinking-select {
+    flex: 1 1 90px;
+    min-width: 0;
+    max-width: 100%;
+    padding: 3px 6px;
+    font-size: 11.5px;
+  }
+
+  .ws-shortcut-hint {
+    display: none;
+  }
+
+  .ws-perm-pill,
+  .ws-yolo-pill {
+    padding: 3px 8px;
+    font-size: 11px;
+  }
+
+  .ws-quickstart-model-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .ws-launchpad-scroll {
+    padding: 20px 14px 36px;
+  }
+
+  .ws-quickstart-form {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .ws-inspector {
+    position: fixed;
+    inset: 0;
+    z-index: 70;
+    width: 100%;
+    border-left: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ws-workbench *,
+  .ws-workbench *::before,
+  .ws-workbench *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+.ws-inline-project-link { display: inline-flex; align-items: center; gap: 4px; border: 0; background: transparent; color: var(--accent); font: inherit; font-size: inherit; padding: 0; cursor: pointer; }
+.ws-inline-project-link:hover { text-decoration: underline; }
+
+
+@media (max-width: 820px) {
+  .ws-approval-dock {
+    padding: 8px 12px 4px;
+    max-height: 196px;
+  }
+  .ws-approval-dock-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .ws-approval-dock-reason {
+    white-space: normal;
+    max-width: none;
+  }
+  .ws-approval-dock-actions {
+    justify-content: flex-end;
+  }
+  .ws-action-detail-grid {
+    grid-template-columns: 1fr;
+  }
+  .ws-linked-strip {
+    padding: 6px 12px;
+    gap: 6px;
+  }
+  .ws-linked-summary-pill {
+    display: none;
+  }
+  .ws-linked-drawer {
+    max-height: min(200px, 30vh);
+    padding: 8px 12px 10px;
+  }
+}
+

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { all, get, put, audit, event, admin, transaction, waitForStoreCondition, GLOBAL_WORKSPACE_PROJECT_ID, type Row } from './store.js';
 import { summarizePipeline } from './protocol.js';
 import { usable } from './providers.js';
-import { PIPELINE_STAGES } from './pipeline-stages.js';
+import { PIPELINE_STAGES, THINKING_LEVELS } from '../shared/constants.js';
 import { resumeChangePipeline } from './change-pipeline.js';
 import {
   ACTIVE_JOB_STATUSES,
@@ -53,7 +53,6 @@ export {
   watchAgentJobs
 } from './agent-job-watches.js';
 
-const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'] as const;
 
 
 const resumeJobSchema = z.object({

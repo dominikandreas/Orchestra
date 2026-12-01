@@ -265,7 +265,7 @@ test('SystemSettingsPanel renders source topology, release filters, lazy logs, C
       allFilterBtn.click();
     });
 
-    // Lazy load build log
+    // Lazy load build log and deduplicate repeated toggles
     const buildOutputBtn = [...host.querySelectorAll('button')].find((b) =>
       b.textContent?.includes('Build output')
     ) as HTMLButtonElement;
@@ -273,6 +273,14 @@ test('SystemSettingsPanel renders source topology, release filters, lazy logs, C
       buildOutputBtn.click();
     });
     assert.match(host.textContent!, /ALL TESTS PASSED IN DOCKER/);
+    const hideOutputBtn = [...host.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Hide output')
+    ) as HTMLButtonElement;
+    await act(async () => { hideOutputBtn.click(); });
+    await act(async () => {
+      ([...host.querySelectorAll('button')].find((b) => b.textContent?.includes('Build output')) as HTMLButtonElement).click();
+    });
+    assert.equal(calls.filter((c) => c.path === '/self/releases/rel-ready/log').length, 1);
 
     // Build managed main
     const buildManagedBtn = [...host.querySelectorAll('button')].find((b) =>
@@ -401,6 +409,12 @@ test('PipelineDefaults configures model and thinking effort per stage, tracks di
         )
       );
     });
+
+    // Canonical PIPELINE_STAGES order: research, design, implement, test, review, address
+    assert.deepEqual(
+      [...host.querySelectorAll('[data-stage]')].map((el) => el.getAttribute('data-stage')),
+      ['research', 'design', 'implement', 'test', 'review', 'address']
+    );
 
     // Unavailable explicit model is flagged cleanly
     assert.match(host.textContent!, /Unavailable: legacy-model/);

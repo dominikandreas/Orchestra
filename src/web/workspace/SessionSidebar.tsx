@@ -24,7 +24,7 @@ import {
   Trash2,
   X
 } from 'lucide-react';
-import { cx, type Item } from '../lib';
+import { cx, GLOBAL_WORKSPACE_PROJECT_ID, type Item } from '../lib';
 import type {
   WorkspaceProjectPayload,
   WorkspaceScope,
@@ -142,7 +142,7 @@ export function SessionSidebar({
   const [collapsedNodes, setCollapsedNodes] = useState<Set<string>>(() => new Set());
   const [collapsedGroups, setCollapsedGroups] = useState<Set<SessionDateGroup>>(() => new Set());
 
-  const isGlobalProject = project === '__global__';
+  const isGlobalProject = project === GLOBAL_WORKSPACE_PROJECT_ID;
 
   useEffect(() => {
     setRenamingId(null);
@@ -499,7 +499,7 @@ export function SessionSidebar({
                 {p.name}
               </option>
             ))}
-            {isAdmin && <option value="__global__">Global Admin Workspace</option>}
+            {isAdmin && <option value={GLOBAL_WORKSPACE_PROJECT_ID}>Global Admin Workspace</option>}
           </select>
         </label>
 

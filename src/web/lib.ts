@@ -1,6 +1,7 @@
 import {requestOptions} from './request';
 export type Item=Record<string,any>;
-export const GLOBAL_WORKSPACE_PROJECT_ID='__global__';
+import { GLOBAL_WORKSPACE_PROJECT_ID, THINKING_LEVELS, type ThinkingLevel } from '../shared/constants';
+export { GLOBAL_WORKSPACE_PROJECT_ID, THINKING_LEVELS, type ThinkingLevel };
 export function realProjectId(project?:string|null):string{
  return !project||project==='all'||project===GLOBAL_WORKSPACE_PROJECT_ID?'':project;
 }
@@ -135,7 +136,7 @@ export const label=(s?:string)=>s?s.replaceAll('_',' ').replace(/^\w/,x=>x.toUpp
 export const cx=(...c:any[])=>c.filter(Boolean).join(' ');
 export const short=(sha?:string)=>sha?sha.slice(0,7):'';
 
-export const thinkingLevels=['off','minimal','low','medium','high','xhigh'] as const;
+export const thinkingLevels=THINKING_LEVELS;
 export const thinkingLabel:Record<string,string>={off:'Off',minimal:'Minimal',low:'Low',medium:'Medium',high:'High',xhigh:'Max'};
 
 /** Autonomy levels, from most to least supervised. */
@@ -197,10 +198,6 @@ export function statusTone(s?:string){
 export function modelsFor(connection:Item|undefined,catalog:Item[]):Item[]{
  if(!connection)return [];
  return connection.models||catalog.find(p=>p.id===connection.provider)?.models||connection.config?.models||[];
-}
-export function modelName(id?:string,connection?:Item,catalog:Item[]=[]){
- if(!id)return '';
- return modelsFor(connection,catalog).find(m=>m.id===id)?.name||id;
 }
 
 export const imagePayload=(images:Item[])=>images.map(img=>{

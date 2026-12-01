@@ -397,11 +397,19 @@ test('ChatWorkspace supports running turn inline approvals, sidebar fork/subagen
     assert.equal(sendCall!.data.message, '');
     assert.equal(sendCall!.data.attachments[0].name, 'note.txt');
 
-    // Compact conversation modal submits POST /compact
+    // Compact conversation modal uses standard .modal-header, closes on Escape, and submits POST /compact
     const tokenBtn = [...host.querySelectorAll('button')].find((b) => (b.getAttribute('title') || '').includes('Click to compact')) as HTMLButtonElement;
     assert.ok(tokenBtn);
     await act(async () => { tokenBtn.click(); });
-    const compactDialog = host.querySelector('[aria-label="Compact conversation"]');
+    let compactDialog = host.querySelector('[aria-label="Compact conversation"]');
+    assert.ok(compactDialog);
+    assert.ok(compactDialog.querySelector('header.modal-header'));
+    await act(async () => {
+      dom.window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    assert.equal(host.querySelector('[aria-label="Compact conversation"]'), null);
+    await act(async () => { tokenBtn.click(); });
+    compactDialog = host.querySelector('[aria-label="Compact conversation"]');
     assert.ok(compactDialog);
     const submitCompactBtn = [...compactDialog.querySelectorAll('button')].find((b) => b.textContent?.includes('Compact')) as HTMLButtonElement;
     await act(async () => { submitCompactBtn.click(); });

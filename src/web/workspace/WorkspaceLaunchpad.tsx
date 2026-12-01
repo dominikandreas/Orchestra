@@ -14,7 +14,7 @@ import {
   Sparkles,
   Terminal
 } from 'lucide-react';
-import { cx } from '../lib';
+import { cx, GLOBAL_WORKSPACE_PROJECT_ID } from '../lib';
 import type { WorkspaceProjectPayload, WorkspaceScope, WorkspaceSession } from './types';
 import { agentTone, formatRelativeTime } from './utils';
 import { ModelThinkingPickers, type ModelSelectionProps } from './ModelThinkingPickers';
@@ -65,7 +65,7 @@ export function WorkspaceLaunchpad({
   onOpenProject
 }: WorkspaceLaunchpadProps) {
   const [openingPrompt, setOpeningPrompt] = useState('');
-  const isGlobalProject = project === '__global__';
+  const isGlobalProject = project === GLOBAL_WORKSPACE_PROJECT_ID;
 
   const scopeMap = useMemo(() => {
     const m = new Map<string, WorkspaceScope>();
@@ -113,7 +113,7 @@ export function WorkspaceLaunchpad({
             type="button"
             className="btn btn-primary btn-sm"
             style={{ marginTop: 10 }}
-            onClick={() => onProjectChange('__global__')}
+            onClick={() => onProjectChange(GLOBAL_WORKSPACE_PROJECT_ID)}
           >
             <Globe size={13} aria-hidden="true" />
             <span>Open Global Admin Workspace</span>
@@ -164,7 +164,7 @@ export function WorkspaceLaunchpad({
               <button
                 type="button"
                 className="btn btn-sm"
-                onClick={() => onProjectChange('__global__')}
+                onClick={() => onProjectChange(GLOBAL_WORKSPACE_PROJECT_ID)}
               >
                 <Globe size={13} aria-hidden="true" />
                 <span>Switch to Global Admin Workspace</span>

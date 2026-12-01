@@ -26,7 +26,7 @@ import {
   X,
   XCircle
 } from 'lucide-react';
-import { cx, thinkingLabel, type Item } from '../lib';
+import { cx, GLOBAL_WORKSPACE_PROJECT_ID, thinkingLabel, type Item } from '../lib';
 import { MessageAttachments } from '../attachments';
 import type {
   PairedToolCall,
@@ -489,7 +489,7 @@ export function TranscriptTimeline({
     });
   }, [items, standaloneActions, extraCompactions]);
 
-  const isGlobal = session.projectId === '__global__';
+  const isGlobal = session.projectId === GLOBAL_WORKSPACE_PROJECT_ID;
   const starterPrompts = isGlobal
     ? [
         'Inspect workspace_state and summarize active projects, releases, and pending approvals.',

@@ -62,8 +62,6 @@ export function Tabs({value,tabs,onChange}:{value:string,tabs:{id:string,label:R
  return <nav className="tabs">{tabs.map(t=><button type="button" key={t.id} className={value===t.id?'on':''} onClick={()=>onChange(t.id)}>{t.label}{t.count!==undefined&&t.count>0&&<span className="count">{t.count}</span>}</button>)}</nav>;
 }
 
-export function Kbd({children}:{children:React.ReactNode}){return <kbd>{children}</kbd>;}
-
 /** Click-to-open popover anchored to its trigger. Closes on outside click or Escape. */
 export function Popover({trigger,children,align='start',placement='bottom',className,open:controlled,onOpenChange}:{trigger:(open:boolean,toggle:()=>void)=>React.ReactNode,children:React.ReactNode|((close:()=>void)=>React.ReactNode),align?:'start'|'end',placement?:'bottom'|'top',className?:string,open?:boolean,onOpenChange?:(o:boolean)=>void}){
  const [own,setOwn]=useState(false);const open=controlled??own;const set=(o:boolean)=>{setOwn(o);onOpenChange?.(o);};
@@ -97,13 +95,9 @@ export function Popover({trigger,children,align='start',placement='bottom',class
  return <div className="popover-anchor" ref={ref}>{trigger(open,()=>set(!open))}{open&&<div className={cx('popover',`popover-${actualPlacement}`,`popover-${actualAlign}`,className)}>{typeof children==='function'?(children as any)(close):children}</div>}</div>;
 }
 
-export function Menu({label,icon,children,align='end',buttonClass='icon-btn',title,placement}:{label?:React.ReactNode,icon?:React.ReactNode,children:(close:()=>void)=>React.ReactNode,align?:'start'|'end',buttonClass?:string,title?:string,placement?:'bottom'|'top'}){
- return <Popover align={align} placement={placement} className="menu" trigger={(open,toggle)=><button type="button" title={title} aria-label={title} aria-expanded={open} className={cx(buttonClass,open&&'active')} onClick={toggle}>{icon}{label}</button>}>{close=>children(close)}</Popover>;
-}
 export function MenuItem({icon:Icon,children,onClick,danger,disabled,hint,checked}:{icon?:any,children:React.ReactNode,onClick:()=>void,danger?:boolean,disabled?:boolean,hint?:React.ReactNode,checked?:boolean}){
  return <button type="button" className={cx('menu-item',danger&&'danger')} disabled={disabled} onClick={onClick}>{Icon?<Icon size={14}/>:checked!==undefined?<span className="menu-check">{checked&&<Check size={13}/>}</span>:null}<span className="menu-label">{children}</span>{hint&&<span className="menu-hint">{hint}</span>}</button>;
 }
-export function MenuSeparator(){return <div className="menu-sep"/>;}
 
 /** Compact dropdown select rendered as a popover list. */
 export function Picker({value,options,onChange,placeholder='Select',icon,disabled,placement,className,title}:{value:string,options:{value:string,label:React.ReactNode,hint?:React.ReactNode}[],onChange:(v:string)=>void,placeholder?:string,icon?:React.ReactNode,disabled?:boolean,placement?:'top'|'bottom',className?:string,title?:string}){

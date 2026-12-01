@@ -1,14 +1,13 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import http from 'node:http';
-import { mkdtemp, mkdir, writeFile, readFile, rm, realpath } from 'node:fs/promises';
+import { mkdir, writeFile, readFile, rm, realpath } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { createTempRoot, cleanupTempRoot } from './helpers/temp-dir.js';
+import { createGitRepoFixture } from './helpers/git-fixture.js';
+import { startOpenAISseMock } from './helpers/openai-sse-mock.js';
 
-const root = await mkdtemp(join(tmpdir(), 'orchestra-orch-tools-'));
-process.env.RELAY_DATA_DIR = join(root, 'data');
-process.env.ORCHESTRA_DATA_DIR = process.env.RELAY_DATA_DIR;
+const { root } = await createTempRoot('orchestra-orch-tools-');
 
 const s = await import('../src/server/store.js');
 const g = await import('../src/server/git.js');
@@ -32,14 +31,8 @@ let connection: any;
 const wireRequests: any[] = [];
 const prevOrchestraInstallation = process.env.ORCHESTRA_INSTALLATION;
 
-const server = http.createServer(async (req, res) => {
- let body = '';
- for await (const chunk of req) body += chunk;
- const parsed = JSON.parse(body);
+const mockAi = await startOpenAISseMock(({ body: parsed, send: chunk }) => {
  wireRequests.push(parsed);
- res.writeHead(200, { 'Content-Type': 'text/event-stream' });
- const chunk = (delta: any, finish: any = null) =>
-  res.write(`data: ${JSON.stringify({ id: 'orch-fixture', object: 'chat.completion.chunk', created: 1, model: 'fixture', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
 
  const lastMsg = (parsed.messages || []).at(-1);
  if (lastMsg?.role === 'user' && JSON.stringify(lastMsg.content).includes('WATCH_RELEASE_FIXTURE')) {
@@ -67,8 +60,7 @@ const server = http.createServer(async (req, res) => {
   chunk({ role: 'assistant', content: 'Prompt captured.' });
   chunk({}, 'stop');
  }
- res.end('data: [DONE]\n\n');
-});
+}, { id: 'orch-fixture' });
 
 async function until<T>(predicate: () => T | undefined | null | false, timeoutMs = 8000): Promise<T> {
  const deadline = Date.now() + timeoutMs;
@@ -81,9 +73,6 @@ async function until<T>(predicate: () => T | undefined | null | false, timeoutMs
 }
 
 before(async () => {
- await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
- const port = (server.address() as any).port;
-
  owner = s.put('users', { name: 'Owner', role: 'owner' });
  ownerDevice = s.put('devices', { userId: owner.id });
  project = s.put('projects', { name: 'Main Project' });
@@ -126,7 +115,7 @@ before(async () => {
   config: {
    name: 'Fixture',
    api: 'openai-completions',
-   baseUrl: `http://127.0.0.1:${port}/v1`,
+   baseUrl: mockAi.baseUrl,
    models: [{ id: 'fixture', name: 'Fixture', reasoning: false, input: ['text'], contextWindow: 64000, maxTokens: 2048, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }]
   }
  });
@@ -137,9 +126,8 @@ after(async () => {
  else process.env.ORCHESTRA_INSTALLATION = prevOrchestraInstallation;
  await workspaceRuntime.shutdownWorkspace();
  await control.waitForAdminActions();
- await new Promise<void>((r) => server.close(() => r()));
- s.db.close();
- await rm(root, { recursive: true, force: true });
+ await mockAi.close();
+ await cleanupTempRoot(root, s.db);
 });
 
 test('unscoped host bash defaults cwd to dataDir, permits explicit host cwd in YOLO mode for admins, and prompt codifies orchestration workflow', async () => {

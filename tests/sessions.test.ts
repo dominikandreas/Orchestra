@@ -1,11 +1,11 @@
 import {test,before,after} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,writeFile,readFile,mkdir} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
+import {writeFile,readFile,mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
+import {createTempRoot,cleanupTempRoot} from './helpers/temp-dir.js';
+import {createGitRepoFixture} from './helpers/git-fixture.js';
 
-const dir=await mkdtemp(join(tmpdir(),'relay-sessions-test-'));
-process.env.RELAY_DATA_DIR=join(dir,'data');
+const {root:dir}=await createTempRoot('relay-sessions-test-');
 
 const store=await import('../src/server/store.js');
 const git=await import('../src/server/git.js');
@@ -45,14 +45,7 @@ before(async()=>{
   secret:store.encrypt({type:'api_key',key:'sk-test-1234567890'})
  });
 
- const source=join(dir,'repo-source');
- await git.command('git',['init','-b','main',source]);
- await git.git(source,'config','user.name','Tests');
- await git.git(source,'config','user.email','tests@example.com');
- await writeFile(join(source,'app.ts'),'export const x = 1;\n');
- await git.git(source,'add','.');
- await git.git(source,'commit','-m','initial');
- repo=await git.importRepository(source,'Alpha Repo',project.id);
+ ({repo}=await createGitRepoFixture({dir:join(dir,'repo-source'),projectId:project.id,name:'Alpha Repo',userName:'Tests',userEmail:'tests@example.com',files:{'app.ts':'export const x = 1;\n'},commitMessage:'initial',gitModule:git}));
  store.put('repos',{
   id:repo.id,
   connectionId:conn.id,
@@ -65,7 +58,7 @@ before(async()=>{
 
 after(async()=>{
  await app.close();
- store.db.close();
+ await cleanupTempRoot(dir,store.db);
 });
 
 const request=(method:string,url:string,token?:string,payload?:any)=>

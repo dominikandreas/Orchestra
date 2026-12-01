@@ -2,12 +2,13 @@ import {test,before,after} from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
-import {mkdtemp,readFile,writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
+import {chmod,mkdir,readFile,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
+import {createTempRoot,cleanupTempRoot} from './helpers/temp-dir.js';
+import {initGitSourceRepo} from './helpers/git-fixture.js';
 
-const dir=await mkdtemp(join(tmpdir(),'relay-deployments-test-'));
-process.env.RELAY_DATA_DIR=join(dir,'data');
+const {root:dir}=await createTempRoot('relay-deployments-test-');
+const origPath=process.env.PATH||'';
 
 const store=await import('../src/server/store.js');
 const git=await import('../src/server/git.js');
@@ -60,6 +61,25 @@ before(async()=>{
     });
   });
 
+  if((process.env.ORCHESTRA_DOCKER_TEST||process.env.RELAY_DOCKER_TEST)!=='1'){
+    const binDir=join(dir,'bin');
+    await mkdir(binDir,{recursive:true});
+    const mockDocker=`#!/bin/sh
+case "$1" in
+  port)
+    printf '127.0.0.1:${mockPort}\n'
+    exit 0
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+`;
+    await writeFile(join(binDir,'docker'),mockDocker,{mode:0o755});
+    await chmod(join(binDir,'docker'),0o755);
+    process.env.PATH=`${binDir}:${origPath}`;
+  }
+
   app=await createApp();
   await app.listen({host:'127.0.0.1',port:0});
   appPort=(app.server.address() as any).port;
@@ -71,12 +91,7 @@ before(async()=>{
   project=store.put('projects',{name:'Deployments Project'});
 
   sourcePath=join(dir,'repo-src');
-  await git.command('git',['init','-b','main',sourcePath]);
-  await git.git(sourcePath,'config','user.name','Deployer');
-  await git.git(sourcePath,'config','user.email','deployer@example.com');
-  await writeFile(join(sourcePath,'app.txt'),'version 1\n');
-  await git.git(sourcePath,'add','.');
-  await git.git(sourcePath,'commit','-m','initial commit');
+  await initGitSourceRepo(sourcePath,{userName:'Deployer',userEmail:'deployer@example.com',files:{'app.txt':'version 1\n'},commitMessage:'initial commit'});
 
   // Create another branch: feature-v2
   await git.git(sourcePath,'checkout','-b','feature-v2');
@@ -94,9 +109,10 @@ before(async()=>{
 });
 
 after(async()=>{
+  process.env.PATH=origPath;
   await app.close();
   await new Promise<void>(resolve=>mockServer.close(()=>resolve()));
-  store.db.close();
+  await cleanupTempRoot(dir,store.db);
 });
 
 test('migratePreviewsToDeployments copies legacy previews to deployments table with branch info',async()=>{

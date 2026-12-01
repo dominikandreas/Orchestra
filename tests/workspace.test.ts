@@ -2,12 +2,12 @@ import {test,before,after} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,readFile,writeFile,symlink,link} from 'node:fs/promises';
 import {join} from 'node:path';
-import {tmpdir} from 'node:os';
-import http from 'node:http';
 import {spawn} from 'node:child_process';
 import {existsSync,renameSync,symlinkSync,writeFileSync} from 'node:fs';
 import Fastify from 'fastify';
-const root=await mkdtemp(join(tmpdir(),'orchestra-workspace-'));process.env.RELAY_DATA_DIR=join(root,'data');
+import {createTempRoot,cleanupTempRoot} from './helpers/temp-dir.js';
+import {startOpenAISseMock} from './helpers/openai-sse-mock.js';
+const {root}=await createTempRoot('orchestra-workspace-');
 const s=await import('../src/server/store.js'),w=await import('../src/server/workspace-runtime.js'),d=await import('../src/server/workspace-data.js');
 const {registerWorkspaceRoutes}=await import('../src/server/workspace.js');
 const {command,importRepository}=await import('../src/server/git.js');
@@ -16,10 +16,8 @@ const owner=s.put('users',{role:'owner',name:'Owner'}),operator=s.put('users',{r
 const device=s.put('devices',{userId:owner.id}),operatorDevice=s.put('devices',{userId:operator.id}),viewerDevice=s.put('devices',{userId:viewer.id});
 let repo:any,scope:any,connection:any;
 const wire:any[]=[];
-const server=http.createServer(async(req,res)=>{
- let body='';for await(const b of req)body+=b;const parsed=JSON.parse(body);wire.push(parsed);
- res.writeHead(200,{'Content-Type':'text/event-stream'});
- const chunk=(delta:any,finish:any=null)=>res.write(`data: ${JSON.stringify({id:'workspace',object:'chat.completion.chunk',created:1,model:'fixture',choices:[{index:0,delta,finish_reason:finish}]})}\n\n`);
+const mockAi=await startOpenAISseMock(({body:parsed,send:chunk})=>{
+ wire.push(parsed);
  const last=parsed.messages.at(-1),text=JSON.stringify(last.content);
  if(last.role==='user'&&text.includes('EDIT-FIXTURE')){chunk({role:'assistant',tool_calls:[{index:0,id:'edit',type:'function',function:{name:'write_file',arguments:JSON.stringify({path:'direct.txt',content:'direct edit',revision:s.hash('')})}}]});chunk({},'tool_calls');}
  else if(last.role==='user'&&text.includes('MANY-TOOLS-FIXTURE')){chunk({role:'assistant',tool_calls:[{index:0,id:'mt-1',type:'function',function:{name:'list_files',arguments:'{}'}}]});chunk({},'tool_calls');}
@@ -32,8 +30,7 @@ const server=http.createServer(async(req,res)=>{
  else if(last.role==='user'&&text.includes('COMMAND-FIXTURE')){chunk({role:'assistant',tool_calls:[{index:0,id:'cmd',type:'function',function:{name:'bash',arguments:JSON.stringify({command:text.includes('HOLD-COMMAND-FIXTURE')?'sleep 30; printf forbidden > demoted.txt':'printf approved > approved.txt',timeoutSeconds:10})}}]});chunk({},'tool_calls');}
  else if(last.role==='user'&&text.includes('REASONING-FIXTURE')){chunk({role:'assistant',reasoning_content:'Deliberating carefully. '});chunk({reasoning_content:'Done thinking.'});chunk({content:'Reasoned answer.'});chunk({},'stop');}
  else {chunk({role:'assistant',content:'Persistent named agent response.'});chunk({},'stop');}
- res.end('data: [DONE]\n\n');
-});
+},{id:'workspace'});
 const app=Fastify();app.setErrorHandler((e:any,_req,reply)=>reply.code(e.statusCode||400).send({error:e.message}));app.addHook('preHandler',async(req:any)=>{req.user=s.get('users',String(req.headers['x-user']||owner.id));req.device=s.get('devices',String(req.headers['x-device']||device.id));});registerWorkspaceRoutes(app);
 const request=(method:string,path:string,payload?:any,user=owner,dev=device)=>app.inject({method:method as any,url:'/api/workspace'+path,payload,headers:{'x-user':user.id,'x-device':dev.id}});
 const input=(message:string,allowEdits=false,allowCommands=false)=>({message,connectionId:connection.id,model:'fixture',allowEdits,allowCommands});
@@ -42,10 +39,9 @@ const create=(extra:any={})=>w.createSession(owner.id,device.id,p.id,{scopeId:sc
 before(async()=>{
  const source=join(root,'source');await mkdir(source);await command('git',['init','-b','main',source]);await mkdir(join(source,'packages'));await mkdir(join(source,'packages','app'));await writeFile(join(source,'packages','app','app.txt'),'app');await writeFile(join(source,'README.md'),'fixture');await command('git',['-C',source,'add','.']);await command('git',['-C',source,'-c','user.name=Fixture','-c','user.email=fixture@local','commit','-m','fixture']);
  repo=await importRepository(source,'Fixture repository',p.id);scope=d.mapRepositories(p.id)[0];
- await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
- connection=s.put('connections',{name:'Fixture',provider:'workspace-fixture',ownerId:owner.id,status:'connected',secret:s.encrypt({type:'api_key',key:'fixture-secret-value'}),config:{name:'Fixture',api:'openai-completions',baseUrl:`http://127.0.0.1:${(server.address() as any).port}/v1`,models:[{id:'fixture',name:'Fixture',reasoning:false,input:['text'],contextWindow:32000,maxTokens:2048,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}}]}});await app.ready();
+ connection=s.put('connections',{name:'Fixture',provider:'workspace-fixture',ownerId:owner.id,status:'connected',secret:s.encrypt({type:'api_key',key:'fixture-secret-value'}),config:{name:'Fixture',api:'openai-completions',baseUrl:mockAi.baseUrl,models:[{id:'fixture',name:'Fixture',reasoning:false,input:['text'],contextWindow:32000,maxTokens:2048,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}}]}});await app.ready();
 });
-after(async()=>{await app.close();await new Promise<void>(r=>server.close(()=>r()));s.db.close();});
+after(async()=>{await app.close();await mockAi.close();await cleanupTempRoot(root,s.db);});
 
 test('primary API creates direct persistent Pi chat, edits host checkout and reopens same JSONL without legacy jobs',async()=>{
  const response=await request('POST',`/projects/${p.id}/sessions`,{scopeId:scope.id,mode:'host'});assert.equal(response.statusCode,200,response.body);const chat=response.json();
@@ -740,7 +736,7 @@ test('GET /api/search returns matching workspaceSessions scoped to permitted pro
 test('security hardening: diff rejects directory pathspecs & hardlinks, handles >128KB untracked files, blocks protected scopes, and stream emits initial session_update',async()=>{
  const {unlink}=await import('node:fs/promises');
  const {isChangeVisibleToUser}=await import('../src/server/protocol.js');
- const dir=await mkdtemp(join(tmpdir(),'ws-sec-'));
+ const dir=await mkdtemp(join(root,'ws-sec-'));
  await command('git',['init','-b','main',dir]);
  await mkdir(join(dir,'config'),{recursive:true});
  await writeFile(join(dir,'config','.env'),'TOP_SECRET=initial\n');
@@ -823,7 +819,7 @@ test('security hardening: diff rejects directory pathspecs & hardlinks, handles 
 
 test('round 2 security & edge cases: deleted/unborn AM diff, FIFO/symlink rejection, viewer denials, secret prefix order, device revocation stream close, and >400 job search',async()=>{
  const {execFileSync}=await import('node:child_process');
- const dir=await mkdtemp(join(tmpdir(),'ws-r2-'));
+ const dir=await mkdtemp(join(root,'ws-r2-'));
  await command('git',['init','-b','main',dir]);
  await writeFile(join(dir,'tracked.txt'),'keep\n');
  await writeFile(join(dir,'delete-me.txt'),'to be deleted\n');
@@ -858,7 +854,7 @@ test('round 2 security & edge cases: deleted/unborn AM diff, FIFO/symlink reject
  assert.equal((await request('GET',`/sessions/${r2Chat.id}/diff?path=link-dir/secret.txt`)).statusCode,400);
 
  // 3. Unborn repo (no HEAD) with AM (staged + unstaged) file returns combined staged + unstaged diff
- const unbornDir=await mkdtemp(join(tmpdir(),'ws-unborn-'));
+ const unbornDir=await mkdtemp(join(root,'ws-unborn-'));
  await command('git',['init','-b','main',unbornDir]);
  const unbornRepo=await importRepository(unbornDir,'unborn-repo',p.id);
  const unbornScope=d.createScope(p.id,unbornRepo.id,'root','.');
@@ -943,7 +939,7 @@ test('sessions persist initial provider, model and thinking effort, stream think
   config:{
    name:'Reasoner Fixture',
    api:'openai-completions',
-   baseUrl:`http://127.0.0.1:${(server.address() as any).port}/v1`,
+   baseUrl:mockAi.baseUrl,
    models:[{id:'fixture-reasoner',name:'Fixture Reasoner',reasoning:true,compat:{supportsReasoningEffort:true},input:['text'],contextWindow:32000,maxTokens:2048,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}}]
   }
  });

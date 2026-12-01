@@ -1,13 +1,12 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import http from 'node:http';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { createTempRoot, cleanupTempRoot } from './helpers/temp-dir.js';
+import { createGitRepoFixture } from './helpers/git-fixture.js';
+import { startOpenAISseMock } from './helpers/openai-sse-mock.js';
 
-const root = await mkdtemp(join(tmpdir(), 'orchestra-agent-jobs-'));
-process.env.RELAY_DATA_DIR = join(root, 'data');
-process.env.ORCHESTRA_DATA_DIR = process.env.RELAY_DATA_DIR;
+const { root } = await createTempRoot('orchestra-agent-jobs-');
 
 const s = await import('../src/server/store.js');
 const g = await import('../src/server/git.js');
@@ -29,14 +28,8 @@ let otherRepo: any;
 let connection: any;
 const wireRequests: any[] = [];
 
-const server = http.createServer(async (req, res) => {
- let body = '';
- for await (const chunk of req) body += chunk;
- const parsed = JSON.parse(body);
+const mockAi = await startOpenAISseMock(async ({ body: parsed, send: chunk }) => {
  wireRequests.push(parsed);
- res.writeHead(200, { 'Content-Type': 'text/event-stream' });
- const chunk = (delta: any, finish: any = null) =>
-  res.write(`data: ${JSON.stringify({ id: 'agent-jobs-fixture', object: 'chat.completion.chunk', created: 1, model: 'fixture', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
 
  const messages = parsed.messages || [];
  const lastMsg = messages.at(-1);
@@ -119,8 +112,7 @@ const server = http.createServer(async (req, res) => {
   chunk({}, 'stop');
  }
 
- res.end('data: [DONE]\n\n');
-});
+}, { id: 'agent-jobs-fixture' });
 
 async function until<T>(predicate: () => T | undefined | null | false, timeoutMs = 8000): Promise<T> {
  const deadline = Date.now() + timeoutMs;
@@ -133,9 +125,6 @@ async function until<T>(predicate: () => T | undefined | null | false, timeoutMs
 }
 
 before(async () => {
- await new Promise<void>(r => server.listen(0, '127.0.0.1', r));
- const port = (server.address() as any).port;
-
  owner = s.put('users', { name: 'Admin Owner', role: 'owner' });
  ownerDevice = s.put('devices', { userId: owner.id });
  project = s.put('projects', { name: 'Alpha Project' });
@@ -144,30 +133,13 @@ before(async () => {
  operatorDevice = s.put('devices', { userId: operator.id });
  outsider = s.put('users', { name: 'Beta Outsider', role: 'operator', projects: [otherProject.id] });
 
- const src = join(root, 'repo-alpha');
- await mkdir(src, { recursive: true });
- await g.command('git', ['init', '-b', 'main', src]);
- await g.git(src, 'config', 'user.name', 'Test');
- await g.git(src, 'config', 'user.email', 'test@example.invalid');
- await writeFile(join(src, 'README.md'), '# Alpha\n');
- await g.git(src, 'add', '.');
- await g.git(src, 'commit', '-m', 'init');
- repo = await g.importRepository(src, 'Alpha Repo', project.id, 'main');
-
- const src2 = join(root, 'repo-beta');
- await mkdir(src2, { recursive: true });
- await g.command('git', ['init', '-b', 'main', src2]);
- await g.git(src2, 'config', 'user.name', 'Test');
- await g.git(src2, 'config', 'user.email', 'test@example.invalid');
- await writeFile(join(src2, 'README.md'), '# Beta\n');
- await g.git(src2, 'add', '.');
- await g.git(src2, 'commit', '-m', 'init');
- otherRepo = await g.importRepository(src2, 'Beta Repo', otherProject.id, 'main');
+ ({ repo } = await createGitRepoFixture({ dir: join(root, 'repo-alpha'), projectId: project.id, name: 'Alpha Repo', base: 'main', userEmail: 'test@example.invalid', files: { 'README.md': '# Alpha\n' }, commitMessage: 'init', gitModule: g }));
+ ({ repo: otherRepo } = await createGitRepoFixture({ dir: join(root, 'repo-beta'), projectId: otherProject.id, name: 'Beta Repo', base: 'main', userEmail: 'test@example.invalid', files: { 'README.md': '# Beta\n' }, commitMessage: 'init', gitModule: g }));
 
  const modelConfig = {
   name: 'Fixture',
   api: 'openai-completions',
-  baseUrl: `http://127.0.0.1:${port}/v1`,
+  baseUrl: mockAi.baseUrl,
   models: [{ id: 'fixture', name: 'Fixture', reasoning: false, input: ['text'], contextWindow: 64000, maxTokens: 2048, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }]
  };
  connection = s.put('connections', {
@@ -195,9 +167,8 @@ before(async () => {
 after(async () => {
  await workspaceRuntime.shutdownWorkspace();
  await control.waitForAdminActions();
- await new Promise<void>(r => server.close(() => r()));
- s.db.close();
- await rm(root, { recursive: true, force: true });
+ await mockAi.close();
+ await cleanupTempRoot(root, s.db);
 });
 
 test('global admin workspace check_jobs and inspect_job track created jobs, child reviews, pipelines, scheduled workflows, and deployment resume eligibility', async () => {

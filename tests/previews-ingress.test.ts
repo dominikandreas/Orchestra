@@ -3,12 +3,9 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
 import {createHash} from 'node:crypto';
-import {mkdtemp} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {createTempRoot,cleanupTempRoot} from './helpers/temp-dir.js';
 
-const dir=await mkdtemp(join(tmpdir(),'relay-preview-ingress-test-'));
-process.env.RELAY_DATA_DIR=join(dir,'data');
+const {root:dir}=await createTempRoot('relay-preview-ingress-test-');
 
 const store=await import('../src/server/store.js');
 const {createApp}=await import('../src/server/app.js');
@@ -90,7 +87,7 @@ before(async()=>{
 after(async()=>{
  await app.close();
  await new Promise<void>(resolve=>mockAppServer.close(()=>resolve()));
- store.db.close();
+ await cleanupTempRoot(dir,store.db);
 });
 
 test('previewLink and main-origin preview ingress fail closed by default without RELAY_PREVIEW_URL or opt-in',async()=>{

@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { register } from 'node:module';
-import { JSDOM } from 'jsdom';
 import React, { act } from 'react';
+import { createJsdomEnv, setControlValue, withAcceleratedTimers } from './helpers/jsdom-react.js';
 
 register(
   'data:text/javascript,' +
@@ -10,46 +10,6 @@ register(
       'export async function load(url, context, nextLoad) { if (url.endsWith(".css")) return { format: "module", shortCircuit: true, source: "" }; return nextLoad(url, context); }'
     )
 );
-
-function setupDom(url = 'http://localhost') {
-  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url });
-  Object.assign(globalThis, {
-    window: dom.window,
-    document: dom.window.document,
-    localStorage: dom.window.localStorage,
-    HTMLElement: dom.window.HTMLElement,
-    Node: dom.window.Node,
-    Event: dom.window.Event,
-    CustomEvent: dom.window.CustomEvent,
-    File: dom.window.File,
-    FileReader: dom.window.FileReader,
-    ResizeObserver: class ResizeObserver {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-    IS_REACT_ACT_ENVIRONMENT: true,
-  });
-  if (!dom.window.HTMLElement.prototype.scrollIntoView) {
-    dom.window.HTMLElement.prototype.scrollIntoView = () => {};
-  }
-  if (!dom.window.HTMLElement.prototype.scrollTo) {
-    dom.window.HTMLElement.prototype.scrollTo = () => {};
-  }
-  return dom;
-}
-
-function setControlValue(dom: JSDOM, el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, val: string) {
-  const proto =
-    el instanceof dom.window.HTMLTextAreaElement
-      ? dom.window.HTMLTextAreaElement.prototype
-      : el instanceof dom.window.HTMLSelectElement
-        ? dom.window.HTMLSelectElement.prototype
-        : dom.window.HTMLInputElement.prototype;
-  const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-  setter?.call(el, val);
-  el.dispatchEvent(new dom.window.Event(el instanceof dom.window.HTMLSelectElement ? 'change' : 'input', { bubbles: true }));
-}
 
 function makeWorkspaceValue(overrides: Record<string, any> = {}) {
   return {
@@ -82,7 +42,8 @@ function makeWorkspaceValue(overrides: Record<string, any> = {}) {
 }
 
 test('ChatWorkspace renders global __global__ scope, inline & dock admin approvals, linkedJobs, and deploy restart banner', async () => {
-  const dom = setupDom('http://localhost/chat/sess-1?project=__global__');
+  const env = createJsdomEnv({ url: 'http://localhost/chat/sess-1?project=__global__' });
+  const { dom } = env;
   const { createRoot } = await import('react-dom/client');
   const { ChatWorkspace } = await import('../src/web/chat-workspace.js');
 
@@ -237,12 +198,14 @@ test('ChatWorkspace renders global __global__ scope, inline & dock admin approva
     await act(async () => { dismissRestart.click(); });
   } finally {
     await act(async () => root.unmount());
-    dom.window.close();
+    env.close();
   }
 });
 
-test('ChatWorkspace supports running turn inline approvals, sidebar fork/subagent trees & delete, skills autocomplete, empty-text attachment send, turn actions & compact modal', async () => {
-  const dom = setupDom('http://localhost/chat/root-sess?project=proj-1');
+test('ChatWorkspace supports running turn inline approvals, sidebar fork/subagent trees & delete, skills autocomplete, empty-text attachment send, turn actions & compact modal', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const env = createJsdomEnv({ url: 'http://localhost/chat/root-sess?project=proj-1' });
+  const { dom } = env;
   const { createRoot } = await import('react-dom/client');
   const { ChatWorkspace } = await import('../src/web/chat-workspace.js');
 
@@ -349,7 +312,7 @@ test('ChatWorkspace supports running turn inline approvals, sidebar fork/subagen
 
     // Transition mock session/turn to idle/completed and wait for poll refresh
     sessionRunning = false;
-    await act(async () => { await new Promise((r) => setTimeout(r, 760)); });
+    await act(async () => { t.mock.timers.tick(760); });
     assert.equal((host.querySelector('textarea[aria-label="Message"]') as HTMLTextAreaElement).disabled, false);
 
     // Turn actions: Edit, Fork from here, header Fork
@@ -426,12 +389,13 @@ test('ChatWorkspace supports running turn inline approvals, sidebar fork/subagen
     assert.ok(calls.some((c) => c.path === '/workspace/sessions/fork-sess' && c.method === 'DELETE'));
   } finally {
     await act(async () => root.unmount());
-    dom.window.close();
+    env.close();
   }
 });
 
 test('AgentsPage renders crisp top-level tabs without legacy box, SettingsPage renders Approvals Center, and SearchCommandModal labels __global__', async () => {
-  const dom = setupDom('http://localhost/settings?tab=approvals');
+  const env = createJsdomEnv({ url: 'http://localhost/settings?tab=approvals' });
+  const { dom } = env;
   const { createRoot } = await import('react-dom/client');
   const { WorkspaceContext } = await import('../src/web/ui.js');
   const { AgentsPage, SettingsPage, SearchCommandModal } = await import('../src/web/pages.js');
@@ -560,20 +524,23 @@ test('AgentsPage renders crisp top-level tabs without legacy box, SettingsPage r
         )
       );
     });
-    const searchInput = host.querySelector('input[role="combobox"]') as HTMLInputElement;
-    await act(async () => { setControlValue(dom, searchInput, 'Root'); });
-    await act(async () => { await new Promise((r) => setTimeout(r, 220)); });
+    await withAcceleratedTimers(async () => {
+      const searchInput = host.querySelector('input[role="combobox"]') as HTMLInputElement;
+      await act(async () => { setControlValue(dom, searchInput, 'Root'); });
+      await act(async () => { await new Promise((r) => setTimeout(r, 300)); });
+    }, { factor: 25, minDelayMs: 50, minScaledMs: 5 });
     assert.match(host.textContent!, /Root Maintenance/);
     assert.match(host.textContent!, /Global Admin/);
   } finally {
     globalThis.fetch = origFetch;
     await act(async () => root.unmount());
-    dom.window.close();
+    env.close();
   }
 });
 
 test('handleQuickStart enforces commands && edits before sending allowCommands: true', async () => {
-  const dom = setupDom('http://localhost/chat?project=proj-1');
+  const env = createJsdomEnv({ url: 'http://localhost/chat?project=proj-1' });
+  const { dom } = env;
   const { createRoot } = await import('react-dom/client');
   const { ChatWorkspace } = await import('../src/web/chat-workspace.js');
 
@@ -715,12 +682,13 @@ test('handleQuickStart enforces commands && edits before sending allowCommands: 
     assert.equal(msg3.data.allowCommands, false);
   } finally {
     await act(async () => root.unmount());
-    dom.window.close();
+    env.close();
   }
 });
 
 test('PendingApprovalsDock Open chat navigates atomically across projects without project-mismatch error', async () => {
-  const dom = setupDom('http://localhost/chat/sess-alpha?project=proj-alpha');
+  const env = createJsdomEnv({ url: 'http://localhost/chat/sess-alpha?project=proj-alpha' });
+  const { dom } = env;
   document.getElementById('root')?.remove();
   Object.defineProperty(dom.window, 'innerWidth', { value: 1280, configurable: true, writable: true });
   dom.window.localStorage.setItem('relay.device', 'test-token');
@@ -892,12 +860,13 @@ test('PendingApprovalsDock Open chat navigates atomically across projects withou
   } finally {
     globalThis.fetch = origFetch;
     await act(async () => root.unmount());
-    dom.window.close();
+    env.close();
   }
 });
 
 test('Virtual __global__ project does not leak into non-workspace pages, modals, or sidebar project filter', async () => {
-  const dom = setupDom('http://localhost/agents?project=__global__');
+  const env = createJsdomEnv({ url: 'http://localhost/agents?project=__global__' });
+  const { dom } = env;
   document.getElementById('root')?.remove();
   Object.defineProperty(dom.window, 'innerWidth', { value: 1280, configurable: true, writable: true });
   dom.window.localStorage.setItem('relay.device', 'test-token');
@@ -1102,12 +1071,13 @@ test('Virtual __global__ project does not leak into non-workspace pages, modals,
   } finally {
     globalThis.fetch = origFetch;
     await act(async () => root.unmount());
-    dom.window.close();
+    env.close();
   }
 });
 
 test('SettingsPage drops pendingApprovalsCount to 0 on resolve and TranscriptTimeline handles mixed missing/present timestamps cleanly', async () => {
-  const dom = setupDom('http://localhost/settings?tab=approvals');
+  const env = createJsdomEnv({ url: 'http://localhost/settings?tab=approvals' });
+  const { dom } = env;
   const origFetch = globalThis.fetch;
 
   let actionStatus = 'awaiting_approval';
@@ -1219,6 +1189,6 @@ test('SettingsPage drops pendingApprovalsCount to 0 on resolve and TranscriptTim
   } finally {
     globalThis.fetch = origFetch;
     await act(async () => root.unmount());
-    dom.window.close();
+    env.close();
   }
 });

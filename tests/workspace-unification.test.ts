@@ -3,12 +3,11 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
-import http from 'node:http';
 import { spawn } from 'node:child_process';
+import { createTempRoot, cleanupTempRoot } from './helpers/temp-dir.js';
+import { startOpenAISseMock } from './helpers/openai-sse-mock.js';
 
-const root = await mkdtemp(join(tmpdir(), 'orchestra-unification-'));
-process.env.RELAY_DATA_DIR = join(root, 'data');
+const { root } = await createTempRoot('orchestra-unification-');
 
 const s = await import('../src/server/store.js');
 const d = await import('../src/server/workspace-data.js');
@@ -29,24 +28,8 @@ let connection: any;
 const wireRequests: any[] = [];
 const mockPortHolder = { port: 0 };
 
-const server = http.createServer(async (req, res) => {
-  let body = '';
-  for await (const b of req) body += b;
-  const parsed = JSON.parse(body);
+const mockAi = await startOpenAISseMock(({ body: parsed, send: chunk }) => {
   wireRequests.push(parsed);
-  res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-
-  const chunk = (delta: any, finish: any = null, extra: any = {}) =>
-    res.write(
-      `data: ${JSON.stringify({
-        id: 'ws-unify',
-        object: 'chat.completion.chunk',
-        created: Math.floor(Date.now() / 1000),
-        model: 'fixture',
-        choices: [{ index: 0, delta, finish_reason: finish }],
-        ...extra
-      })}\n\n`
-    );
 
   const last = parsed.messages.at(-1);
   const lastUserIdx = parsed.messages.map((m: any) => m.role).lastIndexOf('user');
@@ -129,8 +112,7 @@ const server = http.createServer(async (req, res) => {
       usage: { prompt_tokens: 210, completion_tokens: 45, total_tokens: 255 }
     });
   }
-  res.end('data: [DONE]\n\n');
-});
+}, { id: 'ws-unify' });
 
 const api = (method: string, url: string, token = adminToken, payload?: any, headers: Record<string, string> = {}) =>
   app.inject({
@@ -185,8 +167,7 @@ before(async () => {
   await command('git', ['-C', srcB, '-c', 'user.name=Test', '-c', 'user.email=test@local', 'commit', '-m', 'init b']);
   repoB = await importRepository(srcB, 'Repo B', projectB.id);
 
-  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-  mockPortHolder.port = (server.address() as any).port;
+  mockPortHolder.port = mockAi.port;
 
   connection = s.put('connections', {
     name: 'Unification Fixture',
@@ -219,8 +200,8 @@ after(async () => {
   await w.shutdownWorkspace();
   await control.waitForAdminActions();
   await app.close();
-  await new Promise<void>((r) => server.close(() => r()));
-  s.db.close();
+  await mockAi.close();
+  await cleanupTempRoot(root, s.db);
 });
 
 // =========================================================================
@@ -1523,23 +1504,11 @@ test('Regression: forkSession clears transient restart/device fields and include
 
 test('Transcript mutations lock out concurrent turns/compactions, propagate JSONL errors atomically, and query compactions via index', async () => {
   const { readdir } = await import('node:fs/promises');
-  const slowServer = http.createServer(async (req, res) => {
-    for await (const _ of req) {}
+  const slowMock = await startOpenAISseMock(async ({ sendText }) => {
     await new Promise((r) => setTimeout(r, 250));
-    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-    res.write(
-      `data: ${JSON.stringify({
-        id: 'slow-compact',
-        object: 'chat.completion.chunk',
-        created: Math.floor(Date.now() / 1000),
-        model: 'fixture',
-        choices: [{ index: 0, delta: { role: 'assistant', content: 'Compacted summary' }, finish_reason: 'stop' }]
-      })}\n\n`
-    );
-    res.end('data: [DONE]\n\n');
-  });
-  await new Promise<void>((r) => slowServer.listen(0, '127.0.0.1', () => r()));
-  const slowPort = (slowServer.address() as any).port;
+    sendText('Compacted summary');
+  }, { id: 'slow-compact' });
+  const slowPort = slowMock.port;
   const slowConn = s.put('connections', {
     name: 'Slow Compact Fixture',
     provider: 'slow-fixture',
@@ -1677,6 +1646,6 @@ test('Transcript mutations lock out concurrent turns/compactions, propagate JSON
   } finally {
     await compacting?.catch(() => {});
     s.del('connections', slowConn.id);
-    await new Promise<void>((r) => slowServer.close(() => r()));
+    await slowMock.close();
   }
 });

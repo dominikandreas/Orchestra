@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {JSDOM} from 'jsdom';
 import React,{act} from 'react';
+import {createJsdomEnv} from './helpers/jsdom-react.js';
 import {ChatWorkspace} from '../src/web/chat-workspace.js';
 import {parseRoute,buildUrl} from '../src/web/routes.js';
 
@@ -11,7 +11,7 @@ test('chat deep links are distinct from legacy sessions and preserve project on 
 });
 
 test('workspace reload renders persistent attributed tree/output, memory, mode warnings and viewer controls',async()=>{
- const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost/chat/child?project=p'});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+ const env=createJsdomEnv({url:'http://localhost/chat/child?project=p'});const {dom}=env;
  const {createRoot}=await import('react-dom/client');const root=createRoot(document.getElementById('root')!),host=document.getElementById('root')!;
  const calls:any[]=[],navigated:string[]=[];
  const sessions=[{id:'parent',projectId:'p',title:'Parent',agentName:'Orchestra',mode:'host',status:'idle'},{id:'child',projectId:'p',parentSessionId:'parent',title:'Child',agentName:'Ada',mode:'host',status:'idle',scopeId:'scope'}];
@@ -33,11 +33,11 @@ test('workspace reload renders persistent attributed tree/output, memory, mode w
   await act(async()=>{button('Save curated memory')!.click();});assert.deepEqual(calls.find(c=>c.method==='PUT').data,{path:'MEMORY.md',content:'Durable decision',revision:'revision'});
   assert.equal((host.querySelector('[aria-label="Execution mode"] option[value="sandbox"]') as HTMLOptionElement).disabled,true);
   await act(async()=>{root.render(React.createElement(ChatWorkspace,{...props,canEdit:false,isAdmin:false}));});assert.equal(host.querySelector('[aria-label="Message"]'),null);assert.equal(button('Save curated memory'),undefined);assert.equal(button('New child'),undefined);assert.ok(button('File memory'));
- }finally{await act(async()=>root.unmount());dom.window.close();}
+ }finally{await act(async()=>root.unmount());env.close();}
 });
 
 test('project switch rejects stale session response and does not expose old transcript',async()=>{
- const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+ const env=createJsdomEnv({url:'http://localhost'});const {dom}=env;
  const {createRoot}=await import('react-dom/client');const root=createRoot(document.getElementById('root')!),host=document.getElementById('root')!;
  let resolveOld:(value:any)=>void=()=>{};
  const api=async(path:string)=>path.endsWith('/connections')?[]:path.includes('/projects/')?{sessions:[],scopes:[],agents:[],sandbox:{available:false}}:new Promise(r=>{resolveOld=r;});
@@ -47,12 +47,12 @@ test('project switch rejects stale session response and does not expose old tran
   await act(async()=>{root.render(React.createElement(ChatWorkspace,{...props,projectId:'other',sessionId:null}));});
   await act(async()=>{resolveOld({session:{id:'old',projectId:'p',agentName:'Private agent'},events:[{seq:1,type:'text',data:{text:'Private output'}}],turns:[],next:1,hasMore:false});});
   assert.ok(!host.textContent!.includes('Private output'));assert.match(host.textContent!,/Select or start a conversation/);
- }finally{await act(async()=>root.unmount());dom.window.close();}
+ }finally{await act(async()=>root.unmount());env.close();}
 });
 
 
 test('new conversation explicitly selects subproject, identity and sandbox without creating a legacy job',async()=>{
- const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+ const env=createJsdomEnv({url:'http://localhost'});const {dom}=env;
  const {createRoot}=await import('react-dom/client');const root=createRoot(document.getElementById('root')!),host=document.getElementById('root')!;
  const calls:any[]=[],navigated:string[]=[];
  const api=async(path:string,method='GET',data?:any)=>{calls.push({path,method,data});if(path.endsWith('/connections'))return [];return method==='POST'?{id:'created',...data}:{sessions:[],scopes:[{id:'scope',name:'App',directory:'packages/app'}],agents:[{id:'ada',name:'Ada'}],sandbox:{available:true}};};
@@ -61,11 +61,11 @@ test('new conversation explicitly selects subproject, identity and sandbox witho
   for(const [label,value] of [['Subproject','scope'],['Agent identity','ada'],['Execution mode','sandbox']])await act(async()=>{const select=host.querySelector(`[aria-label="${label}"]`) as HTMLSelectElement;select.value=value;select.dispatchEvent(new dom.window.Event('change',{bubbles:true}));});
   await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent==='New conversation')!.click();});
   const post=calls.find(c=>c.method==='POST');assert.equal(post.path,'/workspace/projects/p/sessions');assert.deepEqual(post.data,{title:'New conversation',scopeId:'scope',agentId:'ada',mode:'sandbox',parentSessionId:undefined});assert.deepEqual(navigated,['created']);assert.ok(!calls.some(c=>/jobs|changes|stages/.test(c.path)));
- }finally{await act(async()=>root.unmount());dom.window.close();}
+ }finally{await act(async()=>root.unmount());env.close();}
 });
 
 test('navigation exposes selection and mobile disclosure; permissions remain opt-in',async()=>{
- const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+ const env=createJsdomEnv({url:'http://localhost'});const {dom}=env;
  const {createRoot}=await import('react-dom/client');const root=createRoot(document.getElementById('root')!),host=document.getElementById('root')!;
  const selected:string[]=[];const session={id:'c',projectId:'p',parentSessionId:'p1',agentName:'Ada',title:'Child',mode:'host',status:'idle',scopeId:'scope'};
  const api=async(path:string)=>path.endsWith('/connections')?[]:path.includes('/projects/')?{sessions:[{id:'p1',agentName:'Orchestra',title:'Parent',mode:'host',status:'idle'},session],scopes:[],agents:[],sandbox:{available:false}}:{session,turns:[],events:[],next:0,hasMore:false,approvals:[]};
@@ -78,11 +78,11 @@ test('navigation exposes selection and mobile disclosure; permissions remain opt
   const checks=[...host.querySelectorAll<HTMLInputElement>('.chat-permissions input')];assert.deepEqual(checks.map(c=>c.checked),[false,false]);assert.equal(checks[1].disabled,true);
   assert.match(host.textContent!,/Connect a provider and select a model/);
   await act(async()=>{current.click();});assert.deepEqual(selected,['c']);assert.equal(toggle.getAttribute('aria-expanded'),'false');
- }finally{await act(async()=>root.unmount());dom.window.close();}
+ }finally{await act(async()=>root.unmount());env.close();}
 });
 
 test('narrow navigation creation closes, focuses new conversation and Escape restores toggle',async()=>{
- const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost',pretendToBeVisual:true});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});Object.defineProperty(dom.window,'innerWidth',{value:375});
+ const env=createJsdomEnv({...{url:'http://localhost',pretendToBeVisual:true},innerWidth:375});const {dom}=env;
  const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);
  const session={id:'new',projectId:'p',title:'New conversation',agentName:'Ada',status:'idle',mode:'host'};
  const api=async(path:string,method='GET')=>path.endsWith('/connections')?[]:method==='POST'?session:path.includes('/projects/')?{sessions:[],scopes:[],agents:[],sandbox:{available:false}}:{session,turns:[],events:[],next:0,hasMore:false,approvals:[]};
@@ -90,73 +90,77 @@ test('narrow navigation creation closes, focuses new conversation and Escape res
  try{await act(async()=>root.render(React.createElement(Harness)));const toggle=host.querySelector('[aria-controls="chat-session-navigation"]') as HTMLButtonElement;
   await act(async()=>toggle.click());await act(async()=>{(host.querySelector('#chat-session-navigation') as HTMLElement).dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));});assert.equal(toggle.getAttribute('aria-expanded'),'false');assert.equal(document.activeElement,toggle);
   await act(async()=>toggle.click());await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent==='New conversation')!.click();});assert.equal(toggle.getAttribute('aria-expanded'),'false');assert.equal(document.activeElement?.tagName,'H2');assert.match(document.activeElement!.textContent!,/Ada/);
- }finally{await act(async()=>root.unmount());dom.window.close();}
+ }finally{await act(async()=>root.unmount());env.close();}
 });
 
-test('project loading, failure, recovery and viewer empty states are distinct',async()=>{
- const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);
+test('project loading, failure, recovery and viewer empty states are distinct',async(t)=>{
+ t.mock.timers.enable({apis:['setInterval']});
+ const env=createJsdomEnv({url:'http://localhost'});const {dom}=env;const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);
  let reject:(e:Error)=>void=()=>{};let attempt=0;const api=async(path:string)=>{if(path.endsWith('/connections'))return [];attempt++;if(attempt===1)return new Promise((_,r)=>{reject=r;});return {sessions:[],scopes:[],agents:[],sandbox:{available:false}};};
  try{await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:null,canEdit:false,isAdmin:false,onProject:()=>{},onSession:()=>{}})));assert.match(host.textContent!,/Loading conversations/);assert.doesNotMatch(host.textContent!,/No conversations yet/);
   await act(async()=>reject(Error('offline')));assert.match(host.textContent!,/Could not load conversations/);assert.doesNotMatch(host.textContent!,/No conversations yet/);
-  await act(async()=>{await new Promise(r=>setTimeout(r,1850));});assert.match(host.textContent!,/No conversations yet/);assert.doesNotMatch(host.textContent!,/Start one above/);
- }finally{await act(async()=>root.unmount());dom.window.close();}
+  await act(async()=>{t.mock.timers.tick(1850);});assert.match(host.textContent!,/No conversations yet/);assert.doesNotMatch(host.textContent!,/Start one above/);
+ }finally{await act(async()=>root.unmount());env.close();}
 });
 
-test('stream announces activity once per response and completion; formats output safely',async()=>{
- const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);
+test('stream announces activity once per response and completion; formats output safely',async(t)=>{
+ t.mock.timers.enable({apis:['setInterval']});
+ const env=createJsdomEnv({url:'http://localhost'});const {dom}=env;const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);
  const session={id:'s',projectId:'p',title:'Title',agentName:'Ada',status:'running',mode:'sandbox'};let poll=0;
  const api=async(path:string)=>{if(path.endsWith('/connections'))return [];if(path.includes('/projects/'))return {sessions:[session],scopes:[],agents:[],sandbox:{available:true}};poll++;const events=poll===2?[{seq:1,type:'text',data:{turnId:'t',text:'**Hello** '}}]:poll===3?[{seq:2,type:'text',data:{turnId:'t',text:'world'}}]:poll===4?[{seq:3,type:'result',data:{turnId:'t',text:'Hello world'}}]:[];return {session,turns:[],events,next:poll,hasMore:false,approvals:[]};};
  try{await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s',canEdit:true,isAdmin:false,onProject:()=>{},onSession:()=>{}})));const live=host.querySelector('[aria-live="polite"]')!;assert.equal(live.textContent,'');
-  const wait=()=>act(async()=>{await new Promise(r=>setTimeout(r,730));});await wait();assert.match(live.textContent!,/Ada is responding\./);assert.equal(host.querySelector('.chat-message-markdown strong')?.textContent,'Hello');await wait();assert.match(live.textContent!,/Ada is responding\./);assert.match(host.textContent!,/Hello world/);await wait();assert.match(live.textContent!,/Ada completed a response\./);
+  const wait=()=>act(async()=>{t.mock.timers.tick(730);});await wait();assert.match(live.textContent!,/Ada is responding\./);assert.equal(host.querySelector('.chat-message-markdown strong')?.textContent,'Hello');await wait();assert.match(live.textContent!,/Ada is responding\./);assert.match(host.textContent!,/Hello world/);await wait();assert.match(live.textContent!,/Ada completed a response\./);
   assert.match((host.querySelector('[aria-current="page"]') as HTMLElement).getAttribute('aria-label')!,/running, sandbox/);assert.equal(host.querySelector('.chat-composer a')?.getAttribute('href'),'/settings?project=p');
- }finally{await act(async()=>root.unmount());dom.window.close();}
+ }finally{await act(async()=>root.unmount());env.close();}
 });
 
 test('tool activity and long untrusted output remain readable without loading remote images',async()=>{
- const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);
+ const env=createJsdomEnv({url:'http://localhost'});const {dom}=env;const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);
  const session={id:'s',projectId:'p',title:'Title',agentName:'Ada',status:'idle',mode:'host'};const long='x'.repeat(5000);
  const api=async(path:string)=>path.endsWith('/connections')?[]:path.includes('/projects/')?{sessions:[session],scopes:[],agents:[],sandbox:{available:false}}:{session,turns:[],events:[{seq:1,type:'text',data:{turnId:'t',text:`${long}\n\n![private](https://example.com/tracker)`}},{seq:2,type:'tool',data:{name:'read_file',args:{path:'a'}}},{seq:3,type:'tool_result',data:{name:'read_file',isError:true,result:'error'}}],next:3,hasMore:false,approvals:[]};
  try{await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s',canEdit:true,isAdmin:false,onProject:()=>{},onSession:()=>{}})));assert.ok(host.textContent!.includes(long));assert.match(host.textContent!,/Tool started: read_file/);assert.match(host.textContent!,/Tool failed: read_file/);assert.equal(host.querySelector('img'),null);assert.match(host.textContent!,/\[Image: private\]/);}
- finally{await act(async()=>root.unmount());dom.window.close();}
+ finally{await act(async()=>root.unmount());env.close();}
 });
 
-test('transcript end follows streaming and jump recovers from above or tall controls below',async()=>{
+test('transcript end follows streaming and jump recovers from above or tall controls below',async(t)=>{
+ t.mock.timers.enable({apis:['setInterval']});
  for(const width of [1200,375]){
-  const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost',pretendToBeVisual:true});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});Object.defineProperty(dom.window,'innerWidth',{value:width});
+  const env=createJsdomEnv({...{url:'http://localhost',pretendToBeVisual:true},innerWidth:width});const {dom}=env;
   const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);let poll=0;const session={id:'s',projectId:'p',title:'Long',agentName:'Ada',status:'idle',mode:'sandbox'};
   const api=async(path:string)=>path.endsWith('/connections')?[]:path.includes('/projects/')?{sessions:[session],scopes:[],agents:[],sandbox:{available:true}}:{session,turns:[],events:[{seq:++poll,type:'text',data:{turnId:'t',text:'long output'}}],next:poll,hasMore:false,approvals:[{id:'a',command:'example',cwd:'/',timeout:1000}]};
   try{await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s',canEdit:true,isAdmin:false,onProject:()=>{},onSession:()=>{}})));
    const transcript=host.querySelector('.chat-transcript') as HTMLElement,scroller=transcript,end=host.querySelector('.chat-transcript-end') as HTMLElement;let endPosition=1500;
    Object.defineProperty(scroller,'clientHeight',{value:300});scroller.getBoundingClientRect=()=>({top:0,bottom:300} as DOMRect);end.getBoundingClientRect=()=>({bottom:endPosition-scroller.scrollTop} as DOMRect);
-   await act(async()=>{scroller.scrollTop=1212;scroller.dispatchEvent(new dom.window.Event('scroll'));endPosition=1900;await new Promise(r=>setTimeout(r,730));});await act(async()=>{await new Promise(r=>setTimeout(r,25));});assert.equal(scroller.scrollTop,1612);
+   await act(async()=>{scroller.scrollTop=1212;scroller.dispatchEvent(new dom.window.Event('scroll'));endPosition=1900;t.mock.timers.tick(730);});await act(async()=>{await new Promise(r=>setTimeout(r,25));});assert.equal(scroller.scrollTop,1612);
    await act(async()=>{scroller.scrollTop=100;scroller.dispatchEvent(new dom.window.Event('scroll'));});assert.ok(host.textContent!.includes('Jump to latest'));
-   await act(async()=>{endPosition=2300;await new Promise(r=>setTimeout(r,730));});assert.equal(scroller.scrollTop,100);
+   await act(async()=>{endPosition=2300;t.mock.timers.tick(730);});assert.equal(scroller.scrollTop,100);
    await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent?.includes('Jump to latest'))!.click();});assert.equal(scroller.scrollTop,2012);assert.equal(document.activeElement,transcript);
    // Simulate scrolling past the end, then jump back.
    await act(async()=>{scroller.scrollTop=3000;scroller.dispatchEvent(new dom.window.Event('scroll'));});assert.ok(host.textContent!.includes('Jump to latest'));
    await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent?.includes('Jump to latest'))!.click();});assert.equal(scroller.scrollTop,2012);
-  }finally{await act(async()=>root.unmount());dom.window.close();}
+  }finally{await act(async()=>root.unmount());env.close();}
  }
 });
 
 test('selecting an existing conversation focuses its heading without browser scrolling',async()=>{
- const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost',pretendToBeVisual:true});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);let focusOptions:FocusOptions|undefined;
+ const env=createJsdomEnv({url:'http://localhost',pretendToBeVisual:true});const {dom}=env;const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);let focusOptions:FocusOptions|undefined;
  const original=dom.window.HTMLElement.prototype.focus;dom.window.HTMLElement.prototype.focus=function(options?:FocusOptions){if(this.tagName==='H2')focusOptions=options;original.call(this,options);};
  const sessions=['s1','s2'].map(id=>({id,projectId:'p',title:id,agentName:'Ada',status:'idle',mode:'sandbox'}));
  const api=async(path:string)=>path.endsWith('/connections')?[]:path.includes('/projects/')?{sessions,scopes:[],agents:[]}:{session:sessions.find(s=>path.includes(s.id)),turns:[],events:Array.from({length:30},(_,i)=>({seq:i+1,type:'user',data:{text:'History'}})),next:30,hasMore:false,approvals:[]};
  function Harness(){const [id,setId]=React.useState('s1');return React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:id,canEdit:true,isAdmin:false,onProject:()=>{},onSession:setId});}
- try{await act(async()=>root.render(React.createElement(Harness)));await act(async()=>{(host.querySelector('[aria-label="Ada, s2, idle, sandbox"]') as HTMLButtonElement).click();});assert.equal(document.activeElement?.tagName,'H2');assert.match(document.activeElement!.textContent!,/s2/);assert.deepEqual(focusOptions,{preventScroll:true});}finally{await act(async()=>root.unmount());dom.window.close();}
+ try{await act(async()=>root.render(React.createElement(Harness)));await act(async()=>{(host.querySelector('[aria-label="Ada, s2, idle, sandbox"]') as HTMLButtonElement).click();});assert.equal(document.activeElement?.tagName,'H2');assert.match(document.activeElement!.textContent!,/s2/);assert.deepEqual(focusOptions,{preventScroll:true});}finally{await act(async()=>root.unmount());env.close();}
 });
 
-test('multiple and repeated activity notices remain distinct across polls',async()=>{
- const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);let poll=0;const session={id:'s',projectId:'p',title:'T',agentName:'Ada',status:'idle',mode:'sandbox'};
+test('multiple and repeated activity notices remain distinct across polls',async(t)=>{
+ t.mock.timers.enable({apis:['setInterval']});
+ const env=createJsdomEnv({url:'http://localhost'});const {dom}=env;const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);let poll=0;const session={id:'s',projectId:'p',title:'T',agentName:'Ada',status:'idle',mode:'sandbox'};
  const api=async(path:string)=>path.endsWith('/connections')?[]:path.includes('/projects/')?{sessions:[session],scopes:[],agents:[]}:{session,turns:[],events:++poll===1?[]:[{seq:poll*2,type:'user',data:{}},{seq:poll*2+1,type:'result',data:{turnId:String(poll),text:'done'}}],next:poll,hasMore:false,approvals:[]};
- try{await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s',canEdit:true,isAdmin:false,onProject:()=>{},onSession:()=>{}})));const live=host.querySelector('[aria-live="polite"]')!;await act(async()=>{await new Promise(r=>setTimeout(r,730));});const first=live.textContent!;assert.match(first,/New conversation activity/);assert.match(first,/Ada completed a response/);await act(async()=>{await new Promise(r=>setTimeout(r,730));});assert.notEqual(live.textContent,first);assert.match(live.textContent!,/Ada completed a response/);
- }finally{await act(async()=>root.unmount());dom.window.close();}
+ try{await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s',canEdit:true,isAdmin:false,onProject:()=>{},onSession:()=>{}})));const live=host.querySelector('[aria-live="polite"]')!;await act(async()=>{t.mock.timers.tick(730);});const first=live.textContent!;assert.match(first,/New conversation activity/);assert.match(first,/Ada completed a response/);await act(async()=>{t.mock.timers.tick(730);});assert.notEqual(live.textContent,first);assert.match(live.textContent!,/Ada completed a response/);
+ }finally{await act(async()=>root.unmount());env.close();}
 });
 
 test('workspace discovers models, switches connections and ignores stale responses',async()=>{
- const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+ const env=createJsdomEnv({url:'http://localhost'});const {dom}=env;
  const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);let resolveA:(x:any)=>void=()=>{};const calls:any[]=[];
  const api=async(path:string,method='GET',data?:any)=>{calls.push({path,method,data});if(path.endsWith('/connections'))return [{id:'a',name:'A'},{id:'b',name:'B'}];if(path.includes('/a/models'))return new Promise(r=>{resolveA=r;});if(path.includes('/b/models'))return {models:[{id:'b1'},{id:'b2'}]};if(path.includes('/sessions/s?'))return {session:{id:'s',projectId:'p',agentName:'Agent',mode:'host'},turns:[],events:[],next:0,hasMore:false};if(method==='POST')return {};return {sessions:[],scopes:[],agents:[]};};
  try{
@@ -171,11 +175,11 @@ test('workspace discovers models, switches connections and ignores stale respons
   await act(async()=>{const setter=Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype,'value')!.set!;setter.call(textarea,'hello');textarea.dispatchEvent(new dom.window.Event('input',{bubbles:true}));});
   await act(async()=>{host.querySelector('form.chat-composer')!.dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true}));});
   assert.equal(calls.find(c=>c.method==='POST')?.data.model,'b2');assert.equal(calls.find(c=>c.method==='POST')?.data.connectionId,'b');
- }finally{await act(async()=>root.unmount());dom.window.close();}
+ }finally{await act(async()=>root.unmount());env.close();}
 });
 
 test('discovery error and empty states disable send and recover on retry',async()=>{
- const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+ const env=createJsdomEnv({url:'http://localhost'});const {dom}=env;
  const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);let attempt=0;const posts:any[]=[];
  const api=async(path:string,method='GET',data?:any)=>{if(method==='POST'){posts.push(data);return {}; }if(path.endsWith('/connections'))return [{id:'a',name:'A'}];if(path.endsWith('/models')){attempt++;if(attempt===1)throw Error('Check stored credentials');return {models:attempt===2?[]:[{id:'ready',name:'Ready'}]};}if(path.includes('/sessions/'))return {session:{id:'s',projectId:'p',agentName:'Agent',mode:'host'},turns:[],events:[],next:0,hasMore:false};return {sessions:[],scopes:[],agents:[]};};
  try{
@@ -188,11 +192,11 @@ test('discovery error and empty states disable send and recover on retry',async(
   await retry();assert.match(host.textContent!,/No network models are available/);assert.equal(send().disabled,true);
   await retry();assert.equal((host.querySelector('[aria-label="Model"]') as HTMLSelectElement).value,'ready');assert.equal(send().disabled,false);
   await act(async()=>host.querySelector('form.chat-composer')!.dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true})));assert.equal(posts[0].model,'ready');
- }finally{await act(async()=>root.unmount());dom.window.close();}
+ }finally{await act(async()=>root.unmount());env.close();}
 });
 
 test('project switching ignores stale connection and model discovery responses',async()=>{
- const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+ const env=createJsdomEnv({url:'http://localhost'});const {dom}=env;
  const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);let oldConnections!:(x:any)=>void,oldModels!:(x:any)=>void;let pLists=0;
  const api=async(path:string)=>{if(path==='/workspace/projects/p/connections'){pLists++;return pLists===1?[{id:'old',name:'Old'}]:new Promise(r=>{oldConnections=r;});}if(path==='/workspace/projects/p/connections/old/models')return new Promise(r=>{oldModels=r;});if(path==='/workspace/projects/q/connections')return [{id:'new',name:'New'}];if(path==='/workspace/projects/q/connections/new/models')return {models:[{id:'new-model'}]};if(path.includes('/models'))return {models:[]};if(path.includes('/sessions/'))return {session:{id:'s',projectId:path.includes('after=')?'q':'p',agentName:'Agent',mode:'host'},turns:[],events:[],next:0,hasMore:false};return {sessions:[],scopes:[],agents:[]};};
  const props={api,projects:[{id:'p',name:'P'},{id:'q',name:'Q'}],repos:[],connections:[],projectId:'p',sessionId:null,canEdit:true,isAdmin:false,onProject:()=>{},onSession:()=>{}};
@@ -205,11 +209,12 @@ test('project switching ignores stale connection and model discovery responses',
   await act(async()=>{oldConnections([{id:'stale-connection',name:'Stale connection'}]);oldModels({models:[{id:'stale-model'}]});});
   assert.equal((host.querySelector('[aria-label="Model connection"]') as HTMLSelectElement).value,'new');
   assert.equal((host.querySelector('[aria-label="Model"]') as HTMLSelectElement).value,'new-model');assert.doesNotMatch(host.textContent!,/stale-connection|Stale connection|stale-model/);
- }finally{await act(async()=>root.unmount());dom.window.close();}
+ }finally{await act(async()=>root.unmount());env.close();}
 });
 
-test('sending resumes following in the transcript scrollport with memory inspector open',async()=>{
- const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost',pretendToBeVisual:true});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+test('sending resumes following in the transcript scrollport with memory inspector open',async(t)=>{
+ t.mock.timers.enable({apis:['setInterval']});
+ const env=createJsdomEnv({url:'http://localhost',pretendToBeVisual:true});const {dom}=env;
  const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);let poll=0;const session={id:'s',projectId:'p',agentName:'Ada',title:'Chat',mode:'sandbox',status:'idle'};
  const api=async(path:string,method='GET')=>{if(method==='POST')return {};if(path.endsWith('/connections'))return [{id:'c',name:'Provider'}];if(path.endsWith('/models'))return {models:[{id:'m'}]};if(path.endsWith('/memory'))return [{path:'MEMORY.md',content:'Notes',revision:'r'}];if(path.includes('/sessions/s?'))return {session,turns:[],events:[{seq:++poll,type:'text',data:{turnId:'t',text:'Output'}}],next:poll,hasMore:false,approvals:[]};return {sessions:[session],scopes:[],agents:[],sandbox:{available:true}};};
  try{await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s',canEdit:true,isAdmin:false,onProject:()=>{},onSession:()=>{}})));
@@ -218,12 +223,13 @@ test('sending resumes following in the transcript scrollport with memory inspect
   await act(async()=>{scroller.scrollTop=100;scroller.dispatchEvent(new dom.window.Event('scroll'));});assert.ok(host.textContent!.includes('Jump to latest'));
   const input=host.querySelector('[aria-label="Message"]') as HTMLTextAreaElement;await act(async()=>{input.focus();Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype,'value')!.set!.call(input,'hello');input.dispatchEvent(new dom.window.Event('input',{bubbles:true}));});
   await act(async()=>host.querySelector('form.chat-composer')!.dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true})));assert.equal(scroller.scrollTop,2112);assert.ok(!host.textContent!.includes('Jump to latest'));
-  await act(async()=>{height=2800;await new Promise(r=>setTimeout(r,730));});await act(async()=>{await new Promise(r=>setTimeout(r,25));});assert.equal(scroller.scrollTop,2512);
- }finally{await act(async()=>root.unmount());dom.window.close();}
+  await act(async()=>{height=2800;t.mock.timers.tick(730);});await act(async()=>{await new Promise(r=>setTimeout(r,25));});assert.equal(scroller.scrollTop,2512);
+ }finally{await act(async()=>root.unmount());env.close();}
 });
 
-test('idle and duplicate polls preserve the composer position; new output does not interrupt typing',async()=>{
- const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost',pretendToBeVisual:true});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+test('idle and duplicate polls preserve the composer position; new output does not interrupt typing',async(t)=>{
+ t.mock.timers.enable({apis:['setInterval']});
+ const env=createJsdomEnv({url:'http://localhost',pretendToBeVisual:true});const {dom}=env;
  const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);let poll=0;const session={id:'s',projectId:'p',title:'Chat',agentName:'Ada',status:'idle',mode:'sandbox'};
  const event={seq:1,type:'text',data:{turnId:'t',text:'Output'}};
  const api=async(path:string)=>path.endsWith('/connections')?[]:path.includes('/projects/')?{sessions:[session],scopes:[],agents:[]}:{session,turns:[],events:++poll===1?[event]:poll===2?[]:poll===3?[event]:[{seq:2,type:'text',data:{turnId:'t',text:' more'}}],next:poll,hasMore:false,approvals:[]};
@@ -231,14 +237,14 @@ test('idle and duplicate polls preserve the composer position; new output does n
   const scroller=host.querySelector('.chat-transcript') as HTMLElement,end=host.querySelector('.chat-transcript-end') as HTMLElement,input=host.querySelector('[aria-label="Message"]') as HTMLTextAreaElement;
   Object.defineProperty(scroller,'clientHeight',{value:300});scroller.getBoundingClientRect=()=>({top:0,bottom:300} as DOMRect);end.getBoundingClientRect=()=>({bottom:1500-scroller.scrollTop} as DOMRect);
   await act(async()=>{scroller.scrollTop=1250;scroller.dispatchEvent(new dom.window.Event('scroll'));input.focus();});
-  const wait=()=>act(async()=>{await new Promise(r=>setTimeout(r,730));});await wait();assert.equal(scroller.scrollTop,1250);await wait();assert.equal(scroller.scrollTop,1250);
+  const wait=()=>act(async()=>{t.mock.timers.tick(730);});await wait();assert.equal(scroller.scrollTop,1250);await wait();assert.equal(scroller.scrollTop,1250);
   await wait();assert.equal(scroller.scrollTop,1250);assert.equal(document.activeElement,input);assert.match(host.textContent!,/Jump to latest/);
   await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent?.includes('Jump to latest'))!.click();});assert.equal(scroller.scrollTop,1212);
- }finally{await act(async()=>root.unmount());dom.window.close();}
+ }finally{await act(async()=>root.unmount());env.close();}
 });
 
 test('paired tool groups, coalesced terminal output, and markdown safety render cleanly',async()=>{
- const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+ const env=createJsdomEnv({url:'http://localhost'});const {dom}=env;
  const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);
  const session={id:'s',projectId:'p',title:'Audit',agentName:'Ada',status:'idle',mode:'sandbox',scopeId:'sc1'};
  const events=[
@@ -268,11 +274,11 @@ test('paired tool groups, coalesced terminal output, and markdown safety render 
   assert.equal(host.querySelector('a[href^="javascript:"]'),null);
   assert.match(host.textContent!,/\[Image: img\]/);
   assert.ok(host.querySelector('.ws-code-block'));
- }finally{await act(async()=>root.unmount());dom.window.close();}
+ }finally{await act(async()=>root.unmount());env.close();}
 });
 
 test('inline session rename, pin, and archive call PATCH and are hidden for viewers',async()=>{
- const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+ const env=createJsdomEnv({url:'http://localhost'});const {dom}=env;
  const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);
  const patches:any[]=[];
  let sess={id:'s1',projectId:'p',title:'Initial title',agentName:'Orchestra',status:'idle',mode:'host',pinned:false,archived:false};
@@ -298,11 +304,11 @@ test('inline session rename, pin, and archive call PATCH and are hidden for view
   assert.equal(host.querySelector('[aria-label^="Pin "]'),null);
   assert.equal(host.querySelector('[aria-label^="Rename "]'),null);
   assert.equal(host.querySelector('[aria-label^="Archive "]'),null);
- }finally{await act(async()=>root.unmount());dom.window.close();}
+ }finally{await act(async()=>root.unmount());env.close();}
 });
 
 test('context inspector shows scoped diff, file browser, agents mailbox, and activity',async()=>{
- const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+ const env=createJsdomEnv({url:'http://localhost'});const {dom}=env;
  const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);
  const sent:any[]=[];
  const parent={id:'p1',projectId:'p',title:'Parent',agentName:'Orchestra',status:'idle',mode:'sandbox',scopeId:'sc1'};
@@ -336,11 +342,11 @@ test('context inspector shows scoped diff, file browser, agents mailbox, and act
   await act(async()=>{[...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(b=>b.textContent?.includes('Activity'))!.click();});
   assert.match(host.textContent!,/claude-sonnet/);
   assert.match(host.textContent!,/abcdef1234/);
- }finally{await act(async()=>root.unmount());dom.window.close();}
+ }finally{await act(async()=>root.unmount());env.close();}
 });
 
 test('approval gate displays exact host command, countdown, and admin-only actions',async()=>{
- const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+ const env=createJsdomEnv({url:'http://localhost'});const {dom}=env;
  const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);
  const decisions:any[]=[];
  const session={id:'s',projectId:'p',title:'Ops',agentName:'Orchestra',status:'running',mode:'host',scopeId:'sc1'};
@@ -363,11 +369,11 @@ test('approval gate displays exact host command, countdown, and admin-only actio
   await act(async()=>{root.render(React.createElement(ChatWorkspace,{...props,isAdmin:false}));});
   assert.equal([...host.querySelectorAll('button')].find(b=>b.textContent?.includes('Approve exact host command')),undefined);
   assert.match(host.textContent!,/Administrator approval required/);
- }finally{await act(async()=>root.unmount());dom.window.close();}
+ }finally{await act(async()=>root.unmount());env.close();}
 });
 
 test('launchpad quick-start creates conversation and dispatches optional opening message',async()=>{
- const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+ const env=createJsdomEnv({url:'http://localhost'});const {dom}=env;
  const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);
  const posts:any[]=[],navigated:string[]=[];
  const api=async(path:string,method='GET',data?:any)=>{
@@ -389,11 +395,11 @@ test('launchpad quick-start creates conversation and dispatches optional opening
   assert.equal(posts[1].data.message,'Hello Ada');
   assert.equal(posts[1].data.allowEdits,false);
   assert.equal(posts[1].data.allowCommands,false);
- }finally{await act(async()=>root.unmount());dom.window.close();}
+ }finally{await act(async()=>root.unmount());env.close();}
 });
 
 test('switching sessions reloads open memory inspector, preserves per-file unsaved drafts, and disables save on load error',async()=>{
- const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+ const env=createJsdomEnv({url:'http://localhost'});const {dom}=env;
  const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);
  const s1={id:'s1',projectId:'p',title:'First',agentName:'Ada',status:'idle',mode:'sandbox',scopeId:'sc1'};
  const s2={id:'s2',projectId:'p',title:'Second',agentName:'Ada',status:'idle',mode:'sandbox'};
@@ -431,11 +437,11 @@ test('switching sessions reloads open memory inspector, preserves per-file unsav
   assert.match(host.textContent!,/Could not load curated memory/);
   assert.match(host.textContent!,/Memory backend unavailable/);
   assert.equal([...host.querySelectorAll('button')].find(b=>b.textContent?.includes('Save curated memory')),undefined);
- }finally{await act(async()=>root.unmount());dom.window.close();}
+ }finally{await act(async()=>root.unmount());env.close();}
 });
 
 test('historical interrupted tool calls stop spinning and quick-start preserves prompt on message dispatch failure',async()=>{
- const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+ const env=createJsdomEnv({url:'http://localhost'});const {dom}=env;
  const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);
  const createdSession={id:'qs-err',projectId:'p',title:'New conversation',agentName:'Ada',mode:'host',status:'idle'};
  const api=async(path:string,method='GET')=>{
@@ -467,12 +473,11 @@ test('historical interrupted tool calls stop spinning and quick-start preserves 
   // Unmatched tool call from cancelled turn MUST show Failed/Interrupted, NOT Running
   assert.match(host.textContent!,/Tool failed: bash/);
   assert.doesNotMatch(host.textContent!,/Tool started: bash.*Running/);
- }finally{await act(async()=>root.unmount());dom.window.close();}
+ }finally{await act(async()=>root.unmount());env.close();}
 });
 
 test('switching sessions mid-memory load does not wedge memoryLoading, and rename Escape restores focus without CSS global',async()=>{
- const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});
- Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+ const env=createJsdomEnv({url:'http://localhost'});const {dom}=env;
  const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);
  const s1={id:'s1',projectId:'p',title:'First chat',agentName:'Ada',status:'idle',mode:'sandbox'};
  const s2={id:'s2',projectId:'p',title:'Second chat',agentName:'Ada',status:'idle',mode:'sandbox'};
@@ -515,12 +520,11 @@ test('switching sessions mid-memory load does not wedge memoryLoading, and renam
   await act(async()=>{opener.focus();await new Promise(r=>setTimeout(r,0));});
   await act(async()=>{host.querySelector('.ws-inspector')!.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));await new Promise(r=>setTimeout(r,30));});
   assert.equal(host.querySelector('.ws-inspector'),null);
- }finally{await act(async()=>root.unmount());dom.window.close();}
+ }finally{await act(async()=>root.unmount());env.close();}
 });
 
 test('liveStream SSE orders out-of-order seqs, avoids duplicate notices on reconnect, and recovers from initial poll failure',async()=>{
- const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});
- Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+ const env=createJsdomEnv({url:'http://localhost'});const {dom}=env;
  const origFetch=globalThis.fetch;
  const streamUrls:string[]=[];
  const controllers:ReadableStreamDefaultController<Uint8Array>[]=[];
@@ -557,13 +561,12 @@ test('liveStream SSE orders out-of-order seqs, avoids duplicate notices on recon
   await act(async()=>root.unmount());
   for(const c of controllers){try{c.close();}catch{}}
   globalThis.fetch=origFetch;
-  dom.window.close();
+  env.close();
  }
 });
 
 test('WorkspaceMarkdown math normalization and link sanitization, plus SearchCommandModal ARIA & keyboard',async()=>{
- const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});
- Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+ const env=createJsdomEnv({url:'http://localhost'});const {dom}=env;
  const {createRoot}=await import('react-dom/client');
  const {WorkspaceMarkdown}=await import('../src/web/workspace/WorkspaceMarkdown.js');
  const {SearchCommandModal}=await import('../src/web/pages.js');
@@ -622,12 +625,11 @@ test('WorkspaceMarkdown math normalization and link sanitization, plus SearchCom
   assert.equal(navigated.length,0);
   await act(async()=>{combo.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Enter',bubbles:true}));});
   assert.equal(closed,1);
- }finally{await act(async()=>root.unmount());dom.window.close();}
+ }finally{await act(async()=>root.unmount());env.close();}
 });
 
 test('launchpad and sidebar select provider, model and thinking effort on start; sessions restore selection and render thinking blocks',async()=>{
- const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});
- Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+ const env=createJsdomEnv({url:'http://localhost'});const {dom}=env;
  const {createRoot}=await import('react-dom/client');
  const host=document.getElementById('root')!,root=createRoot(host);
  const posts:any[]=[];
@@ -746,12 +748,11 @@ test('launchpad and sidebar select provider, model and thinking effort on start;
   await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent?.includes('Agents'))!.click();});
   await act(async()=>{host.querySelector('#ws-tab-activity')!.dispatchEvent(new dom.window.MouseEvent('click',{bubbles:true}));});
   assert.match(host.textContent!,/Thinking: Low/);
- }finally{await act(async()=>root.unmount());dom.window.close();}
+ }finally{await act(async()=>root.unmount());env.close();}
 });
 
 test('permissions persist across sends and reloads, YOLO toggle patches session, and warnings can be dismissed',async()=>{
- const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'});
- Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+ const env=createJsdomEnv({url:'http://localhost'});const {dom}=env;
  const {createRoot}=await import('react-dom/client');
  const host=document.getElementById('root')!,root=createRoot(host);
  const calls:any[]=[];
@@ -817,5 +818,5 @@ test('permissions persist across sends and reloads, YOLO toggle patches session,
   assert.doesNotMatch(host.textContent!,/Old limit error/);
   assert.deepEqual([...host.querySelectorAll<HTMLInputElement>('.chat-permissions input')].map(c=>c.checked),[true,true]);
   await act(async()=>root2.unmount());
- }finally{dom.window.close();}
+ }finally{env.close();}
 });

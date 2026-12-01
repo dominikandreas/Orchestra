@@ -1,16 +1,44 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import http from 'node:http';
-import {mkdtemp,writeFile,readFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
+import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
+import {createTempRoot,cleanupTempRoot} from './helpers/temp-dir.js';
+import {createGitRepoFixture} from './helpers/git-fixture.js';
+import {startOpenAISseMock} from './helpers/openai-sse-mock.js';
+
 test('real Pi worker executes a tool in Docker, records events, creates a change and runs tests',{skip:(process.env.ORCHESTRA_DOCKER_TEST||process.env.RELAY_DOCKER_TEST)!=='1',timeout:120000},async()=>{
- const root=await mkdtemp(join(tmpdir(),'relay-pi-'));process.env.RELAY_DATA_DIR=join(root,'data');const s=await import('../src/server/store.js'),g=await import('../src/server/git.js'),jobs=await import('../src/server/jobs.js');
+ const {root}=await createTempRoot('relay-pi-');
+ const s=await import('../src/server/store.js'),g=await import('../src/server/git.js'),jobs=await import('../src/server/jobs.js');
  let requests=0;
- const server=http.createServer(async(req,res)=>{let body='';for await(const b of req)body+=b;requests++;const parsed=JSON.parse(body);const hasTool=parsed.messages.some((m:any)=>m.role==='tool');res.writeHead(200,{'Content-Type':'text/event-stream'});
- const chunk=(delta:any,finish:any=null)=>res.write(`data: ${JSON.stringify({id:'test-completion',object:'chat.completion.chunk',created:Math.floor(Date.now()/1000),model:'fixture',choices:[{index:0,delta,finish_reason:finish}]})}\n\n`);
- if(!hasTool&&parsed.tools?.some((t:any)=>t.function.name==='submit_review')){chunk({role:'assistant',tool_calls:[{index:0,id:'call_review',type:'function',function:{name:'submit_review',arguments:JSON.stringify({body:'Fixture implementation is correct and tested.',verdict:'approved'})}}]});chunk({},'tool_calls');}else if(!hasTool){chunk({role:'assistant',tool_calls:[{index:0,id:'call_1',type:'function',function:{name:'workspace',arguments:JSON.stringify({command:"printf 'implemented by Pi\\n' > result.txt"})}}]});chunk({},'tool_calls');}else{chunk({role:'assistant',content:'Implemented result.txt in the isolated workspace.'});chunk({},'stop');}res.end('data: [DONE]\n\n');});
- await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));const port=(server.address() as any).port;
- try{const source=join(root,'repo');await g.command('git',['init','-b','main',source]);await g.git(source,'config','user.name','Test');await g.git(source,'config','user.email','test@example.com');await writeFile(join(source,'readme.md'),'Fixture');await g.git(source,'add','.');await g.git(source,'commit','-m','initial');const project=s.put('projects',{name:'Pi verification'}),user=s.put('users',{name:'Test',role:'owner'});let repo=await g.importRepository(source,'Fixture',project.id);const c=s.put('connections',{name:'Deterministic provider',provider:'relay-fixture',ownerId:user.id,status:'connected',secret:s.encrypt({type:'api_key',key:'fixture-key'}),config:{name:'Fixture',api:'openai-completions',baseUrl:`http://127.0.0.1:${port}/v1`,models:[{id:'fixture',name:'Fixture',reasoning:false,input:['text'],contextWindow:32000,maxTokens:2048,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}}]}});repo=s.put('repos',{id:repo.id,connectionId:c.id,model:'fixture',autonomy:'auto',testCommand:'test -f result.txt && cat result.txt'});const queued=jobs.enqueue({repoId:repo.id,kind:'implement',title:'Fixture work',prompt:'Create result.txt',autonomy:'auto'},user);const job=s.put('jobs',{id:queued.id,reviewAfter:true});await jobs.runJob(job);const finished=s.get('jobs',job.id)!;assert.equal(finished.status,'completed',finished.error);assert.ok(requests>=2);assert.ok(finished.changeId);assert.equal(await readFile(join(finished.path,'result.txt'),'utf8'),'implemented by Pi\n');assert.ok(s.events(job.id).some(e=>e.type==='tool'));assert.ok(s.all('checks').some(c=>c.jobId===job.id&&c.status==='passed'));const change=s.get('changes',finished.changeId)!;assert.equal(change.status,'open');assert.equal(await g.git(repo.path,'show','main:readme.md'),'Fixture');const review=s.all('jobs').find(j=>j.parentJobId===job.id)!;assert.ok(review);assert.equal(review.kind,'review');const again=jobs.queueRequestedReview(job,change,user);assert.equal(again.id,review.id);await jobs.runJob(review);assert.equal(s.get('jobs',review.id)?.status,'completed',s.get('jobs',review.id)?.error);assert.equal(s.get('changes',change.id)?.status,'merged');assert.equal(await g.git(repo.path,'show','main:result.txt'),'implemented by Pi');
- }finally{await new Promise<void>(r=>server.close(()=>r()));s.db.close();}
+ const mockAi=await startOpenAISseMock(({body:parsed,sendToolCall,sendText})=>{
+  requests++;
+  const hasTool=parsed.messages.some((m:any)=>m.role==='tool');
+  if(!hasTool&&parsed.tools?.some((t:any)=>t.function.name==='submit_review')){
+   sendToolCall('call_review','submit_review',{body:'Fixture implementation is correct and tested.',verdict:'approved'});
+  }else if(!hasTool){
+   sendToolCall('call_1','workspace',{command:"printf 'implemented by Pi\\n' > result.txt"});
+  }else{
+   sendText('Implemented result.txt in the isolated workspace.');
+  }
+ },{id:'test-completion'});
+ try{
+  const project=s.put('projects',{name:'Pi verification'}),user=s.put('users',{name:'Test',role:'owner'});
+  let {repo}=await createGitRepoFixture({dir:join(root,'repo'),projectId:project.id,name:'Fixture',userName:'Test',userEmail:'test@example.com',files:{'readme.md':'Fixture'},commitMessage:'initial',gitModule:g});
+  const c=s.put('connections',{name:'Deterministic provider',provider:'relay-fixture',ownerId:user.id,status:'connected',secret:s.encrypt({type:'api_key',key:'fixture-key'}),config:{name:'Fixture',api:'openai-completions',baseUrl:mockAi.baseUrl,models:[{id:'fixture',name:'Fixture',reasoning:false,input:['text'],contextWindow:32000,maxTokens:2048,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}}]}});
+  repo=s.put('repos',{id:repo.id,connectionId:c.id,model:'fixture',autonomy:'auto',testCommand:'test -f result.txt && cat result.txt'});
+  const queued=jobs.enqueue({repoId:repo.id,kind:'implement',title:'Fixture work',prompt:'Create result.txt',autonomy:'auto'},user);
+  const job=s.put('jobs',{id:queued.id,reviewAfter:true});
+  await jobs.runJob(job);
+  const finished=s.get('jobs',job.id)!;assert.equal(finished.status,'completed',finished.error);assert.ok(requests>=2);assert.ok(finished.changeId);assert.equal(await readFile(join(finished.path,'result.txt'),'utf8'),'implemented by Pi\n');assert.ok(s.events(job.id).some(e=>e.type==='tool'));assert.ok(s.all('checks').some(c=>c.jobId===job.id&&c.status==='passed'));
+  const change=s.get('changes',finished.changeId)!;assert.equal(change.status,'open');assert.equal(await g.git(repo.path,'show','main:readme.md'),'Fixture');
+  const review=s.all('jobs').find(j=>j.parentJobId===job.id)!;assert.ok(review);assert.equal(review.kind,'review');
+  const again=jobs.queueRequestedReview(job,change,user);assert.equal(again.id,review.id);
+  await jobs.runJob(review);
+  assert.equal(s.get('jobs',review.id)?.status,'completed',s.get('jobs',review.id)?.error);
+  assert.equal(s.get('changes',change.id)?.status,'merged');
+  assert.equal(await g.git(repo.path,'show','main:result.txt'),'implemented by Pi');
+ }finally{
+  await mockAi.close();
+  await cleanupTempRoot(root,s.db);
+ }
 });

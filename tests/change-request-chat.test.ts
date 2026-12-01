@@ -1,11 +1,11 @@
 import {test,before,after} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
+import {writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
+import {createTempRoot,cleanupTempRoot} from './helpers/temp-dir.js';
+import {createGitRepoFixture} from './helpers/git-fixture.js';
 
-const dir=await mkdtemp(join(tmpdir(),'relay-chat-test-'));
-process.env.RELAY_DATA_DIR=join(dir,'data');
+const {root:dir}=await createTempRoot('relay-chat-test-');
 
 const store=await import('../src/server/store.js');
 const git=await import('../src/server/git.js');
@@ -21,19 +21,12 @@ before(async()=>{
   owner=r.user;
   ownerToken=r.token;
   project=store.put('projects',{name:'Chat Test Project'});
-  const source=join(dir,'source');
-  await git.command('git',['init','-b','main',source]);
-  await git.git(source,'config','user.name','Tests');
-  await git.git(source,'config','user.email','tests@example.com');
-  await writeFile(join(source,'README.md'),'# Initial\n');
-  await git.git(source,'add','.');
-  await git.git(source,'commit','-m','initial commit');
-  repo=await git.importRepository(source,'Chat Repo',project.id);
+  ({repo}=await createGitRepoFixture({dir:join(dir,'source'),projectId:project.id,name:'Chat Repo',userName:'Tests',userEmail:'tests@example.com',files:{'README.md':'# Initial\n'},commitMessage:'initial commit',gitModule:git}));
 });
 
 after(async()=>{
   await app.close();
-  store.db.close();
+  await cleanupTempRoot(dir,store.db);
 });
 
 const request=(method:string,url:string,token?:string,payload?:any)=>

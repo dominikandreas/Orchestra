@@ -1,17 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { JSDOM } from 'jsdom';
 import React, { act } from 'react';
-
-function setupDom(url = 'http://localhost/deployments') {
-  const dom = new JSDOM('<div id="root"></div>', { url });
-  Object.assign(globalThis, {
-    window: dom.window,
-    document: dom.window.document,
-    IS_REACT_ACT_ENVIRONMENT: true
-  });
-  return dom;
-}
+import { createJsdomEnv } from './helpers/jsdom-react.js';
 
 function makeWorkspaceValue(overrides: Record<string, any> = {}) {
   return {
@@ -70,7 +60,8 @@ test('route parsing supports /deployments, /previews, and /external-deployments'
 });
 
 test('DeploymentsPage renders empty state New deployment CTA for editors and displays lastUsed activity', async () => {
-  const dom = setupDom();
+  const env = createJsdomEnv({ url: 'http://localhost/deployments' });
+  const { dom } = env;
   const { createRoot } = await import('react-dom/client');
   const { WorkspaceContext } = await import('../src/web/ui.js');
   const { DeploymentsPage, NewDeploymentModal } = await import('../src/web/pages.js');
@@ -189,12 +180,13 @@ test('DeploymentsPage renders empty state New deployment CTA for editors and dis
     assert.match(host.textContent!, /Last activity (now|\ds)/);
   } finally {
     await act(async () => root.unmount());
-    dom.window.close();
+    env.close();
   }
 });
 
 test('NewDeploymentModal shows missing-command warning, disables when unready, and submits deployment', async () => {
-  const dom = setupDom();
+  const env = createJsdomEnv({ url: 'http://localhost/deployments' });
+  const { dom } = env;
   const { createRoot } = await import('react-dom/client');
   const { WorkspaceContext } = await import('../src/web/ui.js');
   const { clearApiCache } = await import('../src/web/lib.js');
@@ -364,12 +356,13 @@ test('NewDeploymentModal shows missing-command warning, disables when unready, a
   } finally {
     globalThis.fetch = origFetch;
     await act(async () => root.unmount());
-    dom.window.close();
+    env.close();
   }
 });
 
 test('RepositoriesPage renders Deploy action on ready repositories and opens NewDeploymentModal', async () => {
-  const dom = setupDom('http://localhost/repositories');
+  const env = createJsdomEnv({ url: 'http://localhost/repositories' });
+  const { dom } = env;
   const { createRoot } = await import('react-dom/client');
   const { WorkspaceContext } = await import('../src/web/ui.js');
   const { RepositoriesPage, NewDeploymentModal } = await import('../src/web/pages.js');
@@ -455,6 +448,6 @@ test('RepositoriesPage renders Deploy action on ready repositories and opens New
     assert.equal(viewerDeployBtns.length, 0);
   } finally {
     await act(async () => root.unmount());
-    dom.window.close();
+    env.close();
   }
 });

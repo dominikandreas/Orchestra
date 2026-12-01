@@ -1145,6 +1145,10 @@ export function createProjectAssistantTools(ctx: ProjectAssistantToolContext) {
               };
             }
           }
+          if (parsed.kind === 'extension_enable' || parsed.kind === 'extension_disable') {
+            const p = parsed.pluginId ? get('adminPlugins', parsed.pluginId) : undefined;
+            if (!p || p.digest !== parsed.digest) throw Error('Extension not found or digest mismatch');
+          }
           const act = proposeAction(user.id, a.reason, parsed, actionOrigin);
           return summarizeAdminAction(act);
         }

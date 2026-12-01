@@ -593,17 +593,6 @@ export async function deleteSession(userId: string, deviceId: string, id: string
     throw Object.assign(Error('Session execution is still stopping; retry delete'), { statusCode: 409 });
   }
 
-  for (const child of all('workspaceSessions').filter((c) => c.parentSessionId === id)) {
-    put('workspaceSessions', { id: child.id, parentSessionId: null });
-  }
-  for (const forkChild of all('workspaceSessions').filter((c) => c.forkedFromSessionId === id)) {
-    put('workspaceSessions', { id: forkChild.id, forkedFromSessionId: null });
-  }
-  // Preserve audit/release/action records when a session is deleted by unlinking session references.
-  for (const act of all('adminActions').filter((a) => a.workspaceSessionId === id)) {
-    put('adminActions', { id: act.id, workspaceSessionId: null, workspaceTurnId: null });
-  }
-
   invalidateSessionTokenCache(id, s.sessionFile);
   await deleteWorkspaceSessionCascade(s);
   audit(userId, 'workspace.session.delete', id);

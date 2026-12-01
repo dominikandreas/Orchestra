@@ -69,7 +69,7 @@ import {
   decideWorkspaceApproval,
   THINKING_LEVELS
 } from './workspace-runtime.js';
-import { decideAction, draftPlugin, proposeAction } from './admin-control.js';
+import { actionSchema, decideAction, draftPlugin, proposeAction } from './admin-control.js';
 
 const id = z.string().min(1).max(160);
 const text = z.string().trim().min(1).max(20000);
@@ -830,7 +830,12 @@ export function registerWorkspaceRoutes(
         projectId: id.optional()
       })
       .parse(req.body || {});
-    const act = proposeAction(userId, b.reason, b.action, {
+    const parsedAction = actionSchema.parse(b.action);
+    if (parsedAction.kind === 'extension_enable' || parsedAction.kind === 'extension_disable') {
+      const p = get('adminPlugins', parsedAction.pluginId);
+      if (!p || p.digest !== parsedAction.digest) throw Error('Extension not found or digest mismatch');
+    }
+    const act = proposeAction(userId, b.reason, parsedAction, {
       workspaceSessionId: b.workspaceSessionId,
       workspaceTurnId: b.workspaceTurnId,
       projectId: b.projectId
@@ -855,6 +860,9 @@ export function registerWorkspaceRoutes(
 
   app.delete('/api/workspace/actions/:id', (req: any) => {
     const { userId } = requireAdminActor(req, true);
+    const a = get('adminActions', req.params.id);
+    if (!a) throw Object.assign(Error('Action not found'), { statusCode: 404 });
+    if (a.status === 'running') throw Object.assign(Error('Cannot delete a running admin action'), { statusCode: 409 });
     del('adminActions', req.params.id);
     audit(userId, 'admin_action.delete', req.params.id);
     return { ok: true, id: req.params.id };

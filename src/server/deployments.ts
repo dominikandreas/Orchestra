@@ -25,7 +25,7 @@ function recordDeploymentLastUsed(id: string, now = Date.now()) {
   lastUsedPersistedAt.set(id, now);
 }
 
-function clearDeploymentLastUsed(id: string) {
+export function clearDeploymentLastUsed(id: string) {
   lastUsedSeenAt.delete(id);
   lastUsedPersistedAt.delete(id);
 }

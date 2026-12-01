@@ -1,7 +1,7 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { all, del, deleteEventsForJob, get, dataDir, type Row } from './store.js';
+import { all, del, deleteEventsForJob, get, put, dataDir, type Row } from './store.js';
 import { detachWorktreesOnBranch, git, locked, worktreeBranchName } from './git.js';
 import { removeDeployment } from './deployments.js';
 import { sanitizeCacheKey, stopSandbox } from './docker.js';
@@ -9,9 +9,29 @@ import { memoryRoot } from './workspace-data.js';
 import { projectMetadataPath } from './project-metadata.js';
 
 const SAFE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,159}$/;
+const WATCH_TARGET_FIELDS = ['jobIds', 'pipelineIds', 'workflowIds', 'subagentSessionIds', 'actionIds', 'releaseIds'] as const;
 
 function safeSegment(id: string): string {
   return encodeURIComponent(String(id || ''));
+}
+
+function safeJoin(base: string, id: string): string | undefined {
+  return SAFE_ID_RE.test(id) ? join(base, id) : undefined;
+}
+
+function pruneWatchTargets(field: 'jobIds' | 'pipelineIds', targetId: string): void {
+  for (const w of all('agentWatches')) {
+    const list = w[field];
+    if (!Array.isArray(list) || !list.includes(targetId)) continue;
+    const filtered = list.filter((x: string) => x !== targetId);
+    const nextWatch = { ...w, [field]: filtered };
+    const hasAnyTarget = WATCH_TARGET_FIELDS.some((k) => Array.isArray(nextWatch[k]) && nextWatch[k].length > 0);
+    if (!hasAnyTarget && w.status === 'watching') {
+      del('agentWatches', w.id);
+    } else {
+      put('agentWatches', { id: w.id, [field]: filtered });
+    }
+  }
 }
 
 async function removeMatchingPrefixes(dir: string, prefixes: string[]): Promise<void> {
@@ -41,14 +61,21 @@ export async function deleteProjectThreadCascade(thread: Row): Promise<void> {
   for (const m of all('projectMessages').filter((x) => x.threadId === thread.id)) {
     del('projectMessages', m.id);
   }
-  await rm(join(dataDir, 'project-agent', 'sessions', thread.id), { recursive: true, force: true }).catch(() => {});
+  const sessionDir = safeJoin(join(dataDir, 'project-agent', 'sessions'), thread.id);
+  if (sessionDir) {
+    await rm(sessionDir, { recursive: true, force: true }).catch(() => {});
+  }
   del('projectThreads', thread.id);
 }
 
 /** Delete a workspace session and all associated turns, approvals, deliveries, leases, processes, events, and Pi files. */
 export async function deleteWorkspaceSessionCascade(session: Row): Promise<void> {
-  const turnIds = new Set(all('workspaceTurns').filter((t) => t.sessionId === session.id).map((t) => t.id));
-  for (const t of all('workspaceTurns').filter((x) => x.sessionId === session.id)) {
+  const turns = all('workspaceTurns').filter((t) => t.sessionId === session.id);
+  const turnIds = new Set(turns.map((t) => t.id));
+  await Promise.allSettled(
+    turns.filter((t) => t.container).map((t) => stopSandbox(t.container))
+  );
+  for (const t of turns) {
     del('workspaceLeases', t.id);
     for (const p of all('workspaceProcesses').filter((x) => x.turnId === t.id)) {
       del('workspaceProcesses', p.id);
@@ -67,8 +94,21 @@ export async function deleteWorkspaceSessionCascade(session: Row): Promise<void>
   for (const w of all('agentWatches').filter((x) => x.threadId === session.id)) {
     del('agentWatches', w.id);
   }
+  for (const child of all('workspaceSessions').filter((c) => c.parentSessionId === session.id)) {
+    put('workspaceSessions', { id: child.id, parentSessionId: null });
+  }
+  for (const forkChild of all('workspaceSessions').filter((c) => c.forkedFromSessionId === session.id)) {
+    put('workspaceSessions', { id: forkChild.id, forkedFromSessionId: null });
+  }
+  // Preserve audit/release/action records when a session is deleted by unlinking session references.
+  for (const act of all('adminActions').filter((a) => a.workspaceSessionId === session.id)) {
+    put('adminActions', { id: act.id, workspaceSessionId: null, workspaceTurnId: null });
+  }
   deleteEventsForJob(session.id);
-  await rm(join(dataDir, 'workspace-sessions', session.id), { recursive: true, force: true }).catch(() => {});
+  const wsDir = safeJoin(join(dataDir, 'workspace-sessions'), session.id);
+  if (wsDir) {
+    await rm(wsDir, { recursive: true, force: true }).catch(() => {});
+  }
   del('workspaceSessions', session.id);
 }
 
@@ -87,44 +127,53 @@ export async function deleteJobCascade(job: Row, options?: { skipGitCleanup?: bo
   }
 
   const repo = job.repoId ? get('repos', job.repoId) : undefined;
-  const defaultWorktree = join(dataDir, 'worktrees', job.id);
+  const defaultWorktree = safeJoin(join(dataDir, 'worktrees'), job.id);
   if (!options?.skipGitCleanup && repo?.path && existsSync(repo.path)) {
     await locked(repo.id, async () => {
       if (job.path && existsSync(job.path)) {
         await git(repo.path, 'worktree', 'remove', '--force', job.path).catch(() => {});
         await rm(job.path, { recursive: true, force: true }).catch(() => {});
       }
-      if (job.path !== defaultWorktree && existsSync(defaultWorktree)) {
+      if (defaultWorktree && job.path !== defaultWorktree && existsSync(defaultWorktree)) {
         await rm(defaultWorktree, { recursive: true, force: true }).catch(() => {});
       }
       await git(repo.path, 'worktree', 'prune').catch(() => {});
-      const candidateBranches = new Set<string>();
-      if (job.title) candidateBranches.add(worktreeBranchName(job.id, job.title));
-      candidateBranches.add(`relay/${job.id}`);
-      for (const branch of candidateBranches) {
-        if (!branch.startsWith('relay/') || branch === repo.base) continue;
-        const referencedByChange = all('changes').some(
-          (c) => c.repoId === repo.id && (c.source === branch || c.target === branch)
-        );
-        if (referencedByChange) continue;
-        await detachWorktreesOnBranch(repo.path, branch).catch(() => {});
-        await git(repo.path, 'branch', '-D', branch).catch(() => {});
+      if (SAFE_ID_RE.test(job.id)) {
+        const candidateBranches = new Set<string>();
+        if (job.title) candidateBranches.add(worktreeBranchName(job.id, job.title));
+        candidateBranches.add(`relay/${job.id}`);
+        for (const branch of candidateBranches) {
+          if (!branch.startsWith('relay/') || branch === repo.base) continue;
+          const referencedByChange = all('changes').some(
+            (c) => c.repoId === repo.id && (c.source === branch || c.target === branch)
+          );
+          const referencedByDeployment = all('deployments')
+            .concat(all('previews'))
+            .some((d) => d.repoId === repo.id && d.branch === branch);
+          if (referencedByChange || referencedByDeployment) continue;
+          await detachWorktreesOnBranch(repo.path, branch).catch(() => {});
+          await git(repo.path, 'branch', '-D', '--end-of-options', branch).catch(() => {});
+        }
       }
     }).catch(() => {});
   } else {
     if (job.path && existsSync(job.path)) {
       await rm(job.path, { recursive: true, force: true }).catch(() => {});
     }
-    if (job.path !== defaultWorktree && existsSync(defaultWorktree)) {
+    if (defaultWorktree && job.path !== defaultWorktree && existsSync(defaultWorktree)) {
       await rm(defaultWorktree, { recursive: true, force: true }).catch(() => {});
     }
   }
 
-  await rm(join(dataDir, 'sessions', job.id), { recursive: true, force: true }).catch(() => {});
+  const sessionDir = safeJoin(join(dataDir, 'sessions'), job.id);
+  if (sessionDir) {
+    await rm(sessionDir, { recursive: true, force: true }).catch(() => {});
+  }
   for (const ck of all('checks').filter((x) => x.jobId === job.id)) del('checks', ck.id);
   for (const rv of all('reviews').filter((x) => x.jobId === job.id)) del('reviews', rv.id);
   for (const a of all('adminActions').filter((x) => x.jobId === job.id)) del('adminActions', a.id);
   for (const w of all('agentWatches').filter((x) => x.jobId === job.id)) del('agentWatches', w.id);
+  pruneWatchTargets('jobIds', job.id);
   deleteEventsForJob(job.id);
   del('jobs', job.id);
 }
@@ -151,12 +200,40 @@ export async function deleteChangeCascade(change: Row): Promise<void> {
   for (const m of all('projectMessages').filter((x) => x.changeId === change.id)) {
     del('projectMessages', m.id);
   }
+  for (const j of all('jobs').filter((x) => x.changeId === change.id)) {
+    put('jobs', { id: j.id, changeId: null });
+  }
+  pruneWatchTargets('pipelineIds', change.id);
+
+  const repo = change.repoId ? get('repos', change.repoId) : undefined;
+  if (repo?.path && existsSync(repo.path) && change.source?.startsWith('relay/') && change.source !== repo.base) {
+    await locked(repo.id, async () => {
+      const referencedByChange = all('changes').some(
+        (c) => c.id !== change.id && c.repoId === repo.id && (c.source === change.source || c.target === change.source)
+      );
+      const referencedByDeployment = all('deployments')
+        .concat(all('previews'))
+        .some((d) => d.repoId === repo.id && d.branch === change.source);
+      if (!referencedByChange && !referencedByDeployment) {
+        await detachWorktreesOnBranch(repo.path, change.source).catch(() => {});
+        await git(repo.path, 'branch', '-D', '--end-of-options', change.source).catch(() => {});
+      }
+    }).catch(() => {});
+  }
+
   del('changes', change.id);
+}
+
+async function deleteExternalOperationDirs(opId: string): Promise<void> {
+  const dir = safeJoin(join(dataDir, 'external-runs'), opId);
+  if (dir) {
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 async function deleteExternalDeploymentCascade(ext: Row): Promise<void> {
   for (const op of all('externalOperations').filter((x) => x.deploymentId === ext.id)) {
-    await rm(join(dataDir, 'external-runs', op.id), { recursive: true, force: true }).catch(() => {});
+    await deleteExternalOperationDirs(op.id);
     del('externalOperations', op.id);
   }
   for (const conn of all('externalConnections').filter((x) => x.deploymentId === ext.id)) {
@@ -174,7 +251,7 @@ export async function deleteRepoCascade(repo: Row): Promise<void> {
     await deleteExternalDeploymentCascade(ext);
   }
   for (const op of all('externalOperations').filter((x) => x.repoId === repo.id)) {
-    await rm(join(dataDir, 'external-runs', op.id), { recursive: true, force: true }).catch(() => {});
+    await deleteExternalOperationDirs(op.id);
     del('externalOperations', op.id);
   }
   for (const conn of all('externalConnections').filter((x) => x.repoId === repo.id)) {
@@ -226,6 +303,9 @@ export async function deleteProjectCascade(project: Row): Promise<void> {
   for (const a of all('agents').filter((x) => x.projectId === project.id)) {
     del('agents', a.id);
   }
+  for (const s of all('mcpServers').filter((x) => x.projectId === project.id)) {
+    del('mcpServers', s.id);
+  }
   for (const c of all('changes').filter((x) => x.projectId === project.id)) {
     await deleteChangeCascade(c);
   }
@@ -245,7 +325,14 @@ export async function deleteProjectCascade(project: Row): Promise<void> {
   for (const s of all('workspaceSessions').filter((x) => x.projectId === project.id)) {
     await deleteWorkspaceSessionCascade(s);
   }
-  for (const t of all('workspaceTurns').filter((x) => x.projectId === project.id)) {
+  const orphanTurns = all('workspaceTurns').filter((x) => x.projectId === project.id);
+  await Promise.allSettled(
+    orphanTurns.filter((t) => t.container).map((t) => stopSandbox(t.container))
+  );
+  for (const t of orphanTurns) {
+    for (const p of all('workspaceProcesses').filter((x) => x.turnId === t.id)) {
+      del('workspaceProcesses', p.id);
+    }
     del('workspaceLeases', t.id);
     del('workspaceTurns', t.id);
   }
@@ -266,11 +353,30 @@ export async function deleteProjectCascade(project: Row): Promise<void> {
     await deleteExternalDeploymentCascade(ext);
   }
   for (const op of all('externalOperations').filter((x) => x.projectId === project.id)) {
-    await rm(join(dataDir, 'external-runs', op.id), { recursive: true, force: true }).catch(() => {});
+    await deleteExternalOperationDirs(op.id);
     del('externalOperations', op.id);
   }
   for (const conn of all('externalConnections').filter((x) => x.projectId === project.id)) {
     del('externalConnections', conn.id);
+  }
+
+  for (const u of all('users')) {
+    if (Array.isArray(u.projects) && u.projects.includes(project.id)) {
+      put('users', { id: u.id, projects: u.projects.filter((id: string) => id !== project.id) });
+    }
+  }
+  for (const c of all('connections')) {
+    if (Array.isArray(c.projects) && c.projects.includes(project.id)) {
+      put('connections', { id: c.id, projects: c.projects.filter((id: string) => id !== project.id) });
+    }
+  }
+  const now = new Date().toISOString();
+  for (const a of all('adminActions').filter((x) => x.projectId === project.id)) {
+    if (a.status === 'awaiting_approval') {
+      put('adminActions', { id: a.id, status: 'rejected', error: 'Project was deleted', decided: now, projectId: null });
+    } else {
+      put('adminActions', { id: a.id, projectId: null });
+    }
   }
 
   if (SAFE_ID_RE.test(project.id)) {

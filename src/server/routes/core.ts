@@ -1,0 +1,253 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { safeMcpServer } from '../mcp.js';
+import {
+  isChangeVisibleToUser,
+  makeEtag,
+  openSseStream,
+  sendNotModifiedIfMatch,
+  summarizeAdminAction,
+  summarizeJob,
+  summarizeMcpServer,
+  summarizePlugin,
+  summarizeResource
+} from '../protocol.js';
+import { runtime, safeConnection } from '../providers.js';
+import {
+  admin,
+  all,
+  canProject,
+  collectSecrets,
+  eventBus,
+  get,
+  redact,
+  redactText,
+  redeemInvite,
+  searchEvents,
+  storeRevision,
+  type Row
+} from '../store.js';
+import { snippet, str, type AppContext } from './context.js';
+
+export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void {
+  app.get('/api/health', () => ({ ok: true, name: 'Orchestra' }));
+  app.get('/api/setup', () => ({ initialized: all('users').length > 0 }));
+
+  const attempts = new Map<string, { n: number; until: number }>();
+  app.post('/api/redeem', async (req, reply) => {
+    const key = req.ip;
+    const now = Date.now();
+    const prev = attempts.get(key);
+    if (prev && prev.until <= now) {
+      attempts.delete(key);
+    } else if (prev && prev.until > now && prev.n >= 20) {
+      return reply.code(429).send({ error: 'Too many attempts. Try again in a minute.' });
+    }
+    if (!attempts.has(key) && attempts.size >= 1024) {
+      for (const [k, v] of attempts) {
+        if (v.until <= now) attempts.delete(k);
+      }
+      if (attempts.size >= 1024) {
+        const oldest = attempts.keys().next().value;
+        if (oldest !== undefined) attempts.delete(oldest);
+      }
+    }
+    const activePrev = attempts.get(key);
+    attempts.delete(key);
+    attempts.set(key, { n: activePrev && activePrev.until > now ? activePrev.n + 1 : 1, until: now + 60000 });
+    const b = ctx.body(req, z.object({ token: str, name: z.string().trim().min(1).max(80) }));
+    return redeemInvite(b.token, b.name);
+  });
+
+  app.get('/api/me', (req: any) => ({ user: req.user, deviceId: req.device.id }));
+
+  app.get('/api/state', async (req: any, reply) => {
+    const u = ctx.user(req);
+    const summary = req.query?.view === 'summary';
+    const includeProviders = summary ? req.query?.includeProviders === 'true' : true;
+    const etag = makeEtag('state', storeRevision(), u.id, u.role, u.projects || [], summary ? 'summary' : 'full', includeProviders ? 'p1' : 'p0');
+    if (sendNotModifiedIfMatch(req, reply, etag)) return;
+    const visible = (x: Row) => !x.projectId || canProject(u, x.projectId);
+    const r = includeProviders ? await runtime() : undefined;
+    const providers = r
+      ? r.getProviders().map((p) => ({
+          id: p.id,
+          name: p.name,
+          methods: r.hasConfiguredAuth(p.id) || (p as any).baseUrl?.startsWith('cli:')
+            ? []
+            : [...(p.auth.apiKey?.login ? ['api_key'] : []), ...(p.auth.oauth ? ['oauth'] : [])],
+          models: r.getModels(p.id).map((m) => ({ id: m.id, name: m.name }))
+        }))
+      : undefined;
+    const rawJobs = all('jobs').filter(visible);
+    const rawResources = all('resources').filter(visible);
+    const rawDeployments = all('deployments').concat(all('previews')).filter(visible);
+    const rawMcp = all('mcpServers').filter((s) => !s.projectId || canProject(u, s.projectId)).map((s) => safeMcpServer(s, u));
+    const rawConnections = all('connections')
+      .filter((c) => c.ownerId === u.id || admin(u) || (c.shared && (c.projects || []).some((p: string) => canProject(u, p))))
+      .map((c) => safeConnection(c, r));
+    return {
+      revision: storeRevision(),
+      projects: all('projects').filter((p) => canProject(u, p.id)),
+      repos: all('repos').filter(visible),
+      changes: all('changes').filter(visible),
+      jobs: summary ? rawJobs.map(summarizeJob) : rawJobs,
+      workflows: all('workflows').filter(visible),
+      agents: all('agents').filter((a) => !a.projectId || canProject(u, a.projectId)),
+      ...(admin(u)
+        ? {
+            adminPendingCount: all('adminActions').filter((a) => a.status === 'awaiting_approval').length,
+            admin: {
+              actions: redact(
+                all('adminActions')
+                  .sort((a, b) => String(b.updated || b.created || '').localeCompare(String(a.updated || a.created || '')))
+                  .slice(0, 200)
+                  .map(summarizeAdminAction)
+              ),
+              plugins: all('adminPlugins').map(summarizePlugin)
+            }
+          }
+        : {}),
+      previews: summary ? [] : rawDeployments,
+      deployments: rawDeployments,
+      externalDeployments: all('externalDeployments').filter(visible),
+      resources: summary ? rawResources.map(summarizeResource) : rawResources,
+      mcpServers: summary ? rawMcp.map(summarizeMcpServer) : rawMcp,
+      connections: rawConnections,
+      ...(providers !== undefined ? { providers } : {})
+    };
+  });
+
+  app.get('/api/stream', (req: any, reply) => {
+    const u = ctx.user(req);
+    const deviceId = req.device.id;
+    const dirtyKinds = new Set<string>();
+    const dirtyIds = new Set<string>();
+    let latestRev = storeRevision();
+    let flushTimer: ReturnType<typeof setTimeout> | undefined;
+    const flush = () => {
+      flushTimer = undefined;
+      if (sse.isClosed() || dirtyKinds.size === 0) return;
+      sse.send({ revision: latestRev, kinds: [...dirtyKinds], ids: [...dirtyIds].slice(0, 100) }, 'invalidate', latestRev);
+      dirtyKinds.clear();
+      dirtyIds.clear();
+    };
+    const onChange = (ev: any) => {
+      if (!ev || ev.kind === 'locks' || ev.kind === 'triggers' || ev.kind === 'workspaceLeases' || ev.kind === 'workspaceProcesses' || ev.kind === 'workspaceMigrations') return;
+      if (!isChangeVisibleToUser(ev, u.id)) return;
+      latestRev = Math.max(latestRev, ev.revision || 0);
+      dirtyKinds.add(ev.kind);
+      if (ev.id) dirtyIds.add(ev.id);
+      if (!flushTimer) {
+        flushTimer = setTimeout(flush, 60);
+        flushTimer.unref?.();
+      }
+    };
+    const sse = openSseStream(
+      reply,
+      25000,
+      () => {
+        if (flushTimer) clearTimeout(flushTimer);
+        eventBus.off('change', onChange);
+      },
+      () => {
+        const current = get('users', u.id);
+        const dev = get('devices', deviceId);
+        return Boolean(current && !current.disabled && dev);
+      }
+    );
+    eventBus.on('change', onChange);
+    sse.send({ revision: latestRev }, 'ready', latestRev);
+  });
+
+  app.get('/api/search', (req: any) => {
+    const u = ctx.user(req);
+    const q = String(req.query?.q || '').trim();
+    const limit = Math.min(Math.max(Number(req.query?.limit) || 30, 1), 100);
+    if (q.length < 2) return { sessions: [], changes: [], workspaceSessions: [] };
+    const needle = q.toLowerCase();
+    const visibleJobs = all('jobs').filter((j) => canProject(u, j.projectId)).sort((a, b) => b.updated.localeCompare(a.updated));
+    const jobSet = new Set(visibleJobs.map((j) => j.id));
+    const eventSnippets = new Map<string, string>();
+    for (const ev of searchEvents(q, ['user', 'text', 'result', 'final_text'])) {
+      if (!jobSet.has(ev.job) || eventSnippets.has(ev.job)) continue;
+      const text = typeof ev.data === 'string' ? ev.data : typeof ev.data?.text === 'string' ? ev.data.text : '';
+      const s = snippet(text, needle);
+      if (s) eventSnippets.set(ev.job, s);
+    }
+    const sessions: any[] = [];
+    for (const j of visibleJobs) {
+      if (sessions.length >= limit) break;
+      const titleMatch = snippet(j.title, needle);
+      const promptMatch = snippet(j.prompt, needle);
+      const evMatch = eventSnippets.get(j.id);
+      const matched = promptMatch || evMatch || titleMatch;
+      if (matched) sessions.push({ id: j.id, title: j.title, repoId: j.repoId, projectId: j.projectId, status: j.status, updated: j.updated, snippet: matched });
+    }
+    const visibleChanges = all('changes').filter((c) => canProject(u, c.projectId)).sort((a, b) => b.updated.localeCompare(a.updated));
+    const comments = all('comments');
+    const reviews = all('reviews');
+    const changes: any[] = [];
+    for (const c of visibleChanges) {
+      if (changes.length >= limit) break;
+      let matched = snippet(c.title, needle) || snippet(c.source, needle) || snippet(c.target, needle);
+      if (!matched) {
+        for (const cm of comments) {
+          if (cm.changeId === c.id) {
+            matched = snippet(cm.text, needle);
+            if (matched) break;
+          }
+        }
+      }
+      if (!matched) {
+        for (const rv of reviews) {
+          if (rv.changeId === c.id) {
+            matched = snippet(rv.body, needle);
+            if (matched) break;
+          }
+        }
+      }
+      if (matched) changes.push({ id: c.id, title: c.title, repoId: c.repoId, projectId: c.projectId, status: c.status, updated: c.updated, snippet: matched });
+    }
+    const visibleWorkspaceSessions = all('workspaceSessions')
+      .filter((ws) => canProject(u, ws.projectId))
+      .sort((a, b) => String(b.updated || '').localeCompare(String(a.updated || '')));
+    const visibleWorkspaceIds = visibleWorkspaceSessions.map((ws) => ws.id);
+    const secrets = collectSecrets();
+    const workspaceEventSnippets = new Map<string, string>();
+    for (const ev of searchEvents(q, ['user', 'result', 'communication', 'child_result', 'text'], 1000, visibleWorkspaceIds)) {
+      if (workspaceEventSnippets.has(ev.job)) continue;
+      const rawText = typeof ev.data === 'string' ? ev.data : typeof ev.data?.text === 'string' ? ev.data.text : '';
+      const safeText = rawText ? redactText(rawText, secrets) : '';
+      const s = snippet(safeText, needle);
+      if (s) workspaceEventSnippets.set(ev.job, s);
+    }
+    const workspaceSessions: any[] = [];
+    for (const ws of visibleWorkspaceSessions) {
+      if (workspaceSessions.length >= limit) break;
+      const safeTitle = redactText(String(ws.title || ''), secrets);
+      const safeAgentName = redactText(String(ws.agentName || ''), secrets);
+      const titleMatch = snippet(safeTitle, needle);
+      const agentMatch = snippet(safeAgentName, needle);
+      const evMatch = workspaceEventSnippets.get(ws.id);
+      const matched = titleMatch || evMatch || agentMatch;
+      if (matched) {
+        workspaceSessions.push({
+          id: ws.id,
+          title: safeTitle,
+          agentName: safeAgentName,
+          projectId: ws.projectId,
+          scopeId: ws.scopeId,
+          status: ws.status,
+          mode: ws.mode,
+          pinned: Boolean(ws.pinned),
+          archived: Boolean(ws.archived),
+          updated: ws.updated,
+          created: ws.created,
+          snippet: matched
+        });
+      }
+    }
+    return { sessions, changes, workspaceSessions };
+  });
+}

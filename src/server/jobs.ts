@@ -120,14 +120,17 @@ export function enqueue(input:any,user:Row){
   return job;
 }
 export function signalJob(id:string,type:string,text?:string,images?:any[],attachments?:any[]){
-  const j=get('jobs',id)!;
+  const j=get('jobs',id);
+  if(!j)throw Error('Job not found');
   if(type==='cancel'){
+    if(['completed','failed','cancelled'].includes(j.status))throw Error('Job is already finished');
     put('jobs',{id,status:'cancelled'});
     for(const action of all('adminActions').filter(a=>a.jobId===id&&a.status==='awaiting_approval'))put('adminActions',{id:action.id,status:'rejected',error:'Owning task was cancelled',decided:new Date().toISOString()});
     active.get(id)?.send({type});
     void stopSandbox(`relay-job-${id}`);
     void stopSandbox(`relay-test-${id}`);
   }else if(active.get(id)){
+    if(!text?.trim()&&!images?.length&&!attachments?.length)throw Error('Message text or attachment is required');
     let fullText=text||'';
     if(attachments?.length){
       for(const att of attachments){
@@ -483,13 +486,14 @@ export async function shutdownJobs(){
  if(automationTimer){clearInterval(automationTimer);automationTimer=undefined;}
  if(deploymentTimer){clearInterval(deploymentTimer);deploymentTimer=undefined;}
  const pending=[...runs.values()];
+ const sandboxStops:Promise<unknown>[]=[];
+ const now=new Date().toISOString();
  for(const [id,child] of [...active]){
   put('jobs',{id,status:'interrupted',error:'Service stopped. Continuing automatically on restart.',interruptedByRestart:true,restartPending:true});
   for(const action of all('adminActions').filter(a=>a.jobId===id&&a.status==='awaiting_approval'))
-   put('adminActions',{id:action.id,status:'rejected',error:'Owning task was interrupted'});
+   put('adminActions',{id:action.id,status:'rejected',error:'Owning task was interrupted',decided:now});
   child?.kill('SIGTERM');
-  await stopSandbox(`relay-job-${id}`);
-  await stopSandbox(`relay-test-${id}`);
+  sandboxStops.push(stopSandbox(`relay-job-${id}`).catch(()=>{}),stopSandbox(`relay-test-${id}`).catch(()=>{}));
  }
- await Promise.allSettled(pending);
+ await Promise.allSettled([...pending,...sandboxStops]);
 }

@@ -1,0 +1,194 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { runtime, safeConnection } from '../providers.js';
+import { admin, del, get, installationDeviceId, put } from '../store.js';
+import { id, isHttpUrl, str, type AppContext } from './context.js';
+
+type LoginState = {
+  status: 'pending' | 'connected' | 'error';
+  events: any[];
+  prompt: any;
+  resolve: ((answer: string) => void) | null;
+  abort: AbortController;
+  timeout?: ReturnType<typeof setTimeout>;
+  updatedAt: number;
+  error?: string;
+};
+
+export function registerProviderRoutes(app: FastifyInstance, ctx: AppContext): void {
+  const logins = new Map<string, LoginState>();
+
+  app.addHook('onClose', async () => {
+    for (const entry of logins.values()) {
+      if (entry.timeout) clearTimeout(entry.timeout);
+      entry.abort.abort();
+    }
+    logins.clear();
+  });
+
+  const pruneSettledLogins = (now: number) => {
+    for (const [k, entry] of logins) {
+      if (entry.status !== 'pending' && now - entry.updatedAt > 10 * 60_000) {
+        if (entry.timeout) clearTimeout(entry.timeout);
+        logins.delete(k);
+      }
+    }
+  };
+
+  app.get('/api/providers', async () => {
+    const r = await runtime();
+    return r.getProviders().map((p) => ({
+      id: p.id,
+      name: p.name,
+      methods: r.hasConfiguredAuth(p.id) || (p as any).baseUrl?.startsWith('cli:')
+        ? []
+        : [...(p.auth.apiKey?.login ? ['api_key'] : []), ...(p.auth.oauth ? ['oauth'] : [])],
+      models: r.getModels(p.id).map((m) => ({ id: m.id, name: m.name, reasoning: Boolean(m.reasoning) }))
+    }));
+  });
+
+  app.post('/api/connections', async (req) => {
+    const b = ctx.body(
+      req,
+      z.object({
+        name: str,
+        provider: str,
+        shared: z.boolean().default(false),
+        projects: z.array(id).default([]),
+        config: z
+          .object({
+            name: str,
+            baseUrl: z.string().refine(isHttpUrl, 'Use an http:// or https:// URL'),
+            api: z.enum(['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai']),
+            models: z
+              .array(
+                z.object({
+                  id: str,
+                  name: str,
+                  reasoning: z.boolean().default(false),
+                  input: z.array(z.enum(['text', 'image'])).default(['text']),
+                  contextWindow: z.number().positive().default(128000),
+                  maxTokens: z.number().positive().default(8192),
+                  cost: z
+                    .object({ input: z.number(), output: z.number(), cacheRead: z.number(), cacheWrite: z.number() })
+                    .default({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 })
+                })
+              )
+              .min(1)
+          })
+          .optional()
+      })
+    );
+    if (b.config) ctx.needAdmin(req);
+    if (b.shared) ctx.needAdmin(req);
+    for (const p of b.projects) ctx.entity(req, 'projects', p, true);
+    const r = await runtime();
+    const isAutoConnected = r.hasConfiguredAuth(b.provider) || (!b.config && (r.getProvider(b.provider) as any)?.baseUrl?.startsWith('cli:'));
+    return safeConnection(put('connections', { ...b, ownerId: ctx.user(req).id, status: isAutoConnected ? 'connected' : 'disconnected' }), r);
+  });
+
+  const connection = (req: any) => {
+    const c = get('connections', req.params.id);
+    if (!c || (c.ownerId !== ctx.user(req).id && !admin(ctx.user(req)))) throw Error('Connection access denied');
+    return c;
+  };
+
+  app.delete('/api/connections/:id', (req: any) => {
+    const c = connection(req);
+    const existing = logins.get(c.id);
+    if (existing) {
+      if (existing.timeout) clearTimeout(existing.timeout);
+      existing.abort.abort();
+      logins.delete(c.id);
+    }
+    del('connections', c.id);
+    return { ok: true };
+  });
+
+  app.post('/api/connections/:id/cancel-login', (req: any) => {
+    const c = connection(req);
+    const b = ctx.body(req, z.object({ discard: z.boolean().default(false) }));
+    const existing = logins.get(c.id);
+    if (existing) {
+      if (existing.timeout) clearTimeout(existing.timeout);
+      existing.abort.abort();
+      logins.delete(c.id);
+    }
+    if (b.discard && !c.secret) del('connections', c.id);
+    return { ok: true };
+  });
+
+  app.post('/api/connections/:id/login', async (req: any) => {
+    const c = connection(req);
+    const b = ctx.body(req, z.object({ method: z.enum(['api_key', 'oauth', 'ambient']) }));
+    const r = await runtime(c.id);
+    if (b.method === 'ambient' || r.hasConfiguredAuth(c.provider) || (r.getProvider(c.provider) as any)?.baseUrl?.startsWith('cli:')) {
+      put('connections', { ...c, status: 'connected' });
+      return { ok: true, status: 'connected' };
+    }
+    connection(req);
+    const now = Date.now();
+    pruneSettledLogins(now);
+    if (logins.get(c.id)?.status === 'pending') throw Error('A login is already in progress');
+    const state: LoginState = { status: 'pending', events: [], prompt: null, resolve: null, abort: new AbortController(), updatedAt: now };
+    const timeout = setTimeout(() => state.abort.abort(), 10 * 60000);
+    timeout.unref?.();
+    state.timeout = timeout;
+    logins.set(c.id, state);
+    void r
+      .login(
+        c.provider,
+        b.method,
+        {
+          signal: state.abort.signal,
+          notify: (e) => {
+            state.updatedAt = Date.now();
+            state.events.push(e);
+          },
+          prompt: (p) =>
+            new Promise((resolve, reject) => {
+              state.updatedAt = Date.now();
+              state.prompt = { ...p, signal: undefined };
+              state.resolve = resolve;
+              state.abort.signal.addEventListener('abort', () => reject(Error('Login timed out')), { once: true });
+            })
+        },
+        { getDeviceId: installationDeviceId, agentName: 'Orchestra' }
+      )
+      .then(() => {
+        state.status = 'connected';
+        state.prompt = null;
+        state.updatedAt = Date.now();
+      })
+      .catch((e) => {
+        state.status = 'error';
+        state.error = String(e);
+        state.prompt = null;
+        state.updatedAt = Date.now();
+      })
+      .finally(() => {
+        clearTimeout(timeout);
+        state.timeout = undefined;
+      });
+    return { ok: true };
+  });
+
+  app.get('/api/connections/:id/login', (req: any) => {
+    connection(req);
+    const s = logins.get(req.params.id);
+    return s ? { status: s.status, events: s.events, prompt: s.prompt, error: s.error } : { status: 'idle' };
+  });
+
+  app.post('/api/connections/:id/answer', (req: any) => {
+    connection(req);
+    const b = ctx.body(req, z.object({ answer: z.string().min(1).max(20000) }));
+    const s = logins.get(req.params.id);
+    if (!s?.resolve) throw Error('No authentication prompt pending');
+    const resolve = s.resolve;
+    s.resolve = null;
+    s.prompt = null;
+    s.updatedAt = Date.now();
+    resolve(b.answer);
+    return { ok: true };
+  });
+}

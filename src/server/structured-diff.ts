@@ -11,15 +11,15 @@ export const MAX_DIFF_PATCH_BYTES=256*1024;
 
 export function hiddenDiffReason(path:string):DiffFile['hiddenReason'] {
  if(/(^|\/)(node_modules|vendor|bower_components|\.yarn|\.pnpm-store)(\/|$)/i.test(path))return 'dependency';
- if(/(^|\/)(dist|build|coverage|\.next|\.nuxt|\.cache|generated|__generated__)(\/|$)/i.test(path)||/(\.min\.(js|css)|\.map|\.generated\.[^/]+)$/i.test(path)||/(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Cargo\.lock|poetry\.lock|composer\.lock|Gemfile\.lock)$/i.test(path))return 'generated';
+ if(/(^|\/)(dist|build|coverage|\.next|\.nuxt|\.cache|generated|__generated__)(\/|$)/i.test(path)||/(\.min\.(js|css)|\.map|\.generated\.[^/]+)$/i.test(path)||/(^|\/)(package-lock\.json|yarn\.lock|pnpm\.lock\.yaml|pnpm-lock\.yaml|bun\.lockb?|Cargo\.lock|poetry\.lock|composer\.lock|Gemfile\.lock)$/i.test(path))return 'generated';
  return null;
 }
 const diffArgs=['diff','--no-color','--no-ext-diff','--no-textconv','--find-renames'];
 async function manifest(repo:Row,target:string,source:string){
  const targetSha=await commitId(repo.path,target),sourceSha=await commitId(repo.path,source);
- const baseSha=(await gitOutput(repo.path,['merge-base',targetSha,sourceSha],1024)).trim();
- const names=(await gitOutput(repo.path,[...diffArgs,'--name-status','-z',baseSha,sourceSha,'--'])).split('\0');
- const stats=(await gitOutput(repo.path,[...diffArgs,'--numstat','-z',baseSha,sourceSha,'--'])).split('\0');
+ const baseSha=(await gitOutput(repo.path,['merge-base','--end-of-options',targetSha,sourceSha],1024)).trim();
+ const names=(await gitOutput(repo.path,[...diffArgs,'--name-status','-z','--end-of-options',baseSha,sourceSha,'--'])).split('\0');
+ const stats=(await gitOutput(repo.path,[...diffArgs,'--numstat','-z','--end-of-options',baseSha,sourceSha,'--'])).split('\0');
  const byPath=new Map<string,{additions:number;deletions:number;binary:boolean}>();
  for(let i=0;i<stats.length&&stats[i];i++){
   const m=/^([^\t]+)\t([^\t]+)\t([\s\S]*)$/.exec(stats[i]);if(!m)throw Error('Invalid Git diff statistics');
@@ -65,11 +65,11 @@ export async function structuredFileDiff(repo:Row,target:string,source:string,pa
  if(file.binary)return {...result,hidden:false};
  for(const [ref,name] of [[refs.baseSha,file.oldPath||path],[refs.sourceSha,path]]){
   if((ref===refs.baseSha&&file.status==='A')||(ref===refs.sourceSha&&file.status==='D'))continue;
-  const size=Number((await gitOutput(repo.path,['cat-file','-s',`${ref}:${name}`],1024)).trim());
+  const size=Number((await gitOutput(repo.path,['cat-file','-s','--end-of-options',`${ref}:${name}`],1024)).trim());
   if(size>MAX_DIFF_FILE_BYTES)return {...result,tooLarge:true,hidden:false};
  }
  try{
-  const patch=await gitOutput(repo.path,[...diffArgs,'--unified=3',refs.baseSha,refs.sourceSha,'--',...(file.oldPath?[file.oldPath,path]:[path])],MAX_DIFF_PATCH_BYTES);
+  const patch=await gitOutput(repo.path,[...diffArgs,'--unified=3','--end-of-options',refs.baseSha,refs.sourceSha,'--',...(file.oldPath?[file.oldPath,path]:[path])],MAX_DIFF_PATCH_BYTES);
   return {...result,patch,hunks:parseDiffHunks(patch),hidden:false};
  }catch(e){if(e instanceof GitCommandError&&e.code===null&&e.message==='Git output exceeds size limit')return {...result,tooLarge:true,hidden:false};throw e;}
 }
@@ -80,7 +80,7 @@ export async function rawChangeDiff(change:Row,options:{includeGenerated?:boolea
  if(!visible.length)return '';
  const paths=[...new Set(visible.flatMap(f=>f.oldPath?[f.oldPath,f.path]:[f.path]))];
  if(paths.length>5000||Buffer.byteLength(paths.join('\0'))>128*1024)throw Error('Diff contains too many paths; use the structured diff API');
- return gitOutput(repo.path,[...diffArgs,baseSha,sourceSha,'--',...paths]);
+ return gitOutput(repo.path,[...diffArgs,'--end-of-options',baseSha,sourceSha,'--',...paths]);
 }
 function changeRepo(change:Row){const repo=get('repos',change.repoId);if(!repo)throw Error('Repository not found');return repo;}
 export const structuredChangeDiff=(change:Row,options:DiffOptions={})=>structuredDiff(changeRepo(change),change.targetSha,change.sourceSha,options);

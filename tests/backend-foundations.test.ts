@@ -135,3 +135,45 @@ test('knowledge save requires a revision, preserves unrelated metadata and has o
  assert.deepEqual(await m.projectMetadataHistory(project.id),history);
  assert.equal(store.all('audit').filter(a=>a.action==='project.knowledge.update'&&a.target===`${project.id}:knowledge.md`).length,1);
 });
+
+test('reentrant transaction uses SAVEPOINTs, defers change events until outermost commit, and discards on rollback',()=>{
+ const seen:any[]=[];
+ const listener=(ev:any)=>seen.push(ev);
+ store.eventBus.on('change',listener);
+ try{
+  const result=store.transaction(()=>{
+   const outer1=store.put('projects',{name:'TxOuter1'});
+   assert.equal(seen.length,0,'change events must be deferred during active transaction');
+   assert.throws(()=>{
+    store.transaction(()=>{
+     store.put('projects',{id:'tx-inner-fail',name:'TxInnerFail'});
+     throw Error('inner rollback');
+    });
+   },/inner rollback/);
+   const innerOk=store.transaction(()=>store.put('projects',{name:'TxInnerOk'}));
+   assert.equal(seen.length,0,'nested savepoint release must still defer until outermost commit');
+   return {outer1,innerOk};
+  });
+  assert.ok(store.get('projects',result.outer1.id));
+  assert.ok(store.get('projects',result.innerOk.id));
+  assert.equal(store.get('projects','tx-inner-fail'),undefined);
+  assert.deepEqual(seen.map(e=>e.id),[result.outer1.id,result.innerOk.id]);
+
+  seen.length=0;
+  const devHash=store.hash(store.token());
+  assert.throws(()=>{
+   store.transaction(()=>{
+    store.put('devices',{id:'tx-dev-rollback',userId:'u1',hash:devHash});
+    store.put('connections',{id:'tx-conn-rollback',secret:store.encrypt({key:'rolled-back-secret-123'})});
+    assert.equal(store.findDeviceByHash(devHash)?.id,'tx-dev-rollback');
+    assert.ok(store.collectSecrets().includes('rolled-back-secret-123'));
+    throw Error('outer rollback');
+   });
+  },/outer rollback/);
+  assert.equal(seen.length,0);
+  assert.equal(store.findDeviceByHash(devHash),undefined);
+  assert.ok(!store.collectSecrets().includes('rolled-back-secret-123'));
+ }finally{
+  store.eventBus.off('change',listener);
+ }
+});

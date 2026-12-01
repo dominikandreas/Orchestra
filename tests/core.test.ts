@@ -300,3 +300,74 @@ test('budgetContextForAgy preserves latest user message, compaction summary, and
  plain.streamSimple({}, { messages });
  assert.equal(seenPlain.messages.length, messages.length);
 });
+
+test('mcpServers.env is encrypted at rest, hydrated on read, cached in collectSecrets, and redacted across JSON-escaped variants',()=>{
+ const secretWithEscapes='mcp-secret-\nline"quote/slash\\back-end';
+ const endingInQuote='secret-ending-quote"';
+ const srv=store.put('mcpServers',{name:'EncryptedEnv',type:'stdio',command:'node',enabled:false,env:{API_KEY:secretWithEscapes,Q_KEY:endingInQuote,SHORT:'abc'}});
+ const rawRow=store.db.prepare('SELECT data FROM records WHERE kind=? AND id=?').get('mcpServers',srv.id) as any;
+ assert.ok(rawRow);
+ assert.ok(!rawRow.data.includes(secretWithEscapes));
+ assert.ok(!rawRow.data.includes('mcp-secret-'));
+ const parsedRaw=JSON.parse(rawRow.data);
+ assert.equal(parsedRaw.env,undefined);
+ assert.equal(typeof parsedRaw.envEncrypted,'string');
+
+ const hydrated=store.get('mcpServers',srv.id)!;
+ assert.equal(hydrated.env?.API_KEY,secretWithEscapes);
+ assert.equal(hydrated.env?.Q_KEY,endingInQuote);
+ assert.equal(hydrated.env?.SHORT,'abc');
+
+ const patched=store.put('mcpServers',{id:srv.id,enabled:true});
+ assert.equal(patched.env?.API_KEY,secretWithEscapes);
+ assert.equal(store.get('mcpServers',srv.id)?.env?.API_KEY,secretWithEscapes);
+
+ const secrets=store.collectSecrets();
+ assert.ok(secrets.includes(secretWithEscapes));
+ assert.ok(secrets.includes(endingInQuote));
+ assert.ok(!secrets.includes('abc'));
+
+ const redactedObj=store.redact({
+  direct:secretWithEscapes,
+  slashEscaped:'mcp-secret-\nline"quote\/slash\\back-end',
+  nestedJson:JSON.stringify({token:secretWithEscapes}),
+  safeQuoteField:'secret-ending-quote',
+  withQuote:endingInQuote
+ });
+ assert.equal(redactedObj.direct,'[REDACTED]');
+ assert.equal(redactedObj.nestedJson,JSON.stringify({token:'[REDACTED]'}));
+ assert.equal(redactedObj.safeQuoteField,'secret-ending-quote');
+ assert.equal(redactedObj.withQuote,'[REDACTED]');
+
+ const slashSecret='https://user:pass-token/path';
+ store.put('connections',{name:'SlashSecret',ownerId:owner.id,provider:'test',secret:store.encrypt({key:slashSecret,type:'api_key'})});
+ const slashRedacted=store.redactText('{"url":"https:\\/\\/user:pass-token\\/path"}',store.collectSecrets());
+ assert.equal(slashRedacted,'{"url":"[REDACTED]"}');
+
+ store.del('mcpServers',srv.id);
+ assert.ok(!store.collectSecrets().includes(secretWithEscapes));
+});
+
+test('findDeviceByHash tracks device cache mutations and events_job_type index exists',()=>{
+ const idx=store.db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='events' AND name='events_job_type'").get() as any;
+ assert.equal(idx?.name,'events_job_type');
+
+ const raw=store.token();
+ const h=store.hash(raw);
+ assert.equal(store.findDeviceByHash(h),undefined);
+ const dev=store.put('devices',{userId:owner.id,name:'CachedDev',hash:h});
+ assert.equal(store.findDeviceByHash(h)?.id,dev.id);
+ assert.equal(store.get('devices',dev.id)?.hash,h);
+ store.del('devices',dev.id);
+ assert.equal(store.findDeviceByHash(h),undefined);
+});
+
+test('ensureMasterKey uses exclusive create and preserves existing key on EEXIST',async()=>{
+ const {stat}=await import('node:fs/promises');
+ const keyFile=join(dir,'race-master.key');
+ const first=store.ensureMasterKey(keyFile);
+ assert.equal(first.length,32);
+ assert.equal((await stat(keyFile)).mode&0o777,0o600);
+ const second=store.ensureMasterKey(keyFile);
+ assert.deepEqual(second,first);
+});

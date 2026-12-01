@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { get, canProject, admin, GLOBAL_WORKSPACE_PROJECT_ID, type Row } from './store.js';
 
@@ -6,9 +6,12 @@ export const SUMMARY_PROMPT_LIMIT = 300;
 export const SUMMARY_RESOURCE_PREVIEW_LIMIT = 300;
 export const SUMMARY_EVIDENCE_RESULT_LIMIT = 1000;
 
+const BOOT_NONCE = randomBytes(16).toString('hex');
+
 /** Generate a short strong-safe ETag token from one or more inputs. */
 export function makeEtag(...parts: unknown[]): string {
  const hash = createHash('sha1');
+ hash.update(BOOT_NONCE).update('\0');
  for (const part of parts) hash.update(typeof part === 'string' ? part : JSON.stringify(part ?? null)).update('\0');
  return `"${hash.digest('base64url')}"`;
 }
@@ -245,7 +248,7 @@ export interface CoalesceResult {
 /** Coalesce streaming text/thinking deltas and drop superseded progress events without losing the highest seq. */
 export function coalesceEvents(
  rows: any[],
- options: { stripNoise?: boolean; dropFinalDuplicates?: boolean; stripToolOutputsForCompleted?: boolean } = {}
+ options: { stripNoise?: boolean; dropFinalDuplicates?: boolean } = {}
 ): CoalesceResult {
  if (!rows.length) return { events: [], maxSeq: 0 };
  const completedToolIds = new Set<string>();
@@ -392,7 +395,15 @@ const ADMIN_ONLY_KINDS = new Set([
  'adminActions',
  'adminPlugins',
  'releases',
- 'selfAutomation'
+ 'selfAutomation',
+ 'users',
+ 'devices',
+ 'invites',
+ 'audit',
+ 'system',
+ 'sourceSyncs',
+ 'selfDeploymentRuns',
+ 'previewGrants'
 ]);
 
 const WORKSPACE_SCOPED_KINDS = new Set([
@@ -403,6 +414,36 @@ const WORKSPACE_SCOPED_KINDS = new Set([
  'workspaceDeliveries',
  'workspaceMemoryEdits'
 ]);
+
+function resolveScopedProjectId(ev: any): string | undefined {
+ if (ev.projectId) return ev.projectId;
+ const rec = ev.id ? get(ev.kind, ev.id) : undefined;
+ if (rec?.projectId) return rec.projectId;
+ const changeId = ev.changeId || rec?.changeId;
+ if (changeId) {
+  const ch = get('changes', changeId);
+  if (ch?.projectId) return ch.projectId;
+  if (ch?.repoId) {
+   const repo = get('repos', ch.repoId);
+   if (repo?.projectId) return repo.projectId;
+  }
+ }
+ const jobId = ev.jobId || rec?.jobId;
+ if (jobId) {
+  const job = get('jobs', jobId);
+  if (job?.projectId) return job.projectId;
+  if (job?.repoId) {
+   const repo = get('repos', job.repoId);
+   if (repo?.projectId) return repo.projectId;
+  }
+ }
+ const repoId = ev.repoId || rec?.repoId;
+ if (repoId) {
+  const repo = get('repos', repoId);
+  if (repo?.projectId) return repo.projectId;
+ }
+ return undefined;
+}
 
 /** Determine whether a store change event falls inside the authenticated user's visibility boundary. */
 export function isChangeVisibleToUser(ev: any, userId: string): Row | undefined {
@@ -421,10 +462,18 @@ export function isChangeVisibleToUser(ev: any, userId: string): Row | undefined 
   return u;
  }
  if (ev.kind === 'connections') {
-  const c = get('connections', ev.id);
-  if (c && c.ownerId !== u.id && !admin(u) && !(c.shared && (c.projects || []).some((p: string) => canProject(u, p)))) {
-   return undefined;
-  }
+  if (admin(u)) return u;
+  const c = ev.id ? get('connections', ev.id) : undefined;
+  const ownerId = c ? c.ownerId : ev.ownerId;
+  const shared = c ? c.shared : ev.shared;
+  const projects = c ? c.projects : ev.projects;
+  if (ownerId === u.id) return u;
+  if (shared && Array.isArray(projects) && projects.some((p: string) => canProject(u, p))) return u;
+  return undefined;
+ }
+ if (ev.kind === 'reviews' || ev.kind === 'checks') {
+  const projectId = resolveScopedProjectId(ev);
+  if (!projectId || !canProject(u, projectId)) return undefined;
   return u;
  }
  if (ev.projectId && !canProject(u, ev.projectId)) {

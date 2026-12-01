@@ -637,3 +637,88 @@ test('coalesceEvents merges consecutive deltas and eliminates superseded tool up
   ]
  );
 });
+
+test('isChangeVisibleToUser enforces expanded admin-only kinds, reviews/checks project scope, and connection deletion isolation', async () => {
+ const { isChangeVisibleToUser, makeEtag } = await import('../src/server/protocol.js');
+
+ // 1. Expanded ADMIN_ONLY_KINDS
+ for (const kind of ['users', 'devices', 'invites', 'audit', 'system', 'sourceSyncs', 'selfDeploymentRuns', 'previewGrants', 'adminActions', 'adminPlugins', 'releases', 'selfAutomation']) {
+  assert.equal(isChangeVisibleToUser({ kind, id: 'rec-1' }, operatorA.user.id), undefined, `non-admin must not see ${kind}`);
+  assert.ok(isChangeVisibleToUser({ kind, id: 'rec-1' }, owner.id), `admin should see ${kind}`);
+ }
+
+ // 2. Reviews and checks resolve projectId via linked change/job and fail closed when unresolvable
+ const rev = store.put('reviews', { changeId: changeA.id, verdict: 'commented', body: 'looks good', authorId: operatorA.user.id });
+ const chk = store.put('checks', { changeId: changeA.id, status: 'passed' });
+ assert.ok(isChangeVisibleToUser({ kind: 'reviews', id: rev.id }, operatorA.user.id));
+ assert.equal(isChangeVisibleToUser({ kind: 'reviews', id: rev.id }, outsiderB.user.id), undefined);
+ assert.ok(isChangeVisibleToUser({ kind: 'checks', id: chk.id }, operatorA.user.id));
+ assert.equal(isChangeVisibleToUser({ kind: 'checks', id: chk.id }, outsiderB.user.id), undefined);
+ assert.equal(isChangeVisibleToUser({ kind: 'reviews', id: 'orphan-rev' }, operatorA.user.id), undefined);
+ assert.equal(isChangeVisibleToUser({ kind: 'checks', id: 'orphan-chk' }, outsiderB.user.id), undefined);
+
+ const jobA = store.put('jobs', { repoId: repoA.id, projectId: projectA.id, authorId: operatorA.user.id, kind: 'test', title: 'JobCheck', status: 'queued' });
+ const chkByJob = store.put('checks', { jobId: jobA.id, status: 'passed' });
+ assert.ok(isChangeVisibleToUser({ kind: 'checks', id: chkByJob.id }, operatorA.user.id));
+ assert.equal(isChangeVisibleToUser({ kind: 'checks', id: chkByJob.id }, outsiderB.user.id), undefined);
+ store.del('reviews', rev.id);
+ store.del('checks', chk.id);
+ store.del('checks', chkByJob.id);
+ store.del('jobs', jobA.id);
+
+ // 3. Connections deletion does not leak private connections or out-of-scope shared connections
+ const captured: any[] = [];
+ const onChange = (ev: any) => captured.push(ev);
+ store.eventBus.on('change', onChange);
+ try {
+  const privConn = store.put('connections', { name: 'OwnerPrivate', ownerId: owner.id, provider: 'openai', shared: false, projects: [] });
+  store.del('connections', privConn.id);
+  const delPrivEv = captured.find((e) => e.kind === 'connections' && e.id === privConn.id && store.get('connections', privConn.id) === undefined);
+  assert.ok(delPrivEv);
+  assert.ok(isChangeVisibleToUser(delPrivEv, owner.id));
+  assert.equal(isChangeVisibleToUser(delPrivEv, operatorA.user.id), undefined);
+  assert.equal(isChangeVisibleToUser(delPrivEv, outsiderB.user.id), undefined);
+  assert.equal(isChangeVisibleToUser({ kind: 'connections', id: 'missing-conn' }, operatorA.user.id), undefined);
+
+  const sharedConn = store.put('connections', { name: 'ProjAShared', ownerId: owner.id, provider: 'openai', shared: true, projects: [projectA.id] });
+  store.del('connections', sharedConn.id);
+  const delSharedEv = captured.find((e) => e.kind === 'connections' && e.id === sharedConn.id);
+  assert.ok(isChangeVisibleToUser(delSharedEv, operatorA.user.id));
+  assert.equal(isChangeVisibleToUser(delSharedEv, outsiderB.user.id), undefined);
+ } finally {
+  store.eventBus.off('change', onChange);
+ }
+
+ // 4. Live /api/stream blocks cross-project reviews/checks, private connection deletes, and admin-only kinds
+ const outsiderStream = openSseUntil(
+  '/api/stream',
+  outsiderB.token,
+  (evs) => evs.some((e) => e.event === 'invalidate' && e.data.kinds.includes('projects'))
+ );
+ try {
+  await outsiderStream.ready;
+  const rLeak = store.put('reviews', { changeId: changeA.id, verdict: 'commented', body: 'secret review', authorId: operatorA.user.id });
+  const cLeak = store.put('connections', { name: 'PrivateStream', ownerId: owner.id, provider: 'openai', shared: false, projects: [] });
+  store.del('connections', cLeak.id);
+  store.put('audit', { actor: owner.id, action: 'test.audit', target: 'x' });
+  const sentinel = store.put('projects', { id: projectB.id, name: 'Protocol Project B Sentinel' });
+  const evs = await outsiderStream.done;
+  assert.ok(evs.some((e) => e.event === 'invalidate' && e.data.ids.includes(sentinel.id)));
+  assert.ok(!evs.some((e) => e.event === 'invalidate' && (e.data.ids.includes(rLeak.id) || e.data.ids.includes(cLeak.id) || e.data.kinds.includes('audit') || e.data.kinds.includes('reviews') || e.data.kinds.includes('connections'))));
+  store.del('reviews', rLeak.id);
+ } finally {
+  outsiderStream.abort();
+ }
+
+ // 5. makeEtag is deterministic in-process and includes a per-process boot nonce across restarts
+ const etag1 = makeEtag('state', 1, 'u1');
+ const etag2 = makeEtag('state', 1, 'u1');
+ assert.equal(etag1, etag2);
+ const { execFileSync } = await import('node:child_process');
+ const otherProcEtag = execFileSync(
+  process.execPath,
+  ['--import', 'tsx', '-e', "import('./src/server/protocol.js').then(m => process.stdout.write(m.makeEtag('state', 1, 'u1')))"],
+  { env: { ...process.env, RELAY_DATA_DIR: join(root, 'etag-subproc') }, encoding: 'utf8' }
+ );
+ assert.notEqual(otherProcEtag, etag1);
+});

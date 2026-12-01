@@ -188,8 +188,80 @@ export function DiffBlock({diff}:{diff?:string}){
  );
 }
 
+function SessionToolItem({tool,isRunning}:{tool:any,isRunning:boolean}){
+ if(isSubagent(tool.name,tool.args)){
+  return (
+   <SubagentCard
+    tool={tool}
+    isRunning={!tool.result&&isRunning}
+    formatToolData={formatToolData}
+   />
+  );
+ }
+ const summaryArg=tool.args?.command||tool.args?.cmd||tool.args?.Path||tool.args?.path||tool.args?.name||'';
+ return (
+  <details className="trace-tool" open={!tool.result&&isRunning}>
+   <summary>
+    {tool.result!==undefined?(
+     tool.isError?<AlertCircle size={13} className="tone-bad-text"/>:<Check size={13} className="tone-ok-text"/>
+    ):(
+     <Spinner size={13}/>
+    )}
+    <span className="trace-tool-name">{tool.name}</span>
+    {summaryArg&&<code className="trace-tool-arg">{String(summaryArg).slice(0,95)}</code>}
+    {tool.durationMs?<span className="trace-meta">{(tool.durationMs/1000).toFixed(1)}s</span>:null}
+   </summary>
+   <div className="trace-tool-body">
+    {tool.args&&Object.keys(tool.args).length>0&&(
+     <div>
+      <div className="trace-section-label">Input</div>
+      <pre>{formatToolData(tool.args)}</pre>
+     </div>
+    )}
+    {tool.partialUpdate&&!tool.result&&(
+     <div>
+      <div className="trace-section-label">Live output</div>
+      <pre>{formatToolData(tool.partialUpdate)}</pre>
+     </div>
+    )}
+    {tool.result!==undefined&&(
+     <div>
+      <div className={cx('trace-section-label',tool.isError&&'tone-bad-text')}>{tool.isError?'Error':'Output'}</div>
+      <pre>{formatToolData(tool.result)}</pre>
+     </div>
+    )}
+   </div>
+  </details>
+ );
+}
+
+function SessionToolList({tools,isRunning}:{tools:any[],isRunning:boolean}){
+ const items=tools.map((tool,idx)=>(
+  <SessionToolItem key={tool.toolCallId||idx} tool={tool} isRunning={isRunning}/>
+ ));
+ if(tools.length<=2){
+  return (
+   <div className="trace-tools-list" style={{display:'flex',flexDirection:'column',gap:6,margin:'6px 0'}}>
+    {items}
+   </div>
+  );
+ }
+ return (
+  <details className="assistant-tools-disclosure" open={isRunning?true:undefined}>
+   <summary className="assistant-tools-summary">
+    <Terminal size={12}/>
+    <span>Used {tools.length} tools ({tools.map(t=>t.name).filter((v,i,a)=>a.indexOf(v)===i).join(', ')})</span>
+    <ChevronDown size={11} className="disclosure-chevron"/>
+   </summary>
+   <div className="assistant-tools-list">
+    {items}
+   </div>
+  </details>
+ );
+}
+
 export function SessionView({id}:{id:string}){
- const {state,go,setProject,notify,refresh,run,canEdit,isAdmin}=useWorkspace();
+ const {state,go,notify,refresh,run,canEdit,isAdmin}=useWorkspace();
  const [item,setItem]=useState<Item|null>(null);
  const [events,setEvents]=useState<any[]>([]);
  const [tab,setTab]=useState('conversation');
@@ -205,6 +277,8 @@ export function SessionView({id}:{id:string}){
  const [fileDiff,setFileDiff]=useState<Item|null>(null);
  const [loadingFileDiff,setLoadingFileDiff]=useState(false);
  const [checkLogs,setCheckLogs]=useState<Record<string,{log?:string;loading?:boolean;error?:string}>>({});
+ const checkLogStatusRef=useRef<Record<string,'loading'|'loaded'>>({});
+ const checkLogGenRef=useRef(0);
  const [copiedId,setCopiedId]=useState<string|null>(null);
  const [sseReadyForId,setSseReadyForId]=useState<string|null>(null);
  const afterRef=useRef(0);
@@ -281,14 +355,18 @@ export function SessionView({id}:{id:string}){
  },[id,tab,selectedDiffPath,showHiddenDiff,diffData?.headSha]);
 
  const loadCheckLog=useCallback(async(checkId:string)=>{
-  setCheckLogs(prev=>{
-   if(prev[checkId]?.log!==undefined||prev[checkId]?.loading)return prev;
-   return {...prev,[checkId]:{loading:true}};
-  });
+  if(checkLogStatusRef.current[checkId])return;
+  checkLogStatusRef.current[checkId]='loading';
+  const gen=checkLogGenRef.current;
+  setCheckLogs(prev=>({...prev,[checkId]:{loading:true}}));
   try{
    const res=await api(`/checks/${checkId}/log`);
+   if(gen!==checkLogGenRef.current)return;
+   checkLogStatusRef.current[checkId]='loaded';
    setCheckLogs(prev=>({...prev,[checkId]:{log:res.log||'',loading:false}}));
   }catch(e){
+   if(gen!==checkLogGenRef.current)return;
+   delete checkLogStatusRef.current[checkId];
    setCheckLogs(prev=>({...prev,[checkId]:{error:(e as Error).message,loading:false}}));
   }
  },[]);
@@ -299,6 +377,8 @@ export function SessionView({id}:{id:string}){
   setDiffData(null);
   setSelectedDiffPath('');
   setFileDiff(null);
+  checkLogStatusRef.current={};
+  checkLogGenRef.current++;
   setCheckLogs({});
   afterRef.current=0;
   setSseReadyForId(null);
@@ -644,7 +724,7 @@ export function SessionView({id}:{id:string}){
      </div>
 
      <div className="session-actions">
-      {!item.changeId&&item.projectThreadId&&<button type="button" className="btn btn-sm" onClick={()=>{setProject(item.projectId);go('home');}}>Project conversation</button>}
+      {!item.changeId&&item.projectThreadId&&<button type="button" className="btn btn-sm" onClick={()=>go('home',null,item.projectId?{project:item.projectId}:undefined)}>Project conversation</button>}
       {item.changeId&&(
        <button type="button" className="btn btn-sm" onClick={()=>go('changes',item.changeId)} title="Discuss the change in its shared project-level conversation">
         <GitPullRequest size={13}/>
@@ -928,116 +1008,7 @@ export function SessionView({id}:{id:string}){
            />
           ) : null}
 
-          {turn.tools.length > 0 && (
-           turn.tools.length <= 2 ? (
-            <div className="trace-tools-list" style={{ display: 'flex', flexDirection: 'column', gap: 6, margin: '6px 0' }}>
-             {turn.tools.map((tool, idx) => {
-              if (isSubagent(tool.name, tool.args)) {
-               return (
-                <SubagentCard
-                 key={tool.toolCallId || idx}
-                 tool={tool}
-                 isRunning={!tool.result && turn.isRunning}
-                 formatToolData={formatToolData}
-                />
-               );
-              }
-              const summaryArg = tool.args?.command || tool.args?.cmd || tool.args?.Path || tool.args?.path || tool.args?.name || '';
-              return (
-               <details key={tool.toolCallId || idx} className="trace-tool" open={!tool.result && turn.isRunning}>
-                <summary>
-                 {tool.result !== undefined ? (
-                  tool.isError ? <AlertCircle size={13} className="tone-bad-text"/> : <Check size={13} className="tone-ok-text"/>
-                 ) : (
-                  <Spinner size={13}/>
-                 )}
-                 <span className="trace-tool-name">{tool.name}</span>
-                 {summaryArg && <code className="trace-tool-arg">{String(summaryArg).slice(0, 95)}</code>}
-                 {tool.durationMs ? <span className="trace-meta">{(tool.durationMs / 1000).toFixed(1)}s</span> : null}
-                </summary>
-                <div className="trace-tool-body">
-                 {tool.args && Object.keys(tool.args).length > 0 && (
-                  <div>
-                   <div className="trace-section-label">Input</div>
-                   <pre>{formatToolData(tool.args)}</pre>
-                  </div>
-                 )}
-                 {tool.partialUpdate && !tool.result && (
-                  <div>
-                   <div className="trace-section-label">Live output</div>
-                   <pre>{formatToolData(tool.partialUpdate)}</pre>
-                  </div>
-                 )}
-                 {tool.result !== undefined && (
-                  <div>
-                   <div className={cx('trace-section-label', tool.isError && 'tone-bad-text')}>{tool.isError ? 'Error' : 'Output'}</div>
-                   <pre>{formatToolData(tool.result)}</pre>
-                  </div>
-                 )}
-                </div>
-               </details>
-              );
-             })}
-            </div>
-           ) : (
-            <details className="assistant-tools-disclosure" open={turn.isRunning ? true : undefined}>
-             <summary className="assistant-tools-summary">
-              <Terminal size={12}/>
-              <span>Used {turn.tools.length} tools ({turn.tools.map(t => t.name).filter((v, i, a) => a.indexOf(v) === i).join(', ')})</span>
-              <ChevronDown size={11} className="disclosure-chevron"/>
-             </summary>
-             <div className="assistant-tools-list">
-              {turn.tools.map((tool, idx) => {
-               if (isSubagent(tool.name, tool.args)) {
-                return (
-                 <SubagentCard
-                  key={tool.toolCallId || idx}
-                  tool={tool}
-                  isRunning={!tool.result && turn.isRunning}
-                  formatToolData={formatToolData}
-                 />
-                );
-               }
-               const summaryArg = tool.args?.command || tool.args?.cmd || tool.args?.Path || tool.args?.path || tool.args?.name || '';
-               return (
-                <details key={tool.toolCallId || idx} className="trace-tool" open={!tool.result && turn.isRunning}>
-                 <summary>
-                  {tool.result !== undefined ? (
-                   tool.isError ? <AlertCircle size={13} className="tone-bad-text"/> : <Check size={13} className="tone-ok-text"/>
-                  ) : (
-                   <Spinner size={13}/>
-                  )}
-                  <span className="trace-tool-name">{tool.name}</span>
-                  {summaryArg && <code className="trace-tool-arg">{String(summaryArg).slice(0, 95)}</code>}
-                  {tool.durationMs ? <span className="trace-meta">{(tool.durationMs / 1000).toFixed(1)}s</span> : null}
-                 </summary>
-                 <div className="trace-tool-body">
-                  {tool.args && Object.keys(tool.args).length > 0 && (
-                   <div>
-                    <div className="trace-section-label">Input</div>
-                    <pre>{formatToolData(tool.args)}</pre>
-                   </div>
-                  )}
-                  {tool.partialUpdate && !tool.result && (
-                   <div>
-                    <div className="trace-section-label">Live output</div>
-                    <pre>{formatToolData(tool.partialUpdate)}</pre>
-                   </div>
-                  )}
-                  {tool.result !== undefined && (
-                   <div>
-                    <div className={cx('trace-section-label', tool.isError && 'tone-bad-text')}>{tool.isError ? 'Error' : 'Output'}</div>
-                    <pre>{formatToolData(tool.result)}</pre>
-                   </div>
-                  )}
-                 </div>
-                </details>
-               );
-              })}
-             </div>
-            </details>
-           )
-          )}
+          {turn.tools.length > 0 && <SessionToolList tools={turn.tools} isRunning={turn.isRunning} />}
 
           {turn.actions.map(act => (
            <div key={act.actionId} className="card padded" style={{ margin: '12px 0', borderColor: 'var(--accent)', background: 'var(--accent-dim)' }}>

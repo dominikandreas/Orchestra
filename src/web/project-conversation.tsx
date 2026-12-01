@@ -125,11 +125,11 @@ function getRunActivity(run:Item,tools:Item[]):string{
 }
 
 /** A shared, persistent coordinator conversation, separate from Docker task transcripts. */
-export function ProjectConversation({projectId,changeId}:{projectId:string,changeId?:string}){
- return <Conversation key={`${projectId}:${changeId||''}`} projectId={projectId} changeId={changeId}/>;
+export function ProjectConversation({projectId,changeId,active=true}:{projectId:string,changeId?:string,active?:boolean}){
+ return <Conversation key={`${projectId}:${changeId||''}`} projectId={projectId} changeId={changeId} active={active}/>;
 }
 
-function Conversation({projectId,changeId}:{projectId:string,changeId?:string}){
+function Conversation({projectId,changeId,active=true}:{projectId:string,changeId?:string,active?:boolean}){
  const {state,catalog,canEdit,go,me}=useWorkspace();
  const endpoint=changeId?`/changes/${changeId}/conversation`:`/projects/${projectId}/conversation`;
  const connections=(state.connections||[]).filter((c:Item)=>c.status==='connected'&&(c.ownerId===me.id||c.shared&&c.projects?.includes(projectId)));
@@ -151,6 +151,7 @@ function Conversation({projectId,changeId}:{projectId:string,changeId?:string}){
  } = useChatScroll([data?.messages?.length, data?.runs?.length, data?.runs?.at(-1)?.events?.length, running]);
 
  useEffect(()=>{
+  if(!active)return;
   let disposed=false,sseConnected=false,seenReady=false;
   const load=async()=>{
    try{const result=await api(`${endpoint}?view=summary`);if(!disposed){setData(result);setError('');}}catch(e){if(!disposed)setError((e as Error).message);}
@@ -185,7 +186,7 @@ function Conversation({projectId,changeId}:{projectId:string,changeId?:string}){
    if(!disposed&&!sseConnected&&document.visibilityState==='visible')void load();
   },15000);
   return ()=>{disposed=true;unsubscribe();clearInterval(fallback);};
- },[endpoint]);
+ },[endpoint,active]);
 
  const send=async(e:React.FormEvent)=>{
   e.preventDefault();if(!draft.trim()||!selected||busy||running)return;

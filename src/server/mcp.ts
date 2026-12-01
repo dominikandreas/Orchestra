@@ -73,7 +73,8 @@ export function createTransport(server: Row) {
     command: server.command,
     args: Array.isArray(server.args) ? server.args : (server.args ? String(server.args).split(/\s+/).filter(Boolean) : []),
     cwd: server.cwd || process.cwd(),
-    env: buildStdioEnv(server.env)
+    env: buildStdioEnv(server.env),
+    inheritEnv: false
   });
 }
 

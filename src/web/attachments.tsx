@@ -16,26 +16,70 @@ export type FileAttachment = {
  data: string;
 };
 
+const SAFE_RASTER_MIME = /^image\/(png|jpe?g|gif|webp|bmp|avif|x-icon|vnd\.microsoft\.icon)$/i;
+const SAFE_RASTER_DATA_URL = /^data:image\/(png|jpe?g|gif|webp|bmp|avif|x-icon|vnd\.microsoft\.icon);base64,[A-Za-z0-9+/=\s]+$/i;
+
+/**
+ * Validate image attachment URLs, allowing safe raster base64 data URLs, blob:,
+ * http(s):, and single-slash relative paths while blocking active schemes and SVG data URLs.
+ */
+export function safeImageUrl(url?: string): string | undefined {
+ if (!url || typeof url !== 'string') return undefined;
+ const trimmed = url.trim();
+ if (
+  !trimmed ||
+  /[\x00-\x1f\x7f]/.test(trimmed) ||
+  trimmed.startsWith('//') ||
+  trimmed.startsWith('/\\')
+ ) {
+  return undefined;
+ }
+ if (/^data:/i.test(trimmed)) {
+  return SAFE_RASTER_DATA_URL.test(trimmed) ? trimmed : undefined;
+ }
+ if (/^(https?:|blob:|\/)/i.test(trimmed)) {
+  return trimmed;
+ }
+ return undefined;
+}
+
+function resolveSafeAttachmentImageSrc(img: any): string | undefined {
+ if (!img) return undefined;
+ if (typeof img.url === 'string' && img.url.trim()) {
+  return safeImageUrl(img.url);
+ }
+ if (typeof img.data === 'string' && img.data) {
+  const mime = String(img.mimeType || 'image/png').split(';')[0].trim();
+  if (!SAFE_RASTER_MIME.test(mime)) return undefined;
+  return safeImageUrl(`data:${mime};base64,${img.data}`);
+ }
+ return undefined;
+}
+
 export async function processFiles(files: FileList | File[]): Promise<{ images: ImageAttachment[]; attachments: FileAttachment[] }> {
  const images: ImageAttachment[] = [];
  const attachments: FileAttachment[] = [];
 
  for (const file of Array.from(files)) {
-  if (file.type.startsWith('image/')) {
+  const mime = (file.type || '').split(';')[0].trim().toLowerCase();
+  if (SAFE_RASTER_MIME.test(mime)) {
    const dataUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result as string);
     reader.onerror = reject;
     reader.readAsDataURL(file);
    });
-   const data = dataUrl.split(',')[1] || '';
-   images.push({
-    type: 'image',
-    data,
-    mimeType: file.type || 'image/png',
-    name: file.name,
-    url: dataUrl
-   });
+   const safeUrl = safeImageUrl(dataUrl);
+   if (safeUrl) {
+    const data = safeUrl.split(',')[1] || '';
+    images.push({
+     type: 'image',
+     data,
+     mimeType: mime,
+     name: file.name,
+     url: safeUrl
+    });
+   }
   } else {
    const text = await new Promise<string>((resolve) => {
     const reader = new FileReader();
@@ -136,15 +180,18 @@ export function AttachmentInput({
   <div className="attachment-controls">
    {(images.length > 0 || attachments.length > 0) && (
     <div className="attachment-previews">
-     {images.map((img, i) => (
-      <span key={i} className="attachment-chip">
-       <img src={img.url} alt={img.name} className="thumb" />
-       <span className="name" title={img.name}>{img.name}</span>
-       <button type="button" onClick={() => onRemoveImage(i)} title="Remove image">
-        <X size={13} />
-       </button>
-      </span>
-     ))}
+     {images.map((img, i) => {
+      const safeSrc = safeImageUrl(img.url);
+      return (
+       <span key={i} className="attachment-chip">
+        {safeSrc ? <img src={safeSrc} alt={img.name} className="thumb" /> : <FileText size={14} />}
+        <span className="name" title={img.name}>{img.name}</span>
+        <button type="button" onClick={() => onRemoveImage(i)} title="Remove image">
+         <X size={13} />
+        </button>
+       </span>
+      );
+     })}
      {attachments.map((att, i) => (
       <span key={i} className="attachment-chip">
        <FileText size={14} />
@@ -190,7 +237,7 @@ export function MessageAttachments({
  return (
   <div className="chat-attachment-grid">
    {images?.map((img, i) => {
-    const src = img.url || (img.data ? `data:${img.mimeType || 'image/png'};base64,${img.data}` : '');
+    const src = resolveSafeAttachmentImageSrc(img);
     if (!src) return null;
     return (
      <img
@@ -198,7 +245,7 @@ export function MessageAttachments({
       src={src}
       alt={img.name || 'Attached image'}
       className="chat-attachment-img"
-      onClick={() => window.open(src, '_blank')}
+      onClick={() => window.open(src, '_blank', 'noopener,noreferrer')}
       title="Click to view full size"
      />
     );

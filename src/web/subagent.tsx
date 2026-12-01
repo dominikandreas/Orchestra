@@ -174,10 +174,12 @@ export function getSubagentActivityText(subData: SubagentData): string {
 export function SubagentCard({ tool, isRunning, formatToolData: customFormat }: any) {
   const formatter = customFormat || formatToolData;
   const subData = parseSubagentInfo(tool, isRunning);
-  if (!subData) return null;
-
-  const [expanded, setExpanded] = useState<boolean>(Boolean(isRunning || subData.overallStatus === 'running'));
+  const [expanded, setExpanded] = useState<boolean>(() =>
+    Boolean(isRunning || subData?.overallStatus === 'running')
+  );
   const [activeTab, setActiveTab] = useState<number>(0);
+
+  if (!subData) return null;
 
   const activeChild = subData.children[activeTab] || subData.children[0];
   if (!activeChild) return null;

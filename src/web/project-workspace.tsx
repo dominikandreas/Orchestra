@@ -11,19 +11,52 @@ import {ProjectConversation} from './project-conversation';
 import {PlannedChangeButton} from './planned-change';
 import {NewSessionModal,ProjectModal} from './pages';
 import {buildModelChoices} from './composer';
-import {RepositoriesSection,SubprojectsSection,extractDirectorySuggestions} from './project-scopes';
+import {RepositoriesSection,SubprojectsSection} from './project-scopes';
 import {UnifiedKnowledgePanel,restoreKnowledgeDrafts,validRelativePath,type Drafts} from './project-knowledge';
 import type {WorkspaceProjectPayload} from './workspace/types';
-import hljs from 'highlight.js';
-import 'highlight.js/styles/atom-one-dark.css';
+import type * as _HljsTypes from 'highlight.js';
+import hljs from 'highlight.js/lib/core';
+import bash from 'highlight.js/lib/languages/bash';
+import c from 'highlight.js/lib/languages/c';
+import cpp from 'highlight.js/lib/languages/cpp';
+import csharp from 'highlight.js/lib/languages/csharp';
+import css from 'highlight.js/lib/languages/css';
+import diff from 'highlight.js/lib/languages/diff';
+import dockerfile from 'highlight.js/lib/languages/dockerfile';
+import go from 'highlight.js/lib/languages/go';
+import ini from 'highlight.js/lib/languages/ini';
+import java from 'highlight.js/lib/languages/java';
+import javascript from 'highlight.js/lib/languages/javascript';
+import json from 'highlight.js/lib/languages/json';
+import kotlin from 'highlight.js/lib/languages/kotlin';
+import less from 'highlight.js/lib/languages/less';
+import makefile from 'highlight.js/lib/languages/makefile';
+import markdown from 'highlight.js/lib/languages/markdown';
+import php from 'highlight.js/lib/languages/php';
+import protobuf from 'highlight.js/lib/languages/protobuf';
+import python from 'highlight.js/lib/languages/python';
+import ruby from 'highlight.js/lib/languages/ruby';
+import rust from 'highlight.js/lib/languages/rust';
+import scss from 'highlight.js/lib/languages/scss';
+import sql from 'highlight.js/lib/languages/sql';
+import swift from 'highlight.js/lib/languages/swift';
+import typescript from 'highlight.js/lib/languages/typescript';
+import xml from 'highlight.js/lib/languages/xml';
+import yaml from 'highlight.js/lib/languages/yaml';
 import './project-workspace.css';
 
-export {extractDirectorySuggestions};
+const HLJS_LANGUAGES: Record<string, Parameters<typeof hljs.registerLanguage>[1]> = {
+ bash, c, cpp, csharp, css, diff, dockerfile, go, ini, java,
+ javascript, json, kotlin, less, makefile, markdown, php, protobuf, python,
+ ruby, rust, scss, sql, swift, typescript, xml, yaml
+};
+for (const [name, langDef] of Object.entries(HLJS_LANGUAGES)) {
+ hljs.registerLanguage(name, langDef);
+}
 
 type ProjectTab='overview'|'code'|'activity';
 const recent=(items:Item[])=>[...items].sort((a,b)=>String(b.updated||b.created||'').localeCompare(String(a.updated||a.created||'')));
 const inProject=(item:Item,id:string,repos:Item[])=>item.projectId===id||(!item.projectId&&repos.some(r=>r.id===item.repoId&&r.projectId===id));
-const validPath=validRelativePath;
 
 /** First-class Project Page: knowledge & workspace memory, repository sources, subprojects, code explorer, and activity. */
 export function ProjectWorkspace({
@@ -39,23 +72,24 @@ export function ProjectWorkspace({
  onConfigureRepo?:(repo:Item)=>void;
  onOpenWorkspace?:(projectId:string,scopeId?:string)=>void;
 }){
- const {state,project,setProject,go,isAdmin}=useWorkspace();
+ const {state,project,setProject,go,isAdmin,modal,close}=useWorkspace();
  const [drafts]=useState<Drafts>(restoreKnowledgeDrafts);
  const projects:Item[]=state.projects||[],repos:Item[]=state.repos||[];
  const activeProjectId=projectIdOverride||project;
  const selected=projects.find(p=>p.id===activeProjectId);
  const [query,setQuery]=useState('');
  const jobs:Item[]=state.jobs||[],changes:Item[]=state.changes||[],workflows:Item[]=state.workflows||[];
+ const handleNewProject=onNewProject||(()=>modal(<ProjectModal onClose={close}/>));
 
  if(activeProjectId==='all'||activeProjectId==='__global__'){
-  return <main className="page-body pw-workspace">
+  return <section className="page-body pw-workspace" aria-label="Projects directory">
    <header className="pw-heading">
     <div>
      <span className="pw-eyebrow">System scope · Project directory</span>
      <h1>Your projects</h1>
      <p>Inspect project knowledge, workspace memory, repository sources, and subproject scopes across your workspace.</p>
     </div>
-    {isAdmin&&onNewProject?<button type="button" className="btn btn-primary" onClick={onNewProject}><Plus size={14}/>New project</button>:<Layers size={28}/>}
+    {isAdmin?<button type="button" className="btn btn-primary" onClick={handleNewProject}><Plus size={14}/>New project</button>:<Layers size={28}/>}
    </header>
    <div className="pw-overview-bar">
     <span>{projects.length} project{projects.length===1?'':'s'}</span>
@@ -65,14 +99,14 @@ export function ProjectWorkspace({
     const projectJobs=jobs.filter(j=>inProject(j,p.id,repos)&&!j.archived);
     return <button type="button" className="pw-project-card" key={p.id} onClick={()=>setProject(p.id)}><span className="pw-eyebrow">Project scope</span><h2>{p.name}<ArrowRight size={17}/></h2><p>{p.description||'Capture goals, decisions and working agreements in project knowledge.'}</p><div className="pw-project-counts"><span>{repos.filter(r=>r.projectId===p.id).length} repositories</span><span>{projectJobs.length} sessions</span><span>{changes.filter(c=>inProject(c,p.id,repos)&&c.status==='open').length} open changes</span></div><span className="pw-card-cta">Open project <ArrowRight size={13}/></span></button>;
    })}</div>
-   {!projects.length&&<div className="pw-empty"><BookOpen size={24}/><h2>A home for your project knowledge</h2><p>Collect goals, decisions and documentation. A repository is not required to begin.</p>{isAdmin&&onNewProject?<button className="btn btn-primary" onClick={onNewProject}><Plus size={14}/>Create project</button>:<button className="btn" onClick={()=>go('settings',null,{tab:'projects'})}>Open settings</button>}</div>}
+   {!projects.length&&<div className="pw-empty"><BookOpen size={24}/><h2>A home for your project knowledge</h2><p>Collect goals, decisions and documentation. A repository is not required to begin.</p>{isAdmin?<button type="button" className="btn btn-primary" onClick={handleNewProject}><Plus size={14}/>Create project</button>:<button type="button" className="btn" onClick={()=>go('settings')}>Open settings</button>}</div>}
    {projects.length>0&&!projects.some(p=>`${p.name} ${p.description||''}`.toLowerCase().includes(query.toLowerCase()))&&<p className="pw-empty">No projects match “{query}”.</p>}
    <ScopeNote/>
-  </main>;
+  </section>;
  }
 
  if(!selected){
-  return <main className="page-body pw-workspace"><div className="pw-empty"><h1>Project unavailable</h1><p>This project may have been removed or you may not have access.</p><button type="button" className="btn" onClick={()=>setProject('all')}>All projects</button></div></main>;
+  return <section className="page-body pw-workspace" aria-label="Project unavailable"><div className="pw-empty"><h1>Project unavailable</h1><p>This project may have been removed or you may not have access.</p><button type="button" className="btn" onClick={()=>setProject('all')}>All projects</button></div></section>;
  }
 
  return <SingleProjectWorkspace
@@ -175,10 +209,17 @@ function SingleProjectWorkspace({
   },0);
  };
 
+ const viewCoordinatorConversation=useCallback(()=>{
+  setActiveTab('activity');
+  setTimeout(()=>{
+   document.getElementById('pw-coordinator-section')?.scrollIntoView?.({behavior:'smooth',block:'start'});
+  },0);
+ },[]);
+
  const attention=projectJobs.filter(j=>attentionStatuses.includes(j.status));
  const openChangesCount=projectChanges.filter(c=>c.status==='open').length;
 
- return <main className="page-body pw-workspace">
+ return <section className="page-body pw-workspace" aria-label={selected.name}>
   <header className="pw-heading">
    <div>
     <span className="pw-eyebrow">Project scope · Workspace</span>
@@ -291,12 +332,13 @@ function SingleProjectWorkspace({
     selectedRepoId={explorerRepoId}
     onSelectRepoId={setExplorerRepoId}
     onNewRepo={isAdmin?onNewRepo:undefined}
+    onViewConversation={viewCoordinatorConversation}
    />
   )}
 
   {activeTab==='activity'&&(
    <div className="pw-overview-stack">
-    <section className="pw-panel pw-coordinator">
+    <section id="pw-coordinator-section" className="pw-panel pw-coordinator">
      <header className="pw-panel-heading">
       <div>
        <h2><Sparkles size={16}/>Project coordinator</h2>
@@ -324,7 +366,7 @@ function SingleProjectWorkspace({
   )}
 
   <ScopeNote/>
- </main>;
+ </section>;
 }
 
 function ScopeNote(){return <footer className="pw-scope-note"><span><b>System</b> · Shared administration and project directory</span><span><b>Project</b> · Knowledge, repositories, subprojects and workflows</span><span><b>Task</b> · Individual agent sessions and changes</span><p>Canonical knowledge is Git-versioned project metadata. Workspace memory files are loaded into every workspace chat turn.</p></footer>;}
@@ -335,19 +377,21 @@ function RepositoryExplorer({
  repos,
  selectedRepoId,
  onSelectRepoId,
- onNewRepo
+ onNewRepo,
+ onViewConversation
 }:{
  repos:Item[];
  selectedRepoId?:string;
  onSelectRepoId?:(id:string)=>void;
  onNewRepo?:()=>void;
+ onViewConversation?:()=>void;
 }){
  const [internalSelection,setInternalSelection]=useState('');
  const selection=selectedRepoId||internalSelection;
  const repo=repos.find(r=>r.id===selection)||repos[0];
  return <section className="pw-panel pw-repositories" aria-label="Project repository explorer">
   <header className="pw-panel-heading"><div><h2><FolderGit2 size={16}/>Repository explorer</h2><p>Read-only committed files. Choose a repository, then a branch, tag or commit.</p></div>{onNewRepo&&<button type="button" className="btn btn-sm" onClick={onNewRepo}><Plus size={13}/>Connect repository</button>}</header>
-  {repo?<><label className="pw-repo-selector">Repository <select value={repo.id} onChange={e=>{setInternalSelection(e.target.value);onSelectRepoId?.(e.target.value);}}>{repos.map(r=><option key={r.id} value={r.id}>{r.name}</option>)}</select></label><RepositoryBrowser key={repo.id} repo={repo}/></>:<p className="pw-empty-inline">No repositories linked. Project knowledge and coordinator chat work without a repository.</p>}
+  {repo?<><label className="pw-repo-selector">Repository <select value={repo.id} onChange={e=>{setInternalSelection(e.target.value);onSelectRepoId?.(e.target.value);}}>{repos.map(r=><option key={r.id} value={r.id}>{r.name}</option>)}</select></label><RepositoryBrowser key={repo.id} repo={repo} onViewConversation={onViewConversation}/></>:<p className="pw-empty-inline">No repositories linked. Project knowledge and coordinator chat work without a repository.</p>}
  </section>;
 }
 function formatBytes(bytes?: number): string {
@@ -408,6 +452,18 @@ const EXT_TO_LANG: Record<string, string> = {
  mk: 'makefile'
 };
 
+const ACTIVE_RAW_MIMES = new Set([
+ 'text/html',
+ 'image/svg+xml',
+ 'application/xhtml+xml',
+ 'application/xml',
+ 'text/xml',
+ 'text/javascript',
+ 'application/javascript'
+]);
+
+const ACTIVE_RAW_EXTS = new Set(['html', 'htm', 'xhtml', 'svg', 'xml', 'js', 'mjs', 'cjs']);
+
 function getLanguage(path: string): string {
  const filename = path.split('/').pop()?.toLowerCase() || '';
  if (filename === 'dockerfile') return 'dockerfile';
@@ -423,7 +479,7 @@ function getFileCategory(path: string): 'folder' | 'image' | 'video' | 'audio' |
  if (['mp3', 'wav', 'oga', 'm4a', 'aac', 'flac'].includes(ext)) return 'audio';
  if (ext === 'pdf') return 'pdf';
  if (['md', 'markdown'].includes(ext)) return 'markdown';
- if (['ts', 'tsx', 'js', 'jsx', 'json', 'py', 'rs', 'go', 'html', 'css', 'scss', 'yml', 'yaml', 'sh', 'bash', 'sql', 'c', 'h', 'cpp', 'java', 'xml', 'toml', 'ini', 'dockerfile'].includes(ext)) return 'code';
+ if (getLanguage(path)) return 'code';
  return 'file';
 }
 
@@ -563,6 +619,7 @@ function PdfViewer({ url, filename }: { url: string; filename: string }) {
     className="pw-pdf-frame"
     src={url}
     title={filename}
+    sandbox=""
    />
   </div>
  );
@@ -574,7 +631,8 @@ function CodeViewer({
  lang,
  repo,
  selectedLine,
- onSelectLine
+ onSelectLine,
+ onViewConversation
 }: {
  code: string;
  path: string;
@@ -582,6 +640,7 @@ function CodeViewer({
  repo: Item;
  selectedLine: number | null;
  onSelectLine: (line: number | null) => void;
+ onViewConversation?: () => void;
 }) {
  const { state, catalog, me, notify, modal, close } = useWorkspace();
  const [chatPrompt, setChatPrompt] = useState('');
@@ -772,7 +831,7 @@ function CodeViewer({
                  type="button"
                  className="pw-text-button"
                  style={{ marginLeft: 6 }}
-                 onClick={() => document.querySelector('.pw-coordinator')?.scrollIntoView({ behavior: 'smooth' })}
+                 onClick={() => onViewConversation?.()}
                 >
                  View conversation →
                 </button>
@@ -820,7 +879,7 @@ function CodeViewer({
  );
 }
 
-function RepositoryBrowser({ repo }: { repo: Item }) {
+function RepositoryBrowser({ repo, onViewConversation }: { repo: Item; onViewConversation?: () => void }) {
  const { notify } = useWorkspace();
  const [ref, setRef] = useState(repo.base || 'main');
  const [inputRef, setInputRef] = useState(repo.base || 'main');
@@ -837,6 +896,28 @@ function RepositoryBrowser({ repo }: { repo: Item }) {
  const [loading, setLoading] = useState(false);
  const [error, setError] = useState('');
  const [revision, setRevision] = useState(0);
+
+ const [rawPreviewUrl, setRawPreviewUrl] = useState('');
+ const [rawPreviewLoading, setRawPreviewLoading] = useState(false);
+ const [rawPreviewError, setRawPreviewError] = useState('');
+ const [rawActionBusy, setRawActionBusy] = useState(false);
+ const ephemeralUrlsRef = useRef<Set<string>>(new Set());
+ const ephemeralTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+ const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+ useEffect(() => {
+  return () => {
+   if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+   for (const timer of ephemeralTimersRef.current) {
+    clearTimeout(timer);
+   }
+   ephemeralTimersRef.current.clear();
+   for (const url of ephemeralUrlsRef.current) {
+    URL.revokeObjectURL(url);
+   }
+   ephemeralUrlsRef.current.clear();
+  };
+ }, []);
 
  // Load available branches
  useEffect(() => {
@@ -890,7 +971,7 @@ function RepositoryBrowser({ repo }: { repo: Item }) {
  function submit(e: React.FormEvent<HTMLFormElement>) {
   e.preventDefault();
   const path = inputPath.trim().replace(/^\/+|\/+$/g, '');
-  if (!inputRef.trim() || (path && !validPath(path))) {
+  if (!inputRef.trim() || (path && !validRelativePath(path))) {
    setError('Enter a ref and a relative path without . or .. segments.');
    return;
   }
@@ -904,15 +985,124 @@ function RepositoryBrowser({ repo }: { repo: Item }) {
  const lang = getLanguage(location.path);
  const cat = getFileCategory(location.path);
  const mediaType = blob?.mediaType || cat;
- const authToken = token();
- const rawUrl = `/api/repos/${encodeURIComponent(repo.id)}/raw?ref=${encodeURIComponent(ref)}&path=${encodeURIComponent(location.path)}${authToken ? `&token=${encodeURIComponent(authToken)}` : ''}`;
+ const rawApiUrl = `/api/repos/${encodeURIComponent(repo.id)}/raw?ref=${encodeURIComponent(ref)}&path=${encodeURIComponent(location.path)}`;
+
+ const fetchRawBlob = useCallback(async (signal?: AbortSignal): Promise<Blob> => {
+  const authToken = token();
+  const res = await fetch(rawApiUrl, {
+   headers: authToken ? { Authorization: `Bearer ${authToken}` } : {},
+   signal
+  });
+  if (!res.ok) {
+   throw Error(`Failed to fetch raw file (${res.status})`);
+  }
+  return res.blob();
+ }, [rawApiUrl]);
+
+ const needsRawPreview = Boolean(
+  location.file &&
+  !loading &&
+  !error &&
+  blob &&
+  !blob.isTooLarge &&
+  ((mediaType === 'image' && !showSource) || mediaType === 'video' || mediaType === 'audio' || mediaType === 'pdf')
+ );
+
+ useEffect(() => {
+  if (!needsRawPreview) {
+   setRawPreviewUrl('');
+   setRawPreviewLoading(false);
+   setRawPreviewError('');
+   return;
+  }
+  const controller = new AbortController();
+  let disposed = false;
+  let objectUrl = '';
+  setRawPreviewUrl('');
+  setRawPreviewLoading(true);
+  setRawPreviewError('');
+
+  void fetchRawBlob(controller.signal)
+   .then(rawBlob => {
+    if (disposed) return;
+    objectUrl = URL.createObjectURL(rawBlob);
+    setRawPreviewUrl(objectUrl);
+   })
+   .catch(err => {
+    if (!disposed && !controller.signal.aborted) {
+     setRawPreviewError((err as Error).message || 'Could not load preview');
+    }
+   })
+   .finally(() => {
+    if (!disposed) setRawPreviewLoading(false);
+   });
+
+  return () => {
+   disposed = true;
+   controller.abort();
+   if (objectUrl) {
+    URL.revokeObjectURL(objectUrl);
+   }
+  };
+ }, [needsRawPreview, fetchRawBlob]);
+
+ const createTrackedObjectUrl = (targetBlob: Blob, revokeAfterMs: number): string => {
+  const url = URL.createObjectURL(targetBlob);
+  ephemeralUrlsRef.current.add(url);
+  const timer = setTimeout(() => {
+   ephemeralTimersRef.current.delete(timer);
+   if (ephemeralUrlsRef.current.delete(url)) {
+    URL.revokeObjectURL(url);
+   }
+  }, revokeAfterMs);
+  ephemeralTimersRef.current.add(timer);
+  return url;
+ };
+
+ const handleOpenRaw = async () => {
+  if (rawActionBusy) return;
+  setRawActionBusy(true);
+  try {
+   const rawBlob = await fetchRawBlob();
+   const mime = (rawBlob.type || '').split(';')[0].trim().toLowerCase();
+   const ext = filename.split('.').pop()?.toLowerCase() || '';
+   const isActiveMime = ACTIVE_RAW_MIMES.has(mime) || mime.endsWith('+xml') || ACTIVE_RAW_EXTS.has(ext);
+   const safeBlob = isActiveMime ? new Blob([rawBlob], { type: 'text/plain; charset=utf-8' }) : rawBlob;
+   const url = createTrackedObjectUrl(safeBlob, 60_000);
+   window.open(url, '_blank', 'noopener,noreferrer');
+  } catch (err) {
+   notify((err as Error).message || 'Failed to open raw file', 'bad');
+  } finally {
+   setRawActionBusy(false);
+  }
+ };
+
+ const handleDownload = async () => {
+  if (rawActionBusy) return;
+  setRawActionBusy(true);
+  try {
+   const rawBlob = await fetchRawBlob();
+   const url = createTrackedObjectUrl(rawBlob, 5_000);
+   const anchor = document.createElement('a');
+   anchor.href = url;
+   anchor.download = filename || 'download';
+   document.body.appendChild(anchor);
+   anchor.click();
+   anchor.remove();
+  } catch (err) {
+   notify((err as Error).message || 'Download failed', 'bad');
+  } finally {
+   setRawActionBusy(false);
+  }
+ };
 
  const handleCopy = async () => {
   if (!blob?.content) return;
   try {
-   await navigator.clipboard.writeText(blob.content);
+   await navigator.clipboard?.writeText(blob.content);
    setCopied(true);
-   setTimeout(() => setCopied(false), 2000);
+   if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+   copyTimerRef.current = setTimeout(() => setCopied(false), 2000);
    notify('File content copied to clipboard');
   } catch {}
  };
@@ -1044,43 +1234,54 @@ function RepositoryBrowser({ repo }: { repo: Item }) {
          <span>Chat on line</span>
         </button>
        )}
-       <a
+       <button
+        type="button"
         className="btn btn-xs"
-        href={rawUrl}
-        target="_blank"
-        rel="noopener noreferrer"
+        disabled={rawActionBusy}
+        onClick={() => void handleOpenRaw()}
         title="Open raw content in new tab"
        >
         <ExternalLink size={12}/>
         <span>Raw</span>
-       </a>
-       <a
+       </button>
+       <button
+        type="button"
         className="btn btn-xs"
-        href={rawUrl}
-        download={filename}
+        disabled={rawActionBusy}
+        onClick={() => void handleDownload()}
         title="Download file"
        >
         <Download size={12}/>
         <span>Download</span>
-       </a>
+       </button>
       </div>
      </div>
 
      {blob?.isTooLarge ? (
       <div className="pw-media-view">
        <p className="pw-empty-inline">This file exceeds the 2 MB preview limit ({formatBytes(blob.size)}).</p>
-       <a className="btn btn-sm btn-primary" href={rawUrl} download={filename}>
+       <button type="button" className="btn btn-sm btn-primary" disabled={rawActionBusy} onClick={() => void handleDownload()}>
         <Download size={13}/> Download file
-       </a>
+       </button>
       </div>
-     ) : mediaType === 'image' && !showSource ? (
-      <ImageViewer url={rawUrl} filename={filename} size={blob?.size}/>
-     ) : mediaType === 'video' ? (
-      <VideoViewer url={rawUrl} filename={filename} size={blob?.size}/>
-     ) : mediaType === 'audio' ? (
-      <AudioViewer url={rawUrl} filename={filename} size={blob?.size}/>
-     ) : mediaType === 'pdf' ? (
-      <PdfViewer url={rawUrl} filename={filename}/>
+     ) : (mediaType === 'image' && !showSource) || mediaType === 'video' || mediaType === 'audio' || mediaType === 'pdf' ? (
+      rawPreviewError ? (
+       <div className="pw-error">
+        <ErrorNote>{rawPreviewError}</ErrorNote>
+       </div>
+      ) : rawPreviewLoading || !rawPreviewUrl ? (
+       <div className="pw-media-view">
+        <p className="pw-empty-inline"><Spinner/> Loading preview…</p>
+       </div>
+      ) : mediaType === 'image' ? (
+       <ImageViewer url={rawPreviewUrl} filename={filename} size={blob?.size}/>
+      ) : mediaType === 'video' ? (
+       <VideoViewer url={rawPreviewUrl} filename={filename} size={blob?.size}/>
+      ) : mediaType === 'audio' ? (
+       <AudioViewer url={rawPreviewUrl} filename={filename} size={blob?.size}/>
+      ) : (
+       <PdfViewer url={rawPreviewUrl} filename={filename}/>
+      )
      ) : mediaType === 'markdown' && !showSource ? (
       <div className="pw-preview">
        <Markdown>{blob?.content || '(empty file)'}</Markdown>
@@ -1093,14 +1294,15 @@ function RepositoryBrowser({ repo }: { repo: Item }) {
        repo={repo}
        selectedLine={selectedLine}
        onSelectLine={setSelectedLine}
+       onViewConversation={onViewConversation}
       />
      ) : (
       <div className="pw-media-view">
        <FileText size={32} className="pw-icon-file"/>
        <p className="pw-empty-inline">Binary file — preview unavailable.</p>
-       <a className="btn btn-sm btn-primary" href={rawUrl} download={filename}>
+       <button type="button" className="btn btn-sm btn-primary" disabled={rawActionBusy} onClick={() => void handleDownload()}>
         <Download size={13}/> Download file
-       </a>
+       </button>
       </div>
      )}
     </div>
@@ -1154,4 +1356,3 @@ function RepositoryBrowser({ repo }: { repo: Item }) {
   </div>
  );
 }
-

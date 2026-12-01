@@ -826,3 +826,490 @@ test('ChatWorkspace cross-links onOpenProject, pre-selects initialScopeId, and S
     dom.window.close();
   }
 });
+
+test('Markdown and WorkspaceMarkdown share hardened core while preserving respective class names', async () => {
+  const dom = setupDom('http://localhost/project');
+  const { createRoot } = await import('react-dom/client');
+  const { Markdown } = await import('../src/web/markdown.js');
+  const { WorkspaceMarkdown } = await import('../src/web/workspace/WorkspaceMarkdown.js');
+
+  const host = document.getElementById('root')!;
+  const root = createRoot(host);
+
+  const sample = [
+    '![evil](https://evil.example/track.png)',
+    '',
+    'Math \\(x+1\\) and $\\rule{50em}{50em}$ and code `\\[keep\\]`.',
+    '',
+    '~~~txt',
+    '\\(inside tilde\\)',
+    '~~~',
+    '',
+    '```ts',
+    'const x = "\\(inside backticks\\)";',
+    '```',
+    '',
+    '[ok](https://example.com) [local](/docs) [js](javascript:alert(1)) [data](data:text/html,%3Csvg%3E) [proto](//evil.example) [bs](/\\evil.example)',
+    '',
+    '| A | B |',
+    '| - | - |',
+    '| 1 | 2 |'
+  ].join('\n');
+
+  try {
+    await act(async () => {
+      root.render(React.createElement(Markdown, null, sample));
+    });
+    assert.ok(host.querySelector('.md'));
+    assert.ok(host.querySelector('.code-block'));
+    assert.ok(host.querySelector('.code-block-bar'));
+    assert.ok(host.querySelector('.code-lang'));
+    assert.ok(host.querySelector('.code-copy'));
+    assert.equal(host.querySelectorAll('img').length, 0);
+    assert.match(host.textContent!, /\[Image:\s*evil\]/);
+    assert.ok(host.querySelector('.katex'));
+    const katexRule = host.querySelector('.katex-rule') as HTMLElement;
+    assert.ok(katexRule);
+    assert.equal(katexRule.style.borderTopWidth, '20em', 'KaTeX maxSize: 20 must clamp 50em');
+    assert.equal(katexRule.style.borderRightWidth, '20em');
+    assert.ok(host.textContent!.includes('\\[keep\\]'));
+    assert.ok(host.textContent!.includes('\\(inside tilde\\)'));
+    assert.ok(host.textContent!.includes('\\(inside backticks\\)'));
+
+    const extA = host.querySelector('a[href="https://example.com"]')!;
+    assert.ok(extA);
+    assert.equal(extA.getAttribute('target'), '_blank');
+    assert.equal(extA.getAttribute('rel'), 'noopener noreferrer');
+
+    const localA = host.querySelector('a[href="/docs"]')!;
+    assert.ok(localA);
+    assert.equal(localA.getAttribute('target'), null);
+
+    assert.equal(host.querySelector('a[href^="javascript:"]'), null);
+    assert.equal(host.querySelector('a[href^="data:"]'), null);
+    assert.equal(host.querySelector('a[href="//evil.example"]'), null);
+    assert.equal(host.querySelector('a[href="/\\evil.example"]'), null);
+    assert.ok(host.querySelectorAll('.md-unsafe-link').length >= 4);
+
+    await act(async () => {
+      root.render(React.createElement(WorkspaceMarkdown, null, sample));
+    });
+    assert.ok(host.querySelector('.ws-md'));
+    assert.ok(host.querySelector('.ws-code-block'));
+    assert.ok(host.querySelector('.ws-code-header'));
+    assert.ok(host.querySelector('.ws-code-lang'));
+    assert.ok(host.querySelector('.ws-code-copy'));
+    assert.ok(host.querySelector('.ws-table-wrap table'));
+    assert.ok(host.querySelector('.ws-blocked-img'));
+    assert.ok(host.querySelectorAll('.ws-unsafe-link').length >= 4);
+    assert.equal(host.querySelectorAll('img').length, 0);
+  } finally {
+    await act(async () => root.unmount());
+    dom.window.close();
+  }
+});
+
+test('Attachments block active SVG/script URLs, use noopener noreferrer, and SubagentCard hooks order is stable', async () => {
+  const dom = setupDom('http://localhost/project');
+  const origFileReader = globalThis.FileReader;
+  const origOpen = dom.window.open;
+  Object.assign(globalThis, { FileReader: dom.window.FileReader });
+
+  const { createRoot } = await import('react-dom/client');
+  const { processFiles, AttachmentInput, MessageAttachments } = await import('../src/web/attachments.js');
+  const { SubagentCard } = await import('../src/web/subagent.js');
+
+  const opened: Array<{ url: string; target?: string; features?: string }> = [];
+  dom.window.open = ((url?: string | URL, target?: string, features?: string) => {
+    opened.push({ url: String(url || ''), target, features });
+    return null;
+  }) as typeof window.open;
+
+  const host = document.getElementById('root')!;
+  const root = createRoot(host);
+
+  try {
+    // 1. processFiles routes image/svg+xml to text attachments instead of image data URLs
+    const svgFile = new dom.window.File(['<svg onload="alert(1)"></svg>'], 'evil.svg', { type: 'image/svg+xml' });
+    const pngFile = new dom.window.File([new Uint8Array([137, 80, 78, 71])], 'ok.png', { type: 'image/png' });
+    const processed = await processFiles([svgFile, pngFile]);
+    assert.equal(processed.images.length, 1);
+    assert.equal(processed.images[0].name, 'ok.png');
+    assert.equal(processed.attachments.length, 1);
+    assert.equal(processed.attachments[0].name, 'evil.svg');
+
+    // 2. AttachmentInput and MessageAttachments filter unsafe image URLs and pass noopener,noreferrer
+    const mixedImages: any[] = [
+      { type: 'image', name: 'bad-js.png', url: 'javascript:alert(1)' },
+      { type: 'image', name: 'bad-svg.svg', url: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=' },
+      { type: 'image', name: 'bad-svg-mime.svg', mimeType: 'image/svg+xml', data: 'PHN2Zz48L3N2Zz4=' },
+      { type: 'image', name: 'bad-html', url: 'data:text/html;base64,PHNjcmlwdD4=' },
+      { type: 'image', name: 'safe-data.png', mimeType: 'image/png', data: 'iVBORw0KGgo=', url: 'data:image/png;base64,iVBORw0KGgo=' },
+      { type: 'image', name: 'safe-https.png', url: 'https://example.com/pic.png' }
+    ];
+
+    await act(async () => {
+      root.render(
+        React.createElement(AttachmentInput, {
+          images: mixedImages,
+          attachments: [],
+          onAdd: () => {},
+          onRemoveImage: () => {},
+          onRemoveAttachment: () => {}
+        })
+      );
+    });
+    assert.equal(host.querySelectorAll('img').length, 2);
+
+    await act(async () => {
+      root.render(React.createElement(MessageAttachments, { images: mixedImages, attachments: [] }));
+    });
+    const renderedImgs = [...host.querySelectorAll('img')] as HTMLImageElement[];
+    assert.equal(renderedImgs.length, 2);
+    assert.match(renderedImgs[0].src, /^data:image\/png;base64,/);
+    assert.equal(renderedImgs[1].src, 'https://example.com/pic.png');
+
+    await act(async () => {
+      renderedImgs[1].click();
+    });
+    assert.deepEqual(opened, [
+      { url: 'https://example.com/pic.png', target: '_blank', features: 'noopener,noreferrer' }
+    ]);
+
+    // 3. SubagentCard transitions between null and non-null subData without hooks errors
+    await act(async () => {
+      root.render(React.createElement(SubagentCard, { tool: { name: 'bash', args: {} } }));
+    });
+    assert.equal(host.innerHTML, '');
+
+    await act(async () => {
+      root.render(
+        React.createElement(SubagentCard, {
+          tool: { name: 'subagent', args: { task: 'Inspect module' } },
+          isRunning: true
+        })
+      );
+    });
+    assert.match(host.textContent!, /SUBAGENT/);
+
+    await act(async () => {
+      root.render(React.createElement(SubagentCard, { tool: { name: 'bash', args: {} } }));
+    });
+    assert.equal(host.innerHTML, '');
+
+    await act(async () => {
+      root.render(
+        React.createElement(SubagentCard, {
+          tool: { name: 'subagent', args: { task: 'Check again' }, result: 'Done' },
+          isRunning: false
+        })
+      );
+    });
+    assert.match(host.textContent!, /SUBAGENT/);
+  } finally {
+    globalThis.FileReader = origFileReader;
+    dom.window.open = origOpen;
+    await act(async () => root.unmount());
+    dom.window.close();
+  }
+});
+
+test('ProjectWorkspace fixes nested main, empty settings route, raw Bearer blob previews, PDF sandbox, hljs core, and View conversation', async () => {
+  const dom = setupDom('http://localhost/project');
+  dom.window.localStorage.setItem('relay.device', 'test-tok');
+  const { createRoot } = await import('react-dom/client');
+  const { clearApiCache } = await import('../src/web/lib.js');
+  const { WorkspaceContext } = await import('../src/web/ui.js');
+  const { ProjectWorkspace } = await import('../src/web/project-workspace.js');
+
+  clearApiCache();
+  const origFetch = globalThis.fetch;
+  const origCreateObjUrl = URL.createObjectURL;
+  const origRevokeObjUrl = URL.revokeObjectURL;
+  const origOpen = dom.window.open;
+  const origRO = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class ResizeObserver {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as any;
+
+  const createdBlobs: Array<{ url: string; type: string }> = [];
+  const revokedUrls: string[] = [];
+  const opened: Array<{ url: string; target?: string; features?: string }> = [];
+  let blobSeq = 0;
+
+  URL.createObjectURL = ((b: Blob) => {
+    const url = `blob:http://localhost/obj-${++blobSeq}`;
+    createdBlobs.push({ url, type: b.type });
+    return url;
+  }) as typeof URL.createObjectURL;
+  URL.revokeObjectURL = ((url: string) => {
+    revokedUrls.push(url);
+  }) as typeof URL.revokeObjectURL;
+  dom.window.open = ((url?: string | URL, target?: string, features?: string) => {
+    opened.push({ url: String(url || ''), target, features });
+    return null;
+  }) as typeof window.open;
+
+  const fetchCalls: Array<{ url: string; method: string; auth?: string }> = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method || 'GET';
+    const headers = init?.headers as Record<string, string> | undefined;
+    const auth = headers?.Authorization || headers?.authorization;
+    fetchCalls.push({ url, method, auth });
+
+    const json = (data: any, status = 200) =>
+      new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
+
+    if (url === '/api/workspace/projects/p1') {
+      return json({ project: { id: 'p1', name: 'Core' }, scopes: [], sessions: [], agents: [] });
+    }
+    if (url.startsWith('/api/projects/p1/knowledge')) {
+      return json({ projectId: 'p1', revision: 'r1', files: [], path: 'knowledge.md', content: '' });
+    }
+    if (url === '/api/workspace/projects/p1/memory') {
+      return json([]);
+    }
+    if (url.startsWith('/api/projects/p1/conversation')) {
+      if (method === 'POST') return json({ ok: true });
+      return json({ messages: [], running: false, jobs: [] });
+    }
+    if (url === '/api/repos/r1/inspect') {
+      return json({ branches: ['main'] });
+    }
+    if (url.startsWith('/api/repos/r1/tree?')) {
+      return json({
+        entries: [
+          { name: 'photo.png', path: 'photo.png', type: 'blob', size: 120 },
+          { name: 'doc.pdf', path: 'doc.pdf', type: 'blob', size: 240 },
+          { name: 'page.html', path: 'page.html', type: 'blob', size: 64 },
+          { name: 'app.ts', path: 'app.ts', type: 'blob', size: 42 }
+        ]
+      });
+    }
+    if (url.startsWith('/api/repos/r1/blob?')) {
+      if (url.includes('photo.png')) return json({ isBinary: true, size: 120, mediaType: 'image' });
+      if (url.includes('doc.pdf')) return json({ isBinary: true, size: 240, mediaType: 'pdf' });
+      if (url.includes('page.html')) return json({ content: '<script>alert(1)</script>', isBinary: false, size: 64 });
+      if (url.includes('app.ts')) return json({ content: 'export const answer: number = 42;', isBinary: false, size: 42 });
+    }
+    if (url.startsWith('/api/repos/r1/raw?')) {
+      if (url.includes('photo.png')) return new Response(new Blob(['png'], { type: 'image/png' }), { status: 200 });
+      if (url.includes('doc.pdf')) return new Response(new Blob(['pdf'], { type: 'application/pdf' }), { status: 200 });
+      if (url.includes('page.html')) return new Response(new Blob(['<script>alert(1)</script>'], { type: 'text/html' }), { status: 200 });
+      return new Response(new Blob(['raw'], { type: 'text/plain' }), { status: 200 });
+    }
+    return json({});
+  }) as typeof fetch;
+
+  const host = document.getElementById('root')!;
+  const root = createRoot(host);
+  const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+  const goCalls: Array<{ page: string; id: any; params: any }> = [];
+  const modalNodes: any[] = [];
+
+  try {
+    // 1. Empty projects non-admin routes to settings without ?tab=projects; admin opens ProjectModal
+    await act(async () => {
+      root.render(
+        React.createElement(
+          WorkspaceContext.Provider,
+          {
+            value: makeWorkspaceValue({
+              isAdmin: false,
+              project: 'all',
+              state: { projects: [], repos: [], jobs: [], changes: [], workflows: [] },
+              go: (page: string, id?: any, params?: any) => goCalls.push({ page, id, params })
+            })
+          },
+          React.createElement(ProjectWorkspace)
+        )
+      );
+    });
+    assert.equal(host.querySelectorAll('main').length, 0);
+    const openSettingsBtn = [...host.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Open settings')
+    ) as HTMLButtonElement;
+    await act(async () => {
+      openSettingsBtn.click();
+    });
+    assert.deepEqual(goCalls, [{ page: 'settings', id: undefined, params: undefined }]);
+
+    await act(async () => {
+      root.render(
+        React.createElement(
+          WorkspaceContext.Provider,
+          {
+            value: makeWorkspaceValue({
+              isAdmin: true,
+              project: 'all',
+              state: { projects: [], repos: [], jobs: [], changes: [], workflows: [] },
+              modal: (node: any) => modalNodes.push(node)
+            })
+          },
+          React.createElement(ProjectWorkspace)
+        )
+      );
+    });
+    const createProjBtn = [...host.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Create project')
+    ) as HTMLButtonElement;
+    await act(async () => {
+      createProjBtn.click();
+    });
+    assert.equal(modalNodes.length, 1);
+
+    // 2. Unavailable project has no <main>
+    await act(async () => {
+      root.render(
+        React.createElement(
+          WorkspaceContext.Provider,
+          {
+            value: makeWorkspaceValue({
+              project: 'nonexistent',
+              state: { projects: [{ id: 'p1', name: 'Core' }], repos: [], jobs: [], changes: [], workflows: [] }
+            })
+          },
+          React.createElement(ProjectWorkspace)
+        )
+      );
+    });
+    assert.equal(host.querySelectorAll('main').length, 0);
+
+    // 3. SingleProjectWorkspace: no <main>, Code Explorer raw bearer blobs, PDF sandbox, hljs core, and View conversation ->
+    await act(async () => {
+      root.render(
+        React.createElement(
+          WorkspaceContext.Provider,
+          {
+            value: makeWorkspaceValue({
+              project: 'p1',
+              state: {
+                projects: [{ id: 'p1', name: 'Core' }],
+                repos: [{ id: 'r1', projectId: 'p1', name: 'backend', base: 'main', status: 'ready' }],
+                jobs: [],
+                changes: [],
+                workflows: [],
+                connections: [{ id: 'conn1', ownerId: 'u1', status: 'connected', provider: 'openai', models: ['gpt-5'] }]
+              }
+            })
+          },
+          React.createElement(ProjectWorkspace)
+        )
+      );
+    });
+    assert.equal(host.querySelectorAll('main').length, 0);
+
+    const codeTab = [...host.querySelectorAll('[role="tab"]')].find((b) =>
+      b.textContent?.includes('Code explorer')
+    ) as HTMLButtonElement;
+    await act(async () => {
+      codeTab.click();
+    });
+
+    // Open photo.png -> fetched with Bearer header, no ?token=, rendered via blob URL
+    const photoBtn = [...host.querySelectorAll('.pw-tree-row')].find((b) => b.textContent?.includes('photo.png')) as HTMLButtonElement;
+    await act(async () => {
+      photoBtn.click();
+    });
+    await flush();
+    const previewImg = host.querySelector('.pw-image-preview') as HTMLImageElement;
+    assert.ok(previewImg);
+    assert.match(previewImg.src, /^blob:/);
+    assert.ok(fetchCalls.some((c) => c.url.includes('/api/repos/r1/raw?') && c.auth === 'Bearer test-tok'));
+    assert.equal(fetchCalls.some((c) => c.url.includes('token=')), false, 'Raw URL must never contain ?token=');
+    const imgBlobUrl = previewImg.src;
+
+    // Navigate back & open doc.pdf -> revokes image blob URL, renders sandboxed PDF iframe
+    const backBtn = [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Back') as HTMLButtonElement;
+    await act(async () => {
+      backBtn.click();
+    });
+    assert.ok(revokedUrls.includes(imgBlobUrl), 'Image blob URL must be revoked on navigation');
+
+    const pdfBtn = [...host.querySelectorAll('.pw-tree-row')].find((b) => b.textContent?.includes('doc.pdf')) as HTMLButtonElement;
+    await act(async () => {
+      pdfBtn.click();
+    });
+    await flush();
+    const pdfIframe = host.querySelector('.pw-pdf-frame') as HTMLIFrameElement;
+    assert.ok(pdfIframe);
+    assert.match(pdfIframe.src, /^blob:/);
+    assert.equal(pdfIframe.getAttribute('sandbox'), '');
+
+    // Navigate back & open page.html -> clicking Raw wraps text/html as text/plain and opens with noopener,noreferrer
+    const backBtn2 = [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Back') as HTMLButtonElement;
+    await act(async () => {
+      backBtn2.click();
+    });
+    const htmlBtn = [...host.querySelectorAll('.pw-tree-row')].find((b) => b.textContent?.includes('page.html')) as HTMLButtonElement;
+    await act(async () => {
+      htmlBtn.click();
+    });
+    await flush();
+    const rawBtn = [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Raw') as HTMLButtonElement;
+    await act(async () => {
+      rawBtn.click();
+    });
+    await flush();
+    assert.equal(opened.length, 1);
+    assert.equal(opened[0].target, '_blank');
+    assert.equal(opened[0].features, 'noopener,noreferrer');
+    const rawOpenedEntry = createdBlobs.find((b) => b.url === opened[0].url)!;
+    assert.equal(rawOpenedEntry.type, 'text/plain; charset=utf-8');
+    const dlBtn = [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Download') as HTMLButtonElement;
+    const beforeDlCount = createdBlobs.length;
+    await act(async () => {
+      dlBtn.click();
+    });
+    await flush();
+    assert.equal(createdBlobs.length, beforeDlCount + 1);
+
+    // Navigate back & open app.ts -> syntax highlighted via highlight.js/lib/core, Ask Coordinator -> View conversation ->
+    const backBtn3 = [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Back') as HTMLButtonElement;
+    await act(async () => {
+      backBtn3.click();
+    });
+    const tsBtn = [...host.querySelectorAll('.pw-tree-row')].find((b) => b.textContent?.includes('app.ts')) as HTMLButtonElement;
+    await act(async () => {
+      tsBtn.click();
+    });
+    await flush();
+    assert.ok(host.querySelector('.pw-code-container .hljs-keyword'), 'TypeScript should highlight via hljs/lib/core');
+
+    const lineNumCell = host.querySelector('.pw-code-num') as HTMLElement;
+    await act(async () => {
+      lineNumCell.click();
+    });
+    const linePrompt = host.querySelector('.pw-chat-panel-input') as HTMLTextAreaElement;
+    await act(async () => {
+      setInputValue(dom, linePrompt, 'Explain this constant');
+    });
+    const askBtn = [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('Ask Coordinator')) as HTMLButtonElement;
+    await act(async () => {
+      askBtn.click();
+    });
+    await flush();
+    const viewConvBtn = [...host.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('View conversation')
+    ) as HTMLButtonElement;
+    assert.ok(viewConvBtn);
+    await act(async () => {
+      viewConvBtn.click();
+    });
+    assert.ok(host.querySelector('#pw-coordinator-section.pw-coordinator'), 'Clicking View conversation must switch to activity tab and mount coordinator');
+  } finally {
+    await act(async () => root.unmount());
+    for (const b of createdBlobs) {
+      assert.ok(revokedUrls.includes(b.url), `Blob URL ${b.url} must be revoked by unmount`);
+    }
+    globalThis.fetch = origFetch;
+    URL.createObjectURL = origCreateObjUrl;
+    URL.revokeObjectURL = origRevokeObjUrl;
+    dom.window.open = origOpen;
+    globalThis.ResizeObserver = origRO;
+    dom.window.close();
+  }
+});

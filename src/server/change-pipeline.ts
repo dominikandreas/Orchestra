@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import { enqueue, signalJob } from './jobs.js';
 import { DEFAULT_CHECK_LOG_TAIL, formatPipelineContext, truncateText } from './agent-context.js';
-import { all, get, put, hash, admin, transaction, canOperate, canProject, type Row } from './store.js';
+import { all, get, put, admin, transaction, canOperate, canProject, type Row } from './store.js';
+import { ensureCanonicalConversationSession } from './workspace-data.js';
 
 import { PIPELINE_STAGES,PIPELINE_DECISIONS,adaptiveStagePrompt,type PipelineStage,type PipelineDecision } from './pipeline-stages.js';
 export { PIPELINE_STAGES,PIPELINE_DECISIONS,adaptiveStagePrompt } from './pipeline-stages.js';
@@ -162,9 +163,21 @@ function dispatch(p: Row, change: Row, user: Row, dependencies: PipelineDependen
     tools: ['workspace'], mcpServers: [],
     prompt: `${instructions[stage]}${adaptive ? `\n${adaptiveStagePrompt(stage)}` : ''}${p.nextPrompt ? `\nCoordinator note for this stage: ${p.nextPrompt}` : ''}\nChange: ${change.title}\nSource: ${change.source} (${change.sourceSha}); target: ${change.target} (${change.targetSha}).${request ? `\nRequest: ${request}` : ''}${priorContext ? `\nPrior stage artifacts and evidence:\n${priorContext}` : ''}`,
   }, user);
-  const threadId=hash(JSON.stringify(['project-conversation',p.projectId,change.id]));
-  if(!get('projectThreads',threadId))put('projectThreads',{id:threadId,projectId:p.projectId,changeId:change.id,title:'Change conversation'});
-  put('jobs', { id: job.id, projectThreadId:threadId,parentProjectThreadId:p.parentProjectThreadId||threadId,parentRunId:p.parentRunId,...(p.workspaceSessionId?{workspaceSessionId:p.workspaceSessionId}:{}),...(p.workspaceTurnId?{workspaceTurnId:p.workspaceTurnId}:{}), pipelineId: p.id, pipelineRunId: p.runId, pipelineStage: stage, pipelineRepairCycle: p.repairCycles, pipelineMode: p.mode || 'fixed' });
+  const session = ensureCanonicalConversationSession(p.projectId, change.id, user.id);
+  const threadId = session.id;
+  put('jobs', {
+    id: job.id,
+    projectThreadId: threadId,
+    parentProjectThreadId: p.parentProjectThreadId || p.workspaceSessionId || threadId,
+    parentRunId: p.parentRunId,
+    workspaceSessionId: p.workspaceSessionId || threadId,
+    ...(p.workspaceTurnId ? { workspaceTurnId: p.workspaceTurnId } : {}),
+    pipelineId: p.id,
+    pipelineRunId: p.runId,
+    pipelineStage: stage,
+    pipelineRepairCycle: p.repairCycles,
+    pipelineMode: p.mode || 'fixed'
+  });
   return put('changePipelines', { id: p.id, currentJobId: job.id, reason: null, nextPrompt: null, stageCount: (p.stageCount || 0) + 1 });
 }
 function currentEvidence(kind: string, job: Row, change: Row) {

@@ -36,6 +36,8 @@ export type WorkspacePromptContext = {
   allowEdits: boolean;
   allowCommands: boolean;
   parentSessionId?: string;
+  changeId?: string;
+  conversationScope?: string;
   hasSelfRepo?: boolean;
   isAdmin?: boolean;
   isGlobal?: boolean;
@@ -63,6 +65,7 @@ export function renderWorkspacePrompt(ctx: WorkspacePromptContext): {
       ? `Project: Global Admin Workspace (${ctx.projectId})`
       : `Project: ${ctx.projectName ? `${ctx.projectName} (${ctx.projectId})` : ctx.projectId}`,
     `Subproject scope: ${ctx.scopeId || 'none'}${ctx.repoId ? ` (repo=${ctx.repoId})` : ''}`,
+    ...(ctx.changeId ? [`Change scope: ${ctx.changeId} (change-scoped coordinator session; start_job, inspect_change, and start_change_pipeline default to this change)`] : []),
     ...(ctx.repoNames?.length ? [`Project repositories: ${ctx.repoNames.join(', ')}`] : []),
     `Execution: mode=${ctx.mode}, permissionMode=${ctx.permissionMode || 'manual'} (host is NOT an OS sandbox)`,
     `Turn permissions (app-enforced): allowEdits=${ctx.allowEdits}, allowCommands=${ctx.allowCommands}`,

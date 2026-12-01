@@ -524,20 +524,20 @@ test('knowledge lazy loading, change summary, admin summary/thread SSE, and proj
  const convSseStream = openSseUntil(
   `/api/projects/${projectA.id}/conversation/events`,
   operatorA.token,
-  (evs) => evs.some((e) => e.event === 'run_event' && e.data.data === 'coord-delta') && evs.some((e) => e.event === 'conversation_update')
+  (evs) => evs.some((e) => e.event === 'run_event' && (e.data.data === 'coord-delta' || e.data.data?.text === 'coord-delta')) && evs.some((e) => e.event === 'conversation_update')
  );
  let convSse: { event: string; data: any; id?: string }[];
  try {
   await convSseStream.ready;
-  const pRun = store.put('projectRuns', { threadId: convThread.id, projectId: projectA.id, status: 'running' });
-  store.event(pRun.id, 'text', 'coord-delta');
-  store.put('projectMessages', { threadId: convThread.id, projectId: projectA.id, role: 'assistant', text: 'coord-delta', runId: pRun.id });
-  store.put('projectRuns', { id: pRun.id, threadId: convThread.id, projectId: projectA.id, status: 'completed' });
+  const pRun = store.put('workspaceTurns', { sessionId: convThread.id, projectId: projectA.id, status: 'running' });
+  store.event(convThread.id, 'text', { turnId: pRun.id, text: 'coord-delta' });
+  store.event(convThread.id, 'result', { turnId: pRun.id, text: 'coord-delta' });
+  store.put('workspaceTurns', { id: pRun.id, sessionId: convThread.id, projectId: projectA.id, status: 'completed' });
   convSse = await convSseStream.done;
  } finally {
   convSseStream.abort();
  }
- assert.ok(convSse.some((e) => e.event === 'run_event' && e.data.data === 'coord-delta'));
+ assert.ok(convSse.some((e) => e.event === 'run_event' && (e.data.data === 'coord-delta' || e.data.data?.text === 'coord-delta')));
  assert.ok(convSse.some((e) => e.event === 'conversation_update'));
 
  store.del('changePipelines', pipe.id);

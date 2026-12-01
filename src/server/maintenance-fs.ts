@@ -212,7 +212,6 @@ export async function pruneOrphanDirsPass(
     }
   };
   await checkOrphanSet(join(dataDir, 'sessions'), referencedJobIds);
-  await checkOrphanSet(join(dataDir, 'project-agent', 'sessions'), new Set(all('projectThreads').map((t) => t.id)));
   await checkOrphanSet(join(dataDir, 'workspace-sessions'), new Set(all('workspaceSessions').map((s) => s.id)));
 
   // 4. Workspace checkouts (deleted repos or leftover .initializing-*)

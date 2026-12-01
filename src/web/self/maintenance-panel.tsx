@@ -116,7 +116,6 @@ export function MaintenancePanel({ apiFn = defaultApi }: { apiFn?: ApiFn }) {
     Number(dirs.externalRunsBytes || 0) +
     Number(dirs.npmCacheBytes || 0) +
     Number(dirs.adminPiBytes || 0) +
-    Number(dirs.projectAgentBytes || 0) +
     Number(dirs.workspaceSessionsBytes || 0) +
     Number(dirs.workspaceCheckoutsBytes || 0) +
     Number(dirs.projectMetadataBytes || 0) +

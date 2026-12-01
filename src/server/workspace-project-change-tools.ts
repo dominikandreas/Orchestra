@@ -32,7 +32,19 @@ export function createProjectChangeTools(rt: ProjectToolRuntime) {
     resolveScopedRepo,
     resolveScopedJob
   } = rt;
-  const lineage = { workspaceSessionId: session.id, workspaceTurnId: turn.id };
+  const lineage = {
+    workspaceSessionId: session.id,
+    workspaceTurnId: turn.id,
+    ...(session.conversationScope
+      ? {
+          projectThreadId: session.id,
+          parentProjectThreadId: session.id,
+          parentThreadId: session.id,
+          parentRunId: turn.id,
+          projectRunId: turn.id
+        }
+      : {})
+  };
 
   return [
     wrapTool(
@@ -104,7 +116,7 @@ export function createProjectChangeTools(rt: ProjectToolRuntime) {
       'start_change_pipeline',
       'Start a bounded subagent pipeline (research/design -> implement -> review -> test -> address) for an existing open project change.',
       Type.Object({
-        changeId: Type.String(),
+        changeId: Type.Optional(Type.String()),
         mode: Type.Optional(Type.Union(PIPELINE_MODES.map((v) => Type.Literal(v)))),
         initialStage: Type.Optional(Type.Union(PIPELINE_STAGES.map((v) => Type.Literal(v)))),
         prompt: Type.Optional(Type.String()),
@@ -112,7 +124,9 @@ export function createProjectChangeTools(rt: ProjectToolRuntime) {
       }),
       (a) => {
         const { user } = guardFn();
-        const change = resolveScopedChange(a.changeId);
+        const targetChangeId = a.changeId || session.changeId;
+        if (!targetChangeId) throw Error('changeId is required');
+        const change = resolveScopedChange(targetChangeId);
         const repo = resolveScopedRepo(change.repoId);
         assertNonSelfOrAdmin(repo, 'pipelines', user);
         const saved = startChangePipeline(
@@ -159,6 +173,8 @@ export function createProjectChangeTools(rt: ProjectToolRuntime) {
       }),
       async (a) => {
         const { user } = guardFn();
+        const effectiveChangeId = a.changeId || session.changeId;
+        const scopedChange = effectiveChangeId ? resolveScopedChange(effectiveChangeId) : undefined;
         let repo: Row;
         if (a.self) {
           if (!admin(user)) {
@@ -170,11 +186,10 @@ export function createProjectChangeTools(rt: ProjectToolRuntime) {
             throw Error('Orchestra self-repository is not part of this project');
           }
         } else {
-          repo = resolveProjectRepo(a.repoId);
+          repo = resolveProjectRepo(a.repoId || scopedChange?.repoId);
         }
-        if (a.changeId) {
-          const change = resolveScopedChange(a.changeId);
-          if (change.repoId !== repo.id) throw Error('Change belongs to another repository');
+        if (scopedChange && scopedChange.repoId !== repo.id) {
+          throw Error('Change belongs to another repository');
         }
         if (repo.self) {
           assertNonSelfOrAdmin(repo, 'jobs', user);
@@ -186,7 +201,7 @@ export function createProjectChangeTools(rt: ProjectToolRuntime) {
             const job = enqueue(
               {
                 repoId: repo.id,
-                changeId: a.changeId,
+                changeId: effectiveChangeId,
                 title: a.title,
                 prompt: a.prompt,
                 kind: a.kind,
@@ -201,7 +216,7 @@ export function createProjectChangeTools(rt: ProjectToolRuntime) {
             );
             return summarizeJob(job);
           }
-          const initialStage = a.initialStage || (a.changeId && a.kind === 'address' ? 'address' : 'research');
+          const initialStage = a.initialStage || (effectiveChangeId && a.kind === 'address' ? 'address' : 'research');
           const settings = {
             mode: 'adaptive' as const,
             initialStage,
@@ -210,8 +225,8 @@ export function createProjectChangeTools(rt: ProjectToolRuntime) {
             thinkingLevel: a.thinkingLevel || selection.thinkingLevel || repo.thinkingLevel || 'off',
             ...(a.prompt ? { prompt: a.prompt } : {})
           };
-          if (a.changeId) {
-            const saved = startChangePipeline(a.changeId, settings, user, lineage);
+          if (effectiveChangeId) {
+            const saved = startChangePipeline(effectiveChangeId, settings, user, lineage);
             return { id: saved.id, changeId: saved.changeId, status: saved.status, stage: saved.stage, mode: saved.mode };
           }
           const planned = await planProjectChange(
@@ -248,6 +263,7 @@ export function createProjectChangeTools(rt: ProjectToolRuntime) {
         const job = enqueue(
           {
             ...a,
+            changeId: effectiveChangeId,
             repoId: repo.id,
             ...(selection.connectionId ? { connectionId: selection.connectionId } : {}),
             ...(selection.model ? { model: selection.model } : {}),
@@ -284,6 +300,7 @@ export function createProjectChangeTools(rt: ProjectToolRuntime) {
         runId: turn.id,
         userId: turn.authorId,
         deviceId: turn.deviceId,
+        changeId: session.changeId,
         isAdmin: initialIsAdmin
       },
       selection,

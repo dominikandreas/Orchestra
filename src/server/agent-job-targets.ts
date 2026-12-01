@@ -55,7 +55,7 @@ export function checkAgentJobs(scope: AgentScope, rawArgs: unknown) {
   const scopeProjectId = scopedProjectIdOf(scope);
   const allowAdminTargets = canUseAdminTargets(scope);
   const canCrossProject = isGlobalWorkspaceScope(scope);
-  const defaultScope = scope.kind === 'workspace' && !isGlobalWorkspaceScope(scope) ? 'project' : 'thread';
+  const defaultScope = !isGlobalWorkspaceScope(scope) ? 'project' : 'thread';
   let effectiveScope = args.scope || defaultScope;
   if (scopeProjectId && effectiveScope === 'all') effectiveScope = 'project';
   if (scopeProjectId && args.projectId && args.projectId !== scopeProjectId) {
@@ -119,17 +119,15 @@ export function checkAgentJobs(scope: AgentScope, rawArgs: unknown) {
 
   const allTurns = args.includeSubagents ? all('workspaceTurns') : [];
   const allDeliveries = args.includeSubagents ? all('workspaceDeliveries') : [];
-  const workspaceChildIds = scope.kind === 'workspace' && effectiveScope === 'thread'
+  const workspaceChildIds = effectiveScope === 'thread'
     ? new Set(expandDescendantSessions([scope.threadId], scopeProjectId).filter(s => s.id !== scope.threadId).map(s => s.id))
     : undefined;
-  let selectedSubagents = args.includeSubagents && (effectiveScope === 'project' || effectiveScope === 'all' || (canCrossProject && Boolean(args.projectId)) || (scope.kind === 'workspace' && effectiveScope === 'thread'))
+  let selectedSubagents = args.includeSubagents && (effectiveScope === 'project' || effectiveScope === 'all' || (canCrossProject && Boolean(args.projectId)) || effectiveScope === 'thread')
     ? lineage.sessions
         .filter(s => {
           if (args.projectId && canCrossProject && s.projectId !== args.projectId) return false;
-          if (scope.kind === 'workspace') {
-            if (s.id === scope.threadId) return false;
-            if (workspaceChildIds) return workspaceChildIds.has(s.id);
-          }
+          if (s.id === scope.threadId) return false;
+          if (workspaceChildIds) return workspaceChildIds.has(s.id);
           return true;
         })
         .map(s => summarizeSubagentSession(s, allTurns, allDeliveries))
@@ -573,14 +571,14 @@ export function resolveWatchTargets(
   for (const id of input.actionIds || []) {
     if (!allowAdminTargets) throw Error('Admin actions are not available to project agents');
     const a = get('adminActions', id);
-    if (!a || (scope.kind === 'workspace' && scope.projectId !== GLOBAL_WORKSPACE_PROJECT_ID && a.workspaceSessionId !== scope.threadId && a.projectId !== scope.projectId)) {
+    if (!a || (scope.projectId !== GLOBAL_WORKSPACE_PROJECT_ID && a.workspaceSessionId !== scope.threadId && a.projectId !== scope.projectId)) {
       throw Error(`Admin action "${id}" not found`);
     }
     actionIds.push(a.id);
   }
   for (const id of input.releaseIds || []) {
     if (!allowAdminTargets) throw Error('Releases are not available to project agents');
-    if (scope.kind === 'workspace' && scope.projectId !== GLOBAL_WORKSPACE_PROJECT_ID && !all('repos').some(r => r.projectId === scope.projectId && r.self)) {
+    if (scope.projectId !== GLOBAL_WORKSPACE_PROJECT_ID && !all('repos').some(r => r.projectId === scope.projectId && r.self)) {
       throw Error('Releases are only available inside the self-repository project');
     }
     const r = get('releases', id);
@@ -603,13 +601,11 @@ export function resolveWatchTargets(
         jobIds.push(j.id);
       }
     }
-    if (scope.kind === 'workspace') {
-      const turns = all('workspaceTurns');
-      for (const s of lineage.sessions) {
-        if (s.parentSessionId !== scope.threadId) continue;
-        const isActive = SUBAGENT_ACTIVE_STATUSES.has(s.status) || turns.some(t => t.sessionId === s.id && SUBAGENT_ACTIVE_STATUSES.has(t.status));
-        if (isActive) subagentSessionIds.push(s.id);
-      }
+    const turns = all('workspaceTurns');
+    for (const s of lineage.sessions) {
+      if (s.parentSessionId !== scope.threadId) continue;
+      const isActive = SUBAGENT_ACTIVE_STATUSES.has(s.status) || turns.some(t => t.sessionId === s.id && SUBAGENT_ACTIVE_STATUSES.has(t.status));
+      if (isActive) subagentSessionIds.push(s.id);
     }
     if (allowAdminTargets) {
       for (const a of all('adminActions')) {

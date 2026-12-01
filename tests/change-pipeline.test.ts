@@ -76,7 +76,8 @@ test('design/research are read-only, artifacts flow forward, existing source reu
 test('ready evidence becomes paused after either revision changes and pipeline tasks share the change conversation', () => {
   const f=fixture();f.start();
   const threadId=f.job().projectThreadId;
-  assert.equal(store.get('projectThreads',threadId)!.changeId,f.change.id);
+  assert.equal(store.get('workspaceSessions',threadId)!.changeId,f.change.id);
+  assert.equal(f.job().workspaceSessionId,threadId);
   f.complete();assert.equal(f.job().projectThreadId,threadId);
   f.complete();f.complete();f.review();f.check();
   assert.equal(f.state().status,'ready');

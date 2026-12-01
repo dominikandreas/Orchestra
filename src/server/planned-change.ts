@@ -2,7 +2,8 @@ import type { FastifyInstance } from 'fastify';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { z } from 'zod';
-import { canOperate, del, get, hash, put, transaction, type Row } from './store.js';
+import { canOperate, del, get, put, transaction, type Row } from './store.js';
+import { ensureCanonicalConversationSession } from './workspace-data.js';
 import { createChange, emitBranchUpdated, git, locked, revision, worktreeBranchName } from './git.js';
 import { projectMetadataPath, readProjectMetadata } from './project-metadata.js';
 import { formatKnowledgeFiles } from './agent-context.js';
@@ -84,12 +85,12 @@ export async function planProjectChange(projectId: string, input: unknown, user:
       authorize?.();
       const fresh = access(projectId, settings.repoId, user.id);
       if (fresh.repo.path !== repo.path) throw Error('Repository changed during planning');
-      threadId = hash(JSON.stringify(['project-conversation', projectId, change.id]));
-      const saved = transaction(() => {
+      const { saved, session } = transaction(() => {
         const saved = put('changes', { id: change!.id, description: settings.description || '' });
-        put('projectThreads', { id: threadId, projectId, changeId: saved.id, title: 'Change conversation' });
-        return saved;
+        const session = ensureCanonicalConversationSession(projectId, saved.id, fresh.user.id);
+        return { saved, session };
       });
+      threadId = session.id;
       // startChangePipeline owns its transaction. Do not wrap it in another one,
       // and do not poll/dispatch here: a missing provider can block the queue later.
       const pipeline = settings.startPipeline ? startChangePipeline(saved.id, {
@@ -102,7 +103,7 @@ export async function planProjectChange(projectId: string, input: unknown, user:
     } catch (error) {
       transaction(() => {
         if (change) { del('changePipelines', change.id); del('changes', change.id); }
-        if (threadId) del('projectThreads', threadId);
+        if (threadId) del('workspaceSessions', threadId);
       });
       if (branchCreated) {
         try { await git(repo.path, 'update-ref', '-d', `refs/heads/${source}`, sha); }

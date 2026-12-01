@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { registerChangePipelineRoutes } from './change-pipeline.js';
 import { migratePreviewsToDeployments, registerDeploymentIngress } from './deployments.js';
 import { registerPlannedChangeRoutes } from './planned-change.js';
-import { registerProjectAgentRoutes } from './project-agent.js';
+import { registerProjectConversationRoutes } from './project-conversation.js';
 import { registerAccessRoutes } from './routes/access.js';
 import { registerChangeRoutes } from './routes/changes.js';
 import { createAppContext } from './routes/context.js';
@@ -84,7 +84,7 @@ export async function createApp() {
   });
 
   registerWorkspaceRoutes(app);
-  registerProjectAgentRoutes(app);
+  registerProjectConversationRoutes(app);
   registerChangePipelineRoutes(app);
   registerPlannedChangeRoutes(app);
 

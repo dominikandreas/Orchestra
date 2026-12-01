@@ -1,5 +1,7 @@
 import React,{useEffect,useMemo,useState,useRef} from 'react';
-import {Sparkles,Terminal,Check,AlertCircle,Brain,Loader2,ChevronRight,Search,X} from 'lucide-react';
+import {Sparkles,Terminal,Check,AlertCircle,Brain,Loader2,ChevronRight,Search,X,ExternalLink} from 'lucide-react';
+
+function eventText(data:any):string{return typeof data==='string'?data:(typeof data?.text==='string'?data.text:'');}
 import {api,thinkingLevels,ago,cx,subscribeSse,type Item} from './lib';
 import {ErrorNote,Spinner,Status,useWorkspace} from './ui';
 import {Markdown} from './markdown';
@@ -137,8 +139,9 @@ function Conversation({projectId,changeId,active=true}:{projectId:string,changeI
  const choices=buildModelChoices(connections,catalog);
  const [data,setData]=useState<Item|null>(null),[draft,setDraft]=useState(''),[error,setError]=useState('');
  const [selection,setSelection]=useState(''),[thinkingLevel,setThinkingLevel]=useState('off'),[busy,setBusy]=useState(false);
- const running=data?.runs?.some((r:Item)=>r.status==='running');
- const remembered=choices.find(c=>c.connectionId===data?.thread?.connectionId&&c.model===data?.thread?.model)?.value;
+ const workspaceSessionId=data?.session?.id||data?.thread?.id;
+ const running=Boolean(data?.runs?.some((r:Item)=>['queued','running'].includes(r.status))||['queued','running'].includes(data?.session?.status));
+ const remembered=choices.find(c=>c.connectionId===(data?.session?.connectionId||data?.thread?.connectionId)&&c.model===(data?.session?.model||data?.thread?.model))?.value;
  const modelKey=selection||remembered||choices[0]?.value||'';
  const selected=choices.find(c=>c.value===modelKey);
 
@@ -163,15 +166,18 @@ function Conversation({projectId,changeId,active=true}:{projectId:string,changeI
    onEvent:(eventName,payload)=>{
     if(disposed)return;
     if(eventName==='ready'){if(seenReady)void load();seenReady=true;return;}
-    if(eventName==='conversation_update'){void load();return;}
-    if(eventName==='run_event'&&payload?.runId){
+    if(eventName==='conversation_update'||eventName==='session_update'){void load();return;}
+    if(eventName==='run_event'||eventName==='event'){
+     if(['usage','status','session','user','context'].includes(payload?.type))return;
+     const runId=payload?.runId||payload?.data?.turnId;
+     if(!runId)return;
      setData(prev=>{
       if(!prev)return prev;
       const runs=Array.isArray(prev.runs)?prev.runs:[];
-      const idx=runs.findIndex((r:Item)=>r.id===payload.runId);
-      const ev={seq:payload.seq,job:payload.runId,type:payload.type,data:payload.data,created:payload.created};
+      const idx=runs.findIndex((r:Item)=>r.id===runId);
+      const ev={seq:payload.seq,job:payload.job||runId,type:payload.type,data:payload.data,created:payload.created};
       if(idx===-1){
-       return {...prev,runs:[...runs,{id:payload.runId,status:'running',created:payload.created,events:[ev]}]};
+       return {...prev,runs:[...runs,{id:runId,status:'running',created:payload.created,events:[ev]}]};
       }
       const existing=runs[idx];
       const existingEvents=Array.isArray(existing.events)?existing.events:[];
@@ -207,8 +213,8 @@ function Conversation({projectId,changeId,active=true}:{projectId:string,changeI
  const [jobsExpanded,setJobsExpanded]=useState(false);
  const [jobsFilter,setJobsFilter]=useState<'all'|'active'|'attention'>('all');
  const [jobsSearch,setJobsSearch]=useState('');
- useEffect(()=>{setJobsExpanded(false);setJobsFilter('all');setJobsSearch('');},[endpoint,data?.thread?.id]);
- const rawJobs=(state.jobs||[]).filter((j:Item)=>j.projectId===projectId&&(j.projectThreadId===data?.thread?.id||j.parentProjectThreadId===data?.thread?.id));
+ useEffect(()=>{setJobsExpanded(false);setJobsFilter('all');setJobsSearch('');},[endpoint,workspaceSessionId]);
+ const rawJobs=(state.jobs||[]).filter((j:Item)=>j.projectId===projectId&&Boolean(workspaceSessionId)&&(j.workspaceSessionId===workspaceSessionId||j.projectThreadId===workspaceSessionId||j.parentProjectThreadId===workspaceSessionId));
  const jobs=useMemo(()=>sortDelegatedJobs(rawJobs),[rawJobs]);
  const activeJobsCount=useMemo(()=>jobs.filter((j:Item)=>classifyLinkedBucket(j.status)==='active').length,[jobs]);
  const attentionJobsCount=useMemo(()=>jobs.filter((j:Item)=>classifyLinkedBucket(j.status)==='attention').length,[jobs]);
@@ -251,7 +257,15 @@ function Conversation({projectId,changeId,active=true}:{projectId:string,changeI
     <h3>{changeId?'Change conversation':'Project conversation'}</h3>
     <p className="muted">Plan here. Repository work runs in linked Docker tasks.</p>
    </div>
-   {running?<span className="live-activity-bar" style={{fontSize:12,padding:'4px 10px'}}><Loader2 size={12} className="spin tone-live-text"/> Coordinating…</span>:null}
+   <div style={{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap'}}>
+    {running?<span className="live-activity-bar" style={{fontSize:12,padding:'4px 10px'}}><Loader2 size={12} className="spin tone-live-text"/> Coordinating…</span>:null}
+    {workspaceSessionId?(
+     <button type="button" className="btn btn-sm" onClick={()=>go('chat',workspaceSessionId,{project:projectId})}>
+      <ExternalLink size={12}/>
+      <span>Open in Workspace</span>
+     </button>
+    ):null}
+   </div>
   </header>
   <ErrorNote>{error}</ErrorNote>
   {!data&&!error?<Spinner/>:null}
@@ -280,13 +294,14 @@ function Conversation({projectId,changeId,active=true}:{projectId:string,changeI
     }
 
     const run=entry;
+    const isRunActive=['queued','running'].includes(run.status);
     const tools=correlateRunTools(run.events);
-    const thinkingText=(run.events||[]).filter((e:Item)=>e.type==='thinking').map((e:Item)=>e.data).join('');
-    const isLiveThinking=run.status==='running'&&(run.events||[]).at(-1)?.type==='thinking';
+    const thinkingText=(run.events||[]).filter((e:Item)=>e.type==='thinking').map((e:Item)=>eventText(e.data)).join('');
+    const isLiveThinking=isRunActive&&(run.events||[]).at(-1)?.type==='thinking';
     const activity=getRunActivity(run,tools);
     const answer=data?.messages?.find((m:Item)=>m.runId===run.id);
-    const text=answer?.text||(run.events||[]).filter((e:Item)=>e.type==='text').map((e:Item)=>e.data).join('');
-    const runJobs=(state.jobs||[]).filter((j:Item)=>j.projectRunId===run.id||j.parentRunId===run.id);
+    const text=answer?.text||(run.events||[]).filter((e:Item)=>e.type==='text').map((e:Item)=>eventText(e.data)).join('');
+    const runJobs=(state.jobs||[]).filter((j:Item)=>j.workspaceTurnId===run.id||j.projectRunId===run.id||j.parentRunId===run.id);
 
     return (
      <article key={run.id} className="turn turn-agent conversation-message message-assistant">
@@ -294,7 +309,7 @@ function Conversation({projectId,changeId,active=true}:{projectId:string,changeI
        <span className="turn-author"><Sparkles size={12}/>Coordinator</span>
        {run.created&&<span className="muted-meta">{ago(run.created)}</span>}
        <span className="muted-meta">
-        {run.status==='running'?(
+        {isRunActive?(
          <span style={{display:'inline-flex',alignItems:'center',gap:5}}>
           <Loader2 size={12} className="spin tone-live-text"/>
           <span>{activity}</span>
@@ -309,7 +324,7 @@ function Conversation({projectId,changeId,active=true}:{projectId:string,changeI
        <ThinkingBlock
         text={thinkingText}
         isLive={isLiveThinking}
-        defaultOpen={run.status==='running'}
+        defaultOpen={isRunActive}
        />
       ):null}
 
@@ -319,7 +334,7 @@ function Conversation({projectId,changeId,active=true}:{projectId:string,changeI
          <CoordinatorToolView
           key={tool.toolCallId||idx}
           tool={tool}
-          isRunning={!tool.result&&run.status==='running'}
+          isRunning={!tool.result&&isRunActive}
          />
         ))}
        </div>
@@ -327,7 +342,7 @@ function Conversation({projectId,changeId,active=true}:{projectId:string,changeI
 
       {text?(
        <Markdown>{text}</Markdown>
-      ):run.status==='running'?(
+      ):isRunActive?(
        <div className="live-activity-bar">
         {isLiveThinking?(
          <Brain size={14} className="pulse-icon tone-warn-text"/>

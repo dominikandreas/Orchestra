@@ -640,3 +640,45 @@ export async function inspectWorkspaceDiff(projectId: string, scopeId: string, t
   truncated
  });
 }
+
+export function canonicalConversationId(projectId: string, changeId?: string): string {
+ return hash(JSON.stringify(['project-conversation', projectId, changeId || null]));
+}
+
+export function ensureCanonicalConversationSession(
+ projectId: string,
+ changeId?: string,
+ authorId?: string
+): Row {
+ const id = canonicalConversationId(projectId, changeId);
+ const existing = get('workspaceSessions', id);
+ const conversationScope = changeId ? 'change' : 'project';
+ if (existing) {
+  const patch: Record<string, any> = {};
+  if (existing.conversationScope !== conversationScope) patch.conversationScope = conversationScope;
+  if (changeId && existing.changeId !== changeId) patch.changeId = changeId;
+  if (!existing.agentId) patch.agentId = 'orchestra';
+  if (!existing.agentName) patch.agentName = 'Orchestra';
+  if (!existing.mode) patch.mode = 'host';
+  if (!existing.permissionMode) patch.permissionMode = 'manual';
+  if (Object.keys(patch).length > 0) {
+   return put('workspaceSessions', { id: existing.id, ...patch });
+  }
+  return existing;
+ }
+ return put('workspaceSessions', {
+  id,
+  projectId,
+  ...(changeId ? { changeId } : {}),
+  conversationScope,
+  agentId: 'orchestra',
+  agentName: 'Orchestra',
+  identity: 'You are Orchestra, the Project Assistant orchestrating subagents, reviews, merges, and deployments.',
+  title: changeId ? 'Change conversation' : 'Project conversation',
+  mode: 'host',
+  permissionMode: 'manual',
+  ...(authorId ? { authorId } : {}),
+  status: 'idle',
+  thinkingLevel: 'off'
+ });
+}

@@ -1,0 +1,358 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import {
+  all,
+  allEvents,
+  eventBus,
+  get,
+  maxEventSeq,
+  redact,
+  type Row
+} from './store.js';
+import {
+  coalesceEvents,
+  compactImages,
+  makeEtag,
+  openSseStream,
+  sendNotModifiedIfMatch,
+  summarizeAttachments,
+  summarizeMessage,
+  summarizeTurn
+} from './protocol.js';
+import {
+  access,
+  canonicalConversationId,
+  ensureCanonicalConversationSession,
+  scoped
+} from './workspace-data.js';
+
+export { canonicalConversationId, ensureCanonicalConversationSession };
+import {
+  cancelSession,
+  sessionPublic,
+  startTurn,
+  THINKING_LEVELS
+} from './workspace-runtime.js';
+
+export const projectMessageSchema = z.object({
+  message: z.string().trim().min(1).max(20000),
+  connectionId: z.string().uuid(),
+  model: z.string().trim().min(1),
+  thinkingLevel: z.enum(THINKING_LEVELS).default('off')
+});
+
+const IGNORED_STREAM_EVENTS = new Set(['usage', 'status', 'session', 'user', 'context']);
+
+/** A canonical conversation belongs to a project or change, shared across operators and backed by workspaceSessions. */
+export function projectConversationSession(
+  userId: string,
+  deviceId: string,
+  projectId: string,
+  changeId?: string,
+  write = false
+): Row {
+  access(userId, deviceId, projectId, write);
+  if (changeId) scoped('changes', changeId, projectId);
+  return ensureCanonicalConversationSession(projectId, changeId, userId);
+}
+
+export function projectConversationTag(
+  userId: string,
+  deviceId: string,
+  projectId: string,
+  changeId?: string,
+  view?: string
+): string {
+  const session = projectConversationSession(userId, deviceId, projectId, changeId, false);
+  const turns = all('workspaceTurns').filter((t) => t.sessionId === session.id);
+  const latestSeq = maxEventSeq(session.id);
+  return makeEtag(
+    'proj-conv',
+    view || 'full',
+    session.updated,
+    turns.map((t) => `${t.id}:${t.status}:${t.updated}`),
+    latestSeq
+  );
+}
+
+function eventTurnId(ev: any): string | undefined {
+  return typeof ev?.data?.turnId === 'string' && ev.data.turnId ? ev.data.turnId : undefined;
+}
+
+function extractResultText(ev: any): string | undefined {
+  if (!ev) return undefined;
+  if (typeof ev.data === 'string') return ev.data;
+  if (typeof ev.data?.text === 'string') return ev.data.text;
+  return undefined;
+}
+
+export function projectConversation(
+  userId: string,
+  deviceId: string,
+  projectId: string,
+  changeId?: string,
+  options: { summary?: boolean } = {}
+) {
+  const stored = projectConversationSession(userId, deviceId, projectId, changeId, false);
+  const pub = sessionPublic(stored);
+  const turns = all('workspaceTurns')
+    .filter((t) => t.sessionId === stored.id)
+    .sort((a, b) => String(a.created || '').localeCompare(String(b.created || '')) || a.id.localeCompare(b.id));
+
+  const sessionEvents = allEvents(stored.id);
+  const eventsByTurn = new Map<string, any[]>();
+  const fallbackTurnId = turns.at(-1)?.id;
+  for (const ev of sessionEvents) {
+    if (ev.type === 'user' || ev.type === 'context') continue;
+    const tid = eventTurnId(ev) || fallbackTurnId;
+    if (!tid) continue;
+    const list = eventsByTurn.get(tid) || [];
+    list.push(ev);
+    eventsByTurn.set(tid, list);
+  }
+
+  const messages: Record<string, any>[] = [];
+  const runs: Record<string, any>[] = [];
+
+  for (const turn of turns) {
+    if (!turn.isRestartContinuation && !turn.resumedFromTurnId) {
+      messages.push({
+        id: `user-${turn.id}`,
+        threadId: stored.id,
+        sessionId: stored.id,
+        projectId: stored.projectId,
+        ...(stored.changeId ? { changeId: stored.changeId } : {}),
+        authorId: turn.authorId,
+        role: 'user',
+        text: String(turn.message || ''),
+        ...(turn.watchId ? { watchId: turn.watchId } : {}),
+        ...(turn.images !== undefined ? { images: compactImages(turn.images) } : {}),
+        ...(turn.attachments !== undefined ? { attachments: summarizeAttachments(turn.attachments) } : {}),
+        created: turn.created,
+        updated: turn.updated
+      });
+    }
+
+    const rawTurnEvents = eventsByTurn.get(turn.id) || [];
+    const resultEv = rawTurnEvents.findLast((e) => e.type === 'result');
+    const finalized = turn.status === 'completed' || Boolean(resultEv);
+    if (finalized) {
+      const assistantText = extractResultText(resultEv) || 'Tools completed.';
+      const ts = resultEv?.created || turn.updated || turn.created;
+      messages.push({
+        id: `assistant-${turn.id}`,
+        threadId: stored.id,
+        sessionId: stored.id,
+        projectId: stored.projectId,
+        ...(stored.changeId ? { changeId: stored.changeId } : {}),
+        role: 'assistant',
+        text: assistantText,
+        runId: turn.id,
+        turnId: turn.id,
+        created: ts,
+        updated: ts
+      });
+    }
+
+    let runEvents = rawTurnEvents;
+    let maxSeq: number | undefined;
+    if (options.summary) {
+      const coalesced = coalesceEvents(rawTurnEvents, {
+        stripNoise: true,
+        dropFinalDuplicates: true,
+        allowDeltaObjects: true
+      });
+      maxSeq = coalesced.maxSeq;
+      runEvents = finalized
+        ? coalesced.events.filter((e) => e.type !== 'text' && e.type !== 'result')
+        : coalesced.events;
+    }
+
+    runs.push({
+      id: turn.id,
+      threadId: stored.id,
+      sessionId: stored.id,
+      projectId: stored.projectId,
+      ...(stored.changeId ? { changeId: stored.changeId } : {}),
+      authorId: turn.authorId,
+      status: turn.status,
+      title: String(turn.message || '').slice(0, 90),
+      connectionId: turn.connectionId,
+      model: turn.model,
+      thinkingLevel: turn.thinkingLevel,
+      ...(turn.watchId ? { watchId: turn.watchId } : {}),
+      ...(turn.watchDepth !== undefined ? { watchDepth: turn.watchDepth } : {}),
+      ...(turn.resumedFromTurnId
+        ? { resumedFromTurnId: turn.resumedFromTurnId, resumedFromRunId: turn.resumedFromTurnId }
+        : {}),
+      ...(turn.continuedByTurnId
+        ? { continuedByTurnId: turn.continuedByTurnId, continuedByRunId: turn.continuedByTurnId }
+        : {}),
+      ...(turn.isRestartContinuation ? { isRestartContinuation: true } : {}),
+      ...(turn.error !== undefined ? { error: turn.error } : {}),
+      created: turn.created,
+      updated: turn.updated,
+      events: runEvents,
+      ...(options.summary ? { maxSeq } : {})
+    });
+  }
+
+  return redact({
+    thread: pub,
+    session: pub,
+    turns: options.summary ? turns.map(summarizeTurn) : turns,
+    messages: options.summary ? messages.map((m) => summarizeMessage(m as Row)) : messages,
+    runs
+  });
+}
+
+export function startProjectConversationTurn(
+  userId: string,
+  deviceId: string,
+  projectId: string,
+  changeId: string | undefined,
+  input: unknown
+) {
+  const b = projectMessageSchema.parse(input);
+  const session = projectConversationSession(userId, deviceId, projectId, changeId, true);
+  const turn = startTurn(userId, deviceId, session.id, {
+    message: b.message,
+    connectionId: b.connectionId,
+    model: b.model,
+    thinkingLevel: b.thinkingLevel,
+    allowEdits: false,
+    allowCommands: false
+  });
+  return redact({
+    ...summarizeTurn(turn),
+    threadId: session.id
+  });
+}
+
+export async function stopProjectConversationTurn(
+  userId: string,
+  deviceId: string,
+  projectId: string,
+  changeId?: string
+) {
+  const session = projectConversationSession(userId, deviceId, projectId, changeId, true);
+  await cancelSession(userId, deviceId, session.id, false);
+  return { ok: true };
+}
+
+/** Register canonical project and change conversation routes backed by Workspace sessions. */
+export function registerProjectConversationRoutes(app: FastifyInstance) {
+  for (const kind of ['projects', 'changes'] as const) {
+    const scope = (req: any) => {
+      if (!req.user?.id || !req.device?.id) {
+        throw Object.assign(Error('Authentication required'), { statusCode: 401 });
+      }
+      const row = get(kind, req.params.id);
+      if (!row) throw Object.assign(Error('Not found'), { statusCode: 404 });
+      return {
+        userId: req.user.id as string,
+        deviceId: req.device.id as string,
+        projectId: (kind === 'projects' ? row.id : row.projectId) as string,
+        changeId: kind === 'changes' ? (row.id as string) : undefined
+      };
+    };
+
+    const path = `/api/${kind}/:id/conversation`;
+
+    app.get(path, (req: any, reply) => {
+      const s = scope(req);
+      const summary = req.query?.view === 'summary';
+      const etag = projectConversationTag(s.userId, s.deviceId, s.projectId, s.changeId, summary ? 'summary' : 'full');
+      if (sendNotModifiedIfMatch(req, reply, etag)) return;
+      return projectConversation(s.userId, s.deviceId, s.projectId, s.changeId, { summary });
+    });
+
+    app.get(path + '/events', (req: any, reply) => {
+      const s = scope(req);
+      const session = projectConversationSession(s.userId, s.deviceId, s.projectId, s.changeId, false);
+
+      const isAuthorized = () => {
+        try {
+          access(s.userId, s.deviceId, s.projectId, false);
+          if (s.changeId) scoped('changes', s.changeId, s.projectId);
+          return Boolean(get('workspaceSessions', session.id));
+        } catch {
+          return false;
+        }
+      };
+
+      const onSessionEvent = (ev: any) => {
+        if (sse.isClosed()) return;
+        if (!isAuthorized()) {
+          sse.close();
+          return;
+        }
+        if (!ev || IGNORED_STREAM_EVENTS.has(ev.type)) return;
+        const activeTurn = all('workspaceTurns')
+          .filter((t) => t.sessionId === session.id)
+          .sort((a, b) => String(b.created || '').localeCompare(String(a.created || '')))[0];
+        const runId = eventTurnId(ev) || activeTurn?.id;
+        sse.send(
+          {
+            runId,
+            sessionId: session.id,
+            seq: ev.seq,
+            job: ev.job,
+            type: ev.type,
+            data: redact(ev.data),
+            created: ev.created
+          },
+          'run_event',
+          ev.seq
+        );
+      };
+
+      const onChange = (ev: any) => {
+        if (sse.isClosed() || !ev) return;
+        if (
+          (ev.kind === 'users' && ev.id === s.userId) ||
+          (ev.kind === 'devices' && ev.id === s.deviceId) ||
+          (ev.kind === 'projects' && ev.id === s.projectId) ||
+          (s.changeId && ev.kind === 'changes' && ev.id === s.changeId)
+        ) {
+          if (!isAuthorized()) {
+            sse.close();
+            return;
+          }
+        }
+        if (ev.kind === 'workspaceSessions' && ev.id === session.id) {
+          sse.send({ revision: ev.revision, kind: ev.kind, id: ev.id, sessionId: session.id }, 'conversation_update', ev.revision);
+        } else if (ev.kind === 'workspaceTurns') {
+          const turnSessionId = ev.sessionId || get('workspaceTurns', ev.id)?.sessionId;
+          if (turnSessionId === session.id) {
+            sse.send({ revision: ev.revision, kind: ev.kind, id: ev.id, sessionId: session.id }, 'conversation_update', ev.revision);
+          }
+        }
+      };
+
+      const sse = openSseStream(
+        reply,
+        20000,
+        () => {
+          eventBus.off(`event:${session.id}`, onSessionEvent);
+          eventBus.off('change', onChange);
+        },
+        isAuthorized
+      );
+
+      eventBus.on(`event:${session.id}`, onSessionEvent);
+      eventBus.on('change', onChange);
+      sse.send({ threadId: session.id, sessionId: session.id }, 'ready');
+    });
+
+    app.post(path, (req: any) => {
+      const s = scope(req);
+      return startProjectConversationTurn(s.userId, s.deviceId, s.projectId, s.changeId, req.body);
+    });
+
+    app.post(path + '/stop', (req: any) => {
+      const s = scope(req);
+      return stopProjectConversationTurn(s.userId, s.deviceId, s.projectId, s.changeId);
+    });
+  }
+}

@@ -277,7 +277,7 @@ export function canCoalesceEventPair(
 /** Coalesce streaming text/thinking deltas and drop superseded progress events without losing the highest seq. */
 export function coalesceEvents(
  rows: any[],
- options: { stripNoise?: boolean; dropFinalDuplicates?: boolean; coalesceTestOutput?: boolean } = {}
+ options: { stripNoise?: boolean; dropFinalDuplicates?: boolean; coalesceTestOutput?: boolean; allowDeltaObjects?: boolean } = {}
 ): CoalesceResult {
  if (!rows.length) return { events: [], maxSeq: 0 };
  const completedToolIds = new Set<string>();
@@ -323,13 +323,16 @@ export function coalesceEvents(
    continue;
   }
 
-  if (row.type === 'text' && typeof row.data === 'string') {
-   turnText += row.data;
+  if (row.type === 'text') {
+   const textChunk = typeof row.data === 'string'
+    ? row.data
+    : (options.allowDeltaObjects && isTextDeltaObject(row.data) ? row.data.text : '');
+   if (textChunk) turnText += textChunk;
   }
   const prev = out.at(-1);
   if (prev) {
    const mergedData = canCoalesceEventPair(prev.type, prev.data, row.type, row.data, {
-    allowDeltaObjects: false,
+    allowDeltaObjects: Boolean(options.allowDeltaObjects),
     allowTestOutput: Boolean(options.coalesceTestOutput)
    });
    if (mergedData !== null) {
@@ -339,8 +342,11 @@ export function coalesceEvents(
    }
   }
 
-  if (row.type === 'result' && options.dropFinalDuplicates && typeof row.data === 'string') {
-   if (turnText && (turnText === row.data || turnText.endsWith(row.data))) continue;
+  if (row.type === 'result' && options.dropFinalDuplicates) {
+   const resultText = typeof row.data === 'string'
+    ? row.data
+    : (options.allowDeltaObjects && isTextDeltaObject(row.data) ? row.data.text : undefined);
+   if (resultText !== undefined && turnText && (turnText === resultText || turnText.endsWith(resultText))) continue;
   }
 
   out.push({ ...row });

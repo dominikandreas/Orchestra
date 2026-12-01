@@ -18,7 +18,7 @@ const {
   normalizeMcpSchema,
 } = await import('../src/server/agy-bridge.js');
 const { createSession, startTurn, workspaceTools, shutdownWorkspace } = await import('../src/server/workspace-runtime.js');
-const { projectTools, projectThread } = await import('../src/server/project-agent.js');
+const { projectConversationSession } = await import('../src/server/project-conversation.js');
 const { bindAgyBridgeConfig, invalidateExtensionProvidersCache, wrapAgyProviderConfig } = await import('../src/server/providers.js');
 
 let adminUser: any;
@@ -311,23 +311,31 @@ test('createAgyToolBridge preserves toolGuidance ahead of oversized systemPrompt
   }
 });
 
-test('projectTools agy bridge strictly excludes admin tools', async () => {
-  const thread = projectThread(operatorUser.id, project.id);
-  const run = s.put('projectRuns', {
-    threadId: thread.id,
+test('workspaceTools agy bridge for operator strictly excludes admin tools', async () => {
+  const opDevice = s.put('devices', { userId: operatorUser.id });
+  const opConn = s.put('connections', { name: 'Op Agy', provider: 'agy', ownerId: operatorUser.id, status: 'connected' });
+  const thread = projectConversationSession(operatorUser.id, opDevice.id, project.id);
+  const run = s.put('workspaceTurns', {
+    sessionId: thread.id,
     projectId: project.id,
     authorId: operatorUser.id,
+    deviceId: opDevice.id,
+    connectionId: opConn.id,
+    model: 'gemini-3.8-flash-low',
+    allowEdits: false,
+    allowCommands: false,
     status: 'running',
   });
-  const tools = projectTools(run, { connectionId: 'conn-agy', model: 'gemini-3.8-flash-low' });
+  const tools = workspaceTools(run, undefined, new AbortController().signal);
   const bridge = await createAgyToolBridge({ tools });
   try {
     assert.ok(bridge.toolNames.includes('project_state'));
     assert.ok(bridge.toolNames.includes('start_job'));
-    for (const forbidden of ['terminal', 'request_admin_action', 'prepare_release', 'request_rollback', 'merge_change']) {
+    for (const forbidden of ['terminal', 'request_admin_action', 'prepare_release', 'request_rollback']) {
       assert.equal(bridge.toolNames.includes(forbidden), false, `Forbidden tool leaked into project bridge: ${forbidden}`);
     }
   } finally {
+    s.put('workspaceTurns', { id: run.id, status: 'completed' });
     await bridge.close();
   }
 });

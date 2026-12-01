@@ -1,7 +1,6 @@
 import { z } from 'zod';
 import { all, get, put, eventBus, redact, admin, transaction, GLOBAL_WORKSPACE_PROJECT_ID, type Row } from './store.js';
 import { usable } from './providers.js';
-import { projectAccess } from './project-access.js';
 import { access as workspaceAccess } from './workspace-data.js';
 import {
   canUseAdminTargets,
@@ -36,17 +35,19 @@ const watchJobsSchema = z.object({
 });
 
 // Watch monitor state
-type WatchKind = 'project' | 'workspace';
+type WatchKind = 'workspace';
 const handlers = new Map<WatchKind, WatchHandler>();
 const activeKinds = new Set<WatchKind>();
 let watchListenerAttached = false;
 let watchTimer: ReturnType<typeof setTimeout> | undefined;
 let processingWatches = false;
 
-export function registerWatchHandler(kind: WatchKind, handler: WatchHandler) {
+export function registerWatchHandler(kind: WatchKind, handler: WatchHandler): WatchHandler | undefined {
+  const previous = handlers.get(kind);
   handlers.set(kind, handler);
   activeKinds.add(kind);
   ensureWatchListener();
+  return previous;
 }
 
 export function setWatchKindActive(kind: WatchKind, isActive: boolean) {
@@ -76,7 +77,6 @@ const WATCH_EVENT_KINDS = new Set([
   'workspaceSessions',
   'workspaceTurns',
   'adminActions',
-  'projectRuns',
   'agentWatches',
   'releases'
 ]);
@@ -129,24 +129,17 @@ export async function processWatches() {
       const handler = handlers.get(w.kind);
       if (!handler || !activeKinds.has(w.kind)) continue;
 
-      if (w.kind === 'workspace') {
-        const session = get('workspaceSessions', w.threadId);
-        if (!session || session.projectId !== w.projectId || session.status === 'cancelled') {
-          put('agentWatches', { id: w.id, status: 'cancelled', error: 'Workspace conversation no longer exists' });
-          continue;
-        }
-      } else {
-        const thread = get('projectThreads', w.threadId);
-        if (!thread || thread.projectId !== w.projectId) {
-          put('agentWatches', { id: w.id, status: 'cancelled', error: 'Project conversation no longer exists' });
-          continue;
-        }
+      if (w.kind !== 'workspace') continue;
+      const session = get('workspaceSessions', w.threadId);
+      if (!session || session.projectId !== w.projectId || session.status === 'cancelled') {
+        put('agentWatches', { id: w.id, status: 'cancelled', error: 'Workspace conversation no longer exists' });
+        continue;
       }
 
       if (handler.isThreadBusy(w.threadId)) continue;
 
       const watchUser = get('users', w.authorId);
-      const allowAdminTargets = w.kind === 'workspace' && Boolean(watchUser && !watchUser.disabled && admin(watchUser));
+      const allowAdminTargets = Boolean(watchUser && !watchUser.disabled && admin(watchUser));
       const evalResult = evaluateTargets(
         {
           jobIds: w.jobIds || [],
@@ -178,28 +171,15 @@ export async function processWatches() {
           put('agentWatches', { id: current.id, status: 'failed', error: 'User access revoked or disabled' });
           return { ok: false as const, reason: 'revoked' };
         }
-        if (current.kind === 'workspace') {
-          try {
-            workspaceAccess(current.authorId, current.deviceId, current.projectId, true);
-          } catch (e: any) {
-            put('agentWatches', { id: current.id, status: 'failed', error: e?.message || 'Workspace access revoked' });
-            return { ok: false as const, reason: 'revoked' };
-          }
-          if (!usable(current.connectionId, current.authorId, current.projectId)) {
-            put('agentWatches', { id: current.id, status: 'failed', error: 'Project model provider access revoked' });
-            return { ok: false as const, reason: 'revoked' };
-          }
-        } else {
-          try {
-            projectAccess(current.authorId, current.projectId, true);
-          } catch (e: any) {
-            put('agentWatches', { id: current.id, status: 'failed', error: e?.message || 'Project access revoked' });
-            return { ok: false as const, reason: 'revoked' };
-          }
-          if (!usable(current.connectionId, current.authorId, current.projectId)) {
-            put('agentWatches', { id: current.id, status: 'failed', error: 'Project model provider access revoked' });
-            return { ok: false as const, reason: 'revoked' };
-          }
+        try {
+          workspaceAccess(current.authorId, current.deviceId, current.projectId, true);
+        } catch (e: any) {
+          put('agentWatches', { id: current.id, status: 'failed', error: e?.message || 'Workspace access revoked' });
+          return { ok: false as const, reason: 'revoked' };
+        }
+        if (!usable(current.connectionId, current.authorId, current.projectId)) {
+          put('agentWatches', { id: current.id, status: 'failed', error: 'Project model provider access revoked' });
+          return { ok: false as const, reason: 'revoked' };
         }
         if (handler.isThreadBusy(current.threadId)) {
           return { ok: false as const, reason: 'busy' };
@@ -267,8 +247,7 @@ export function watchAgentJobs(
     throw Error('resumeMessage is required when creating a watch');
   }
 
-  const runKind = scope.kind === 'workspace' ? 'workspaceTurns' : 'projectRuns';
-  const currentRun = get(runKind, scope.runId);
+  const currentRun = get('workspaceTurns', scope.runId);
   const watchDepth = Number(currentRun?.watchDepth || 0);
   if (watchDepth >= MAX_WATCH_DEPTH) {
     throw Error('Maximum automatic watch resumption depth reached for this conversation; send a user message to continue.');
@@ -328,13 +307,11 @@ export function watchAgentJobs(
     threadId: scope.threadId,
     runId: scope.runId,
     authorId: actor.id,
-    ...(scope.kind === 'project' ? { projectId: scope.projectId, changeId: scope.changeId } : {}),
-    ...(scope.kind === 'workspace' ? {
-      projectId: scope.projectId,
-      deviceId: scope.deviceId,
-      allowEdits: currentRun?.allowEdits === true,
-      allowCommands: currentRun?.allowCommands === true
-    } : {}),
+    projectId: scope.projectId,
+    deviceId: scope.deviceId,
+    ...(scope.changeId ? { changeId: scope.changeId } : {}),
+    allowEdits: currentRun?.allowEdits === true,
+    allowCommands: currentRun?.allowCommands === true,
     connectionId: selection.connectionId,
     model: selection.model,
     thinkingLevel: selection.thinkingLevel || 'off',

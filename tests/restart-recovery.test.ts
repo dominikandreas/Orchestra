@@ -13,7 +13,7 @@ process.env.ORCHESTRA_DATA_DIR = process.env.RELAY_DATA_DIR;
 const s = await import('../src/server/store.js');
 const g = await import('../src/server/git.js');
 const control = await import('../src/server/admin-control.js');
-const projectAgent = await import('../src/server/project-agent.js');
+const convApi = await import('../src/server/project-conversation.js');
 const jobs = await import('../src/server/jobs.js');
 const pipeline = await import('../src/server/change-pipeline.js');
 const workspaceData = await import('../src/server/workspace-data.js');
@@ -168,7 +168,6 @@ before(async () => {
 
 after(async () => {
   releaseHeld();
-  await projectAgent.shutdownProjectAgent();
   await workspaceRuntime.shutdownWorkspace();
   await jobs.shutdownJobs();
   await control.waitForAdminActions();
@@ -383,73 +382,78 @@ test('Project Coordinator automatically continues interrupted turns and enforces
     requestSeen = true;
   };
 
-  const run1 = projectAgent.startProjectTurn(operator.id, project.id, undefined, {
+  const run1 = convApi.startProjectConversationTurn(operator.id, opDevice.id, project.id, undefined, {
     message: 'Coordinate feature rollout',
     connectionId: connection.id,
     model: 'fixture',
     thinkingLevel: 'off'
   });
   await until(() => requestSeen);
-  assert.equal(s.get('projectRuns', run1.id)?.promptPersisted, true);
+  assert.equal(s.get('workspaceTurns', run1.id)?.promptPersisted, true);
 
-  await projectAgent.shutdownProjectAgent();
+  await workspaceRuntime.shutdownWorkspace();
   releaseHeld();
   holdMatcher = null;
   onHeldRequest = null;
 
-  assert.equal(s.get('projectRuns', run1.id)?.status, 'interrupted');
-  assert.equal(s.get('projectRuns', run1.id)?.restartPending, true);
+  assert.equal(s.get('workspaceTurns', run1.id)?.status, 'interrupted');
+  assert.equal(s.get('workspaceTurns', run1.id)?.restartPending, true);
 
-  projectAgent.recoverProjectRuns();
-  const resumed = projectAgent.resumeInterruptedProjectRuns();
+  await workspaceRuntime.recoverWorkspace();
+  const resumed = workspaceRuntime.resumeInterruptedWorkspaceTurns();
   assert.equal(resumed.length, 1);
   const run2 = resumed[0];
-  assert.equal(run2.resumedFromRunId, run1.id);
+  assert.equal(run2.resumedFromTurnId, run1.id);
   assert.equal(run2.restartDepth, 1);
 
-  await until(() => s.get('projectRuns', run2.id)?.status === 'completed');
-  const conv = projectAgent.projectConversation(operator.id, project.id);
+  await until(() => s.get('workspaceTurns', run2.id)?.status === 'completed');
+  const conv = convApi.projectConversation(operator.id, opDevice.id, project.id);
   assert.equal(conv.messages.filter((m: any) => m.role === 'user').length, 1);
   assert.ok(conv.messages.some((m: any) => m.role === 'assistant' && m.runId === run2.id && m.text.includes('Continued cleanly after service restart')));
-  assert.equal(s.get('projectRuns', run1.id)?.continuedByRunId, run2.id);
-  assert.equal(s.get('projectRuns', run1.id)?.error, null);
+  assert.equal(s.get('workspaceTurns', run1.id)?.continuedByTurnId, run2.id);
+  assert.equal(s.get('workspaceTurns', run1.id)?.error, null);
 
   // Revoked operator must NOT auto-resume.
   const revokedOp = s.put('users', { name: 'Revoked Op', role: 'operator', projects: [] });
-  const tRevoked = projectAgent.projectThread(operator.id, project.id);
-  const rRevoked = s.put('projectRuns', {
-    threadId: tRevoked.id,
+  const revokedDev = s.put('devices', { userId: revokedOp.id });
+  const tRevoked = convApi.projectConversationSession(operator.id, opDevice.id, project.id);
+  const rRevoked = s.put('workspaceTurns', {
+    sessionId: tRevoked.id,
     projectId: project.id,
     authorId: revokedOp.id,
+    deviceId: revokedDev.id,
+    message: 'Should not resume',
     status: 'interrupted',
     restartPending: true,
     connectionId: connection.id,
     model: 'fixture'
   });
-  assert.equal(projectAgent.resumeInterruptedProjectRuns().length, 0);
-  assert.match(s.get('projectRuns', rRevoked.id)?.error || '', /access is unavailable/);
+  assert.equal(workspaceRuntime.resumeInterruptedWorkspaceTurns().length, 0);
+  assert.match(s.get('workspaceTurns', rRevoked.id)?.error || '', /access is unavailable/);
 
   // Pre-prompt crash in Project Coordinator replays original user message cleanly.
   const chPre = s.put('changes', { repoId: repo.id, projectId: project.id, title: 'Coord pre-prompt', status: 'open', authorId: operator.id });
-  const chThread = projectAgent.projectThread(operator.id, project.id, chPre.id);
-  const chMsg = s.put('projectMessages', { threadId: chThread.id, projectId: project.id, authorId: operator.id, role: 'user', text: 'Coordinator pre-prompt message' });
-  const chRun = s.put('projectRuns', {
-    threadId: chThread.id,
+  const chThread = convApi.projectConversationSession(operator.id, opDevice.id, project.id, chPre.id);
+  const chRun = s.put('workspaceTurns', {
+    sessionId: chThread.id,
     projectId: project.id,
-    changeId: chPre.id,
     authorId: operator.id,
+    deviceId: opDevice.id,
+    message: 'Coordinator pre-prompt message',
+    allowEdits: false,
+    allowCommands: false,
     status: 'running',
     connectionId: connection.id,
-    model: 'fixture',
-    userMessageId: chMsg.id
+    model: 'fixture'
   });
-  projectAgent.recoverProjectRuns();
-  const chResumed = projectAgent.resumeInterruptedProjectRuns();
+  await workspaceRuntime.recoverWorkspace();
+  const chResumed = workspaceRuntime.resumeInterruptedWorkspaceTurns();
   assert.equal(chResumed.length, 1);
-  await until(() => s.get('projectRuns', chResumed[0].id)?.status === 'completed');
-  const chAssistant = s.all('projectMessages').find((m) => m.runId === chResumed[0].id && m.role === 'assistant');
+  await until(() => s.get('workspaceTurns', chResumed[0].id)?.status === 'completed');
+  const chConv = convApi.projectConversation(operator.id, opDevice.id, project.id, chPre.id);
+  const chAssistant = chConv.messages.find((m: any) => m.runId === chResumed[0].id && m.role === 'assistant');
   assert.ok(chAssistant?.text.includes('Coordinator pre-prompt message'));
-  assert.equal(s.get('projectRuns', chRun.id)?.continuedByRunId, chResumed[0].id);
+  assert.equal(s.get('workspaceTurns', chRun.id)?.continuedByTurnId, chResumed[0].id);
 });
 
 test('Jobs and Change Pipelines recover interrupted tasks into queued state without pausing running pipelines', async () => {

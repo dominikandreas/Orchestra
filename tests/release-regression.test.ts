@@ -17,7 +17,8 @@ const s = await import('../src/server/store.js');
 const g = await import('../src/server/git.js');
 const jobs = await import('../src/server/jobs.js');
 const metadata = await import('../src/server/project-metadata.js');
-const coordinator = await import('../src/server/project-agent.js');
+const coordinator = await import('../src/server/project-conversation.js');
+const workspaceRuntime = await import('../src/server/workspace-runtime.js');
 const control = await import('../src/server/admin-control.js');
 const { createApp } = await import('../src/server/app.js');
 
@@ -29,6 +30,7 @@ async function until(predicate: () => boolean | Promise<boolean>) {
 async function fixture(name: string) {
   const project = s.put('projects', { name });
   const user = s.put('users', { role: 'operator', projects: [project.id], name: 'Operator' });
+  const device = s.put('devices', { userId: user.id });
   const path = join(root, name); await mkdir(path);
   await g.git(path, 'init', '-b', 'main');
   await g.git(path, 'config', 'user.name', 'Release test');
@@ -36,7 +38,7 @@ async function fixture(name: string) {
   await writeFile(join(path, 'file.txt'), 'base\n');
   await g.git(path, 'add', '.'); await g.git(path, 'commit', '-m', 'Base');
   const repo = await g.importRepository(path, name, project.id, 'main');
-  return { project, user, repo };
+  return { project, user, device, repo };
 }
 function connection(user: any) {
   return s.put('connections', { ownerId: user.id, status: 'connected' });
@@ -87,19 +89,20 @@ test('refresh must not restore a stale open row after close, merge, or deletion'
 test('a queued coordinator knowledge write must not persist after membership revocation', async () => {
   const project = s.put('projects', { name: 'Revoked knowledge writer' });
   const user = s.put('users', { role: 'operator', projects: [project.id] });
+  const dev = s.put('devices', { userId: user.id });
   const c = connection(user);
   const knowledge = await metadata.projectKnowledge(project);
-  const thread = coordinator.projectThread(user.id, project.id);
-  const run = s.put('projectRuns', { authorId: user.id, projectId: project.id, threadId: thread.id, status: 'running' });
+  const thread = coordinator.projectConversationSession(user.id, dev.id, project.id);
+  const run = s.put('workspaceTurns', { sessionId: thread.id, authorId: user.id, deviceId: dev.id, projectId: project.id, connectionId: c.id, model: 'fixture', allowEdits: false, allowCommands: false, status: 'running' });
   let unlock!: () => void; let entered!: () => void;
   const enteredPromise = new Promise<void>(r => { entered = r; });
   const held = g.locked(`project-knowledge:${project.id}`, async () => { entered(); await new Promise<void>(r => { unlock = r; }); });
   await enteredPromise;
-  const tool = coordinator.projectTools(run, { connectionId: c.id, model: 'fixture' }).find(t => t.name === 'save_project_knowledge')!;
+  const tool = workspaceRuntime.workspaceTools(run, undefined, new AbortController().signal).find((t: any) => t.name === 'save_project_knowledge')!;
   const writing = tool.execute('save', { path: 'knowledge.md', content: 'written after revocation', revision: knowledge.revision });
   s.put('users', { id: user.id, projects: [] });
   unlock(); await held;
-  await assert.rejects(writing, /access denied/); // the post-call guard rejects, but too late
+  await assert.rejects(writing, /revoked|access denied/); // the post-call guard rejects, but too late
   const final = await metadata.projectKnowledge(project);
   assert.equal(final.revision, knowledge.revision, 'The rejected/revoked tool call still committed knowledge');
 });
@@ -117,17 +120,17 @@ test('lazy knowledge initialization must be readable by concurrent first callers
 });
 
 test('stopping a coordinator while plan_change waits must not create a new executing pipeline', async () => {
-  const { project, repo, user } = await fixture('cancelled-planner');
+  const { project, repo, user, device } = await fixture('cancelled-planner');
   const c = connection(user);
-  const thread = coordinator.projectThread(user.id, project.id);
-  const run = s.put('projectRuns', { authorId: user.id, projectId: project.id, threadId: thread.id, status: 'running' });
+  const thread = coordinator.projectConversationSession(user.id, device.id, project.id);
+  const run = s.put('workspaceTurns', { sessionId: thread.id, authorId: user.id, deviceId: device.id, projectId: project.id, connectionId: c.id, model: 'fixture', allowEdits: false, allowCommands: false, status: 'running' });
   let unlock!: () => void; let entered!: () => void;
   const enteredPromise = new Promise<void>(r => { entered = r; });
   const held = g.locked(repo.id, async () => { entered(); await new Promise<void>(r => { unlock = r; }); });
   await enteredPromise;
-  const tool = coordinator.projectTools(run, { connectionId: c.id, model: 'fixture' }).find(t => t.name === 'plan_change')!;
+  const tool = workspaceRuntime.workspaceTools(run, undefined, new AbortController().signal).find((t: any) => t.name === 'plan_change')!;
   const planning = tool.execute('plan', { repoId: repo.id, title: 'Should not start after stop' });
-  await coordinator.stopProjectTurn(user.id, project.id);
+  await coordinator.stopProjectConversationTurn(user.id, device.id, project.id);
   unlock(); await held;
   await assert.rejects(planning, /no longer running/);
   assert.equal(s.all('changePipelines').filter(p => p.projectId === project.id && p.status === 'running').length, 0,

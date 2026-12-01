@@ -152,10 +152,15 @@ export function assertNoActiveExecution(scope: { projectId?: string; repoId?: st
   const activeExtOp = (op: Row) => ['queued', 'running', 'ready'].includes(op.status);
 
   if (scope.changeId) {
+    const changeSessionIds = new Set(
+      all('workspaceSessions')
+        .filter((s) => s.changeId === scope.changeId)
+        .map((s) => s.id)
+    );
     if (
       all('jobs').some((j) => j.changeId === scope.changeId && activeJob(j)) ||
       all('changePipelines').some((p) => (p.changeId === scope.changeId || p.id === scope.changeId) && activePipeline(p)) ||
-      all('projectRuns').some((r) => r.changeId === scope.changeId && r.status === 'running')
+      all('workspaceTurns').some((t) => changeSessionIds.has(t.sessionId) && ['queued', 'running'].includes(t.status))
     ) {
       throw Object.assign(Error('Cannot delete change request while active execution is in progress'), { statusCode: 409 });
     }
@@ -179,8 +184,7 @@ export function assertNoActiveExecution(scope: { projectId?: string; repoId?: st
       all('jobs').some((j) => j.projectId === scope.projectId && activeJob(j)) ||
       all('changePipelines').some((p) => p.projectId === scope.projectId && activePipeline(p)) ||
       all('externalOperations').some((op) => op.projectId === scope.projectId && activeExtOp(op)) ||
-      all('workspaceTurns').some((t) => t.projectId === scope.projectId && ['queued', 'running'].includes(t.status)) ||
-      all('projectRuns').some((r) => r.projectId === scope.projectId && r.status === 'running')
+      all('workspaceTurns').some((t) => t.projectId === scope.projectId && ['queued', 'running'].includes(t.status))
     ) {
       throw Object.assign(Error('Cannot delete project while active execution is in progress'), { statusCode: 409 });
     }

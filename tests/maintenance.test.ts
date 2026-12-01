@@ -167,11 +167,10 @@ test('cascading delete fixes clean pipelines, triggers, project/admin threads, e
   const trigKey = `${wf.id}:${chg.id}:${chg.sourceSha}:${chg.targetSha}:ev1`;
   store.put('triggers', { id: trigKey });
   store.put('changePipelines', { id: chg.id, changeId: chg.id, projectId: project.id, status: 'paused', evidence: [] });
-  const pThread = store.put('projectThreads', { id: `change-${chg.id}`, projectId: project.id, changeId: chg.id });
-  const pMsg = store.put('projectMessages', { threadId: pThread.id, projectId: project.id, role: 'user', text: 'hi' });
-  const pRun = store.put('projectRuns', { threadId: pThread.id, projectId: project.id, changeId: chg.id, status: 'completed' });
-  store.event(pRun.id, 'text', 'assistant reply');
-  const pSessDir = join(store.dataDir, 'project-agent', 'sessions', pThread.id);
+  const chgSess = store.put('workspaceSessions', { projectId: project.id, changeId: chg.id, conversationScope: 'change', status: 'idle' });
+  const chgTurn = store.put('workspaceTurns', { sessionId: chgSess.id, projectId: project.id, status: 'completed', message: 'hi' });
+  store.event(chgSess.id, 'result', { turnId: chgTurn.id, text: 'assistant reply' });
+  const pSessDir = join(store.dataDir, 'workspace-sessions', chgSess.id);
   await mkdir(pSessDir, { recursive: true });
   await writeFile(join(pSessDir, 'sess.jsonl'), '{}');
 
@@ -179,10 +178,9 @@ test('cascading delete fixes clean pipelines, triggers, project/admin threads, e
   assert.equal(delChgRes.statusCode, 200);
   assert.equal(store.get('changePipelines', chg.id), undefined);
   assert.equal(store.get('triggers', trigKey), undefined);
-  assert.equal(store.get('projectThreads', pThread.id), undefined);
-  assert.equal(store.get('projectMessages', pMsg.id), undefined);
-  assert.equal(store.get('projectRuns', pRun.id), undefined);
-  assert.equal(store.allEvents(pRun.id).length, 0);
+  assert.equal(store.get('workspaceSessions', chgSess.id), undefined);
+  assert.equal(store.get('workspaceTurns', chgTurn.id), undefined);
+  assert.equal(store.allEvents(chgSess.id).length, 0);
   assert.ok(!existsSync(pSessDir));
   await git.git(repo.path, 'worktree', 'remove', '--force', wt);
   await git.git(repo.path, 'branch', '-D', 'relay/cascade-chg').catch(() => {});

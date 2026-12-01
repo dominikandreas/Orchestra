@@ -6,7 +6,6 @@ import { shutdownExternalOperations } from './external.js';
 import { startQueue, shutdownJobs } from './jobs.js';
 import { startMaintenanceScheduler, waitForMaintenance } from './maintenance.js';
 import { serveDeployments } from './deployments.js';
-import { resumeInterruptedProjectRuns, shutdownProjectAgent } from './project-agent.js';
 import { startSelfAutomation } from './self-automation.js';
 import { recoverStartupState } from './startup.js';
 import { all, dataDir, issueInvite } from './store.js';
@@ -22,7 +21,6 @@ await app.listen({ host, port });
 const previewServer = serveDeployments(host);
 
 startQueue();
-resumeInterruptedProjectRuns();
 resumeInterruptedWorkspaceTurns();
 const stopSelfAutomation = startSelfAutomation();
 const stopMaintenance = startMaintenanceScheduler();
@@ -46,7 +44,6 @@ const shutdown = async () => {
   stopMaintenance();
   shutdownExternalOperations();
   await Promise.allSettled([
-    shutdownProjectAgent(),
     shutdownWorkspace(),
     shutdownJobs(),
     shutdownAdminActions(),

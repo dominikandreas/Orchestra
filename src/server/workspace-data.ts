@@ -1,7 +1,6 @@
 import { existsSync, mkdirSync, writeFileSync, renameSync, unlinkSync, realpathSync, lstatSync, readdirSync, openSync, closeSync, fstatSync, readSync, constants } from 'node:fs';
 import { join, resolve, relative, dirname, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { spawn } from 'node:child_process';
 import { all, get, put, del, transaction, hash, redact, audit, dataDir, admin, canProject, canOperate, GLOBAL_WORKSPACE_PROJECT_ID, type Row } from './store.js';
 export { GLOBAL_WORKSPACE_PROJECT_ID };
 export function virtualGlobalProject(): Row {
@@ -15,8 +14,9 @@ export function virtualGlobalProject(): Row {
  };
 }
 import { projectKnowledge } from './project-metadata.js';
-import { command, locked } from './git.js';
-import { cleanGitEnvironment, gitOutput } from './git-process.js';
+import { locked } from './git.js';
+import { gitOutput, spawnGit } from './git-process.js';
+import { BASE_DIFF_ARGS, capUtf8, formatNewFileDiff } from './structured-diff.js';
 
 const MAX_INSPECT_BYTES = 131072;
 const MAX_MEMORY_BYTES = 65536;
@@ -119,7 +119,7 @@ export async function resolveScope(projectId:string,scopeId?:string){
   mkdirSync(dirname(checkout),{recursive:true,mode:0o700});
   // Independent clone: legacy jobs/refs cannot collide with this checkout's writers.
   const temp=checkout+'.initializing-'+randomUUID();
-  await command('git',['-c','core.hooksPath=/dev/null','clone','--no-hardlinks','--',repo.path,temp]);
+  await gitOutput(undefined,['clone','--no-hardlinks','--',repo.path,temp]);
   renameSync(temp,checkout);
  });
  const root=realpathSync(checkout),cwd=realpathSync(resolve(root,scope.directory));
@@ -379,22 +379,6 @@ function hasSymlinkSegment(baseDir: string, relPosixPath: string): boolean {
  return false;
 }
 
-function capUtf8(text: string, maxBytes: number): { text: string; truncated: boolean } {
- const buf = Buffer.from(text, 'utf8');
- if (buf.length <= maxBytes) return { text, truncated: false };
- return { text: buf.subarray(0, maxBytes).toString('utf8'), truncated: true };
-}
-
-function formatNewFileDiff(relPath: string, content: string): string {
- const header = `--- /dev/null\n+++ b/${relPath}\n`;
- if (!content) return header;
- const hasTrailingNewline = content.endsWith('\n');
- const lines = hasTrailingNewline ? content.slice(0, -1).split('\n') : content.split('\n');
- const body = lines.map((line) => `+${line}`).join('\n');
- const suffix = hasTrailingNewline ? '\n' : '\n\\ No newline at end of file\n';
- return `${header}@@ -0,0 +1,${lines.length} @@\n${body}${suffix}`;
-}
-
 async function gitBounded(
  cwd: string,
  args: string[],
@@ -402,11 +386,7 @@ async function gitBounded(
  timeout = 30000
 ): Promise<{ stdout: string; truncated: boolean }> {
  return new Promise((resolvePromise, rejectPromise) => {
-  const p = spawn('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'core.quotePath=false', ...args], {
-   cwd,
-   env: { ...cleanGitEnvironment(), GIT_LITERAL_PATHSPECS: '1' },
-   stdio: ['ignore', 'pipe', 'pipe']
-  });
+  const p = spawnGit(cwd, args);
   const chunks: Buffer[] = [];
   const errChunks: Buffer[] = [];
   let bytes = 0;
@@ -630,11 +610,11 @@ export async function inspectWorkspaceDiff(projectId: string, scopeId: string, t
     }
     let result: { stdout: string; truncated: boolean };
     try {
-     result = await gitBounded(mapping.root, ['diff', 'HEAD', '--', repoRelTarget], MAX_INSPECT_BYTES, 30000);
+     result = await gitBounded(mapping.root, [...BASE_DIFF_ARGS, 'HEAD', '--', repoRelTarget], MAX_INSPECT_BYTES, 30000);
     } catch {
      // Unborn repository (no HEAD yet): combine staged index diff and unstaged working-tree diff.
-     const cached = await gitBounded(mapping.root, ['diff', '--cached', '--', repoRelTarget], MAX_INSPECT_BYTES, 30000);
-     const unstaged = await gitBounded(mapping.root, ['diff', '--', repoRelTarget], MAX_INSPECT_BYTES, 30000);
+     const cached = await gitBounded(mapping.root, [...BASE_DIFF_ARGS, '--cached', '--', repoRelTarget], MAX_INSPECT_BYTES, 30000);
+     const unstaged = await gitBounded(mapping.root, [...BASE_DIFF_ARGS, '--', repoRelTarget], MAX_INSPECT_BYTES, 30000);
      if (cached.stdout && unstaged.stdout) {
       const capped = capUtf8(`${cached.stdout.trimEnd()}\n${unstaged.stdout}`, MAX_INSPECT_BYTES);
       result = {

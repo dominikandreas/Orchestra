@@ -101,8 +101,6 @@ export function enqueue(input:any,user:Row){
     status,
     autonomy:mode,
     workflowId:input.workflowId,
-    adminThreadId:input.adminThreadId,
-    adminRunId:input.adminRunId,
     workspaceSessionId:input.workspaceSessionId,
     workspaceTurnId:input.workspaceTurnId,
     parentJobId:input.parentJobId,
@@ -476,7 +474,7 @@ export function emitAutomation(trigger:string,c:Row,eventId=''){for(const w of a
 export function queueRequestedReview(job:Row,change:Row,user:Row){
  const existing=all('jobs').find(j=>j.parentJobId===job.id&&j.kind==='review'&&j.reviewSourceSha===change.sourceSha&&j.reviewTargetSha===change.targetSha);if(existing)return existing;
  const review=enqueue({repoId:job.repoId,changeId:change.id,title:`Review: ${job.title}`,prompt:'Independently review this change for correctness, regressions, and test coverage. Inspect the diff and record an honest verdict. Approve only when ready to merge.',kind:'review',autonomy:job.autonomy,connectionId:job.connectionId,model:job.model,thinkingLevel:job.thinkingLevel},user);
- return put('jobs',{id:review.id,parentJobId:job.id,adminThreadId:job.adminThreadId,adminRunId:job.adminRunId,workspaceSessionId:job.workspaceSessionId,workspaceTurnId:job.workspaceTurnId,projectThreadId:job.projectThreadId,parentProjectThreadId:job.parentProjectThreadId,parentThreadId:job.parentThreadId,parentRunId:job.parentRunId,projectRunId:job.projectRunId,reviewSourceSha:change.sourceSha,reviewTargetSha:change.targetSha});
+ return put('jobs',{id:review.id,parentJobId:job.id,workspaceSessionId:job.workspaceSessionId,workspaceTurnId:job.workspaceTurnId,projectThreadId:job.projectThreadId,parentProjectThreadId:job.parentProjectThreadId,parentThreadId:job.parentThreadId,parentRunId:job.parentRunId,projectRunId:job.projectRunId,reviewSourceSha:change.sourceSha,reviewTargetSha:change.targetSha});
 }
 export async function maybeAutoMerge(changeId:string){if(all('changePipelines').some(p=>p.changeId===changeId))return;const c=get('changes',changeId);if(!c||c.status!=='open')return;const repo=get('repos',c.repoId);if(repo?.autonomy!=='auto'||!repo.testCommand)return;const job=all('jobs').find(j=>j.changeId===c.id&&j.autonomy==='auto'&&j.kind!=='review');if(!job)return;if(job.reviewAfter&&!all('reviews').some(r=>r.changeId===c.id&&r.sourceSha===c.sourceSha&&r.targetSha===c.targetSha&&r.verdict==='approved'&&get('jobs',r.jobId)?.parentJobId===job.id))return;try{await mergeChange(c.id);event(job.id,'notice','Merged automatically after current tests and review gates passed.');}catch{/* Pending gates remain visible on the change request. */}}
 

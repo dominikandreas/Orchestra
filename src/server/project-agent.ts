@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
-import { all,get,put,canProject,canOperate,dataDir,event,events,allEvents,maxEventSeq,eventBus,redact,hash,type Row } from './store.js';
+import { all,get,put,canProject,canOperate,dataDir,event,allEvents,maxEventSeq,eventBus,redact,hash,type Row } from './store.js';
 import { coalesceEvents,makeEtag,openSseStream,sendNotModifiedIfMatch,summarizeJob,summarizeMessage } from './protocol.js';
 import {
  buildRestartContinuationPrompt,
@@ -48,10 +48,6 @@ export function projectThread(userId:string,projectId:string,changeId?:string){
  const id=hash(JSON.stringify(['project-conversation',projectId,changeId||null]));
  return get('projectThreads',id)||put('projectThreads',{id,projectId,changeId:changeId||undefined,title:changeId?'Change conversation':'Project conversation'});
 }
-function runEvents(id:string){
- const result:any[]=[];let after=0;
- for(;;){const page=events(id,after);result.push(...page);if(page.length<500)return result;after=page.at(-1)!.seq;}
-}
 export function projectConversationTag(userId:string,projectId:string,changeId?:string,view?:string){
  const stored=projectThread(userId,projectId,changeId);
  const messages=all('projectMessages').filter(m=>m.threadId===stored.id);
@@ -73,7 +69,7 @@ export function projectConversation(userId:string,projectId:string,changeId?:str
   });
   return redact({thread,messages:messages.map(summarizeMessage),runs});
  }
- return redact({thread,messages,runs:rawRuns.map(r=>({...r,events:runEvents(r.id)}))});
+ return redact({thread,messages,runs:rawRuns.map(r=>({...r,events:allEvents(r.id)}))});
 }
 function launchProjectTurn(run:Row,b:Selection){
  starting.add(run.threadId);
@@ -213,8 +209,8 @@ export function projectTools(run:Row,selection:{connectionId:string,model:string
   ...createRepoReadTools({kind:'project',projectId:run.projectId},tool),
   tool('project_knowledge','Read project-owned knowledge and instructions from its metadata repository. Optional path or includeContent=false for large projects.',Type.Object({path:Type.Optional(Type.String()),includeContent:Type.Optional(Type.Boolean())}),a=>formatProjectKnowledgeToolResult(guard().project,a||{})),
   tool('save_project_knowledge','Save a project knowledge document in its metadata Git repository. Read project_knowledge first and supply that revision to prevent overwriting concurrent edits. This never edits code repositories.',Type.Object({path:Type.String(),content:Type.String(),revision:Type.String()}),a=>saveProjectKnowledge(guard().project,a.path,a.content,guard().user,a.revision,()=>{guard();})),
-  tool('plan_change','Create a named, reviewable change before code is written and start its design/research/implementation/review/test workflow. It has one canonical conversation and never merges automatically. Use this for new work rather than implementing first and planning retroactively.',Type.Object({repoId:Type.String(),title:Type.String(),description:Type.Optional(Type.String()),startPipeline:Type.Optional(Type.Boolean())}),async a=>{scoped('repos',a.repoId,run.projectId);const change=await planProjectChange(run.projectId,{...a,connectionId:selection.connectionId,model:selection.model,thinkingLevel:selection.thinkingLevel},guard().user,()=>{guard();});if(change.pipeline)put('changePipelines',{id:change.id,parentProjectThreadId:run.threadId,parentRunId:run.id});return {...change,pipeline:change.pipeline?{id:change.pipeline.id,status:change.pipeline.status,stage:change.pipeline.stage,mode:change.pipeline.mode}:null};}),
-  tool('start_change_pipeline','Start a bounded design, research, implement, review and test workflow for an existing project change. This queues visible Docker tasks, respects approvals, and never merges. Do not claim it has completed.',Type.Object({changeId:Type.String(),prompt:Type.Optional(Type.String())}),a=>{scoped('changes',a.changeId,run.projectId);const pipeline=startChangePipeline(a.changeId,{connectionId:selection.connectionId,model:selection.model,thinkingLevel:selection.thinkingLevel,prompt:a.prompt},guard().user);const saved=put('changePipelines',{id:pipeline.id,parentProjectThreadId:run.threadId,parentRunId:run.id});return {id:saved.id,changeId:saved.changeId,status:saved.status,stage:saved.stage,mode:saved.mode};}),
+  tool('plan_change','Create a named, reviewable change before code is written and start its design/research/implementation/review/test workflow. It has one canonical conversation and never merges automatically. Use this for new work rather than implementing first and planning retroactively.',Type.Object({repoId:Type.String(),title:Type.String(),description:Type.Optional(Type.String()),startPipeline:Type.Optional(Type.Boolean())}),async a=>{scoped('repos',a.repoId,run.projectId);const change=await planProjectChange(run.projectId,{...a,connectionId:selection.connectionId,model:selection.model,thinkingLevel:selection.thinkingLevel},guard().user,()=>{guard();},{parentProjectThreadId:run.threadId,parentRunId:run.id});return {...change,pipeline:change.pipeline?{id:change.pipeline.id,status:change.pipeline.status,stage:change.pipeline.stage,mode:change.pipeline.mode}:null};}),
+  tool('start_change_pipeline','Start a bounded design, research, implement, review and test workflow for an existing project change. This queues visible Docker tasks, respects approvals, and never merges. Do not claim it has completed.',Type.Object({changeId:Type.String(),prompt:Type.Optional(Type.String())}),a=>{scoped('changes',a.changeId,run.projectId);const saved=startChangePipeline(a.changeId,{connectionId:selection.connectionId,model:selection.model,thinkingLevel:selection.thinkingLevel,prompt:a.prompt},guard().user,{parentProjectThreadId:run.threadId,parentRunId:run.id});return {id:saved.id,changeId:saved.changeId,status:saved.status,stage:saved.stage,mode:saved.mode};}),
   tool('stop_change_pipeline','Stop this project change workflow and cancel its current task.',Type.Object({changeId:Type.String()}),a=>{scoped('changes',a.changeId,run.projectId);return stopChangePipeline(a.changeId,guard().user);}),
   tool('inspect_change','Read a project change, structured file manifest, bounded diff (or single file via path), comments, reviews and checks.',Type.Object({changeId:Type.String(),includeDiff:Type.Optional(Type.Boolean()),diffOffset:Type.Optional(Type.Number()),diffLimit:Type.Optional(Type.Number()),path:Type.Optional(Type.String()),includeLogs:Type.Optional(Type.Boolean()),includeAllRevisions:Type.Optional(Type.Boolean())}),async a=>{
    const change=scoped('changes',a.changeId,run.projectId);

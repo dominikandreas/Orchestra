@@ -7,6 +7,7 @@ import {
   del,
   db,
   events,
+  allEvents,
   maxEventSeq,
   eventBus,
   storeRevision,
@@ -149,7 +150,7 @@ function sessionAdminActions(s: Row): any[] {
     .filter(
       (a) =>
         a.workspaceSessionId === s.id ||
-        (!a.workspaceSessionId && !a.threadId && a.projectId === s.projectId)
+        (!a.workspaceSessionId && a.projectId === s.projectId)
     )
     .sort((a, b) => String(a.created || '').localeCompare(String(b.created || '')))
     .map(summarizeAdminAction);
@@ -619,8 +620,7 @@ export function registerWorkspaceRoutes(
         const act = get('adminActions', ev.id);
         const wsId = ev.workspaceSessionId || act?.workspaceSessionId;
         const projId = ev.projectId || act?.projectId;
-        const thrId = ev.threadId || act?.threadId;
-        if (wsId === s.id || (!wsId && !thrId && projId === s.projectId)) {
+        if (wsId === s.id || (!wsId && projId === s.projectId)) {
           relevant = true;
         }
       } else if (ev.kind === 'releases' && isAdminActor) {
@@ -629,7 +629,7 @@ export function registerWorkspaceRoutes(
           wsId === s.id ||
           all('adminActions').some(
             (a) =>
-              (a.workspaceSessionId === s.id || (!a.workspaceSessionId && !a.threadId && a.projectId === s.projectId)) &&
+              (a.workspaceSessionId === s.id || (!a.workspaceSessionId && a.projectId === s.projectId)) &&
               a.action?.deploymentId === ev.id
           )
         ) {
@@ -795,7 +795,6 @@ export function registerWorkspaceRoutes(
       .object({
         projectId: id.optional(),
         workspaceSessionId: id.optional(),
-        threadId: id.optional(),
         status: z.string().max(40).optional(),
         limit: z.coerce.number().int().min(1).max(500).default(200)
       })
@@ -805,7 +804,6 @@ export function registerWorkspaceRoutes(
       storeRevision(),
       q.projectId || '',
       q.workspaceSessionId || '',
-      q.threadId || '',
       q.status || '',
       q.limit
     );
@@ -813,7 +811,6 @@ export function registerWorkspaceRoutes(
     let rows = all('adminActions');
     if (q.projectId) rows = rows.filter((a) => a.projectId === q.projectId);
     if (q.workspaceSessionId) rows = rows.filter((a) => a.workspaceSessionId === q.workspaceSessionId);
-    if (q.threadId) rows = rows.filter((a) => a.threadId === q.threadId);
     if (q.status) rows = rows.filter((a) => a.status === q.status);
     rows = rows.sort(byNewestDate).slice(0, q.limit);
     return redact({ actions: rows.map(summarizeAdminAction) });
@@ -932,14 +929,7 @@ export function registerWorkspaceRoutes(
     const histories: Record<string, any[]> = {};
     for (const kind of ['jobs', 'projectRuns']) {
       for (const r of result[kind]) {
-        let after = 0;
-        histories[r.id] = [];
-        for (;;) {
-          const page = events(r.id, after);
-          histories[r.id].push(...page);
-          if (page.length < 500) break;
-          after = page.at(-1)!.seq;
-        }
+        histories[r.id] = allEvents(r.id);
       }
     }
     return redact({

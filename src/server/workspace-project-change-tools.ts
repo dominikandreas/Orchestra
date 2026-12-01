@@ -1,0 +1,406 @@
+import { Type } from 'typebox';
+import { z } from 'zod';
+import { put, admin, audit, type Row } from './store.js';
+import { summarizeJob } from './protocol.js';
+import { createChange, refreshChange, mergeChange } from './git.js';
+import { enqueue, signalJob } from './jobs.js';
+import { planProjectChange } from './planned-change.js';
+import { startChangePipeline, stopChangePipeline } from './change-pipeline.js';
+import { registerSelf } from './self.js';
+import { usable } from './providers.js';
+import { createAgentJobTools } from './agent-jobs.js';
+import { deleteChangeCascade } from './cleanup.js';
+import {
+  PIPELINE_MODES,
+  PIPELINE_STAGES,
+  THINKING_LEVELS,
+  type ProjectToolRuntime
+} from './workspace-project-tool-helpers.js';
+
+export function createProjectChangeTools(rt: ProjectToolRuntime) {
+  const {
+    turn,
+    session,
+    selection,
+    guardFn,
+    wrapTool,
+    initialIsAdmin,
+    isGlobal,
+    assertNonSelfOrAdmin,
+    resolveProjectRepo,
+    resolveScopedChange,
+    resolveScopedRepo,
+    resolveScopedJob
+  } = rt;
+  const lineage = { workspaceSessionId: session.id, workspaceTurnId: turn.id };
+
+  return [
+    wrapTool(
+      'plan_change',
+      'Create a named, reviewable change request before delegating implementation and start its multi-stage subagent workflow (default adaptive research -> implement -> review -> test -> address). Defaults repoId to the mapped/only project repository.',
+      Type.Object({
+        repoId: Type.Optional(Type.String()),
+        title: Type.String(),
+        description: Type.Optional(Type.String()),
+        target: Type.Optional(Type.String()),
+        startPipeline: Type.Optional(Type.Boolean()),
+        mode: Type.Optional(Type.Union(PIPELINE_MODES.map((v) => Type.Literal(v)))),
+        initialStage: Type.Optional(Type.Union(PIPELINE_STAGES.map((v) => Type.Literal(v)))),
+        thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v))))
+      }),
+      async (a) => {
+        const { user } = guardFn();
+        const repo = resolveProjectRepo(a.repoId);
+        assertNonSelfOrAdmin(repo, 'changes', user);
+        const payload = z
+          .object({
+            title: z.string().trim().min(1).max(200),
+            description: z.string().trim().max(10000).optional(),
+            target: z.string().trim().min(1).max(200).optional(),
+            startPipeline: z.boolean().default(true),
+            mode: z.enum(PIPELINE_MODES).default('adaptive'),
+            initialStage: z.enum(PIPELINE_STAGES).optional(),
+            thinkingLevel: z.enum(THINKING_LEVELS).optional()
+          })
+          .parse(a || {});
+
+        if (payload.startPipeline && (!selection.connectionId || !usable(selection.connectionId, user.id, repo.projectId))) {
+          throw Error('Selected model provider connection is unavailable for pipeline execution');
+        }
+        const change = await planProjectChange(
+          repo.projectId,
+          {
+            repoId: repo.id,
+            title: payload.title,
+            ...(payload.description ? { description: payload.description } : {}),
+            ...(payload.target ? { target: payload.target } : {}),
+            ...(selection.connectionId ? { connectionId: selection.connectionId } : {}),
+            ...(selection.model ? { model: selection.model } : {}),
+            thinkingLevel: payload.thinkingLevel || selection.thinkingLevel || repo.thinkingLevel || 'off',
+            startPipeline: payload.startPipeline,
+            mode: payload.mode,
+            ...(payload.initialStage ? { initialStage: payload.initialStage } : {})
+          },
+          user,
+          () => {
+            guardFn();
+          },
+          lineage
+        );
+        return {
+          ...change,
+          pipeline: change.pipeline
+            ? {
+                id: change.pipeline.id,
+                status: change.pipeline.status,
+                stage: change.pipeline.stage,
+                mode: change.pipeline.mode
+              }
+            : null
+        };
+      }
+    ),
+    wrapTool(
+      'start_change_pipeline',
+      'Start a bounded subagent pipeline (research/design -> implement -> review -> test -> address) for an existing open project change.',
+      Type.Object({
+        changeId: Type.String(),
+        mode: Type.Optional(Type.Union(PIPELINE_MODES.map((v) => Type.Literal(v)))),
+        initialStage: Type.Optional(Type.Union(PIPELINE_STAGES.map((v) => Type.Literal(v)))),
+        prompt: Type.Optional(Type.String()),
+        thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v))))
+      }),
+      (a) => {
+        const { user } = guardFn();
+        const change = resolveScopedChange(a.changeId);
+        const repo = resolveScopedRepo(change.repoId);
+        assertNonSelfOrAdmin(repo, 'pipelines', user);
+        const saved = startChangePipeline(
+          change.id,
+          {
+            mode: a.mode || 'adaptive',
+            ...(a.initialStage ? { initialStage: a.initialStage } : {}),
+            ...(a.prompt ? { prompt: a.prompt } : {}),
+            ...(selection.connectionId ? { connectionId: selection.connectionId } : {}),
+            ...(selection.model ? { model: selection.model } : {}),
+            thinkingLevel: a.thinkingLevel || selection.thinkingLevel || repo.thinkingLevel || 'off'
+          },
+          user,
+          lineage
+        );
+        return { id: saved.id, changeId: saved.changeId, status: saved.status, stage: saved.stage, mode: saved.mode };
+      }
+    ),
+    wrapTool(
+      'stop_change_pipeline',
+      'Stop an active project change pipeline and cancel its current subagent task.',
+      Type.Object({ changeId: Type.String() }),
+      (a) => {
+        resolveScopedChange(a.changeId);
+        return stopChangePipeline(a.changeId, guardFn().user);
+      }
+    ),
+    wrapTool(
+      'start_job',
+      'Delegate implementation, independent review, addressing fixes, conflict resolution, or testing to an isolated subagent job (recommended over direct edits). Defaults repoId to the mapped/only project repository. Use reviewAfter=true on implementation jobs when not using plan_change.',
+      Type.Object({
+        repoId: Type.Optional(Type.String()),
+        changeId: Type.Optional(Type.String()),
+        self: Type.Optional(Type.Boolean()),
+        agentId: Type.Optional(Type.String()),
+        title: Type.Optional(Type.String()),
+        prompt: Type.Optional(Type.String()),
+        kind: Type.Union(['implement', 'review', 'address', 'conflict', 'test', 'coverage', 'improve', 'adapt'].map((v) => Type.Literal(v))),
+        initialStage: Type.Optional(Type.Union(PIPELINE_STAGES.map((v) => Type.Literal(v)))),
+        standalone: Type.Optional(Type.Boolean()),
+        reviewAfter: Type.Optional(Type.Boolean()),
+        autonomy: Type.Optional(Type.Union(['approve', 'prepare', 'auto'].map((v) => Type.Literal(v)))),
+        thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v))))
+      }),
+      async (a) => {
+        const { user } = guardFn();
+        let repo: Row;
+        if (a.self) {
+          if (!admin(user)) {
+            throw Error('Administrator access required for Orchestra self-repository jobs');
+          }
+          repo = await registerSelf();
+          guardFn();
+          if (!isGlobal && repo.projectId !== session.projectId) {
+            throw Error('Orchestra self-repository is not part of this project');
+          }
+        } else {
+          repo = resolveProjectRepo(a.repoId);
+        }
+        if (a.changeId) {
+          const change = resolveScopedChange(a.changeId);
+          if (change.repoId !== repo.id) throw Error('Change belongs to another repository');
+        }
+        if (repo.self) {
+          assertNonSelfOrAdmin(repo, 'jobs', user);
+          const standaloneReadOnly = a.standalone === true || (!a.initialStage && ['review', 'test'].includes(a.kind));
+          if (standaloneReadOnly) {
+            if (!['review', 'test'].includes(a.kind)) {
+              throw Error('Only read-only review or test jobs can run standalone on Orchestra; code changes must use the tracked adaptive pipeline.');
+            }
+            const job = enqueue(
+              {
+                repoId: repo.id,
+                changeId: a.changeId,
+                title: a.title,
+                prompt: a.prompt,
+                kind: a.kind,
+                autonomy: 'prepare',
+                connectionId: selection.connectionId || undefined,
+                model: selection.model || undefined,
+                thinkingLevel: a.thinkingLevel || selection.thinkingLevel || repo.thinkingLevel || 'off',
+                ...lineage,
+                reviewAfter: false
+              },
+              user
+            );
+            return summarizeJob(job);
+          }
+          const initialStage = a.initialStage || (a.changeId && a.kind === 'address' ? 'address' : 'research');
+          const settings = {
+            mode: 'adaptive' as const,
+            initialStage,
+            ...(selection.connectionId ? { connectionId: selection.connectionId } : {}),
+            ...(selection.model ? { model: selection.model } : {}),
+            thinkingLevel: a.thinkingLevel || selection.thinkingLevel || repo.thinkingLevel || 'off',
+            ...(a.prompt ? { prompt: a.prompt } : {})
+          };
+          if (a.changeId) {
+            const saved = startChangePipeline(a.changeId, settings, user, lineage);
+            return { id: saved.id, changeId: saved.changeId, status: saved.status, stage: saved.stage, mode: saved.mode };
+          }
+          const planned = await planProjectChange(
+            repo.projectId,
+            {
+              repoId: repo.id,
+              title: a.title || 'Improve Orchestra',
+              ...(a.prompt ? { description: a.prompt } : {}),
+              mode: 'adaptive',
+              initialStage,
+              ...(selection.connectionId ? { connectionId: selection.connectionId } : {}),
+              ...(selection.model ? { model: selection.model } : {}),
+              thinkingLevel: settings.thinkingLevel
+            },
+            user,
+            () => {
+              guardFn();
+            },
+            lineage
+          );
+          if (planned.pipeline) {
+            return {
+              ...planned,
+              pipeline: {
+                id: planned.pipeline.id,
+                status: planned.pipeline.status,
+                stage: planned.pipeline.stage,
+                mode: planned.pipeline.mode
+              }
+            };
+          }
+          return { ...planned, pipeline: null };
+        }
+        const job = enqueue(
+          {
+            ...a,
+            repoId: repo.id,
+            ...(selection.connectionId ? { connectionId: selection.connectionId } : {}),
+            ...(selection.model ? { model: selection.model } : {}),
+            thinkingLevel: a.thinkingLevel || selection.thinkingLevel || repo.thinkingLevel || 'off',
+            ...lineage,
+            reviewAfter: a.reviewAfter === true
+          },
+          user
+        );
+        return summarizeJob(job);
+      }
+    ),
+    wrapTool(
+      'steer_job',
+      'Steer, follow up, or cancel a job.',
+      Type.Object({
+        jobId: Type.String(),
+        action: Type.Union(['steer', 'followup', 'cancel'].map((v) => Type.Literal(v))),
+        text: Type.Optional(Type.String())
+      }),
+      (a) => {
+        resolveScopedJob(a.jobId);
+        if (!['steer', 'followup', 'cancel'].includes(a.action)) throw Error('Invalid job action');
+        if (a.action !== 'cancel' && !a.text?.trim()) throw Error('A steering message is required');
+        signalJob(a.jobId, a.action, a.text);
+        return { ok: true, jobId: a.jobId };
+      }
+    ),
+    ...createAgentJobTools(
+      {
+        kind: 'workspace',
+        projectId: session.projectId,
+        threadId: session.id,
+        runId: turn.id,
+        userId: turn.authorId,
+        deviceId: turn.deviceId,
+        isAdmin: initialIsAdmin
+      },
+      selection,
+      () => guardFn().user,
+      wrapTool
+    ),
+    wrapTool(
+      'create_change',
+      'Create an open change request from an existing source branch to a target branch in a project repository.',
+      Type.Object({
+        repoId: Type.Optional(Type.String()),
+        source: Type.String(),
+        target: Type.Optional(Type.String()),
+        title: Type.String()
+      }),
+      async (a) => {
+        const { user } = guardFn();
+        const repo = resolveProjectRepo(a.repoId);
+        assertNonSelfOrAdmin(repo, 'changes', user);
+        const target = a.target?.trim() || repo.base || 'main';
+        const c = await createChange(repo, a.source.trim(), target, a.title.trim(), user.id);
+        audit(user.id, 'change.create', c.id);
+        return c;
+      }
+    ),
+    wrapTool(
+      'refresh_change',
+      'Refresh a change request revisions (sourceSha, targetSha, merge conflict status) against Git before reviewing, testing, or merging.',
+      Type.Object({ changeId: Type.String() }),
+      async (a) => {
+        const c = resolveScopedChange(a.changeId);
+        return await refreshChange(c);
+      }
+    ),
+    wrapTool(
+      'merge_change',
+      'Merge an open change request into its target branch. Normal merges strictly enforce configured repository test and review gates. Only administrators may pass force=true with an explicit reason.',
+      Type.Object({
+        changeId: Type.String(),
+        sourceSha: Type.Optional(Type.String()),
+        targetSha: Type.Optional(Type.String()),
+        force: Type.Optional(Type.Boolean()),
+        reason: Type.Optional(Type.String())
+      }),
+      async (a) => {
+        const { user } = guardFn();
+        const c = resolveScopedChange(a.changeId);
+        const repo = resolveScopedRepo(c.repoId);
+        assertNonSelfOrAdmin(repo, 'merges', user);
+        if (a.force) {
+          if (!admin(user)) throw Error('Only administrators can force-merge a change');
+          if (!a.reason?.trim()) throw Error('Force merge requires a reason');
+        }
+        const opts =
+          a.sourceSha || a.targetSha || a.force
+            ? {
+                sourceSha: a.sourceSha || c.sourceSha,
+                targetSha: a.targetSha || c.targetSha,
+                ...(a.force ? { force: { actorId: user.id, reason: a.reason.trim() } } : {})
+              }
+            : undefined;
+        const merged = await mergeChange(c.id, opts);
+        audit(user.id, 'change.merge', merged.id);
+        return {
+          id: merged.id,
+          repoId: merged.repoId,
+          projectId: merged.projectId,
+          title: merged.title,
+          status: merged.status,
+          source: merged.source,
+          target: merged.target,
+          sourceSha: merged.sourceSha,
+          targetSha: merged.targetSha,
+          mergedSha: merged.mergedSha
+        };
+      }
+    ),
+    wrapTool(
+      'close_change',
+      'Decline or close an open change request without merging.',
+      Type.Object({
+        changeId: Type.String(),
+        reason: Type.Optional(Type.String())
+      }),
+      (a) => {
+        const { user } = guardFn();
+        const c = resolveScopedChange(a.changeId);
+        const repo = resolveScopedRepo(c.repoId);
+        assertNonSelfOrAdmin(repo, 'changes', user);
+        if (c.status !== 'open') throw Error('Only open change requests can be closed');
+        const updated = put('changes', {
+          id: c.id,
+          status: 'closed',
+          closedBy: user.id,
+          closedAt: new Date().toISOString(),
+          ...(a.reason?.trim() ? { closeReason: a.reason.trim() } : {})
+        });
+        audit(user.id, 'change.close', c.id);
+        return updated;
+      }
+    ),
+    wrapTool(
+      'delete_change',
+      'Permanently delete a change request and its associated comments, reviews, test checks, pipelines, and threads. Allowed for administrators or the change author.',
+      Type.Object({ changeId: Type.String() }),
+      async (a) => {
+        const { user } = guardFn();
+        const c = resolveScopedChange(a.changeId);
+        const repo = resolveScopedRepo(c.repoId);
+        assertNonSelfOrAdmin(repo, 'changes', user);
+        if (!admin(user) && c.authorId !== user.id) {
+          throw Error('Only administrators or the change author can delete a change');
+        }
+        await deleteChangeCascade(c);
+        audit(user.id, 'change.delete', c.id);
+        return { ok: true, id: c.id };
+      }
+    )
+  ];
+}

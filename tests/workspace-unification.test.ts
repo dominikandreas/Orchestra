@@ -1520,3 +1520,161 @@ test('Regression: forkSession clears transient restart/device fields and include
   assert.equal(snapAtT3.compactions.length, 2);
   assert.equal(snapAtT3.events.filter((e: any) => e.type === 'compaction').length, 2);
 });
+
+test('Transcript mutations lock out concurrent turns/compactions, propagate JSONL errors atomically, and query compactions via index', async () => {
+  const { readdir } = await import('node:fs/promises');
+  const slowServer = http.createServer(async (req, res) => {
+    for await (const _ of req) {}
+    await new Promise((r) => setTimeout(r, 250));
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.write(
+      `data: ${JSON.stringify({
+        id: 'slow-compact',
+        object: 'chat.completion.chunk',
+        created: Math.floor(Date.now() / 1000),
+        model: 'fixture',
+        choices: [{ index: 0, delta: { role: 'assistant', content: 'Compacted summary' }, finish_reason: 'stop' }]
+      })}\n\n`
+    );
+    res.end('data: [DONE]\n\n');
+  });
+  await new Promise<void>((r) => slowServer.listen(0, '127.0.0.1', () => r()));
+  const slowPort = (slowServer.address() as any).port;
+  const slowConn = s.put('connections', {
+    name: 'Slow Compact Fixture',
+    provider: 'slow-fixture',
+    ownerId: adminUser.id,
+    shared: true,
+    projects: [projectA.id],
+    status: 'connected',
+    secret: s.encrypt({ type: 'api_key', key: 'slow-key' }),
+    config: {
+      name: 'Slow Compact Fixture',
+      api: 'openai-completions',
+      baseUrl: `http://127.0.0.1:${slowPort}/v1`,
+      models: [
+        {
+          id: 'fixture',
+          name: 'Fixture',
+          reasoning: false,
+          input: ['text'],
+          contextWindow: 32000,
+          maxTokens: 2048,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+        }
+      ]
+    }
+  });
+
+  try {
+    const sessRes = await api('POST', `/api/workspace/projects/${projectA.id}/sessions`, adminToken, {
+      title: 'Concurrency and Atomicity',
+      connectionId: connection.id,
+      model: 'fixture'
+    });
+    assert.equal(sessRes.statusCode, 200);
+    const sess = sessRes.json();
+
+    const filler = 'x'.repeat(2400);
+    for (let i = 1; i <= 2; i++) {
+      const msgRes = await api('POST', `/api/workspace/sessions/${sess.id}/messages`, adminToken, {
+        message: `Turn ${i} ${filler}`,
+        connectionId: connection.id,
+        model: 'fixture'
+      });
+      assert.equal(msgRes.statusCode, 200);
+      const done = await waitTurn(msgRes.json().id);
+      assert.equal(done.status, 'completed', done.error);
+    }
+
+    const turnsBefore = s.all('workspaceTurns').filter((t) => t.sessionId === sess.id);
+    assert.equal(turnsBefore.length, 2);
+
+    // 1. Concurrent compactSession locks out startTurn, editTurn, deleteTurn, forkSession, deleteSession, and a 2nd compactSession
+    const compacting = w.compactSession(adminUser.id, adminDevice.id, sess.id, {
+      connectionId: slowConn.id,
+      model: 'fixture',
+      instructions: 'Slow compaction'
+    });
+
+    await assert.rejects(
+      () => w.compactSession(adminUser.id, adminDevice.id, sess.id, { connectionId: slowConn.id, model: 'fixture' }),
+      (e: any) => e?.statusCode === 409
+    );
+    await assert.rejects(
+      () =>
+        w.startTurn(adminUser.id, adminDevice.id, sess.id, {
+          message: 'Blocked during compaction',
+          connectionId: connection.id,
+          model: 'fixture',
+          allowEdits: false,
+          allowCommands: false
+        }),
+      (e: any) => e?.statusCode === 409
+    );
+    await assert.rejects(
+      () => w.editTurn(adminUser.id, adminDevice.id, sess.id, turnsBefore[0].id, 'Edited during compact'),
+      (e: any) => e?.statusCode === 409
+    );
+    await assert.rejects(
+      () => w.deleteTurn(adminUser.id, adminDevice.id, sess.id, turnsBefore[0].id),
+      (e: any) => e?.statusCode === 409
+    );
+    await assert.rejects(
+      () => w.forkSession(adminUser.id, adminDevice.id, sess.id, { title: 'Fork during compact' }),
+      (e: any) => e?.statusCode === 409
+    );
+    await assert.rejects(
+      () => w.deleteSession(adminUser.id, adminDevice.id, sess.id),
+      (e: any) => e?.statusCode === 409
+    );
+
+    const compactResult = await compacting;
+    assert.equal(compactResult.ok, true);
+
+    // 2. Indexed compaction query merges compaction events without reading non-compaction events
+    s.event(sess.id, 'compaction', {
+      manual: true,
+      summary: 'Synthetic indexed compaction',
+      tokensBefore: 12345,
+      estimatedTokensAfter: 1200
+    });
+    const indexedCompactions = s.eventsByType(sess.id, 'compaction');
+    assert.ok(indexedCompactions.some((e: any) => e.data?.summary === 'Synthetic indexed compaction'));
+    const stats = w.getSessionTokensAndCompactions(s.get('workspaceSessions', sess.id)!);
+    assert.ok(stats.compactions.some((c: any) => c.summary === 'Synthetic indexed compaction'));
+
+    // 3. Corrupt JSONL causes editTurn, deleteTurn, and forkSession to propagate errors without partial SQLite writes or leftover .tmp/dirs
+    const sf = w.resolveWorkspaceSessionFile(s.get('workspaceSessions', sess.id)!)!;
+    assert.ok(sf && existsSync(sf));
+    const originalJsonl = await readFile(sf, 'utf8');
+    await writeFile(sf, originalJsonl + '{bad json line\n', 'utf8');
+
+    const sessionCountBefore = s.all('workspaceSessions').length;
+    const eventCountBefore = s.allEvents(sess.id).length;
+
+    await assert.rejects(() => w.editTurn(adminUser.id, adminDevice.id, sess.id, turnsBefore[0].id, 'Should fail cleanly'));
+    assert.equal(s.get('workspaceTurns', turnsBefore[0].id)?.message.startsWith('Turn 1'), true);
+
+    await assert.rejects(() => w.deleteTurn(adminUser.id, adminDevice.id, sess.id, turnsBefore[1].id));
+    assert.ok(s.get('workspaceTurns', turnsBefore[1].id));
+    assert.equal(s.allEvents(sess.id).length, eventCountBefore);
+
+    const dirsBefore = await readdir(join(s.dataDir, 'workspace-sessions'));
+    await assert.rejects(() => w.forkSession(adminUser.id, adminDevice.id, sess.id, { upToTurnId: turnsBefore[0].id }));
+    assert.equal(s.all('workspaceSessions').length, sessionCountBefore);
+    const dirsAfter = await readdir(join(s.dataDir, 'workspace-sessions'));
+    assert.deepEqual(dirsAfter, dirsBefore, 'Failed forkSession must clean up target session directory');
+
+    const filesInSessDir = await readdir(join(s.dataDir, 'workspace-sessions', sess.id));
+    assert.equal(filesInSessDir.some((f) => f.endsWith('.tmp')), false, 'No leftover .tmp files');
+
+    // Restore valid JSONL and confirm normal edit works after error
+    await writeFile(sf, originalJsonl, 'utf8');
+    const edited = w.editTurn(adminUser.id, adminDevice.id, sess.id, turnsBefore[0].id, 'Cleanly edited after recovery');
+    assert.equal(edited.message, 'Cleanly edited after recovery');
+  } finally {
+    s.del('connections', slowConn.id);
+    await new Promise<void>((r) => slowServer.close(() => r()));
+  }
+});

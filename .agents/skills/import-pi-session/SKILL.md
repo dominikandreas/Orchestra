@@ -14,23 +14,23 @@ This skill guides you through migrating or importing external Pi coding agent co
 
 ## Quick Start (Automated Script)
 
-Run the bundled migration script:
+Run the repository migration script from the Orchestra repository root:
 
 ```bash
 # Move session into Global Admin Workspace (__global__) (default)
-node .agents/skills/import-pi-session/scripts/import-pi-session.mjs <session-file-path>
+node scripts/import-pi-session.mjs <session-file-path>
 
 # Copy session into a specific project (leave source file untouched)
-node .agents/skills/import-pi-session/scripts/import-pi-session.mjs <session-file-path> --copy --project=<projectId>
+node scripts/import-pi-session.mjs <session-file-path> --copy --project=<projectId>
 
 # Dry-run validation
-node .agents/skills/import-pi-session/scripts/import-pi-session.mjs <session-file-path> --dry-run
+node scripts/import-pi-session.mjs <session-file-path> --dry-run
 ```
 
 Optional CLI flags:
 - `--copy`: Keep original file (default is `--move`).
 - `--dry-run`: Test parse and output plan without making disk or database changes.
-- `--data-dir=<dir>`: Target Orchestra data directory (defaults to `.data` or `$ORCHESTRA_DATA_DIR`).
+- `--data-dir=<dir>`: Target Orchestra data directory (defaults to `$ORCHESTRA_DATA_DIR`, `$RELAY_DATA_DIR`, or `.data` in the repository root).
 - `--project=<projectId>`: Target project ID (`__global__` Global Admin Workspace by default).
 - `--title=<title>`: Custom session title (defaults to the first user prompt truncated to 80 chars).
 
@@ -39,17 +39,17 @@ Optional CLI flags:
 ## What the Migration Performs
 
 1. **Session Parsing & Integrity Check**:
-   - Parses the Pi session JSONL to extract the session ID, model, provider, thinking level, and conversational turns.
+   - Parses the Pi session JSONL to extract and strictly validate the UUID session ID, model, provider, thinking level, and conversational turns.
    - Extracts all user messages, assistant responses, and thinking traces.
-2. **File Migration**:
-   - Places the `.jsonl` file in Orchestra's workspace sessions directory:
+2. **File Migration & Database Synchronization (`relay.sqlite`)**:
+   - Copies the `.jsonl` file to Orchestra's workspace sessions directory:
      `<dataDir>/workspace-sessions/<sessionId>/<filename>.jsonl`
-   - Verifies byte size and SHA-256 checksum match before unlinking the source file.
-3. **Database Records Synchronization (`relay.sqlite`)**:
+   - Verifies byte size and SHA-256 checksum match.
    - **`workspaceSessions`**: Stores session metadata (`projectId`, `agentId`, `agentName`, `mode`, `permissionMode`, `sessionFile`).
    - **`workspaceTurns`**: Creates chronological completed turn records (`promptPersisted: true`) linked to `sessionId`.
-   - **`events`**: Inserts `user`, `thinking`, and `result` events under `job = <sessionId>` with `turnId`.
-4. **Resumability Verification**:
+   - **`events`**: Inserts `user`, `thinking`, `tool`, `compaction`, and `result` events under `job = <sessionId>` with `turnId`.
+   - In `--move` mode, unlinks the source file only after the SQLite transaction commits; if the database transaction fails, the copied destination file is cleaned up and the source file is preserved.
+3. **Resumability Verification**:
    - Verifies the migrated file can be opened by `SessionManager.open(destFile)`.
 
 For detailed data schemas and entity relationships, see [session-schema.md](./references/session-schema.md).

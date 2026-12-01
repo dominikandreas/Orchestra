@@ -63,10 +63,8 @@ Existing session/change URLs and stored records are preserved. The global naviga
 
 Do not rewrite existing sessions or change Git refs during migration. Old task and change URLs continue to work. Never test against production or the live `.data` directory. Use isolated temporary SQLite/Git fixtures and a separate local server for browser tests. Build/typecheck and existing suites are required; browser validation should use Chrome MCP where available. Unavailable credentials/services or skipped checks must be reported rather than called passing.
 
-## Validation of this implementation
+## Verification scope
 
-- `npm run build`: TypeScript and production build pass.
-- `ORCHESTRA_DOCKER_TEST=1 npm test`: **113 passed, zero skipped**. Docker integration uses a deterministic loopback model fixture, not paid/live provider credentials. Includes the complete design/research/implement/review/test pipeline reaching ready without merging on an auto-capable repository.
-- Real headless Chrome through Chrome DevTools MCP: project creation, repository-independent knowledge save/read/reload, project/change coordinator visibility, planned change creation with a meaningful branch and empty initial diff, file navigation, poll-safe inline drafts, new-side comments, and deleted-line old-side comments with exact row association after reload all pass. Reproduction: `tests/browser-redesign.md`.
-- Browser tests are DOM-driven MCP interaction, not pointer-hit-testing, mobile or a complete accessibility audit. Actual live-provider quality and production rollout are not validated here.
-- Existing production data was not used, rewritten or deployed. Existing uncommitted work was retained.
+- `npm run build`: verifies TypeScript compilation and the Vite production bundle.
+- `ORCHESTRA_DOCKER_TEST=1 npm test`: runs the full suite including Docker-isolated Pi worker tests against a deterministic loopback model fixture (no paid or live provider credentials required).
+- Automated unit and JSDOM UI tests exercise isolated temporary SQLite/Git fixtures rather than production `.data` directories.

@@ -1,11 +1,23 @@
 #!/usr/bin/env node
 
-import { mkdirSync, copyFileSync, unlinkSync, statSync, readFileSync, chmodSync, existsSync } from 'node:fs';
-import { resolve, join, basename } from 'node:path';
+import {
+  mkdirSync,
+  copyFileSync,
+  unlinkSync,
+  statSync,
+  readFileSync,
+  chmodSync,
+  existsSync,
+  readdirSync,
+  rmdirSync
+} from 'node:fs';
+import { resolve, join, basename, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 
 const GLOBAL_WORKSPACE_PROJECT_ID = '__global__';
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * Generate a UUIDv7 based on timestamp in ms and a local sequence index.
@@ -20,6 +32,32 @@ export function uuidv7(timestampMs, index = 0) {
 
 export function hash(buffer) {
   return createHash('sha256').update(buffer).digest('hex');
+}
+
+/**
+ * Validate and extract a UUID session ID from session metadata or fallback filename.
+ * Rejects path traversal, empty values, and non-UUID identifiers.
+ */
+export function resolveValidatedSessionId(sessionMeta, absSource) {
+  if (
+    sessionMeta &&
+    Object.prototype.hasOwnProperty.call(sessionMeta, 'id') &&
+    sessionMeta.id !== undefined &&
+    sessionMeta.id !== null
+  ) {
+    if (typeof sessionMeta.id !== 'string' || !UUID_RE.test(sessionMeta.id)) {
+      throw new Error(`Invalid session ID in session metadata: ${String(sessionMeta.id)}`);
+    }
+    return sessionMeta.id;
+  }
+
+  const fileMatch = basename(absSource).match(
+    /(?:^|_)([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i
+  );
+  if (!fileMatch) {
+    throw new Error(`Could not determine valid UUID session ID from: ${absSource}`);
+  }
+  return fileMatch[1];
 }
 
 /**
@@ -119,21 +157,38 @@ export async function importPiSession(sourcePath, options = {}) {
     verbose = true
   } = options;
 
+  if (mode !== 'move' && mode !== 'copy') {
+    throw new Error(`Invalid transfer mode "${mode}". Expected "move" or "copy".`);
+  }
+
   const log = (...args) => {
     if (verbose) console.log(...args);
   };
 
   log(`[import-pi-session] Reading source session: ${absSource}`);
   const parsed = parseSessionJsonl(absSource);
+  const sessionId = resolveValidatedSessionId(parsed.sessionMeta, absSource);
 
-  const sessionId =
-    parsed.sessionMeta?.id || basename(absSource).replace(/.*_([a-f0-9-]+)\.jsonl$/, '$1');
-  if (!sessionId) {
-    throw new Error(`Could not determine session ID from: ${absSource}`);
+  const sessionsRoot = resolve(dataDir, 'workspace-sessions');
+  const destDir = resolve(sessionsRoot, sessionId);
+  const srcFilename = basename(absSource);
+  if (
+    !srcFilename ||
+    srcFilename === '.' ||
+    srcFilename === '..' ||
+    srcFilename.includes('/') ||
+    srcFilename.includes('\\') ||
+    srcFilename.includes('\0')
+  ) {
+    throw new Error(`Unsafe source filename: ${srcFilename}`);
   }
-
-  const destDir = join(dataDir, 'workspace-sessions', sessionId);
-  const destFile = join(destDir, basename(absSource));
+  const destFile = resolve(destDir, srcFilename);
+  if (!destDir.startsWith(sessionsRoot + sep) || !destFile.startsWith(destDir + sep)) {
+    throw new Error('Resolved destination path escapes workspace-sessions directory');
+  }
+  if (absSource === destFile) {
+    throw new Error(`Source file is already at destination path: ${destFile}`);
+  }
 
   log(`[import-pi-session] Workspace Session ID: ${sessionId}`);
   log(`[import-pi-session] Target Project: ${projectId}`);
@@ -144,312 +199,347 @@ export async function importPiSession(sourcePath, options = {}) {
     throw new Error(`Orchestra database not found at ${dbPath}. Verify dataDir.`);
   }
   const db = new DatabaseSync(dbPath);
+  let derivedTitle = explicitTitle || 'Imported Pi Conversation';
 
-  if (projectId !== GLOBAL_WORKSPACE_PROJECT_ID) {
-    const projRow = db
-      .prepare('SELECT data FROM records WHERE kind = ? AND id = ?')
-      .get('projects', projectId);
-    if (!projRow) {
-      throw new Error(`Target project "${projectId}" not found in database records`);
-    }
-  }
-
-  let authorId = explicitUserId;
-  if (!authorId) {
-    const users = db
-      .prepare('SELECT data FROM records WHERE kind = ?')
-      .all('users')
-      .map((r) => JSON.parse(r.data));
-    const ownerOrAdmin = users.find((u) => !u.disabled && (u.role === 'owner' || u.role === 'admin'));
-    authorId = ownerOrAdmin?.id || users[0]?.id;
-    if (!authorId) throw new Error('No user found in database records');
-  }
-
-  const devices = db
-    .prepare('SELECT data FROM records WHERE kind = ?')
-    .all('devices')
-    .map((r) => JSON.parse(r.data));
-  const deviceId = devices.find((d) => d.userId === authorId)?.id || 'imported-pi';
-
-  let connectionId = explicitConnectionId;
-  const conns = db
-    .prepare('SELECT data FROM records WHERE kind = ?')
-    .all('connections')
-    .map((r) => JSON.parse(r.data));
-  const connected = conns.filter((c) => c.status === 'connected');
-
-  if (!connectionId) {
-    if (parsed.provider) {
-      const match = connected.find(
-        (c) =>
-          c.provider === parsed.provider ||
-          (parsed.provider === 'agy' && c.name?.toLowerCase().includes('agy'))
-      );
-      if (match) connectionId = match.id;
-    }
-    if (!connectionId) {
-      connectionId = connected[0]?.id || conns[0]?.id;
-    }
-  }
-
-  const model = parsed.model || 'gemini-3.8-flash';
-  const thinkingLevel = parsed.thinkingLevel || 'medium';
-
-  const firstTurn = parsed.turns[0];
-  const derivedTitle =
-    explicitTitle ||
-    (firstTurn?.userText
-      ? firstTurn.userText.slice(0, 80).replace(/\s+/g, ' ').trim()
-      : 'Imported Pi Conversation');
-
-  const sessionCreated =
-    parsed.sessionMeta?.timestamp || firstTurn?.userTimestamp || new Date().toISOString();
-  const lastTurn = parsed.turns[parsed.turns.length - 1];
-  const lastAssistantEntry = lastTurn?.assistantEntries[lastTurn.assistantEntries.length - 1];
-  const sessionUpdated =
-    lastAssistantEntry?.timestamp || lastTurn?.userTimestamp || sessionCreated;
-
-  log(`[import-pi-session] Target config:`);
-  log(`  - Session ID: ${sessionId}`);
-  log(`  - Project ID: ${projectId}`);
-  log(`  - Title: "${derivedTitle}"`);
-  log(`  - Author ID: ${authorId}`);
-  log(`  - Connection ID: ${connectionId || '(none)'}`);
-  log(`  - Model: ${model}`);
-  log(`  - Thinking Level: ${thinkingLevel}`);
-  log(`  - Destination File: ${destFile}`);
-  log(`  - Transfer Mode: ${mode}`);
-
-  if (dryRun) {
-    log(`[import-pi-session] DRY-RUN complete. No files moved or database rows modified.`);
-    return {
-      sessionId,
-      projectId,
-      title: derivedTitle,
-      destFile,
-      sessionFile: destFile,
-      turnsCount: parsed.turns.length,
-      turnsImported: parsed.turns.length,
-      dryRun: true
-    };
-  }
-
-  log(`[import-pi-session] Step 1: Copying session file...`);
-  mkdirSync(destDir, { recursive: true, mode: 0o700 });
-  copyFileSync(absSource, destFile);
-  chmodSync(destFile, 0o600);
-
-  const srcStat = statSync(absSource);
-  const dstStat = statSync(destFile);
-  if (srcStat.size !== dstStat.size) {
-    throw new Error(`File size mismatch after copy: ${srcStat.size} vs ${dstStat.size}`);
-  }
-  const srcHash = hash(readFileSync(absSource));
-  const dstHash = hash(readFileSync(destFile));
-  if (srcHash !== dstHash) {
-    throw new Error(`File SHA256 checksum mismatch after copy: ${srcHash} vs ${dstHash}`);
-  }
-  log(
-    `[import-pi-session] Copy verified (${dstStat.size} bytes, sha256: ${dstHash.slice(0, 16)}...)`
-  );
-
-  if (mode === 'move') {
-    log(`[import-pi-session] Step 2: Removing source file to complete move...`);
-    unlinkSync(absSource);
-  }
-
-  log(
-    `[import-pi-session] Step 3: Populating database records (workspaceSessions, workspaceTurns, events)...`
-  );
-
-  const defaultIdentity =
-    projectId === GLOBAL_WORKSPACE_PROJECT_ID
-      ? 'You are Orchestra, the Global Assistant coordinating projects, hosts, plugins, releases, and subagents.'
-      : 'You are Orchestra, the Project Assistant orchestrating subagents, reviews, merges, and deployments.';
-
-  const sessionRecord = {
-    id: sessionId,
-    projectId,
-    agentId: 'orchestra',
-    agentName: 'Orchestra',
-    identity: defaultIdentity,
-    title: derivedTitle,
-    titleLocked: true,
-    mode: 'host',
-    permissionMode: 'manual',
-    authorId,
-    status: 'idle',
-    ...(connectionId ? { connectionId } : {}),
-    model,
-    thinkingLevel,
-    sessionFile: destFile,
-    created: sessionCreated,
-    updated: sessionUpdated
-  };
-
-  db.exec('BEGIN IMMEDIATE');
   try {
-    db.prepare('INSERT OR REPLACE INTO records(kind, id, data) VALUES(?, ?, ?)').run(
-      'workspaceSessions',
-      sessionId,
-      JSON.stringify(sessionRecord)
-    );
-
-    const compactionsByTurn = new Map();
-    let seenTurnIdx = -1;
-    for (const entry of parsed.entries) {
-      if (entry?.type === 'message' && entry.message?.role === 'user') {
-        seenTurnIdx += 1;
-      } else if (entry?.type === 'compaction') {
-        const list = compactionsByTurn.get(seenTurnIdx) || [];
-        list.push(entry);
-        compactionsByTurn.set(seenTurnIdx, list);
+    if (projectId !== GLOBAL_WORKSPACE_PROJECT_ID) {
+      const projRow = db
+        .prepare('SELECT data FROM records WHERE kind = ? AND id = ?')
+        .get('projects', projectId);
+      if (!projRow) {
+        throw new Error(`Target project "${projectId}" not found in database records`);
       }
     }
 
-    const insertCompaction = (comp, fallbackTs) => {
-      db.prepare('INSERT INTO events(job, type, data, created) VALUES(?, ?, ?, ?)').run(
-        sessionId,
-        'compaction',
-        JSON.stringify({
-          ...(comp.id ? { id: comp.id } : {}),
-          summary: comp.summary || '',
-          ...(comp.tokensBefore !== undefined ? { tokensBefore: comp.tokensBefore } : {}),
-          ...(comp.firstKeptEntryId ? { firstKeptEntryId: comp.firstKeptEntryId } : {})
-        }),
-        comp.timestamp || fallbackTs
-      );
-    };
-
-    for (const comp of compactionsByTurn.get(-1) || []) {
-      insertCompaction(comp, sessionCreated);
+    let authorId = explicitUserId;
+    if (!authorId) {
+      const users = db
+        .prepare('SELECT data FROM records WHERE kind = ?')
+        .all('users')
+        .map((r) => JSON.parse(r.data));
+      const ownerOrAdmin = users.find((u) => !u.disabled && (u.role === 'owner' || u.role === 'admin'));
+      authorId = ownerOrAdmin?.id || users[0]?.id;
+      if (!authorId) throw new Error('No user found in database records');
     }
 
-    let seq = 0;
-    for (let i = 0; i < parsed.turns.length; i++) {
-      const turn = parsed.turns[i];
-      const uTime = new Date(turn.userTimestamp).getTime() || Date.now();
-      const turnId = uuidv7(uTime, seq++);
+    const devices = db
+      .prepare('SELECT data FROM records WHERE kind = ?')
+      .all('devices')
+      .map((r) => JSON.parse(r.data));
+    const deviceId = devices.find((d) => d.userId === authorId)?.id || 'imported-pi';
 
-      const thinkingParts = [];
-      const toolCalls = [];
-      const textEntries = [];
-      for (const a of turn.assistantEntries) {
-        const content = Array.isArray(a.message?.content)
-          ? a.message.content
-          : [a.message?.content];
-        for (const c of content) {
-          if (!c) continue;
-          if (c.type === 'thinking' && c.thinking) {
-            thinkingParts.push({
-              text: c.thinking,
-              timestamp: a.timestamp || a.message?.timestamp
-            });
-          }
-          if ((c.type === 'toolCall' || c.type === 'tool_use') && c.name) {
-            toolCalls.push({
-              id: c.id || uuidv7(uTime, seq++),
-              name: c.name,
-              args: c.arguments ?? c.input ?? {},
-              timestamp: a.timestamp || a.message?.timestamp
-            });
-          }
-          if (c.type === 'text' && c.text && c.text.trim()) {
-            textEntries.push({
-              text: c.text.trim(),
-              timestamp: a.timestamp || a.message?.timestamp
-            });
-          }
+    let connectionId = explicitConnectionId;
+    const conns = db
+      .prepare('SELECT data FROM records WHERE kind = ?')
+      .all('connections')
+      .map((r) => JSON.parse(r.data));
+    const connected = conns.filter((c) => c.status === 'connected');
+
+    if (!connectionId) {
+      if (parsed.provider) {
+        const match = connected.find(
+          (c) =>
+            c.provider === parsed.provider ||
+            (parsed.provider === 'agy' && c.name?.toLowerCase().includes('agy'))
+        );
+        if (match) connectionId = match.id;
+      }
+      if (!connectionId) {
+        connectionId = connected[0]?.id || conns[0]?.id;
+      }
+    }
+
+    const model = parsed.model || 'gemini-3.8-flash';
+    const thinkingLevel = parsed.thinkingLevel || 'medium';
+
+    const firstTurn = parsed.turns[0];
+    derivedTitle =
+      explicitTitle ||
+      (firstTurn?.userText
+        ? firstTurn.userText.slice(0, 80).replace(/\s+/g, ' ').trim()
+        : 'Imported Pi Conversation');
+
+    const sessionCreated =
+      parsed.sessionMeta?.timestamp || firstTurn?.userTimestamp || new Date().toISOString();
+    const lastTurn = parsed.turns[parsed.turns.length - 1];
+    const lastAssistantEntry = lastTurn?.assistantEntries[lastTurn.assistantEntries.length - 1];
+    const sessionUpdated =
+      lastAssistantEntry?.timestamp || lastTurn?.userTimestamp || sessionCreated;
+
+    log(`[import-pi-session] Target config:`);
+    log(`  - Session ID: ${sessionId}`);
+    log(`  - Project ID: ${projectId}`);
+    log(`  - Title: "${derivedTitle}"`);
+    log(`  - Author ID: ${authorId}`);
+    log(`  - Connection ID: ${connectionId || '(none)'}`);
+    log(`  - Model: ${model}`);
+    log(`  - Thinking Level: ${thinkingLevel}`);
+    log(`  - Destination File: ${destFile}`);
+    log(`  - Transfer Mode: ${mode}`);
+
+    if (dryRun) {
+      log(`[import-pi-session] DRY-RUN complete. No files moved or database rows modified.`);
+      return {
+        sessionId,
+        projectId,
+        title: derivedTitle,
+        destFile,
+        sessionFile: destFile,
+        turnsCount: parsed.turns.length,
+        turnsImported: parsed.turns.length,
+        dryRun: true
+      };
+    }
+
+    const defaultIdentity =
+      projectId === GLOBAL_WORKSPACE_PROJECT_ID
+        ? 'You are Orchestra, the Global Assistant coordinating projects, hosts, plugins, releases, and subagents.'
+        : 'You are Orchestra, the Project Assistant orchestrating subagents, reviews, merges, and deployments.';
+
+    const sessionRecord = {
+      id: sessionId,
+      projectId,
+      agentId: 'orchestra',
+      agentName: 'Orchestra',
+      identity: defaultIdentity,
+      title: derivedTitle,
+      titleLocked: true,
+      mode: 'host',
+      permissionMode: 'manual',
+      authorId,
+      status: 'idle',
+      ...(connectionId ? { connectionId } : {}),
+      model,
+      thinkingLevel,
+      sessionFile: destFile,
+      created: sessionCreated,
+      updated: sessionUpdated
+    };
+
+    const destDirExisted = existsSync(destDir);
+    const destFileExisted = existsSync(destFile);
+    let destWritten = false;
+    let txStarted = false;
+
+    try {
+      log(`[import-pi-session] Step 1: Copying session file...`);
+      mkdirSync(destDir, { recursive: true, mode: 0o700 });
+      copyFileSync(absSource, destFile);
+      destWritten = true;
+      chmodSync(destFile, 0o600);
+
+      const srcStat = statSync(absSource);
+      const dstStat = statSync(destFile);
+      if (srcStat.size !== dstStat.size) {
+        throw new Error(`File size mismatch after copy: ${srcStat.size} vs ${dstStat.size}`);
+      }
+      const srcHash = hash(readFileSync(absSource));
+      const dstHash = hash(readFileSync(destFile));
+      if (srcHash !== dstHash) {
+        throw new Error(`File SHA256 checksum mismatch after copy: ${srcHash} vs ${dstHash}`);
+      }
+      log(
+        `[import-pi-session] Copy verified (${dstStat.size} bytes, sha256: ${dstHash.slice(0, 16)}...)`
+      );
+
+      log(
+        `[import-pi-session] Step 2: Populating database records (workspaceSessions, workspaceTurns, events)...`
+      );
+
+      db.exec('BEGIN IMMEDIATE');
+      txStarted = true;
+
+      db.prepare('INSERT OR REPLACE INTO records(kind, id, data) VALUES(?, ?, ?)').run(
+        'workspaceSessions',
+        sessionId,
+        JSON.stringify(sessionRecord)
+      );
+
+      const compactionsByTurn = new Map();
+      let seenTurnIdx = -1;
+      for (const entry of parsed.entries) {
+        if (entry?.type === 'message' && entry.message?.role === 'user') {
+          seenTurnIdx += 1;
+        } else if (entry?.type === 'compaction') {
+          const list = compactionsByTurn.get(seenTurnIdx) || [];
+          list.push(entry);
+          compactionsByTurn.set(seenTurnIdx, list);
         }
       }
 
-      const firstA = turn.assistantEntries[0]?.timestamp || turn.userTimestamp;
-      const lastA =
-        turn.assistantEntries[turn.assistantEntries.length - 1]?.timestamp || turn.userTimestamp;
-
-      const turnRecord = {
-        id: turnId,
-        sessionId,
-        projectId,
-        authorId,
-        deviceId,
-        message: turn.userText,
-        ...(connectionId ? { connectionId } : {}),
-        model,
-        thinkingLevel,
-        allowEdits: false,
-        allowCommands: false,
-        promptPersisted: true,
-        status: 'completed',
-        created: turn.userTimestamp,
-        updated: lastA,
-        finished: lastA
+      const insertCompaction = (comp, fallbackTs) => {
+        db.prepare('INSERT INTO events(job, type, data, created) VALUES(?, ?, ?, ?)').run(
+          sessionId,
+          'compaction',
+          JSON.stringify({
+            ...(comp.id ? { id: comp.id } : {}),
+            summary: comp.summary || '',
+            ...(comp.tokensBefore !== undefined ? { tokensBefore: comp.tokensBefore } : {}),
+            ...(comp.firstKeptEntryId ? { firstKeptEntryId: comp.firstKeptEntryId } : {})
+          }),
+          comp.timestamp || fallbackTs
+        );
       };
 
-      db.prepare('INSERT OR REPLACE INTO records(kind, id, data) VALUES(?, ?, ?)').run(
-        'workspaceTurns',
-        turnId,
-        JSON.stringify(turnRecord)
-      );
+      for (const comp of compactionsByTurn.get(-1) || []) {
+        insertCompaction(comp, sessionCreated);
+      }
 
-      db.prepare('INSERT INTO events(job, type, data, created) VALUES(?, ?, ?, ?)').run(
-        sessionId,
-        'user',
-        JSON.stringify({ turnId, authorId, text: turn.userText }),
-        turn.userTimestamp
-      );
+      let seq = 0;
+      for (let i = 0; i < parsed.turns.length; i++) {
+        const turn = parsed.turns[i];
+        const uTime = new Date(turn.userTimestamp).getTime() || Date.now();
+        const turnId = uuidv7(uTime, seq++);
 
-      for (const tp of thinkingParts) {
+        const thinkingParts = [];
+        const toolCalls = [];
+        const textEntries = [];
+        for (const a of turn.assistantEntries) {
+          const content = Array.isArray(a.message?.content)
+            ? a.message.content
+            : [a.message?.content];
+          for (const c of content) {
+            if (!c) continue;
+            if (c.type === 'thinking' && c.thinking) {
+              thinkingParts.push({
+                text: c.thinking,
+                timestamp: a.timestamp || a.message?.timestamp
+              });
+            }
+            if ((c.type === 'toolCall' || c.type === 'tool_use') && c.name) {
+              toolCalls.push({
+                id: c.id || uuidv7(uTime, seq++),
+                name: c.name,
+                args: c.arguments ?? c.input ?? {},
+                timestamp: a.timestamp || a.message?.timestamp
+              });
+            }
+            if (c.type === 'text' && c.text && c.text.trim()) {
+              textEntries.push({
+                text: c.text.trim(),
+                timestamp: a.timestamp || a.message?.timestamp
+              });
+            }
+          }
+        }
+
+        const firstA = turn.assistantEntries[0]?.timestamp || turn.userTimestamp;
+        const lastA =
+          turn.assistantEntries[turn.assistantEntries.length - 1]?.timestamp || turn.userTimestamp;
+
+        const turnRecord = {
+          id: turnId,
+          sessionId,
+          projectId,
+          authorId,
+          deviceId,
+          message: turn.userText,
+          ...(connectionId ? { connectionId } : {}),
+          model,
+          thinkingLevel,
+          allowEdits: false,
+          allowCommands: false,
+          promptPersisted: true,
+          status: 'completed',
+          created: turn.userTimestamp,
+          updated: lastA,
+          finished: lastA
+        };
+
+        db.prepare('INSERT OR REPLACE INTO records(kind, id, data) VALUES(?, ?, ?)').run(
+          'workspaceTurns',
+          turnId,
+          JSON.stringify(turnRecord)
+        );
+
         db.prepare('INSERT INTO events(job, type, data, created) VALUES(?, ?, ?, ?)').run(
           sessionId,
-          'thinking',
-          JSON.stringify({ turnId, agentName: 'Orchestra', text: tp.text }),
-          tp.timestamp || firstA
+          'user',
+          JSON.stringify({ turnId, authorId, text: turn.userText }),
+          turn.userTimestamp
         );
+
+        for (const tp of thinkingParts) {
+          db.prepare('INSERT INTO events(job, type, data, created) VALUES(?, ?, ?, ?)').run(
+            sessionId,
+            'thinking',
+            JSON.stringify({ turnId, agentName: 'Orchestra', text: tp.text }),
+            tp.timestamp || firstA
+          );
+        }
+
+        for (const tc of toolCalls) {
+          db.prepare('INSERT INTO events(job, type, data, created) VALUES(?, ?, ?, ?)').run(
+            sessionId,
+            'tool',
+            JSON.stringify({
+              turnId,
+              id: tc.id,
+              name: tc.name,
+              args: tc.args,
+              agentId: 'orchestra',
+              agentName: 'Orchestra'
+            }),
+            tc.timestamp || firstA
+          );
+        }
+
+        if (textEntries.length > 0) {
+          const combinedText = textEntries.map((t) => t.text).join('\n\n');
+          const lastTextTs = textEntries[textEntries.length - 1].timestamp || lastA;
+          db.prepare('INSERT INTO events(job, type, data, created) VALUES(?, ?, ?, ?)').run(
+            sessionId,
+            'result',
+            JSON.stringify({
+              turnId,
+              agentId: 'orchestra',
+              agentName: 'Orchestra',
+              text: combinedText
+            }),
+            lastTextTs
+          );
+        }
+
+        for (const comp of compactionsByTurn.get(i) || []) {
+          insertCompaction(comp, lastA);
+        }
       }
 
-      for (const tc of toolCalls) {
-        db.prepare('INSERT INTO events(job, type, data, created) VALUES(?, ?, ?, ?)').run(
-          sessionId,
-          'tool',
-          JSON.stringify({
-            turnId,
-            id: tc.id,
-            name: tc.name,
-            args: tc.args,
-            agentId: 'orchestra',
-            agentName: 'Orchestra'
-          }),
-          tc.timestamp || firstA
-        );
+      db.exec('COMMIT');
+      txStarted = false;
+      log(`[import-pi-session] Database transaction committed successfully.`);
+    } catch (err) {
+      if (txStarted) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // Ignore rollback errors if transaction is already closed
+        }
       }
-
-      if (textEntries.length > 0) {
-        const combinedText = textEntries.map((t) => t.text).join('\n\n');
-        const lastTextTs = textEntries[textEntries.length - 1].timestamp || lastA;
-        db.prepare('INSERT INTO events(job, type, data, created) VALUES(?, ?, ?, ?)').run(
-          sessionId,
-          'result',
-          JSON.stringify({
-            turnId,
-            agentId: 'orchestra',
-            agentName: 'Orchestra',
-            text: combinedText
-          }),
-          lastTextTs
-        );
+      if (destWritten && !destFileExisted) {
+        try {
+          if (existsSync(destFile)) unlinkSync(destFile);
+          if (!destDirExisted && existsSync(destDir) && readdirSync(destDir).length === 0) {
+            rmdirSync(destDir);
+          }
+        } catch {
+          // Best-effort cleanup of copied destination file
+        }
       }
-
-      for (const comp of compactionsByTurn.get(i) || []) {
-        insertCompaction(comp, lastA);
-      }
+      throw err;
     }
 
-    db.exec('COMMIT');
-    log(`[import-pi-session] Database transaction committed successfully.`);
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
+    // Only unlink the source file after the database transaction commits.
+    if (mode === 'move') {
+      log(`[import-pi-session] Step 3: Removing source file to complete move...`);
+      unlinkSync(absSource);
+    }
+  } finally {
+    try {
+      db.close();
+    } catch {
+      // Ignore close errors
+    }
   }
 
   try {
@@ -474,7 +564,7 @@ export async function importPiSession(sourcePath, options = {}) {
   };
 }
 
-if (process.argv[1] && process.argv[1].endsWith('import-pi-session.mjs')) {
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2);
   let sessionPath = null;
   const options = {};
@@ -501,17 +591,17 @@ if (process.argv[1] && process.argv[1].endsWith('import-pi-session.mjs')) {
     } else if (arg === '--dry-run') {
       options.dryRun = true;
     } else if (arg.startsWith('--mode=')) {
-      options.mode = arg.split('=')[1];
+      options.mode = arg.slice('--mode='.length);
     } else if (arg.startsWith('--data-dir=')) {
-      options.dataDir = resolve(arg.split('=')[1]);
+      options.dataDir = resolve(arg.slice('--data-dir='.length));
     } else if (arg.startsWith('--user=')) {
-      options.userId = arg.split('=')[1];
+      options.userId = arg.slice('--user='.length);
     } else if (arg.startsWith('--connection=')) {
-      options.connectionId = arg.split('=')[1];
+      options.connectionId = arg.slice('--connection='.length);
     } else if (arg.startsWith('--project=')) {
-      options.projectId = arg.split('=')[1];
+      options.projectId = arg.slice('--project='.length);
     } else if (arg.startsWith('--title=')) {
-      options.title = arg.split('=')[1];
+      options.title = arg.slice('--title='.length);
     } else if (!arg.startsWith('-') && !sessionPath) {
       sessionPath = arg;
     }

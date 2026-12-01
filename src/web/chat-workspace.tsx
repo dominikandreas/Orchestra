@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity,
   AlertTriangle,
   ArrowDown,
   ArrowUpLeft,
@@ -8,9 +7,7 @@ import {
   Check,
   CheckCircle2,
   FileDiff,
-  GitBranch,
   GitFork,
-  GitPullRequest,
   Globe,
   Hash,
   Loader2,
@@ -20,7 +17,6 @@ import {
   PanelRightOpen,
   Pencil,
   Plus,
-  Rocket,
   RotateCw,
   ShieldCheck,
   Square,
@@ -65,6 +61,7 @@ import { ApprovalGate } from './workspace/ApprovalGate';
 import { PendingApprovalsDock } from './workspace/PendingApprovalsDock';
 import { WorkspaceComposer } from './workspace/WorkspaceComposer';
 import { ContextInspector } from './workspace/ContextInspector';
+import { LinkedWorkBar } from './workspace/LinkedWorkBar';
 import { WorkspaceLaunchpad } from './workspace/WorkspaceLaunchpad';
 import type { ModelSelectionProps } from './workspace/ModelThinkingPickers';
 
@@ -1497,10 +1494,6 @@ export function ChatWorkspace({
       ? Math.min(100, Math.round((tokens.lastInputTokens / tokens.contextWindow) * 100))
       : null;
   const linkedJobs = snapshot?.linkedJobs;
-  const linkedCount =
-    (linkedJobs?.jobs?.length || 0) +
-    (linkedJobs?.pipelines?.length || 0) +
-    (linkedJobs?.releases?.length || 0);
 
   const handleWorkspaceKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Escape' && navOpen) {
@@ -2034,57 +2027,14 @@ export function ChatWorkspace({
               </div>
             )}
 
-            {linkedCount > 0 && linkedJobs && (
-              <div className="ws-linked-bar" role="region" aria-label="Linked background work">
-                <span className="ws-linked-bar-label">
-                  <GitBranch size={12} aria-hidden="true" />
-                  <span>Linked work</span>
-                </span>
-                <div className="ws-linked-chips">
-                  {linkedJobs.pipelines.map((p) => (
-                    <button
-                      key={`pipe-${p.id}`}
-                      type="button"
-                      className="ws-linked-chip"
-                      title={`Pipeline ${p.id} · ${p.status} (${p.stage})`}
-                      onClick={() => p.changeId && onOpenChange?.(p.changeId)}
-                    >
-                      <GitPullRequest size={11} aria-hidden="true" />
-                      <span>Pipeline: {p.stage}</span>
-                      <span className={cx('ws-status-chip', p.status === 'running' && 'live')}>{p.status}</span>
-                    </button>
-                  ))}
-                  {linkedJobs.jobs.map((j) => (
-                    <button
-                      key={`job-${j.id}`}
-                      type="button"
-                      className="ws-linked-chip"
-                      title={`${j.title || j.kind} (${j.status})`}
-                      onClick={() => onOpenJob?.(j.id)}
-                    >
-                      <Activity size={11} aria-hidden="true" />
-                      <span>{j.title || j.kind}</span>
-                      <span className={cx('ws-status-chip', ['running', 'queued'].includes(j.status) && 'live')}>
-                        {j.status}
-                      </span>
-                    </button>
-                  ))}
-                  {linkedJobs.releases.map((r) => (
-                    <button
-                      key={`rel-${r.id}`}
-                      type="button"
-                      className="ws-linked-chip"
-                      title={`Release ${r.sha || r.id} (${r.status})`}
-                      onClick={() => onOpenSystemSettings?.()}
-                    >
-                      <Rocket size={11} aria-hidden="true" />
-                      <span>Release {r.sha ? r.sha.slice(0, 7) : r.id.slice(0, 7)}</span>
-                      <span className={cx('ws-status-chip', r.status === 'building' && 'live')}>{r.status}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
+            <LinkedWorkBar
+              sessionId={session.id}
+              linkedJobs={linkedJobs}
+              onOpenJob={onOpenJob}
+              onOpenChange={onOpenChange}
+              onOpenSystemSettings={onOpenSystemSettings}
+              onOpenActivity={() => openInspectorTab('activity')}
+            />
 
             <div className="ws-transcript-shell">
               <TranscriptTimeline

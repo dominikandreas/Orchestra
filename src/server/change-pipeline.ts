@@ -51,6 +51,12 @@ export function stageModel(p: Row, stage: PipelineStage) {
 }
 // Dispatch must be synchronous and persist to the same store: enqueue and the pointer
 // commit together. Agents are executed only by the existing jobs queue, never here.
+export type PipelineLineage = {
+  workspaceSessionId?: string;
+  workspaceTurnId?: string;
+  parentProjectThreadId?: string;
+  parentRunId?: string;
+};
 export type PipelineDependencies = {
   enqueue?: typeof enqueue;
   cancel?: (id: string) => void;
@@ -94,7 +100,7 @@ function pause(p: Row, reason: string, status = 'paused') {
 }
 // Jobs are capped at prepare; maybeAutoMerge also excludes changes with a
 // persisted changePipelines record, including after the pipeline reaches ready.
-export function startChangePipeline(changeId: string, input: unknown, user: Row) {
+export function startChangePipeline(changeId: string, input: unknown, user: Row, lineage?: PipelineLineage) {
   const settings = settingsSchema.parse(input ?? {});
   return transaction(() => {
     const { change, repo } = access(changeId, user);
@@ -110,6 +116,10 @@ export function startChangePipeline(changeId: string, input: unknown, user: Row)
       status: 'running', stage: settings.initialStage || (settings.mode === 'adaptive' ? 'research' : 'design'),
       mode: settings.mode || 'fixed', stageCount: 0, decisions: [], repairCycles: 0, maxRepairCycles: 3,
       currentJobId: null, reason: null, evidence: old?.evidence || [],
+      workspaceSessionId: lineage?.workspaceSessionId ?? null,
+      workspaceTurnId: lineage?.workspaceTurnId ?? null,
+      parentProjectThreadId: lineage?.parentProjectThreadId ?? null,
+      parentRunId: lineage?.parentRunId ?? null,
       started: new Date().toISOString(), finished: null, reviewPassed: false,
     });
   });
@@ -154,7 +164,7 @@ function dispatch(p: Row, change: Row, user: Row, dependencies: PipelineDependen
   }, user);
   const threadId=hash(JSON.stringify(['project-conversation',p.projectId,change.id]));
   if(!get('projectThreads',threadId))put('projectThreads',{id:threadId,projectId:p.projectId,changeId:change.id,title:'Change conversation'});
-  put('jobs', { id: job.id, projectThreadId:threadId,parentProjectThreadId:p.parentProjectThreadId||threadId,parentRunId:p.parentRunId,...(p.adminThreadId?{adminThreadId:p.adminThreadId}:{}),...(p.adminRunId?{adminRunId:p.adminRunId}:{}),...(p.workspaceSessionId?{workspaceSessionId:p.workspaceSessionId}:{}),...(p.workspaceTurnId?{workspaceTurnId:p.workspaceTurnId}:{}), pipelineId: p.id, pipelineRunId: p.runId, pipelineStage: stage, pipelineRepairCycle: p.repairCycles, pipelineMode: p.mode || 'fixed' });
+  put('jobs', { id: job.id, projectThreadId:threadId,parentProjectThreadId:p.parentProjectThreadId||threadId,parentRunId:p.parentRunId,...(p.workspaceSessionId?{workspaceSessionId:p.workspaceSessionId}:{}),...(p.workspaceTurnId?{workspaceTurnId:p.workspaceTurnId}:{}), pipelineId: p.id, pipelineRunId: p.runId, pipelineStage: stage, pipelineRepairCycle: p.repairCycles, pipelineMode: p.mode || 'fixed' });
   return put('changePipelines', { id: p.id, currentJobId: job.id, reason: null, nextPrompt: null, stageCount: (p.stageCount || 0) + 1 });
 }
 function currentEvidence(kind: string, job: Row, change: Row) {

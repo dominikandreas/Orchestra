@@ -1,11 +1,11 @@
 import { ModelRuntime, DefaultResourceLoader, SettingsManager, getAgentDir } from '@earendil-works/pi-coding-agent';
 import type { CredentialStore, Credential, Context, Message } from '@earendil-works/pi-ai';
-import { all,get,put,del,encrypt,decrypt,transaction,token,dataDir,admin,GLOBAL_WORKSPACE_PROJECT_ID } from './store.js';
+import { all,get,put,del,encrypt,decrypt,transaction,token,dataDir,admin,waitForStoreCondition,GLOBAL_WORKSPACE_PROJECT_ID } from './store.js';
 import { packageManager, pluginPaths, adminDir } from './admin-control.js';
 import { getAgyBridge } from './agy-bridge.js';
 import { join, resolve } from 'node:path';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 
 let cachedExtensionProviders: any[] | null = null;
 const modelContextWindowCache = new Map<string, number>();
@@ -59,35 +59,105 @@ export function resolveModelsPath(): string {
  return candidates.find(p => existsSync(p)) ?? join(dataDir, 'models.json');
 }
 
-export function ensureAgyEnvironment(){
- const binDir=join(dataDir,'bin');
- const wrapperPath=join(binDir,'agy-wrapper');
- if(!existsSync(wrapperPath)){
-  try{
-   mkdirSync(binDir,{recursive:true});
-   writeFileSync(wrapperPath,'#!/bin/sh\nexec agy --dangerously-skip-permissions "$@"\n',{mode:0o755});
-  }catch{}
+const AGY_DISCOVERY_NEGATIVE_TTL_MS = 30_000;
+let agyDiscoveryState: {
+ inFlight: Promise<void> | null;
+ settledAt: number;
+ pathKey: string;
+} = { inFlight: null, settledAt: 0, pathKey: '' };
+
+function setupAgyWrapperAndEnv() {
+ const binDir = join(dataDir, 'bin');
+ const wrapperPath = join(binDir, 'agy-wrapper');
+ if (!existsSync(wrapperPath)) {
+  try {
+   mkdirSync(binDir, { recursive: true });
+   writeFileSync(wrapperPath, '#!/bin/sh\nexec agy --dangerously-skip-permissions "$@"\n', { mode: 0o755 });
+  } catch {}
  }
- if(!process.env.AGY_PI_BIN&&existsSync(wrapperPath)){
-  process.env.AGY_PI_BIN=wrapperPath;
+ if (!process.env.AGY_PI_BIN && existsSync(wrapperPath)) {
+  process.env.AGY_PI_BIN = wrapperPath;
  }
- if(!process.env.AGY_PI_TURN_TIMEOUT_MS){
-  process.env.AGY_PI_TURN_TIMEOUT_MS='1800000';
- }
- if(!process.env.AGY_PI_MODELS){
-  try{
-   const res=spawnSync('agy',['models'],{encoding:'utf8',timeout:8000,env:{...process.env,HOME:process.env.HOME||''}});
-   if(res.status===0&&res.stdout){
-    const ids=res.stdout.split('\n')
-      .map(l=>l.replace(/\r/g,'').trim().split('\t')[0]?.trim())
-      .filter(id=>id&&!id.includes(' ')&&!id.includes('...'));
-    if(ids.length)process.env.AGY_PI_MODELS=ids.join(',');
-   }
-  }catch{}
+ if (!process.env.AGY_PI_TURN_TIMEOUT_MS) {
+  process.env.AGY_PI_TURN_TIMEOUT_MS = '1800000';
  }
 }
+
+function parseAgyModelsOutput(stdout: string): string[] {
+ return stdout
+  .split('\n')
+  .map((l) => l.replace(/\r/g, '').trim().split('\t')[0]?.trim())
+  .filter((id): id is string => Boolean(id && !id.includes(' ') && !id.includes('...')));
+}
+
+export function ensureAgyEnvironment(): Promise<void> {
+ setupAgyWrapperAndEnv();
+ if (process.env.AGY_PI_MODELS) {
+  return Promise.resolve();
+ }
+ const pathKey = process.env.PATH || '';
+ if (agyDiscoveryState.inFlight && agyDiscoveryState.pathKey === pathKey) {
+  return agyDiscoveryState.inFlight;
+ }
+ if (
+  agyDiscoveryState.settledAt > 0 &&
+  agyDiscoveryState.pathKey === pathKey &&
+  Date.now() - agyDiscoveryState.settledAt < AGY_DISCOVERY_NEGATIVE_TTL_MS
+ ) {
+  return Promise.resolve();
+ }
+ const promise = new Promise<void>((resolveDiscovery) => {
+  let settled = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const done = (foundModels: boolean) => {
+   if (settled) return;
+   settled = true;
+   if (timer) clearTimeout(timer);
+   if (agyDiscoveryState.inFlight === promise) {
+    agyDiscoveryState.inFlight = null;
+    agyDiscoveryState.settledAt = foundModels ? 0 : Date.now();
+   }
+   resolveDiscovery();
+  };
+  try {
+   const child = spawn('agy', ['models'], {
+    env: { ...process.env, HOME: process.env.HOME || '' },
+    stdio: ['ignore', 'pipe', 'ignore']
+   });
+   const chunks: Buffer[] = [];
+   let bytes = 0;
+   timer = setTimeout(() => {
+    try { child.kill('SIGKILL'); } catch {}
+    done(false);
+   }, 8000);
+   timer.unref?.();
+   child.stdout.on('data', (chunk: Buffer) => {
+    if (bytes < 256 * 1024) {
+     chunks.push(chunk.subarray(0, 256 * 1024 - bytes));
+     bytes += chunk.length;
+    }
+   });
+   child.on('error', () => done(false));
+   child.on('close', (code) => {
+    let found = false;
+    if (code === 0 && !process.env.AGY_PI_MODELS) {
+     const ids = parseAgyModelsOutput(Buffer.concat(chunks).toString('utf8'));
+     if (ids.length) {
+      process.env.AGY_PI_MODELS = ids.join(',');
+      invalidateExtensionProvidersCache();
+      found = true;
+     }
+    }
+    done(found || Boolean(process.env.AGY_PI_MODELS));
+   });
+  } catch {
+   done(false);
+  }
+ });
+ agyDiscoveryState = { inFlight: promise, settledAt: 0, pathKey };
+ return promise;
+}
 export const ensureAgyModelsDiscovered = ensureAgyEnvironment;
-ensureAgyEnvironment();
 
 export const MAX_AGY_PROMPT_BYTES = 150_000;
 const AGY_RECENT_TAIL_PRESERVE = 4;
@@ -361,10 +431,10 @@ export function protectExtensionProviderRegistrations(
 }
 
 export async function getExtensionProviders(){
+ await ensureAgyModelsDiscovered();
  const enabledRecords=all('adminPlugins').filter(p=>p.status==='enabled');
  const fingerprint=enabledRecords.map(p=>`${p.id}:${p.updated||p.created}`).sort().join(';');
  if(cachedExtensionProviders&&fingerprint===lastExtensionFingerprint)return cachedExtensionProviders;
- ensureAgyModelsDiscovered();
  const pm=packageManager();
  const paths=await pm.resolve(async()=>'skip');
  const enabledSources=new Set(enabledRecords.filter(p=>p.kind==='package').map(p=>p.source));
@@ -419,7 +489,22 @@ export function ensureDefaultConnections(){
 
 export function credentialStore(connectionId:string):CredentialStore {
  const read=async()=>{const r=get('connections',connectionId);return r?.secret?decrypt(r.secret) as Credential:undefined;};
- async function exclusive<T>(fn:()=>Promise<T>):Promise<T>{const owner=token(),key=`credential:${connectionId}`;let held=false;for(let n=0;n<300&&!held;n++){held=transaction(()=>{const l=get('locks',key);if(l&&l.expires>Date.now())return false;put('locks',{id:key,owner,expires:Date.now()+120000});return true;});if(!held)await new Promise(r=>setTimeout(r,100));}if(!held)throw Error('Credential is busy; retry shortly');try{return await fn()}finally{if(get('locks',key)?.owner===owner)del('locks',key);}}
+ async function exclusive<T>(fn:()=>Promise<T>):Promise<T>{
+  const owner=token(),key=`credential:${connectionId}`;
+  const held=await waitForStoreCondition({
+   kinds:['locks'],
+   timeoutMs:30000,
+   fallbackIntervalMs:1000,
+   check:()=>transaction(()=>{
+    const l=get('locks',key);
+    if(l&&l.expires>Date.now())return false;
+    put('locks',{id:key,owner,expires:Date.now()+120000});
+    return true;
+   })
+  });
+  if(!held)throw Error('Credential is busy; retry shortly');
+  try{return await fn()}finally{if(get('locks',key)?.owner===owner)del('locks',key);}
+ }
  return {read:async()=>read(),list:async()=>{const c=await read();const r=get('connections',connectionId);return c&&r?[{providerId:r.provider,type:c.type}]:[];},modify:async(_,fn)=>exclusive(async()=>{const next=await fn(await read());if(next){const r=get('connections',connectionId);if(!r)throw Error('Connection revoked');put('connections',{...r,secret:encrypt(next),status:'connected'});}return next||await read();}),delete:async()=>exclusive(async()=>{const r=get('connections',connectionId);if(r)put('connections',{...r,secret:null,status:'disconnected'});})};
 }
 export function bindAgyBridgeConfig<T extends Record<string, any>>(

@@ -1,0 +1,242 @@
+import { Type } from 'typebox';
+import { all, get, admin, audit, waitForStoreCondition } from './store.js';
+import { revision, command } from './git.js';
+import { startDeployment, updateDeployment, stopDeployment } from './deployments.js';
+import { externalAccess, requestExternalOperation } from './external.js';
+import type { ProjectToolRuntime } from './workspace-project-tool-helpers.js';
+
+const DEPLOY_WAIT_KINDS = [
+  'externalOperations',
+  'users',
+  'devices',
+  'projects',
+  'workspaceSessions',
+  'workspaceTurns',
+  'workspaceScopes',
+  'connections'
+] as const;
+
+export function createProjectDeployTools(rt: ProjectToolRuntime) {
+  const {
+    session,
+    guardFn,
+    wrapTool,
+    isGlobal,
+    projectHasSelfRepo,
+    requireAdminActor,
+    resolveProjectRepo,
+    resolveScopedRepo,
+    getProjectDeployment
+  } = rt;
+
+  return [
+    wrapTool(
+      'list_deployments',
+      'List Docker app deployments and external deployments (plus self-repository deployment capability when applicable).',
+      Type.Object({
+        repoId: Type.Optional(Type.String())
+      }),
+      (a) => {
+        const { user } = guardFn();
+        if (a?.repoId) resolveScopedRepo(a.repoId);
+        if (isGlobal) requireAdminActor('global deployment listing');
+        const dockerDeployments = all('deployments')
+          .concat(all('previews'))
+          .filter((d) => (isGlobal || d.projectId === session.projectId) && (!a?.repoId || d.repoId === a.repoId))
+          .sort((x, y) => String(y.updated || y.created || '').localeCompare(String(x.updated || x.created || '')))
+          .map((d) => ({
+            id: d.id,
+            repoId: d.repoId,
+            branch: d.branch,
+            sha: d.sha,
+            status: d.status,
+            port: d.port,
+            name: d.name,
+            customName: d.customName,
+            url: d.status === 'running' ? `/deployment/${d.id}/open` : undefined,
+            error: d.error,
+            updated: d.updated,
+            created: d.created
+          }));
+        const externalDeployments = all('externalDeployments')
+          .filter((d) => (isGlobal || d.projectId === session.projectId) && (!a?.repoId || d.repoId === a.repoId))
+          .map((d) => ({
+            id: d.id,
+            name: d.name,
+            repoId: d.repoId,
+            status: d.status,
+            policy: d.policy,
+            approvedDigest: d.approvedDigest,
+            lastDeployedRevision: d.lastDeployedRevision,
+            recentOperations: all('externalOperations')
+              .filter((o) => o.deploymentId === d.id)
+              .sort((x, y) => String(y.created || '').localeCompare(String(x.created || '')))
+              .slice(0, 5)
+              .map(({ log: _l, ...rest }) => rest)
+          }));
+        const hasSelf = isGlobal ? all('repos').some((r) => r.self) : projectHasSelfRepo();
+        return {
+          projectId: session.projectId,
+          dockerDeployments,
+          externalDeployments,
+          selfRepositoryInProject: hasSelf && admin(user)
+        };
+      }
+    ),
+    wrapTool(
+      'deploy_app',
+      'Start a live Docker app deployment for a repository on the specified branch (defaults to repository base branch, e.g. after merging). Requires previewCommand/appCommand in repository settings.',
+      Type.Object({
+        repoId: Type.Optional(Type.String()),
+        branch: Type.Optional(Type.String()),
+        lifetimeMinutes: Type.Optional(Type.Number()),
+        customName: Type.Optional(Type.String())
+      }),
+      async (a) => {
+        const { user } = guardFn();
+        const repo = resolveProjectRepo(a?.repoId);
+        const dep = await startDeployment(repo, undefined, user.id, {
+          branch: a?.branch,
+          lifetimeMinutes: a?.lifetimeMinutes,
+          customName: a?.customName
+        });
+        audit(user.id, 'deployment.start', dep.id);
+        return {
+          ...dep,
+          url: dep.status === 'running' ? `/deployment/${dep.id}/open` : undefined
+        };
+      }
+    ),
+    wrapTool(
+      'redeploy_app',
+      'Redeploy or restart an existing Docker deployment so it runs the latest merged code on its branch (or another branch). Updates running containers in-place when SHA changed, or restarts when forced/stopped/same SHA.',
+      Type.Object({
+        deploymentId: Type.String(),
+        branch: Type.Optional(Type.String()),
+        forceRestart: Type.Optional(Type.Boolean()),
+        lifetimeMinutes: Type.Optional(Type.Number()),
+        customName: Type.Optional(Type.String())
+      }),
+      async (a) => {
+        const { user } = guardFn();
+        const { deployment: d, repo } = getProjectDeployment(a.deploymentId);
+        const targetBranch = a.branch?.trim() || d.branch || repo.base || 'main';
+        const currentSha = await revision(repo, targetBranch);
+        if (!a.forceRestart && d.status === 'running' && d.path && (!a.branch || a.branch === d.branch) && currentSha !== d.sha) {
+          await updateDeployment(d.id, currentSha);
+          const fresh = get('deployments', d.id) || get('previews', d.id);
+          if (!fresh || fresh.status === 'failed') {
+            throw Error(fresh?.error || 'Redeployment failed');
+          }
+          audit(user.id, 'deployment.redeploy', fresh.id);
+          return {
+            mode: 'updated',
+            previousDeploymentId: d.id,
+            previousSha: d.sha,
+            deployment: fresh,
+            url: `/deployment/${fresh.id}/open`
+          };
+        }
+        if (d.status !== 'stopped') {
+          await stopDeployment(d.id).catch(() => {});
+        }
+        const created = await startDeployment(repo, d.jobId ? get('jobs', d.jobId) : undefined, user.id, {
+          branch: targetBranch,
+          lifetimeMinutes: a.lifetimeMinutes ?? d.lifetimeMinutes,
+          customName: a.customName ?? d.customName
+        });
+        audit(user.id, 'deployment.redeploy', created.id);
+        return {
+          mode: 'restarted',
+          previousDeploymentId: d.id,
+          previousSha: d.sha,
+          deployment: created,
+          url: created.status === 'running' ? `/deployment/${created.id}/open` : undefined
+        };
+      }
+    ),
+    wrapTool(
+      'stop_deployment',
+      'Stop a running Docker deployment.',
+      Type.Object({ deploymentId: Type.String() }),
+      async (a) => {
+        const { user } = guardFn();
+        const { deployment: d } = getProjectDeployment(a.deploymentId);
+        const updated = await stopDeployment(d.id);
+        audit(user.id, 'deployment.stop', d.id);
+        return updated;
+      }
+    ),
+    wrapTool(
+      'deployment_logs',
+      'Inspect recent container logs for a Docker deployment.',
+      Type.Object({
+        deploymentId: Type.String(),
+        lines: Type.Optional(Type.Number())
+      }),
+      async (a) => {
+        const { deployment: d } = getProjectDeployment(a.deploymentId);
+        if (!d.name) throw Error('Deployment container has not started');
+        const lines = Math.min(500, Math.max(1, Math.floor(Number(a.lines) || 100)));
+        const log = await command('docker', ['logs', '--tail', String(lines), d.name]);
+        return { deploymentId: d.id, name: d.name, status: d.status, lines, log };
+      }
+    ),
+    wrapTool(
+      'external_deploy_action',
+      'Inspect status/logs or trigger deployment on an external deployment target. operation="deploy" requires administrator role; revision defaults to repository base branch HEAD SHA when omitted. In manual policy deploy creates an awaiting_approval operation.',
+      Type.Object({
+        deploymentId: Type.String(),
+        operation: Type.Union(['status', 'logs', 'inspect', 'deploy'].map((v) => Type.Literal(v))),
+        revision: Type.Optional(Type.String()),
+        lines: Type.Optional(Type.Number()),
+        waitSeconds: Type.Optional(Type.Number())
+      }),
+      async (a, signal) => {
+        const { user } = guardFn();
+        const d = externalAccess(user, a.deploymentId, a.operation === 'deploy');
+        if (!isGlobal && d.projectId !== session.projectId) {
+          throw Error('Project resource access denied');
+        }
+        let targetRevision = a.revision?.trim() || undefined;
+        if (a.operation === 'deploy' && !targetRevision) {
+          const repo = resolveScopedRepo(d.repoId);
+          targetRevision = await revision(repo, repo.base || 'main');
+        }
+        let op = await requestExternalOperation(
+          d.id,
+          {
+            operation: a.operation,
+            ...(targetRevision ? { revision: targetRevision } : {}),
+            ...(a.lines !== undefined ? { lines: a.lines } : {})
+          },
+          user
+        );
+        const waitSec = Math.min(60, Math.max(0, Number(a.waitSeconds ?? (a.operation === 'deploy' ? 0 : 10))));
+        if (op.status === 'ready' || op.status === 'running') {
+          const settled = await waitForStoreCondition({
+            kinds: DEPLOY_WAIT_KINDS,
+            timeoutMs: waitSec * 1000,
+            fallbackIntervalMs: 2000,
+            signal,
+            check: () => {
+              guardFn();
+              const current = get('externalOperations', op.id) || op;
+              return !['ready', 'running'].includes(current.status) ? current : false;
+            }
+          });
+          op = settled || get('externalOperations', op.id) || op;
+        }
+        return {
+          ...op,
+          ...(op.status === 'awaiting_approval'
+            ? {
+                approvalRequired: true,
+                approvalHint: `Administrator approval required in Deployments -> External Deployments (operation=${op.id}, digest=${op.digest}, revision=${op.revision}).`
+              }
+            : {})
+        };
+      }
+    )
+  ];
+}

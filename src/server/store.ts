@@ -30,6 +30,7 @@ const deleteRecordStmt = db.prepare('DELETE FROM records WHERE kind=? AND id=?')
 const insertEventStmt = db.prepare('INSERT INTO events(job,type,data,created) VALUES(?,?,?,?)');
 const selectEventsStmt = db.prepare('SELECT * FROM events WHERE job=? AND seq>? ORDER BY seq LIMIT 500');
 const selectAllEventsStmt = db.prepare('SELECT * FROM events WHERE job=? AND seq>? ORDER BY seq');
+const selectEventsByTypeStmt = db.prepare('SELECT * FROM events WHERE job=? AND type=? AND seq>? ORDER BY seq');
 const maxEventSeqStmt = db.prepare('SELECT COALESCE(MAX(seq),0) AS maxSeq FROM events WHERE job=?');
 const copyEventsStmt = db.prepare('INSERT INTO events(job,type,data,created) SELECT ?,type,data,created FROM events WHERE job=? ORDER BY seq');
 const deleteEventsForJobStmt = db.prepare('DELETE FROM events WHERE job=?');
@@ -151,8 +152,10 @@ let txDepth = 0;
 let savepointSeq = 0;
 const pendingChanges: PendingChange[] = [];
 
+const EPHEMERAL_KINDS = new Set(['locks', 'triggers', 'workspaceLeases', 'workspaceProcesses', 'workspaceMigrations']);
+
 function dispatchChange(change: PendingChange) {
- revision++;
+ if (!EPHEMERAL_KINDS.has(change.kind)) revision++;
  const row = change.row;
  eventBus.emit('change', {
   revision,
@@ -287,6 +290,75 @@ export function events(job: string, after = 0) {
 
 export function allEvents(job: string, after = 0) {
  return (selectAllEventsStmt.all(job, after) as any[]).map((r) => ({ ...r, data: JSON.parse(r.data) }));
+}
+
+export function eventsByType(job: string, type: string, after = 0) {
+ return (selectEventsByTypeStmt.all(job, type, after) as any[]).map((r) => ({ ...r, data: JSON.parse(r.data) }));
+}
+
+export async function waitForStoreCondition<T>(options: {
+ kinds: readonly string[];
+ check: () => T | false | null | undefined;
+ timeoutMs?: number;
+ fallbackIntervalMs?: number;
+ signal?: AbortSignal;
+}): Promise<T | undefined> {
+ const initial = options.check();
+ if (initial) return initial;
+ if (options.signal?.aborted) return undefined;
+ if (options.timeoutMs !== undefined && options.timeoutMs <= 0) return undefined;
+ const kindsSet = new Set(options.kinds);
+ return new Promise<T | undefined>((resolve, reject) => {
+  let settled = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let interval: ReturnType<typeof setInterval> | undefined;
+  const cleanup = () => {
+   eventBus.off('change', onChange);
+   options.signal?.removeEventListener('abort', onAbort);
+   if (timer) clearTimeout(timer);
+   if (interval) clearInterval(interval);
+  };
+  const finish = (val: T | undefined) => {
+   if (settled) return;
+   settled = true;
+   cleanup();
+   resolve(val);
+  };
+  const fail = (err: unknown) => {
+   if (settled) return;
+   settled = true;
+   cleanup();
+   reject(err);
+  };
+  const evaluate = () => {
+   if (settled) return;
+   try {
+    if (options.signal?.aborted) {
+     finish(undefined);
+     return;
+    }
+    const result = options.check();
+    if (result) finish(result);
+   } catch (err) {
+    fail(err);
+   }
+  };
+  const onChange = (ev: any) => {
+   if (ev && kindsSet.has(ev.kind)) evaluate();
+  };
+  const onAbort = () => finish(undefined);
+  eventBus.on('change', onChange);
+  options.signal?.addEventListener('abort', onAbort, { once: true });
+  if (options.timeoutMs !== undefined) {
+   timer = setTimeout(() => finish(undefined), options.timeoutMs);
+   timer.unref?.();
+  }
+  const fb = options.fallbackIntervalMs ?? 2000;
+  if (fb > 0) {
+   interval = setInterval(evaluate, fb);
+   interval.unref?.();
+  }
+ });
 }
 
 export function maxEventSeq(job: string): number {

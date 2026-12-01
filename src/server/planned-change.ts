@@ -6,7 +6,7 @@ import { canOperate, del, get, hash, put, transaction, type Row } from './store.
 import { createChange, emitBranchUpdated, git, locked, revision, worktreeBranchName } from './git.js';
 import { projectMetadataPath, readProjectMetadata } from './project-metadata.js';
 import { formatKnowledgeFiles } from './agent-context.js';
-import { startChangePipeline } from './change-pipeline.js';
+import { startChangePipeline, type PipelineLineage } from './change-pipeline.js';
 
 const text = z.string().trim().min(1).max(200);
 const schema = z.object({
@@ -37,7 +37,7 @@ function access(projectId: string, repoId: string, actorId: string) {
  * Returns the change fields plus its canonical threadId and optional pipeline.
  * No provider, agent execution, worktree, automation trigger or merge is needed here.
  */
-export async function planProjectChange(projectId: string, input: unknown, user: Row, authorize?:()=>void): Promise<Row & { threadId: string; pipeline: Row | null }> {
+export async function planProjectChange(projectId: string, input: unknown, user: Row, authorize?:()=>void, lineage?: PipelineLineage): Promise<Row & { threadId: string; pipeline: Row | null }> {
   const settings = schema.parse(input);
   if (typeof projectId !== 'string' || !projectId || !user?.id) throw Error('Project access denied');
   access(projectId, settings.repoId, user.id);
@@ -96,7 +96,7 @@ export async function planProjectChange(projectId: string, input: unknown, user:
         connectionId: settings.connectionId, model: settings.model, thinkingLevel: settings.thinkingLevel,
         mode:settings.mode,initialStage:settings.initialStage,
         autonomy: fresh.repo.autonomy === 'approve' ? 'approve' : 'prepare', prompt,
-      }, fresh.user) : null;
+      }, fresh.user, lineage) : null;
       emitBranchUpdated(repo.id, source);
       return { ...saved, threadId, pipeline };
     } catch (error) {

@@ -861,3 +861,143 @@ test('Project Assistant redeploys Docker apps, handles External Deployments, and
   s.put('workspaceTurns', { id: selfTurn.id, status: 'completed' });
   s.put('workspaceTurns', { id: turn.id, status: 'completed' });
 });
+
+test('Self-repo admin gates enforce admin on create_change/merge_change/close_change/delete_change and pipeline lineage commits atomically', async () => {
+  // Create a feature branch in selfRepo so create_change can target it
+  const wt = await g.createWorktree(selfRepo, `self-gate-${Date.now()}`, 'main');
+  try {
+    await writeFile(join(wt, 'gate-test.txt'), 'self gate\n');
+    await g.git(wt, 'config', 'user.name', 'Admin');
+    await g.git(wt, 'config', 'user.email', 'admin@local');
+    await g.git(wt, 'add', '.');
+    await g.git(wt, 'commit', '-m', 'self branch commit');
+  } finally {
+    await g.git(repo.path, 'worktree', 'remove', '--force', wt).catch(() => {});
+  }
+  const branchName = (await g.git(selfRepo.path, 'for-each-ref', '--format=%(refname:short)', 'refs/heads/'))
+    .split('\n')
+    .find((b) => b.includes('self-gate-'))!;
+  assert.ok(branchName, 'Expected self feature branch');
+
+  const opSession = w.createSession(operator.id, operatorDevice.id, selfProject.id, {});
+  const opTurn = s.put('workspaceTurns', {
+    sessionId: opSession.id,
+    projectId: selfProject.id,
+    authorId: operator.id,
+    deviceId: operatorDevice.id,
+    connectionId: connection.id,
+    model: 'fixture',
+    status: 'running'
+  });
+  const opInvoke = toolInvoke(w.workspaceTools(opTurn, undefined, new AbortController().signal));
+
+  const adminSession = w.createSession(owner.id, ownerDevice.id, selfProject.id, {});
+  const adminTurn = s.put('workspaceTurns', {
+    sessionId: adminSession.id,
+    projectId: selfProject.id,
+    authorId: owner.id,
+    deviceId: ownerDevice.id,
+    connectionId: connection.id,
+    model: 'fixture',
+    status: 'running'
+  });
+  const adminInvoke = toolInvoke(w.workspaceTools(adminTurn, undefined, new AbortController().signal));
+
+  // Operator cannot create_change on selfRepo
+  await assert.rejects(
+    () => opInvoke('create_change', { repoId: selfRepo.id, source: branchName, title: 'Unauthorized self change' }),
+    /Administrator access required/
+  );
+
+  // Admin creates the change on selfRepo
+  const selfChange = await adminInvoke('create_change', {
+    repoId: selfRepo.id,
+    source: branchName,
+    title: 'Admin self change'
+  });
+  assert.equal(selfChange.status, 'open');
+
+  // Operator cannot merge_change (even without force), close_change, or delete_change on selfRepo
+  await assert.rejects(
+    () => opInvoke('merge_change', { changeId: selfChange.id }),
+    /Administrator access required/
+  );
+  await assert.rejects(
+    () => opInvoke('close_change', { changeId: selfChange.id, reason: 'Operator close' }),
+    /Administrator access required/
+  );
+  await assert.rejects(
+    () => opInvoke('delete_change', { changeId: selfChange.id }),
+    /Administrator access required/
+  );
+
+  // Admin can close_change and delete_change on selfRepo
+  const closedSelf = await adminInvoke('close_change', { changeId: selfChange.id, reason: 'Closed by admin' });
+  assert.equal(closedSelf.status, 'closed');
+  const deletedSelf = await adminInvoke('delete_change', { changeId: selfChange.id });
+  assert.equal(deletedSelf.ok, true);
+
+  // Atomic lineage tagging: very first changePipelines change event with status='running' already carries lineage
+  const observedEvents: any[] = [];
+  const onChange = (ev: any) => {
+    if (ev?.kind === 'changePipelines') {
+      const row = s.get('changePipelines', ev.id);
+      observedEvents.push({ ev, row });
+    }
+  };
+  s.eventBus.on('change', onChange);
+  try {
+    // 1. plan_change with startPipeline=true
+    const planned = await adminInvoke('plan_change', {
+      repoId: selfRepo.id,
+      title: 'Atomic lineage via plan_change',
+      startPipeline: true,
+      mode: 'adaptive'
+    });
+    const planEv = observedEvents.find((x) => x.ev.id === planned.pipeline.id && x.row?.status === 'running');
+    assert.ok(planEv, 'Expected change event for plan_change pipeline');
+    assert.equal(planEv.ev.workspaceSessionId, adminSession.id);
+    assert.equal(planEv.row.workspaceSessionId, adminSession.id);
+    assert.equal(planEv.row.workspaceTurnId, adminTurn.id);
+    await adminInvoke('stop_change_pipeline', { changeId: planned.id });
+    await adminInvoke('close_change', { changeId: planned.id });
+
+    // 2. start_change_pipeline on an open change
+    observedEvents.length = 0;
+    const manualChange = await adminInvoke('plan_change', {
+      repoId: selfRepo.id,
+      title: 'Atomic lineage via start_change_pipeline',
+      startPipeline: false
+    });
+    const startedPipe = await adminInvoke('start_change_pipeline', {
+      changeId: manualChange.id,
+      mode: 'adaptive'
+    });
+    const startEv = observedEvents.find((x) => x.ev.id === startedPipe.id && x.row?.status === 'running');
+    assert.ok(startEv, 'Expected change event for start_change_pipeline');
+    assert.equal(startEv.ev.workspaceSessionId, adminSession.id);
+    assert.equal(startEv.row.workspaceSessionId, adminSession.id);
+    assert.equal(startEv.row.workspaceTurnId, adminTurn.id);
+    await adminInvoke('stop_change_pipeline', { changeId: manualChange.id });
+
+    // 3. start_job on selfRepo targeting existing change
+    observedEvents.length = 0;
+    const jobPipe = await adminInvoke('start_job', {
+      repoId: selfRepo.id,
+      changeId: manualChange.id,
+      kind: 'implement',
+      prompt: 'Check atomic lineage'
+    });
+    const jobEv = observedEvents.find((x) => x.ev.id === jobPipe.id && x.row?.status === 'running');
+    assert.ok(jobEv, 'Expected change event for start_job self pipeline');
+    assert.equal(jobEv.ev.workspaceSessionId, adminSession.id);
+    assert.equal(jobEv.row.workspaceSessionId, adminSession.id);
+    assert.equal(jobEv.row.workspaceTurnId, adminTurn.id);
+    await adminInvoke('stop_change_pipeline', { changeId: manualChange.id });
+    await adminInvoke('close_change', { changeId: manualChange.id });
+  } finally {
+    s.eventBus.off('change', onChange);
+    s.put('workspaceTurns', { id: opTurn.id, status: 'completed' });
+    s.put('workspaceTurns', { id: adminTurn.id, status: 'completed' });
+  }
+});

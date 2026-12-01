@@ -14,7 +14,10 @@ export function hiddenDiffReason(path:string):DiffFile['hiddenReason'] {
  if(/(^|\/)(dist|build|coverage|\.next|\.nuxt|\.cache|generated|__generated__)(\/|$)/i.test(path)||/(\.min\.(js|css)|\.map|\.generated\.[^/]+)$/i.test(path)||/(^|\/)(package-lock\.json|yarn\.lock|pnpm\.lock\.yaml|pnpm-lock\.yaml|bun\.lockb?|Cargo\.lock|poetry\.lock|composer\.lock|Gemfile\.lock)$/i.test(path))return 'generated';
  return null;
 }
-const diffArgs=['diff','--no-color','--no-ext-diff','--no-textconv','--find-renames'];
+export const BASE_DIFF_ARGS=['diff','--no-color','--no-ext-diff','--no-textconv'] as const;
+const diffArgs=[...BASE_DIFF_ARGS,'--find-renames'];
+export function capUtf8(text:string,maxBytes:number):{text:string;truncated:boolean}{const buf=Buffer.from(text,'utf8');if(buf.length<=maxBytes)return {text,truncated:false};return {text:buf.subarray(0,maxBytes).toString('utf8'),truncated:true};}
+export function formatNewFileDiff(relPath:string,content:string):string{const header=`--- /dev/null\n+++ b/${relPath}\n`;if(!content)return header;const hasTrailingNewline=content.endsWith('\n');const lines=hasTrailingNewline?content.slice(0,-1).split('\n'):content.split('\n');const body=lines.map(line=>`+${line}`).join('\n');const suffix=hasTrailingNewline?'\n':'\n\\ No newline at end of file\n';return `${header}@@ -0,0 +1,${lines.length} @@\n${body}${suffix}`;}
 async function manifest(repo:Row,target:string,source:string){
  const targetSha=await commitId(repo.path,target),sourceSha=await commitId(repo.path,source);
  const baseSha=(await gitOutput(repo.path,['merge-base','--end-of-options',targetSha,sourceSha],1024)).trim();

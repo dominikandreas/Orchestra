@@ -1,12 +1,11 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, access } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, access } from 'node:fs/promises';
 import { join } from 'node:path';
-import http from 'node:http';
+import { createTempRoot, cleanupTempRoot } from './helpers/temp-dir.js';
+import { startOpenAISseMock } from './helpers/openai-sse-mock.js';
 
-const root = await mkdtemp(join(tmpdir(), 'orchestra-admin-test-'));
-process.env.RELAY_DATA_DIR = join(root, 'data');
+const { root } = await createTempRoot('orchestra-admin-test-');
 
 const s = await import('../src/server/store.js');
 const control = await import('../src/server/admin-control.js');
@@ -27,16 +26,10 @@ const marker = join(root, 'approved.txt');
 let knowledgeProject: any;
 const publishedKnowledge = '# Agreed project decisions\n\nCanonical metadata only.\n';
 
-const server = http.createServer(async (req, res) => {
-  let body = '';
-  for await (const b of req) body += b;
-  const parsed = JSON.parse(body);
+const mockAi = await startOpenAISseMock(({ body: parsed, send: chunk }) => {
   requests.push(parsed);
   const hasTool = parsed.messages.some((m: any) => m.role === 'tool');
   const text = parsed.messages.filter((m: any) => m.role === 'user').map((m: any) => JSON.stringify(m.content)).join('\n');
-  res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-  const chunk = (delta: any, finish: any = null) =>
-    res.write(`data: ${JSON.stringify({ id: 'admin-fixture', object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model: 'fixture', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
 
   if (text.includes('knowledge-only fixture')) {
     const results = parsed.messages.filter((m: any) => m.role === 'tool');
@@ -57,7 +50,6 @@ const server = http.createServer(async (req, res) => {
       chunk({ role: 'assistant', content: `Canonical metadata verified for ${knowledgeProject.id}, knowledge.md, revision ${saved.revision}.` });
       chunk({}, 'stop');
     }
-    res.end('data: [DONE]\n\n');
     return;
   }
 
@@ -82,8 +74,7 @@ const server = http.createServer(async (req, res) => {
     chunk({ role: 'assistant', content: 'Fixture request handled. Check tracked work and approvals.' });
     chunk({}, 'stop');
   }
-  res.end('data: [DONE]\n\n');
-});
+}, { id: 'admin-fixture' });
 
 const request = (method: string, url: string, token = ownerToken, payload?: any) =>
   app.inject({ method, url, headers: { authorization: `Bearer ${token}` }, payload });
@@ -117,8 +108,7 @@ before(async () => {
   project = s.put('projects', { name: 'Fixture' });
   const otherProject = s.put('projects', { name: 'Other' });
   operatorOtherToken = s.redeemInvite(s.issueInvite(undefined, 'operator', [otherProject.id]).token, 'OtherOp').token;
-  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-  const port = (server.address() as any).port;
+  const port = mockAi.port;
   repo = s.put('repos', { name: 'Repo', projectId: project.id, autonomy: 'prepare', status: 'ready' });
   connection = s.put('connections', {
     name: 'Fixture',
@@ -140,8 +130,8 @@ after(async () => {
   await wsRuntime.shutdownWorkspace();
   await control.waitForAdminActions();
   await app.close();
-  await new Promise<void>((r) => server.close(() => r()));
-  s.db.close();
+  await mockAi.close();
+  await cleanupTempRoot(root, s.db);
 });
 
 test('workspace admin endpoints reject non-admins, enforce scoping, and legacy /api/admin* routes are removed', async () => {

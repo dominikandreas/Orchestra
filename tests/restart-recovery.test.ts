@@ -1,14 +1,14 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import http from 'node:http';
-import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import type http from 'node:http';
+import { writeFile, readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { createTempRoot, cleanupTempRoot } from './helpers/temp-dir.js';
+import { createGitRepoFixture } from './helpers/git-fixture.js';
+import { startOpenAISseMock } from './helpers/openai-sse-mock.js';
 
-const root = await mkdtemp(join(tmpdir(), 'orchestra-restart-recovery-'));
-process.env.RELAY_DATA_DIR = join(root, 'data');
-process.env.ORCHESTRA_DATA_DIR = process.env.RELAY_DATA_DIR;
+const { root } = await createTempRoot('orchestra-restart-recovery-');
 
 const s = await import('../src/server/store.js');
 const g = await import('../src/server/git.js');
@@ -45,30 +45,16 @@ function wireText(m: any): string {
   return String(m.content ?? '');
 }
 
-const server = http.createServer(async (req, res) => {
-  let body = '';
-  for await (const chunk of req) body += chunk;
-  const parsed = JSON.parse(body);
+const mockAi = await startOpenAISseMock(({ res, body: parsed, send: chunk, hold }) => {
   wireRequests.push(parsed);
 
   if (holdMatcher && holdMatcher(parsed)) {
+    hold();
     heldResponses.add(res);
     res.on('close', () => heldResponses.delete(res));
     onHeldRequest?.();
     return;
   }
-
-  res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-  const chunk = (delta: any, finish: any = null) =>
-    res.write(
-      `data: ${JSON.stringify({
-        id: 'restart-fixture',
-        object: 'chat.completion.chunk',
-        created: Math.floor(Date.now() / 1000),
-        model: 'fixture',
-        choices: [{ index: 0, delta, finish_reason: finish }]
-      })}\n\n`
-    );
 
   const lastUser = parsed.messages.filter((m: any) => m.role === 'user').at(-1);
   const lastText = wireText(lastUser);
@@ -98,8 +84,7 @@ const server = http.createServer(async (req, res) => {
     chunk({ role: 'assistant', content: `Completed: ${lastText.slice(-120)}` });
     chunk({}, 'stop');
   }
-  res.end('data: [DONE]\n\n');
-});
+}, { id: 'restart-fixture' });
 
 async function until(predicate: () => boolean | Promise<boolean>, timeoutMs = 15000) {
   const deadline = Date.now() + timeoutMs;
@@ -120,23 +105,13 @@ function releaseHeld() {
 }
 
 before(async () => {
-  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-  const port = (server.address() as any).port;
   owner = s.put('users', { name: 'Ada Owner', role: 'owner' });
   device = s.put('devices', { userId: owner.id });
   project = s.put('projects', { name: 'Restart Project' });
   operator = s.put('users', { name: 'Op User', role: 'operator', projects: [project.id] });
   opDevice = s.put('devices', { userId: operator.id });
 
-  const source = join(root, 'repo-source');
-  await mkdir(source, { recursive: true });
-  await g.command('git', ['init', '-b', 'main', source]);
-  await g.git(source, 'config', 'user.name', 'Test');
-  await g.git(source, 'config', 'user.email', 'test@example.invalid');
-  await writeFile(join(source, 'app.ts'), 'export const ok = true;\n');
-  await g.git(source, 'add', '.');
-  await g.git(source, 'commit', '-m', 'init');
-  repo = await g.importRepository(source, 'Restart Repo', project.id, 'main');
+  ({ repo } = await createGitRepoFixture({ dir: join(root, 'repo-source'), projectId: project.id, name: 'Restart Repo', base: 'main', userEmail: 'test@example.invalid', files: { 'app.ts': 'export const ok = true;\n' }, commitMessage: 'init', gitModule: g }));
   scope = workspaceData.mapRepositories(project.id)[0];
 
   connection = s.put('connections', {
@@ -150,7 +125,7 @@ before(async () => {
     config: {
       name: 'Restart Fixture',
       api: 'openai-completions',
-      baseUrl: `http://127.0.0.1:${port}/v1`,
+      baseUrl: mockAi.baseUrl,
       models: [
         {
           id: 'fixture',
@@ -171,10 +146,8 @@ after(async () => {
   await workspaceRuntime.shutdownWorkspace();
   await jobs.shutdownJobs();
   await control.waitForAdminActions();
-  server.closeAllConnections();
-  await new Promise<void>((r) => server.close(() => r()));
-  s.db.close();
-  await rm(root, { recursive: true, force: true });
+  await mockAi.close();
+  await cleanupTempRoot(root, s.db);
 });
 
 test('Global Admin Workspace session automatically continues interrupted turns after shutdown/restart without replaying host actions', async () => {

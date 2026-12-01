@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { register } from 'node:module';
-import { JSDOM } from 'jsdom';
 import React, { act } from 'react';
+import { createJsdomEnv, setControlValue } from './helpers/jsdom-react.js';
 
 register(
   'data:text/javascript,' +
@@ -10,40 +10,6 @@ register(
       'export async function load(url, context, nextLoad) { if (url.endsWith(".css")) return { format: "module", shortCircuit: true, source: "" }; return nextLoad(url, context); }'
     )
 );
-
-function setupDom(url = 'http://localhost/') {
-  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url });
-  dom.window.HTMLElement.prototype.scrollTo = () => {};
-  class MockResizeObserver {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  }
-  Object.assign(globalThis, {
-    window: dom.window,
-    document: dom.window.document,
-    sessionStorage: dom.window.sessionStorage,
-    localStorage: dom.window.localStorage,
-    HTMLElement: dom.window.HTMLElement,
-    Node: dom.window.Node,
-    Event: dom.window.Event,
-    CustomEvent: dom.window.CustomEvent,
-    ResizeObserver: MockResizeObserver,
-    IS_REACT_ACT_ENVIRONMENT: true
-  });
-  return dom;
-}
-
-function setInputValue(dom: JSDOM, el: HTMLInputElement | HTMLTextAreaElement, value: string) {
-  const proto =
-    el.tagName === 'TEXTAREA'
-      ? dom.window.HTMLTextAreaElement.prototype
-      : dom.window.HTMLInputElement.prototype;
-  const setter = Object.getOwnPropertyDescriptor(proto, 'value')!.set!;
-  setter.call(el, value);
-  el.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
-  el.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
-}
 
 function makeWorkspaceValue(overrides: Record<string, any> = {}) {
   return {
@@ -103,7 +69,8 @@ function ssePendingResponse(signal?: AbortSignal | null) {
 }
 
 test('ChangeView deduplicates loadEvidence and loadCheckLog, and surfaces comment and review errors', async () => {
-  const dom = setupDom('http://localhost/changes/chg-1');
+  const env = createJsdomEnv({ url: 'http://localhost/changes/chg-1' });
+  const { dom } = env;
   const { createRoot } = await import('react-dom/client');
   const { WorkspaceContext } = await import('../src/web/ui.js');
   const { clearApiCache, emitInvalidate } = await import('../src/web/lib.js');
@@ -245,7 +212,7 @@ test('ChangeView deduplicates loadEvidence and loadCheckLog, and surfaces commen
     // 2. Comment submission error is surfaced and draft is preserved
     const commentBox = host.querySelector('textarea[placeholder="Add a comment…"]') as HTMLTextAreaElement;
     await act(async () => {
-      setInputValue(dom, commentBox, 'My draft comment');
+      setControlValue(dom, commentBox, 'My draft comment');
     });
     const commentForm = commentBox.closest('form')!;
     await act(async () => {
@@ -263,7 +230,7 @@ test('ChangeView deduplicates loadEvidence and loadCheckLog, and surfaces commen
     });
     const reviewBox = host.querySelector('textarea[placeholder="Review notes and findings…"]') as HTMLTextAreaElement;
     await act(async () => {
-      setInputValue(dom, reviewBox, 'Needs work');
+      setControlValue(dom, reviewBox, 'Needs work');
     });
     const reviewForm = reviewBox.closest('form')!;
     await act(async () => {
@@ -305,12 +272,13 @@ test('ChangeView deduplicates loadEvidence and loadCheckLog, and surfaces commen
     await act(async () => root.unmount());
     globalThis.fetch = origFetch;
     clearApiCache();
-    dom.window.close();
+    env.close();
   }
 });
 
 test('ProjectConversation pauses SSE when inactive and ChangeView aborts SSE when switching tabs', async () => {
-  const dom = setupDom('http://localhost/changes/chg-2');
+  const env = createJsdomEnv({ url: 'http://localhost/changes/chg-2' });
+  const { dom } = env;
   const { createRoot } = await import('react-dom/client');
   const { WorkspaceContext } = await import('../src/web/ui.js');
   const { clearApiCache } = await import('../src/web/lib.js');
@@ -411,12 +379,13 @@ test('ProjectConversation pauses SSE when inactive and ChangeView aborts SSE whe
     await act(async () => root.unmount());
     globalThis.fetch = origFetch;
     clearApiCache();
-    dom.window.close();
+    env.close();
   }
 });
 
 test('SessionView renders tools via shared renderer, deduplicates loadCheckLog, and navigates in one step', async () => {
-  const dom = setupDom('http://localhost/sessions/job-1');
+  const env = createJsdomEnv({ url: 'http://localhost/sessions/job-1' });
+  const { dom } = env;
   const { createRoot } = await import('react-dom/client');
   const { WorkspaceContext } = await import('../src/web/ui.js');
   const { clearApiCache, emitInvalidate } = await import('../src/web/lib.js');
@@ -539,12 +508,13 @@ test('SessionView renders tools via shared renderer, deduplicates loadCheckLog, 
     await act(async () => root.unmount());
     globalThis.fetch = origFetch;
     clearApiCache();
-    dom.window.close();
+    env.close();
   }
 });
 
 test('SessionView routes Project conversation button to workspace chat when workspaceSessionId is present', async () => {
-  const dom = setupDom('http://localhost/sessions/job-ws-1');
+  const env = createJsdomEnv({ url: 'http://localhost/sessions/job-ws-1' });
+  const { dom } = env;
   const { createRoot } = await import('react-dom/client');
   const { WorkspaceContext } = await import('../src/web/ui.js');
   const { clearApiCache } = await import('../src/web/lib.js');
@@ -598,6 +568,6 @@ test('SessionView routes Project conversation button to workspace chat when work
     await act(async () => root.unmount());
     globalThis.fetch = origFetch;
     clearApiCache();
-    dom.window.close();
+    env.close();
   }
 });

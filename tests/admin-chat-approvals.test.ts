@@ -1,13 +1,12 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
-import http from 'node:http';
+import { createTempRoot, cleanupTempRoot } from './helpers/temp-dir.js';
+import { startOpenAISseMock, type OpenAISseMock } from './helpers/openai-sse-mock.js';
 
-const dataRoot = await mkdtemp(join(tmpdir(), 'orchestra-admin-chat-approvals-'));
-process.env.RELAY_DATA_DIR = dataRoot;
+const { root: dataRoot } = await createTempRoot('orchestra-admin-chat-approvals-', { dataSubdir: '' });
 
 const s = await import('../src/server/store.js');
 const { createApp } = await import('../src/server/app.js');
@@ -23,7 +22,7 @@ let owner: any;
 let ownerDevice: any;
 let ownerToken = '';
 let mockConn: any;
-let mockServer: http.Server;
+let mockServer: OpenAISseMock;
 
 before(async () => {
   const invite = s.issueInvite(undefined, 'owner');
@@ -32,41 +31,20 @@ before(async () => {
   ownerToken = redeemed.token;
   ownerDevice = s.all('devices').find((d: any) => d.userId === owner.id)!;
 
-  mockServer = http.createServer(async (req, res) => {
-    let body = '';
-    for await (const chunk of req) body += chunk;
-    const parsed = JSON.parse(body);
-    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-    const sendChunk = (delta: any, finish: any = null) =>
-      res.write(`data: ${JSON.stringify({ id: 'adm-fixture', object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model: 'fixture', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
+  mockServer = await startOpenAISseMock(({ body: parsed, sendToolCall, sendText }) => {
     const last = parsed.messages.at(-1);
     if (last?.role === 'user' && JSON.stringify(last.content).includes('propose deploy')) {
       const target = s.all('releases').find((r: any) => r.sha === 'e'.repeat(40));
       assert.ok(target, 'Expected ready release in store');
-      sendChunk({
-        role: 'assistant',
-        tool_calls: [{
-          index: 0,
-          id: 'call_deploy_1',
-          type: 'function',
-          function: {
-            name: 'request_admin_action',
-            arguments: JSON.stringify({
-              reason: 'Activate verified test release',
-              action: JSON.stringify({ kind: 'deploy', deploymentId: target.id, sha: target.sha }),
-            }),
-          },
-        }],
+      sendToolCall('call_deploy_1', 'request_admin_action', {
+        reason: 'Activate verified test release',
+        action: JSON.stringify({ kind: 'deploy', deploymentId: target.id, sha: target.sha }),
       });
-      sendChunk({}, 'tool_calls');
     } else {
-      sendChunk({ role: 'assistant', content: 'Approval card submitted. Ready when you approve.' });
-      sendChunk({}, 'stop');
+      sendText('Approval card submitted. Ready when you approve.');
     }
-    res.end('data: [DONE]\n\n');
-  });
-  await new Promise<void>((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
-  const port = (mockServer.address() as any).port;
+  }, { id: 'adm-fixture' });
+  const port = mockServer.port;
   mockConn = s.put('connections', {
     name: 'Admin OpenAI Fixture',
     provider: 'admin-openai-fixture',
@@ -88,9 +66,8 @@ before(async () => {
 after(async () => {
   await shutdownWorkspace();
   await app?.close();
-  await new Promise<void>((resolve) => mockServer?.close(() => resolve()));
-  s.db.close();
-  await rm(dataRoot, { recursive: true, force: true }).catch(() => {});
+  await mockServer?.close();
+  await cleanupTempRoot(dataRoot, s.db);
 });
 
 function api(url: string, method = 'GET', payload?: any, headers: Record<string, string> = {}) {

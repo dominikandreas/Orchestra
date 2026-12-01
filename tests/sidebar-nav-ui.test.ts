@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { register } from 'node:module';
-import { JSDOM } from 'jsdom';
-import React, { act } from 'react';
+import React from 'react';
 import { GitPullRequest, Zap } from 'lucide-react';
+import { mountWithJsdom } from './helpers/jsdom-react.js';
 
 register(
   'data:text/javascript,' +
@@ -11,27 +11,6 @@ register(
       'export async function load(url, context, nextLoad) { if (url.endsWith(".css")) return { format: "module", shortCircuit: true, source: "" }; return nextLoad(url, context); }'
     )
 );
-
-function setupDom(url = 'http://localhost/') {
-  const dom = new JSDOM('<!doctype html><html><body><div id="app-test-root"></div></body></html>', { url });
-  Object.assign(globalThis, {
-    window: dom.window,
-    document: dom.window.document,
-    localStorage: dom.window.localStorage,
-    HTMLElement: dom.window.HTMLElement,
-    Node: dom.window.Node,
-    Event: dom.window.Event,
-    CustomEvent: dom.window.CustomEvent,
-    ResizeObserver: class ResizeObserver {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-    IS_REACT_ACT_ENVIRONMENT: true,
-  });
-  Object.defineProperty(dom.window, 'innerWidth', { value: 1280, configurable: true, writable: true });
-  return dom;
-}
 
 test('buildPrimaryNav includes Change Requests and Automations with expected active state', async () => {
   const { buildPrimaryNav } = await import('../src/web/main.js');
@@ -57,8 +36,6 @@ test('buildPrimaryNav includes Change Requests and Automations with expected act
 });
 
 test('App renders Change Requests and Automations directly, surfaces adminPending on Settings & Workspace, and removes System Assistant', async () => {
-  const dom = setupDom('http://localhost/');
-  dom.window.localStorage.setItem('relay.device', 'test-token');
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
@@ -98,18 +75,17 @@ test('App renders Change Requests and Automations directly, surfaces adminPendin
     return new Response(JSON.stringify([]), { status: 200 });
   }) as typeof fetch;
 
-  const { createRoot } = await import('react-dom/client');
   const { App } = await import('../src/web/main.js');
-  const host = dom.window.document.getElementById('app-test-root')!;
-  const root = createRoot(host);
+  const ctx = await mountWithJsdom(() => React.createElement(App), {
+    url: 'http://localhost/',
+    rootId: 'app-test-root',
+    innerWidth: 1280,
+    beforeRender: ({ dom }) => { dom.window.localStorage.setItem('relay.device', 'test-token'); }
+  });
+  const { dom, host, act } = ctx;
 
   try {
-    await act(async () => {
-      root.render(React.createElement(App));
-    });
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 20));
-    });
+    await ctx.wait(20);
 
     // Collapsed icon rail on studio home view
     const rail = host.querySelector('aside.sidebar-rail');
@@ -148,10 +124,7 @@ test('App renders Change Requests and Automations directly, surfaces adminPendin
     assert.equal(dom.window.location.pathname, '/settings');
     assert.equal(dom.window.location.search, '?tab=approvals');
   } finally {
-    await act(async () => {
-      root.unmount();
-    });
     globalThis.fetch = originalFetch;
-    dom.window.close();
+    await ctx.unmount();
   }
 });

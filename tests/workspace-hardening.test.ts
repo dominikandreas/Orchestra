@@ -1,13 +1,13 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import http from 'node:http';
-import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
+import { createTempRoot, cleanupTempRoot } from './helpers/temp-dir.js';
+import { createGitRepoFixture } from './helpers/git-fixture.js';
+import { startOpenAISseMock } from './helpers/openai-sse-mock.js';
 
-const root = await mkdtemp(join(tmpdir(), 'orchestra-ws-hardening-'));
-process.env.RELAY_DATA_DIR = join(root, 'data');
+const { root } = await createTempRoot('orchestra-ws-hardening-');
 
 const s = await import('../src/server/store.js');
 const d = await import('../src/server/workspace-data.js');
@@ -20,20 +20,9 @@ let app: any;
 let owner: any, ownerDevice: any, ownerToken: string;
 let project: any, repo: any, scope: any, connection: any;
 
-const server = http.createServer(async (req, res) => {
-  for await (const _ of req) {}
-  res.writeHead(200, { 'content-type': 'text/event-stream' });
-  res.write(
-    `data: ${JSON.stringify({
-      id: 'ws-harden',
-      object: 'chat.completion.chunk',
-      created: 1,
-      model: 'fixture',
-      choices: [{ index: 0, delta: { role: 'assistant', content: 'Turn completed cleanly.' }, finish_reason: 'stop' }]
-    })}\n\n`
-  );
-  res.end('data: [DONE]\n\n');
-});
+const mockAi = await startOpenAISseMock(({ sendText }) => {
+  sendText('Turn completed cleanly.');
+}, { id: 'ws-harden' });
 
 async function waitTurn(id: string) {
   for (let n = 0; n < 250; n++) {
@@ -45,22 +34,13 @@ async function waitTurn(id: string) {
 }
 
 before(async () => {
-  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   app = await createApp();
   owner = s.put('users', { name: 'Owner', role: 'owner', projects: [] });
   ownerToken = s.token();
   ownerDevice = s.put('devices', { userId: owner.id, name: 'Test Browser', hash: s.hash(ownerToken) });
   project = s.put('projects', { name: 'Hardening Project', description: 'Tests' });
 
-  const src = join(root, 'repo-src');
-  await mkdir(src, { recursive: true });
-  await g.command('git', ['init', '-b', 'main', src]);
-  await g.git(src, 'config', 'user.name', 'Test');
-  await g.git(src, 'config', 'user.email', 'test@local');
-  await writeFile(join(src, 'README.md'), '# Hardening\n');
-  await g.git(src, 'add', '.');
-  await g.git(src, 'commit', '-m', 'init');
-  repo = await g.importRepository(src, 'Hardening Repo', project.id);
+  ({ repo } = await createGitRepoFixture({ dir: join(root, 'repo-src'), projectId: project.id, name: 'Hardening Repo', userEmail: 'test@local', files: { 'README.md': '# Hardening\n' }, commitMessage: 'init', gitModule: g }));
   scope = d.mapRepositories(project.id)[0];
 
   connection = s.put('connections', {
@@ -74,7 +54,7 @@ before(async () => {
     config: {
       name: 'Fixture',
       api: 'openai-completions',
-      baseUrl: `http://127.0.0.1:${(server.address() as any).port}/v1`,
+      baseUrl: mockAi.baseUrl,
       models: [
         {
           id: 'fixture',
@@ -96,9 +76,8 @@ after(async () => {
   w.resetSandboxAvailabilityCacheForTest();
   await w.shutdownWorkspace().catch(() => {});
   if (app?.close) await app.close().catch(() => {});
-  await new Promise<void>((r) => server.close(() => r()));
-  try { s.db.close(); } catch {}
-  await rm(root, { recursive: true, force: true }).catch(() => {});
+  await mockAi.close();
+  await cleanupTempRoot(root, s.db);
 });
 
 test('Ephemeral kinds do not increment storeRevision while still emitting eventBus change', () => {

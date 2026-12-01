@@ -1,18 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { JSDOM } from 'jsdom';
 import React, { act, useState } from 'react';
-
-function setupDom() {
-  const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost/settings?tab=system' });
-  Object.assign(globalThis, {
-    window: dom.window,
-    document: dom.window.document,
-    CustomEvent: dom.window.CustomEvent,
-    IS_REACT_ACT_ENVIRONMENT: true
-  });
-  return dom;
-}
+import { createJsdomEnv } from './helpers/jsdom-react.js';
 
 function makeWorkspaceValue(overrides: Record<string, any> = {}) {
   return {
@@ -61,7 +50,8 @@ function makeWorkspaceValue(overrides: Record<string, any> = {}) {
 }
 
 test('SystemSettingsPanel shows unregistered setup CTA and registers Orchestra repo', async () => {
-  const dom = setupDom();
+  const env = createJsdomEnv({ url: 'http://localhost/settings?tab=system' });
+  const { dom } = env;
   const { createRoot } = await import('react-dom/client');
   const { WorkspaceContext } = await import('../src/web/ui.js');
   const { SystemSettingsPanel } = await import('../src/web/self-workflow.js');
@@ -114,12 +104,13 @@ test('SystemSettingsPanel shows unregistered setup CTA and registers Orchestra r
     assert.match(host.textContent!, /Self-repo registered/);
   } finally {
     await act(async () => root.unmount());
-    dom.window.close();
+    env.close();
   }
 });
 
 test('SystemSettingsPanel renders source topology, release filters, lazy logs, Confirm modals, and automation retry', async () => {
-  const dom = setupDom();
+  const env = createJsdomEnv({ url: 'http://localhost/settings?tab=system' });
+  const { dom } = env;
   const { createRoot } = await import('react-dom/client');
   const { WorkspaceContext } = await import('../src/web/ui.js');
   const { SystemSettingsPanel } = await import('../src/web/self-workflow.js');
@@ -370,12 +361,13 @@ test('SystemSettingsPanel renders source topology, release filters, lazy logs, C
     assert.ok(calls.some((c) => c.path === '/self/rollback' && c.method === 'POST'));
   } finally {
     await act(async () => root.unmount());
-    dom.window.close();
+    env.close();
   }
 });
 
 test('PipelineDefaults configures model and thinking effort per stage, tracks dirty state, and supports reset', async () => {
-  const dom = setupDom();
+  const env = createJsdomEnv({ url: 'http://localhost/settings?tab=system' });
+  const { dom } = env;
   const { createRoot } = await import('react-dom/client');
   const { WorkspaceContext } = await import('../src/web/ui.js');
   const { PipelineDefaults } = await import('../src/web/self-workflow.js');
@@ -459,12 +451,13 @@ test('PipelineDefaults configures model and thinking effort per stage, tracks di
     assert.match(host.textContent!, /0 customized · 6 inheriting/);
   } finally {
     await act(async () => root.unmount());
-    dom.window.close();
+    env.close();
   }
 });
 
 test('SettingsPage opens System tab via query param and renders SystemSettingsPanel for admins', async () => {
-  const dom = setupDom();
+  const env = createJsdomEnv({ url: 'http://localhost/settings?tab=system' });
+  const { dom } = env;
   const { createRoot } = await import('react-dom/client');
   const { WorkspaceContext } = await import('../src/web/ui.js');
   const { SettingsPage } = await import('../src/web/pages.js');
@@ -519,12 +512,13 @@ test('SettingsPage opens System tab via query param and renders SystemSettingsPa
   } finally {
     globalThis.fetch = origFetch;
     await act(async () => root.unmount());
-    dom.window.close();
+    env.close();
   }
 });
 
 test('MaintenancePanel renders storage telemetry, policy controls, manual run, and ReleaseCard marks pruned releases', async () => {
-  const dom = setupDom();
+  const env = createJsdomEnv({ url: 'http://localhost/settings?tab=system' });
+  const { dom } = env;
   const { createRoot } = await import('react-dom/client');
   const { WorkspaceContext } = await import('../src/web/ui.js');
   const { emitInvalidate } = await import('../src/web/lib.js');
@@ -709,6 +703,6 @@ test('MaintenancePanel renders storage telemetry, policy controls, manual run, a
     assert.match(host.textContent!, /2\.0 MB/);
   } finally {
     await act(async () => root.unmount());
-    dom.window.close();
+    env.close();
   }
 });

@@ -2,8 +2,8 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createTempRoot, cleanupTempRoot } from './helpers/temp-dir.js';
 
 let suiteRoot = '';
 let store: typeof import('../src/server/store.js');
@@ -13,10 +13,7 @@ let dockerMod: typeof import('../src/server/docker.js');
 let appMod: typeof import('../src/server/app.js');
 
 before(async () => {
- suiteRoot = await mkdtemp(join(tmpdir(), 'orchestra-sandbox-git-'));
- if (!process.env.RELAY_DATA_DIR && !process.env.ORCHESTRA_DATA_DIR) {
-  process.env.RELAY_DATA_DIR = join(suiteRoot, 'data');
- }
+ ({ root: suiteRoot } = await createTempRoot('orchestra-sandbox-git-'));
  store = await import('../src/server/store.js');
  gitMod = await import('../src/server/git.js');
  gitProc = await import('../src/server/git-process.js');
@@ -25,12 +22,11 @@ before(async () => {
 });
 
 after(async () => {
- try { store?.db?.close(); } catch {}
- if (suiteRoot) await rm(suiteRoot, { recursive: true, force: true });
+ await cleanupTempRoot(suiteRoot, store?.db);
 });
 
 test('Docker preserves worktree Git layout and keeps metadata read-only', { skip: process.env.ORCHESTRA_DOCKER_TEST !== '1' }, async () => {
- const root = await mkdtemp(join(tmpdir(), 'orchestra-git-layout-'));
+ const root = await mkdtemp(join(suiteRoot, 'git-layout-'));
  const name = 'orchestra-git-layout-' + process.pid;
  try {
   const source = join(root, 'source');

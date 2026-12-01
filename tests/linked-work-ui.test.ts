@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { register } from 'node:module';
-import { JSDOM } from 'jsdom';
 import React, { act } from 'react';
+import { createJsdomEnv, setControlValue } from './helpers/jsdom-react.js';
 
 register(
   'data:text/javascript,' +
@@ -12,39 +12,6 @@ register(
       'export async function load(url, context, nextLoad) { if (url.endsWith(".css")) return { format: "module", shortCircuit: true, source: "" }; return nextLoad(url, context); }'
     )
 );
-
-function setupDom(url = 'http://localhost/') {
-  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url });
-  Object.assign(globalThis, {
-    window: dom.window,
-    document: dom.window.document,
-    localStorage: dom.window.localStorage,
-    sessionStorage: dom.window.sessionStorage,
-    HTMLElement: dom.window.HTMLElement,
-    Node: dom.window.Node,
-    Event: dom.window.Event,
-    CustomEvent: dom.window.CustomEvent,
-    ResizeObserver: class ResizeObserver {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-    IS_REACT_ACT_ENVIRONMENT: true
-  });
-  if (!dom.window.HTMLElement.prototype.scrollIntoView) {
-    dom.window.HTMLElement.prototype.scrollIntoView = () => {};
-  }
-  if (!dom.window.HTMLElement.prototype.scrollTo) {
-    dom.window.HTMLElement.prototype.scrollTo = () => {};
-  }
-  return dom;
-}
-
-function setInputValue(dom: JSDOM, el: HTMLInputElement, value: string) {
-  const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')?.set;
-  setter?.call(el, value);
-  el.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
-}
 
 function buildLargeLinkedJobs(countPerCategory = 12) {
   const now = Date.now();
@@ -133,7 +100,8 @@ test('normalizeLinkedWork prioritizes active, then attention, then recent by tim
 });
 
 test('ChatWorkspace linked work bar stays compact with 36 items, prioritizes active, expands into bounded drawer with filters & search', async () => {
-  const dom = setupDom('http://localhost/chat/sess-1?project=p1');
+  const env = createJsdomEnv({ url: 'http://localhost/chat/sess-1?project=p1' });
+  const { dom } = env;
   const { createRoot } = await import('react-dom/client');
   const { ChatWorkspace } = await import('../src/web/chat-workspace.js');
 
@@ -249,14 +217,14 @@ test('ChatWorkspace linked work bar stays compact with 36 items, prioritizes act
 
     // Search inside Releases
     const searchInput = drawer.querySelector('input[aria-label="Search linked work"]') as HTMLInputElement;
-    await act(async () => { setInputValue(dom, searchInput, 'abc0002'); });
+    await act(async () => { setControlValue(dom, searchInput, 'abc0002'); });
     const releaseRows = [...drawer.querySelectorAll('.ws-linked-drawer-item')] as HTMLButtonElement[];
     assert.equal(releaseRows.length, 1);
     await act(async () => { releaseRows[0].click(); });
     assert.ok(opened.includes('settings'));
 
     // Empty filter state + Reset filters
-    await act(async () => { setInputValue(dom, searchInput, 'no-such-item-xyz'); });
+    await act(async () => { setControlValue(dom, searchInput, 'no-such-item-xyz'); });
     assert.match(drawer.textContent!, /No linked work matches/);
     const resetBtn = [...drawer.querySelectorAll('button')].find((b) => b.textContent === 'Reset filters') as HTMLButtonElement;
     await act(async () => { resetBtn.click(); });
@@ -300,12 +268,13 @@ test('ChatWorkspace linked work bar stays compact with 36 items, prioritizes act
     assert.equal(host.querySelector('[aria-label="Linked background work"] button.ws-linked-toggle'), null);
   } finally {
     await act(async () => root.unmount());
-    dom.window.close();
+    env.close();
   }
 });
 
 test('ProjectConversation bounds 25 delegated tasks with active-first prioritization, expand/collapse, and filters', async () => {
-  const dom = setupDom('http://localhost/projects/p1');
+  const env = createJsdomEnv({ url: 'http://localhost/projects/p1' });
+  const { dom } = env;
   const { createRoot } = await import('react-dom/client');
   const { WorkspaceContext } = await import('../src/web/ui.js');
   const { ProjectConversation } = await import('../src/web/project-conversation.js');
@@ -412,12 +381,12 @@ test('ProjectConversation bounds 25 delegated tasks with active-first prioritiza
     assert.deepEqual(navigated, ['sessions:delegated-3', 'chat:thr-1']);
 
     const searchInput = section.querySelector('input[aria-label="Search delegated tasks"]') as HTMLInputElement;
-    await act(async () => { setInputValue(dom, searchInput, 'none-matching'); });
+    await act(async () => { setControlValue(dom, searchInput, 'none-matching'); });
     assert.match(section.textContent!, /No delegated tasks match/);
   } finally {
     globalThis.fetch = origFetch;
     await act(async () => root.unmount());
-    dom.window.close();
+    env.close();
   }
 });
 

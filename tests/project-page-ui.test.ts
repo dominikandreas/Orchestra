@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { register } from 'node:module';
-import { JSDOM } from 'jsdom';
 import React, { act } from 'react';
+import { createJsdomEnv, setControlValue } from './helpers/jsdom-react.js';
 
 register(
   'data:text/javascript,' +
@@ -10,33 +10,6 @@ register(
       'export async function load(url, context, nextLoad) { if (url.endsWith(".css")) return { format: "module", shortCircuit: true, source: "" }; return nextLoad(url, context); }'
     )
 );
-
-function setupDom(url = 'http://localhost/project') {
-  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url });
-  Object.assign(globalThis, {
-    window: dom.window,
-    document: dom.window.document,
-    sessionStorage: dom.window.sessionStorage,
-    localStorage: dom.window.localStorage,
-    HTMLElement: dom.window.HTMLElement,
-    Node: dom.window.Node,
-    Event: dom.window.Event,
-    CustomEvent: dom.window.CustomEvent,
-    IS_REACT_ACT_ENVIRONMENT: true
-  });
-  return dom;
-}
-
-function setInputValue(dom: JSDOM, el: HTMLInputElement | HTMLTextAreaElement, value: string) {
-  const proto =
-    el.tagName === 'TEXTAREA'
-      ? dom.window.HTMLTextAreaElement.prototype
-      : dom.window.HTMLInputElement.prototype;
-  const setter = Object.getOwnPropertyDescriptor(proto, 'value')!.set!;
-  setter.call(el, value);
-  el.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
-  el.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
-}
 
 function makeWorkspaceValue(overrides: Record<string, any> = {}) {
   return {
@@ -75,7 +48,8 @@ function makeWorkspaceValue(overrides: Record<string, any> = {}) {
 }
 
 test('ProjectWorkspace directory filters projects, displays counts, and triggers selection or New project', async () => {
-  const dom = setupDom('http://localhost/project');
+  const env = createJsdomEnv({ url: 'http://localhost/project' });
+  const { dom } = env;
   const { createRoot } = await import('react-dom/client');
   const { WorkspaceContext } = await import('../src/web/ui.js');
   const { ProjectWorkspace } = await import('../src/web/project-workspace.js');
@@ -130,7 +104,7 @@ test('ProjectWorkspace directory filters projects, displays counts, and triggers
 
     const search = host.querySelector('[aria-label="Find a project"]') as HTMLInputElement;
     await act(async () => {
-      setInputValue(dom, search, 'Core');
+      setControlValue(dom, search, 'Core');
     });
     assert.match(host.textContent!, /Core Platform/);
     assert.doesNotMatch(host.textContent!, /Docs Site/);
@@ -142,12 +116,13 @@ test('ProjectWorkspace directory filters projects, displays counts, and triggers
     assert.deepEqual(selectedProjects, ['p1']);
   } finally {
     await act(async () => root.unmount());
-    dom.window.close();
+    env.close();
   }
 });
 
 test('ProjectWorkspace single project manages repo sources/sync, subprojects CRUD with tree suggestions, knowledge + history, and memory', async () => {
-  const dom = setupDom('http://localhost/project?project=p1');
+  const env = createJsdomEnv({ url: 'http://localhost/project?project=p1' });
+  const { dom } = env;
   const { createRoot } = await import('react-dom/client');
   const { clearApiCache } = await import('../src/web/lib.js');
   const { WorkspaceContext } = await import('../src/web/ui.js');
@@ -434,7 +409,7 @@ test('ProjectWorkspace single project manages repo sources/sync, subprojects CRU
     assert.match(host.textContent!, /rotates this subproject revision/i);
     const editDirInput = host.querySelector('[aria-label="Edit subproject directory"]') as HTMLInputElement;
     await act(async () => {
-      setInputValue(dom, editDirInput, 'packages/api');
+      setControlValue(dom, editDirInput, 'packages/api');
     });
     const saveEditBtn = [...host.querySelectorAll('button')].find((b) =>
       b.textContent?.includes('Save changes')
@@ -524,7 +499,7 @@ test('ProjectWorkspace single project manages repo sources/sync, subprojects CRU
 
     // Exceeding 64 KiB disables Save memory and shows warning
     await act(async () => {
-      setInputValue(dom, memTa, 'x'.repeat(65537));
+      setControlValue(dom, memTa, 'x'.repeat(65537));
     });
     assert.match(host.textContent!, /Exceeds 64 KiB cap/);
     const saveMemBtn = [...host.querySelectorAll('button')].find((b) =>
@@ -534,7 +509,7 @@ test('ProjectWorkspace single project manages repo sources/sync, subprojects CRU
 
     // Valid edit saves via PUT /workspace/projects/p1/memory
     await act(async () => {
-      setInputValue(dom, memTa, 'Updated project instructions');
+      setControlValue(dom, memTa, 'Updated project instructions');
     });
     assert.equal(saveMemBtn.disabled, false);
     await act(async () => {
@@ -572,12 +547,13 @@ test('ProjectWorkspace single project manages repo sources/sync, subprojects CRU
   } finally {
     globalThis.fetch = origFetch;
     await act(async () => root.unmount());
-    dom.window.close();
+    env.close();
   }
 });
 
 test('RepositoriesPage and ConfigureRepoModal display repo source/sync/diverged and conditionally send modified source', async () => {
-  const dom = setupDom('http://localhost/repositories');
+  const env = createJsdomEnv({ url: 'http://localhost/repositories' });
+  const { dom } = env;
   const { createRoot } = await import('react-dom/client');
   const { clearApiCache } = await import('../src/web/lib.js');
   const { WorkspaceContext } = await import('../src/web/ui.js');
@@ -690,7 +666,7 @@ test('RepositoriesPage and ConfigureRepoModal display repo source/sync/diverged 
     const srcInput = host.querySelector('[aria-label="Repository source"]') as HTMLInputElement;
     assert.equal(srcInput.readOnly, false);
     await act(async () => {
-      setInputValue(dom, srcInput, 'https://github.com/org/new-app.git');
+      setControlValue(dom, srcInput, 'https://github.com/org/new-app.git');
     });
     await act(async () => {
       saveBtn1.click();
@@ -713,12 +689,13 @@ test('RepositoriesPage and ConfigureRepoModal display repo source/sync/diverged 
   } finally {
     globalThis.fetch = origFetch;
     await act(async () => root.unmount());
-    dom.window.close();
+    env.close();
   }
 });
 
 test('ChatWorkspace cross-links onOpenProject, pre-selects initialScopeId, and SearchCommandModal has Go to Project', async () => {
-  const dom = setupDom('http://localhost/chat?project=p1&scopeId=sc-app');
+  const env = createJsdomEnv({ url: 'http://localhost/chat?project=p1&scopeId=sc-app' });
+  const { dom } = env;
   const { createRoot } = await import('react-dom/client');
   const { ChatWorkspace } = await import('../src/web/chat-workspace.js');
   const { WorkspaceContext } = await import('../src/web/ui.js');
@@ -811,7 +788,7 @@ test('ChatWorkspace cross-links onOpenProject, pre-selects initialScopeId, and S
     });
     const combo = host.querySelector('[role="combobox"]') as HTMLInputElement;
     await act(async () => {
-      setInputValue(dom, combo, 'Project');
+      setControlValue(dom, combo, 'Project');
     });
     const goProjectOpt = [...host.querySelectorAll('[role="option"]')].find((el) =>
       el.textContent?.includes('Go to Project')
@@ -823,12 +800,13 @@ test('ChatWorkspace cross-links onOpenProject, pre-selects initialScopeId, and S
     assert.deepEqual(navigated, ['project']);
   } finally {
     await act(async () => root.unmount());
-    dom.window.close();
+    env.close();
   }
 });
 
 test('Markdown and WorkspaceMarkdown share hardened core while preserving respective class names', async () => {
-  const dom = setupDom('http://localhost/project');
+  const env = createJsdomEnv({ url: 'http://localhost/project' });
+  const { dom } = env;
   const { createRoot } = await import('react-dom/client');
   const { Markdown } = await import('../src/web/markdown.js');
   const { WorkspaceMarkdown } = await import('../src/web/workspace/WorkspaceMarkdown.js');
@@ -905,12 +883,13 @@ test('Markdown and WorkspaceMarkdown share hardened core while preserving respec
     assert.equal(host.querySelectorAll('img').length, 0);
   } finally {
     await act(async () => root.unmount());
-    dom.window.close();
+    env.close();
   }
 });
 
 test('Attachments block active SVG/script URLs, use noopener noreferrer, and SubagentCard hooks order is stable', async () => {
-  const dom = setupDom('http://localhost/project');
+  const env = createJsdomEnv({ url: 'http://localhost/project' });
+  const { dom } = env;
   const origFileReader = globalThis.FileReader;
   const origOpen = dom.window.open;
   Object.assign(globalThis, { FileReader: dom.window.FileReader });
@@ -1010,12 +989,13 @@ test('Attachments block active SVG/script URLs, use noopener noreferrer, and Sub
     globalThis.FileReader = origFileReader;
     dom.window.open = origOpen;
     await act(async () => root.unmount());
-    dom.window.close();
+    env.close();
   }
 });
 
 test('ProjectWorkspace fixes nested main, empty settings route, raw Bearer blob previews, PDF sandbox, hljs core, and View conversation', async () => {
-  const dom = setupDom('http://localhost/project');
+  const env = createJsdomEnv({ url: 'http://localhost/project' });
+  const { dom } = env;
   dom.window.localStorage.setItem('relay.device', 'test-tok');
   const { createRoot } = await import('react-dom/client');
   const { clearApiCache } = await import('../src/web/lib.js');
@@ -1285,7 +1265,7 @@ test('ProjectWorkspace fixes nested main, empty settings route, raw Bearer blob 
     });
     const linePrompt = host.querySelector('.pw-chat-panel-input') as HTMLTextAreaElement;
     await act(async () => {
-      setInputValue(dom, linePrompt, 'Explain this constant');
+      setControlValue(dom, linePrompt, 'Explain this constant');
     });
     const askBtn = [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('Ask Coordinator')) as HTMLButtonElement;
     await act(async () => {
@@ -1310,6 +1290,6 @@ test('ProjectWorkspace fixes nested main, empty settings route, raw Bearer blob 
     URL.revokeObjectURL = origRevokeObjUrl;
     dom.window.open = origOpen;
     globalThis.ResizeObserver = origRO;
-    dom.window.close();
+    env.close();
   }
 });

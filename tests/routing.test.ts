@@ -1,114 +1,163 @@
-import {test,before,after} from 'node:test';
+import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,mkdir,writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { createTempRoot, cleanupTempRoot } from './helpers/temp-dir.js';
+import { parseRoute, buildUrl } from '../src/web/routes.js';
 
-const dir=await mkdtemp(join(tmpdir(),'relay-routing-test-'));
-process.env.RELAY_DATA_DIR=join(dir,'data');
+const { root: dir } = await createTempRoot('relay-routing-test-');
 
-const store=await import('../src/server/store.js');
-const {createApp}=await import('../src/server/app.js');
+const store = await import('../src/server/store.js');
+const { createApp } = await import('../src/server/app.js');
 
-let app:any,token:string;
-before(async()=>{
- await mkdir(join(dir,'dist'));await writeFile(join(dir,'dist','index.html'),'<!doctype html><html><body>SPA fixture</body></html>');const cwd=process.cwd();try{process.chdir(dir);app=await createApp();}finally{process.chdir(cwd)}
- const inv=store.issueInvite(undefined,'owner');
- const r=store.redeemInvite(inv.token,'Owner');
- token=r.token;
-});
-after(async()=>{
- await app.close();
- store.db.close();
-});
+let app: any, token: string;
 
-test('SPA catch-all serves index.html for UI routes and 404 for missing API routes',async()=>{
- for(const path of ['/','/overview','/project','/projects','/project/proj-1','/repositories','/changes','/changes/cr-123','/work','/jobs/job-456','/automations','/deployments','/previews','/settings']){
-  const res=await app.inject({method:'GET',url:path});
-  assert.equal(res.statusCode,200,`Failed for path: ${path}`);
-  assert.ok(res.headers['content-type']?.includes('text/html'),`Expected HTML header for ${path}`);
-  assert.ok(res.body.includes('<!doctype html>'),`Expected HTML body for ${path}`);
- }
-
- const apiRes=await app.inject({method:'GET',url:'/api/unknown-endpoint',headers:{authorization:`Bearer ${token}`}});
- assert.equal(apiRes.statusCode,404);
-});
-
-test('route parsing and URL serialization contract',async()=>{
- // Test parseRoute and buildUrl logic equivalent to src/web/main.tsx
- function parseRoute(pathname:string,search:string){
-  const clean=pathname.replace(/\/+$/,'')||'/';
-  const params=new URLSearchParams(search);
-  const project=params.get('project')||'all';
-  const changeMatch=clean.match(/^\/changes\/([^/]+)$/);
-  if(changeMatch)return {page:'changes',detail:{type:'change',id:changeMatch[1]},project};
-  const jobMatch=clean.match(/^\/(?:jobs|work)\/([^/]+)$/);
-  if(jobMatch)return {page:'work',detail:{type:'job',id:jobMatch[1]},project};
-  const p=clean.replace(/^\//,'');
-  const validPages=['overview','repositories','changes','work','automations','deployments','previews','settings'];
-  const resolvedPage=p==='previews'?'deployments':p;
-  const page=validPages.includes(resolvedPage)?resolvedPage:'overview';
-  return {page,detail:null,project};
- }
-
- function buildUrl(page:string,detail:{type:string,id:string}|null,project:string){
-  let path='/';
-  if(detail){
-   path=detail.type==='job'?`/jobs/${detail.id}`:`/changes/${detail.id}`;
-  }else if(page&&page!=='overview'){
-   path=`/${page}`;
+before(async () => {
+  await mkdir(join(dir, 'dist'));
+  await writeFile(join(dir, 'dist', 'index.html'), '<!doctype html><html><body>SPA fixture</body></html>');
+  const cwd = process.cwd();
+  try {
+    process.chdir(dir);
+    app = await createApp();
+  } finally {
+    process.chdir(cwd);
   }
-  const params=new URLSearchParams();
-  if(project&&project!=='all')params.set('project',project);
-  const q=params.toString();
-  return q?`${path}?${q}`:path;
- }
+  const inv = store.issueInvite(undefined, 'owner');
+  const r = store.redeemInvite(inv.token, 'Owner');
+  token = r.token;
+});
 
- // Root and overview
- assert.deepEqual(parseRoute('/',''),{page:'overview',detail:null,project:'all'});
- assert.deepEqual(parseRoute('/overview',''),{page:'overview',detail:null,project:'all'});
- assert.equal(buildUrl('overview',null,'all'),'/');
+after(async () => {
+  await app.close();
+  await cleanupTempRoot(dir, store.db);
+});
 
- // Project filter in query
- assert.deepEqual(parseRoute('/changes','?project=proj-1'),{page:'changes',detail:null,project:'proj-1'});
- assert.equal(buildUrl('changes',null,'proj-1'),'/changes?project=proj-1');
+test('SPA catch-all serves index.html for UI routes and 404 for missing API routes', async () => {
+  for (const path of [
+    '/',
+    '/overview',
+    '/project',
+    '/projects',
+    '/project/proj-1',
+    '/repositories',
+    '/repositories/repo-1',
+    '/changes',
+    '/changes/cr-123',
+    '/work',
+    '/work/job-456',
+    '/jobs/job-456',
+    '/sessions/job-456',
+    '/agents',
+    '/automations',
+    '/deployments',
+    '/previews',
+    '/settings'
+  ]) {
+    const res = await app.inject({ method: 'GET', url: path });
+    assert.equal(res.statusCode, 200, `Failed for path: ${path}`);
+    assert.ok(res.headers['content-type']?.includes('text/html'), `Expected HTML header for ${path}`);
+    assert.ok(res.body.includes('<!doctype html>'), `Expected HTML body for ${path}`);
+  }
 
- // Detail view for changes
- assert.deepEqual(parseRoute('/changes/cr-abc',''),{page:'changes',detail:{type:'change',id:'cr-abc'},project:'all'});
- assert.equal(buildUrl('changes',{type:'change',id:'cr-abc'},'all'),'/changes/cr-abc');
- assert.equal(buildUrl('changes',{type:'change',id:'cr-abc'},'proj-9'),'/changes/cr-abc?project=proj-9');
+  const apiRes = await app.inject({
+    method: 'GET',
+    url: '/api/unknown-endpoint',
+    headers: { authorization: `Bearer ${token}` }
+  });
+  assert.equal(apiRes.statusCode, 404);
+});
 
- // Detail view for jobs
- assert.deepEqual(parseRoute('/jobs/job-xyz',''),{page:'work',detail:{type:'job',id:'job-xyz'},project:'all'});
- assert.deepEqual(parseRoute('/work/job-xyz',''),{page:'work',detail:{type:'job',id:'job-xyz'},project:'all'});
- assert.equal(buildUrl('work',{type:'job',id:'job-xyz'},'all'),'/jobs/job-xyz');
+test('src/web/routes.ts parseRoute and buildUrl handle all routes, aliases, query params, and invalid paths', () => {
+  // Root and overview alias
+  assert.deepEqual(parseRoute('/'), { page: 'home', id: null, project: 'all', query: {} });
+  assert.deepEqual(parseRoute('/overview'), { page: 'home', id: null, project: 'all', query: {} });
+  assert.equal(buildUrl('home', null, 'all'), '/');
 
- // Other top-level pages
- assert.deepEqual(parseRoute('/previews',''),{page:'deployments',detail:null,project:'all'});
- for(const p of ['repositories','work','automations','deployments','settings']){
-  assert.deepEqual(parseRoute(`/${p}`,''),{page:p,detail:null,project:'all'});
-  assert.equal(buildUrl(p,null,'all'),`/${p}`);
- }
+  // Changes list and detail
+  assert.deepEqual(parseRoute('/changes'), { page: 'changes', id: null, project: 'all', query: {} });
+  assert.deepEqual(parseRoute('/changes', '?project=proj-1'), {
+    page: 'changes',
+    id: null,
+    project: 'proj-1',
+    query: {}
+  });
+  assert.equal(buildUrl('changes', null, 'proj-1'), '/changes?project=proj-1');
+  assert.deepEqual(parseRoute('/changes/cr-abc'), { page: 'changes', id: 'cr-abc', project: 'all', query: {} });
+  assert.equal(buildUrl('changes', 'cr-abc', 'all'), '/changes/cr-abc');
+  assert.equal(buildUrl('changes', 'cr-abc', 'proj-9'), '/changes/cr-abc?project=proj-9');
 
- // Invalid route falls back to overview
- assert.deepEqual(parseRoute('/non-existent',''),{page:'overview',detail:null,project:'all'});
+  // Jobs / work / sessions aliases and detail
+  assert.deepEqual(parseRoute('/jobs/job-xyz'), { page: 'sessions', id: 'job-xyz', project: 'all', query: {} });
+  assert.deepEqual(parseRoute('/work/job-xyz'), { page: 'sessions', id: 'job-xyz', project: 'all', query: {} });
+  assert.deepEqual(parseRoute('/sessions/job-xyz', '?project=p1'), {
+    page: 'sessions',
+    id: 'job-xyz',
+    project: 'p1',
+    query: {}
+  });
+  assert.equal(buildUrl('sessions', 'job-xyz', 'p1'), '/sessions/job-xyz?project=p1');
 
- // Also verify shared routes.ts helper contract
- const routes=await import('../src/web/routes.js');
- assert.deepEqual(routes.parseRoute('/',''),{page:'home',id:null,project:'all',query:{}});
- assert.deepEqual(routes.parseRoute('/overview',''),{page:'home',id:null,project:'all',query:{}});
- assert.deepEqual(routes.parseRoute('/sessions/job-1','?project=p1'),{page:'sessions',id:'job-1',project:'p1',query:{}});
- assert.deepEqual(routes.parseRoute('/jobs/job-1',''),{page:'sessions',id:'job-1',project:'all',query:{}});
- assert.deepEqual(routes.parseRoute('/work/job-1',''),{page:'sessions',id:'job-1',project:'all',query:{}});
- assert.deepEqual(routes.parseRoute('/changes/cr-1',''),{page:'changes',id:'cr-1',project:'all',query:{}});
- assert.deepEqual(routes.parseRoute('/agents',''),{page:'agents',id:null,project:'all',query:{}});
- assert.deepEqual(routes.parseRoute('/settings','?tab=approvals'),{page:'settings',id:null,project:'all',query:{tab:'approvals'}});
- assert.deepEqual(routes.parseRoute('/repositories/repo-1',''),{page:'repositories',id:'repo-1',project:'all',query:{}});
- assert.equal(routes.buildUrl('sessions','job-1','p1'),'/sessions/job-1?project=p1');
- assert.equal(routes.buildUrl('repositories','repo-1','p1'),'/repositories/repo-1?project=p1');
- assert.deepEqual(routes.parseRoute('/project',''),{page:'project',id:null,project:'all',query:{}});
- assert.deepEqual(routes.parseRoute('/projects','?project=p1'),{page:'project',id:null,project:'p1',query:{}});
- assert.deepEqual(routes.parseRoute('/project/proj-1',''),{page:'project',id:'proj-1',project:'all',query:{}});
- assert.equal(routes.buildUrl('project',null,'p1'),'/project?project=p1');
- assert.equal(routes.buildUrl('project','proj-1','all'),'/project/proj-1');
+  // Project and projects alias
+  assert.deepEqual(parseRoute('/project'), { page: 'project', id: null, project: 'all', query: {} });
+  assert.deepEqual(parseRoute('/projects', '?project=p1'), { page: 'project', id: null, project: 'p1', query: {} });
+  assert.deepEqual(parseRoute('/project/proj-1'), { page: 'project', id: 'proj-1', project: 'all', query: {} });
+  assert.equal(buildUrl('project', null, 'p1'), '/project?project=p1');
+  assert.equal(buildUrl('project', 'proj-1', 'all'), '/project/proj-1');
+
+  // Repositories detail
+  assert.deepEqual(parseRoute('/repositories/repo-1'), {
+    page: 'repositories',
+    id: 'repo-1',
+    project: 'all',
+    query: {}
+  });
+  assert.equal(buildUrl('repositories', 'repo-1', 'p1'), '/repositories/repo-1?project=p1');
+
+  // Deployments and previews / external-deployments aliases
+  assert.deepEqual(parseRoute('/deployments'), { page: 'deployments', id: null, project: 'all', query: {} });
+  assert.deepEqual(parseRoute('/previews'), { page: 'deployments', id: null, project: 'all', query: {} });
+  assert.deepEqual(parseRoute('/external-deployments'), {
+    page: 'deployments',
+    id: null,
+    project: 'all',
+    query: { category: 'external' }
+  });
+  assert.equal(buildUrl('deployments', null, 'all'), '/deployments');
+
+  // Agents, automations, settings, and chat
+  assert.deepEqual(parseRoute('/agents'), { page: 'agents', id: null, project: 'all', query: {} });
+  assert.equal(buildUrl('agents', null, 'all'), '/agents');
+  assert.deepEqual(parseRoute('/automations'), { page: 'automations', id: null, project: 'all', query: {} });
+  assert.equal(buildUrl('automations', null, 'all'), '/automations');
+  assert.deepEqual(parseRoute('/settings', '?tab=approvals'), {
+    page: 'settings',
+    id: null,
+    project: 'all',
+    query: { tab: 'approvals' }
+  });
+  assert.equal(buildUrl('settings', null, 'all', { tab: 'approvals' }), '/settings?tab=approvals');
+  assert.deepEqual(parseRoute('/chat/sess%2F1', '?project=p1'), {
+    page: 'chat',
+    id: 'sess/1',
+    project: 'p1',
+    query: {}
+  });
+  assert.equal(buildUrl('chat', 'sess/1', 'p1'), '/chat/sess%2F1?project=p1');
+
+  // Trailing slashes and non-ID pages ignore trailing second segments
+  assert.deepEqual(parseRoute('/deployments/ignored'), {
+    page: 'deployments',
+    id: null,
+    project: 'all',
+    query: {}
+  });
+  assert.deepEqual(parseRoute('/changes/'), { page: 'changes', id: null, project: 'all', query: {} });
+
+  // Invalid route falls back to home while preserving project/query
+  assert.deepEqual(parseRoute('/non-existent', '?project=p2&foo=bar'), {
+    page: 'home',
+    id: null,
+    project: 'p2',
+    query: { foo: 'bar' }
+  });
 });

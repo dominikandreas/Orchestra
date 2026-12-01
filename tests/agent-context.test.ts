@@ -1,13 +1,12 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import http from 'node:http';
-import { mkdtemp, mkdir, writeFile, appendFile, rm } from 'node:fs/promises';
+import { mkdir, writeFile, appendFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { createTempRoot, cleanupTempRoot } from './helpers/temp-dir.js';
+import { createGitRepoFixture } from './helpers/git-fixture.js';
+import { startOpenAISseMock } from './helpers/openai-sse-mock.js';
 
-const root = await mkdtemp(join(tmpdir(), 'orchestra-agent-context-'));
-process.env.RELAY_DATA_DIR = join(root, 'data');
-process.env.ORCHESTRA_DATA_DIR = process.env.RELAY_DATA_DIR;
+const { root } = await createTempRoot('orchestra-agent-context-');
 
 const s = await import('../src/server/store.js');
 const g = await import('../src/server/git.js');
@@ -28,18 +27,10 @@ let otherProject: any;
 let repo: any;
 let device: any;
 
-const server = http.createServer(async (req, res) => {
- let body = '';
- for await (const chunk of req) body += chunk;
- const parsed = JSON.parse(body);
+const mockAi = await startOpenAISseMock(({ body: parsed, sendText }) => {
  wireRequests.push(parsed);
- res.writeHead(200, { 'Content-Type': 'text/event-stream' });
- const chunk = (delta: any, finish: any = null) =>
-  res.write(`data: ${JSON.stringify({ id: 'ctx-fixture', object: 'chat.completion.chunk', created: 1, model: 'fixture', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
- chunk({ role: 'assistant', content: 'Acknowledged concisely.' });
- chunk({}, 'stop');
- res.end('data: [DONE]\n\n');
-});
+ sendText('Acknowledged concisely.');
+}, { id: 'ctx-fixture' });
 
 function wireText(m: any): string {
  if (!m) return '';
@@ -63,22 +54,12 @@ async function waitWorkspaceTurn(turnId: string) {
 }
 
 before(async () => {
- await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
- const port = (server.address() as any).port;
  owner = s.put('users', { name: 'Ada Admin', role: 'owner' });
  device = s.put('devices', { userId: owner.id });
  project = s.put('projects', { name: 'Primary Project', description: 'Core platform' });
  otherProject = s.put('projects', { name: 'Isolated Project' });
 
- const source = join(root, 'repo-source');
- await mkdir(source, { recursive: true });
- await g.command('git', ['init', '-b', 'main', source]);
- await g.git(source, 'config', 'user.name', 'Test');
- await g.git(source, 'config', 'user.email', 'test@example.invalid');
- await writeFile(join(source, 'app.ts'), 'export const v = 1;\n');
- await g.git(source, 'add', '.');
- await g.git(source, 'commit', '-m', 'init');
- repo = await g.importRepository(source, 'Core Repo', project.id, 'main');
+ ({ repo } = await createGitRepoFixture({ dir: join(root, 'repo-source'), projectId: project.id, name: 'Core Repo', base: 'main', userEmail: 'test@example.invalid', files: { 'app.ts': 'export const v = 1;\n' }, commitMessage: 'init', gitModule: g }));
 
  connection = s.put('connections', {
   name: 'Loopback',
@@ -91,7 +72,7 @@ before(async () => {
   config: {
    name: 'Fixture',
    api: 'openai-completions',
-   baseUrl: `http://127.0.0.1:${port}/v1`,
+   baseUrl: mockAi.baseUrl,
    models: [{ id: 'fixture', name: 'Fixture', reasoning: false, input: ['text'], contextWindow: 64000, maxTokens: 2048, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }]
   }
  });
@@ -100,9 +81,8 @@ before(async () => {
 after(async () => {
  await workspaceRuntime.shutdownWorkspace();
  await control.waitForAdminActions();
- await new Promise<void>((r) => server.close(() => r()));
- s.db.close();
- await rm(root, { recursive: true, force: true });
+ await mockAi.close();
+ await cleanupTempRoot(root, s.db);
 });
 
 test('global admin workspace indexes active skills/prompts without dumping body', async () => {

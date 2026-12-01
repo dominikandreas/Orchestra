@@ -1,20 +1,18 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, readFile, rm, mkdir, chmod, symlink, readdir, cp } from 'node:fs/promises';
+import { writeFile, readFile, rm, mkdir, chmod, symlink, readdir, cp } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
+import { createTempRoot, cleanupTempRoot } from './helpers/temp-dir.js';
 
-const root = await mkdtemp(join(tmpdir(), 'orchestra-self-release-'));
-process.env.RELAY_DATA_DIR = join(root, 'data');
+const { root } = await createTempRoot('orchestra-self-release-');
 const s = await import('../src/server/store.js');
 const g = await import('../src/server/git.js');
 const self = await import('../src/server/self.js');
 
 after(async () => {
-  s.db.close();
-  await rm(root, { recursive: true, force: true });
+  await cleanupTempRoot(root, s.db);
 });
 
 async function initGitRepo(dir: string, files: Record<string, string>) {
@@ -49,7 +47,7 @@ function runLaunch(launchRoot: string, dataDir: string, extraEnv: Record<string,
   return new Promise<{ code: number | null; signal: NodeJS.Signals | null; output: string }>((resolve) => {
     const child = spawn(process.execPath, [join(launchRoot, 'scripts', 'launch.mjs')], {
       cwd: launchRoot,
-      env: { ...process.env, RELAY_DATA_DIR: dataDir, ...extraEnv },
+      env: { ...process.env, RELAY_DATA_DIR: dataDir, ORCHESTRA_DATA_DIR: dataDir, ...extraEnv },
       stdio: ['ignore', 'pipe', 'pipe']
     });
     let output = '';

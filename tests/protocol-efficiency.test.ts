@@ -15,7 +15,7 @@ const store = await import('../src/server/store.js');
 const git = await import('../src/server/git.js');
 const metadata = await import('../src/server/project-metadata.js');
 const { createApp } = await import('../src/server/app.js');
-const { coalesceEvents } = await import('../src/server/protocol.js');
+const { coalesceEvents, canCoalesceEventPair } = await import('../src/server/protocol.js');
 
 const projectA = store.put('projects', { name: 'Protocol Project A' });
 const projectB = store.put('projects', { name: 'Protocol Project B' });
@@ -721,4 +721,19 @@ test('isChangeVisibleToUser enforces expanded admin-only kinds, reviews/checks p
   { env: { ...process.env, RELAY_DATA_DIR: join(root, 'etag-subproc') }, encoding: 'utf8' }
  );
  assert.notEqual(otherProcEtag, etag1);
+});
+
+test('coalesceEvents supports coalesceTestOutput and shared canCoalesceEventPair', () => {
+ const rows = [
+  { seq: 1, job: 'j', type: 'test_output', data: 'PASS 1\n', created: 't1' },
+  { seq: 2, job: 'j', type: 'test_output', data: 'PASS 2\n', created: 't2' },
+  { seq: 3, job: 'j', type: 'text', data: { turnId: 't1', agentName: 'A', text: 'hi ' }, created: 't3' },
+  { seq: 4, job: 'j', type: 'text', data: { turnId: 't1', agentName: 'A', text: 'there' }, created: 't4' }
+ ];
+ const withTestOut = coalesceEvents(rows, { coalesceTestOutput: true });
+ assert.equal(withTestOut.events[0].data, 'PASS 1\nPASS 2\n');
+ assert.equal(withTestOut.events[0].seq, 2);
+ // By default coalesceEvents keeps delta objects separate, while canCoalesceEventPair defaults to merging them
+ assert.equal(withTestOut.events.length, 3);
+ assert.deepEqual(canCoalesceEventPair('text', rows[2].data, 'text', rows[3].data), { turnId: 't1', agentName: 'A', text: 'hi there' });
 });

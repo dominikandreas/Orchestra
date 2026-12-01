@@ -237,3 +237,53 @@ test('adaptive independent review and test decisions reach ready only with curre
  store.put('checks',{jobId:f.job().id,changeId:f.change.id,sourceSha:'source',targetSha:'target',status:'passed'});f.complete({pipelineDecision:{stage:'done',reason:'Current tests and independent review passed'}});
  assert.equal(f.state().status,'ready');assert.equal(f.state().decisions.length,3);f.tick();assert.equal(f.calls.length,3);
 });
+
+test('resumeChangePipeline extends maxStages when stage budget was exhausted', () => {
+  const f = fixture();
+  f.start({ mode: 'adaptive', initialStage: 'implement', maxStages: 2 });
+  f.complete({ pipelineDecision: { stage: 'review', reason: 'Review needed' } });
+  store.put('reviews', { jobId: f.job().id, changeId: f.change.id, sourceSha: 'source', targetSha: 'target', verdict: 'changes_requested', body: 'Fix it' });
+  f.complete({ pipelineDecision: { stage: 'address', reason: 'Need fixes' } });
+  assert.equal(f.state().status, 'blocked');
+  assert.equal(f.state().stageCount, 2);
+
+  const resumed = pipeline.resumeChangePipeline(f.change.id, { stage: 'address', prompt: 'Continue fixing' }, f.user);
+  assert.equal(resumed.status, 'running');
+  assert.ok((resumed.settings?.maxStages || 0) > 2);
+  f.tick();
+  assert.equal(f.state().status, 'running');
+  assert.equal(f.state().stage, 'address');
+  assert.ok(f.job().id);
+});
+
+test('resumeChangePipeline to address extends maxRepairCycles in both fixed and adaptive modes', () => {
+  // Fixed mode
+  const fixed = fixture();
+  fixed.start();
+  store.put('changePipelines', { id: fixed.change.id, status: 'blocked', stage: 'test', currentJobId: null, repairCycles: 3, maxRepairCycles: 3, reason: 'Maximum of 3 repair cycles exhausted' });
+  const resumedFixed = pipeline.resumeChangePipeline(fixed.change.id, { stage: 'address', prompt: 'One more repair' }, fixed.user);
+  assert.ok((resumedFixed.maxRepairCycles || 0) > 3);
+  fixed.tick();
+  fixed.complete(); // address -> review
+  assert.equal(fixed.state().stage, 'review');
+  fixed.review('approved'); // review -> test
+  assert.equal(fixed.state().stage, 'test');
+  fixed.check('failed'); // repairCycles 3 -> 4 (allowed because maxRepairCycles was extended)
+  assert.equal(fixed.state().status, 'running');
+  assert.equal(fixed.state().stage, 'address');
+
+  // Adaptive mode
+  const adaptive = fixture();
+  adaptive.start({ mode: 'adaptive', initialStage: 'review' });
+  store.put('reviews', { jobId: adaptive.job().id, changeId: adaptive.change.id, sourceSha: 'source', targetSha: 'target', verdict: 'changes_requested', body: 'Fix' });
+  store.put('changePipelines', { id: adaptive.change.id, repairCycles: 3, maxRepairCycles: 3 });
+  adaptive.complete({ pipelineDecision: { stage: 'address', reason: 'Need address' } });
+  assert.equal(adaptive.state().status, 'blocked');
+  const resumedAdaptive = pipeline.resumeChangePipeline(adaptive.change.id, { stage: 'address' }, adaptive.user);
+  assert.ok((resumedAdaptive.maxRepairCycles || 0) > 3);
+  adaptive.tick();
+  assert.equal(adaptive.state().status, 'running');
+  assert.equal(adaptive.state().stage, 'address');
+  adaptive.complete({ pipelineDecision: { stage: 'test', reason: 'Run tests' } });
+  assert.equal(adaptive.state().stage, 'test');
+});

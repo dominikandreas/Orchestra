@@ -4,7 +4,7 @@ import { saveConnectionDraft,requireExternalAdmin } from './external.js';
 import { join,resolve } from 'node:path';
 import { Type } from 'typebox';
 import { mkdir } from 'node:fs/promises';
-import { get,all,put,dataDir,event,canOperate } from './store.js';
+import { get,all,put,dataDir,event,canOperate,waitForStoreCondition } from './store.js';
 import { protectExtensionProviderRegistrations,runtime } from './providers.js';
 import { attachAgyBridge,createAgyToolBridge,type AgyToolSpec,type AgyTurnBridge } from './agy-bridge.js';
 import { loadRuleTemplate } from './assistant-rules.js';
@@ -66,7 +66,7 @@ try {
   additionalTools.push({
    name:'host_terminal',label:'Host terminal (requires approval)',description:'Run a bash terminal command directly on the host system. Every command is proposed as an administrative action and pauses execution until approved by an administrator.',
    parameters:Type.Object({command:Type.String({description:'Bash command line to execute on host'}),reason:Type.String({description:'Clear reason why this host command is required'}),cwd:Type.Optional(Type.String({description:'Host directory (defaults to repository workspace)'})),timeout:Type.Optional(Type.Number({description:'Timeout in seconds (max 1800)'}))}),
-   execute:async(_callId:string,args:any)=>{
+   execute:async(_callId:string,args:any,signal?:AbortSignal)=>{
     const user=get('users',job.authorId);if(!user||user.disabled)throw Error('Job author unavailable');
     const cwd=args.cwd||job.path||resolve('.');
     const timeout=Math.min(Math.max(1,Number(args.timeout)||120),1800);
@@ -74,23 +74,30 @@ try {
     put('adminActions',{id:action.id,jobId:job.id});
     send('notice',`Host command proposed (Action ${action.id}): "${args.command}". Awaiting administrator approval in Approvals dashboard...`);
     event(job.id,'action_proposed',{actionId:action.id,command:args.command,reason:args.reason});
-    while(true){
-     const cur=get('adminActions',action.id);
-     if(!cur)throw Error('Action proposal was removed');
-     if(cur.status==='completed'){
-      return {content:[{type:'text',text:cur.result||cur.log||'Command completed successfully.'}],details:{actionId:action.id,output:cur.result||cur.log}};
+    const decisionResult=await waitForStoreCondition({
+     kinds:['adminActions','jobs'],
+     fallbackIntervalMs:500,
+     signal,
+     check:()=>{
+      const cur=get('adminActions',action.id);
+      if(!cur)throw Error('Action proposal was removed');
+      if(cur.status==='completed'){
+       return {content:[{type:'text',text:cur.result||cur.log||'Command completed successfully.'}],details:{actionId:action.id,output:cur.result||cur.log}};
+      }
+      if(cur.status==='rejected'){
+       return {isError:true,content:[{type:'text',text:'Host command was rejected by administrator.'}],details:{actionId:action.id}};
+      }
+      if(cur.status==='failed'||cur.status==='interrupted'){
+       return {isError:true,content:[{type:'text',text:`Host command failed: ${cur.error||cur.log||'Unknown error'}`}],details:{actionId:action.id,error:cur.error}};
+      }
+      if(get('jobs',job.id)?.status==='cancelled'){
+       throw Error('Job was cancelled');
+      }
+      return undefined;
      }
-     if(cur.status==='rejected'){
-      return {isError:true,content:[{type:'text',text:'Host command was rejected by administrator.'}],details:{actionId:action.id}};
-     }
-     if(cur.status==='failed'||cur.status==='interrupted'){
-      return {isError:true,content:[{type:'text',text:`Host command failed: ${cur.error||cur.log||'Unknown error'}`}],details:{actionId:action.id,error:cur.error}};
-     }
-     if(get('jobs',job.id)?.status==='cancelled'){
-      throw Error('Job was cancelled');
-     }
-     await new Promise(r=>setTimeout(r,500));
-    }
+    });
+    if(!decisionResult)throw Error('Job was cancelled');
+    return decisionResult;
    }
   });
  }

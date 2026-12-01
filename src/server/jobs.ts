@@ -6,13 +6,13 @@ import { mkdtemp,mkdir,rm,stat,cp,copyFile,readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join,dirname,basename } from 'node:path';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
-import { all,get,put,event,audit,admin,canOperate,canProject,copyEvents,redact,dataDir,type Row } from './store.js';
+import { all,get,put,event,admin,canOperate,canProject,copyEvents,redact,dataDir,type Row } from './store.js';
 import { createWorktree,worktreeBranchName,git,locked,createChange,refreshChange,mergeChange,revision,syncRepository,emitBranchUpdated } from './git.js';
 import { syncDeployments } from './deployments.js';
 import { advanceChangePipelines } from './change-pipeline.js';
 import { processWatches,notifyWatchMonitor } from './agent-jobs.js';
 import { gitOutput,GitCommandError } from './git-process.js';
-import { hiddenDiffReason,parseDiffHunks,MAX_DIFF_FILE_BYTES,MAX_DIFF_PATCH_BYTES,type DiffOptions,type DiffFile,type DiffHunk } from './structured-diff.js';
+import { BASE_DIFF_ARGS,capUtf8,formatNewFileDiff,hiddenDiffReason,parseDiffHunks,MAX_DIFF_FILE_BYTES,MAX_DIFF_PATCH_BYTES,type DiffOptions,type DiffFile,type DiffHunk } from './structured-diff.js';
 import { buildJobContext,buildRestartContinuationPrompt,claimRestartCandidates,DEFAULT_CHECK_LOG_TAIL,truncateText } from './agent-context.js';
 import { usable } from './providers.js';
 import { startSandbox,stopSandbox,dockerExec } from './docker.js';
@@ -41,7 +41,6 @@ export function enqueue(input:any,user:Row){
   const connection=usable(connectionId,user.id,r.projectId);
   const status=mode==='approve'&&!['review','test'].includes(kind)?'awaiting_approval':kind!=='test'&&!connection?'blocked':'queued';
   
-  const promptOptionalKinds=['review','test','address','conflict','coverage','improve'];
   const defaultPrompts: Record<string, string> = {
     review: c
       ? 'Independently review this change for correctness, regressions, and test coverage. Inspect the diff and record an honest verdict. Approve only when ready to merge.'
@@ -178,7 +177,7 @@ async function executeJob(job:Row){active.set(job.id,null);try{const repo=get('r
  const currentUser=get('users',job.authorId);if(!currentUser||currentUser.disabled||!canOperate(currentUser,repo.projectId))throw Error('Job owner access was revoked');
  if(job.deploymentId){requireExternalAdmin(currentUser);const d=get('externalDeployments',job.deploymentId);const c=d&&get('externalConnections',d.connectionId);if(d?.jobId!==job.id||c?.jobId!==job.id)throw Error('The agent did not submit a connection draft for this onboarding job');}
  else if(job.kind!=='review'&&job.kind!=='test'){await locked(repo.id,async()=>{await stageJobChanges(job.path);if(await git(job.path,'diff','--cached','--name-only'))await git(job.path,'commit','-m',`Orchestra: ${job.title.replace(/[\r\n]/g,' ').slice(0,120)}`);const sha=await git(job.path,'rev-parse','HEAD');if(sha!==job.sourceSha){const sourceBranch=change?.source||((job.sourceBranch&&job.sourceBranch!=='auto')?job.sourceBranch:((await git(job.path,'branch','--show-current'))||worktreeBranchName(job.id,job.title)));const targetBranch=(job.targetBranch&&job.targetBranch!=='auto')?job.targetBranch:(change?.target||repo.base);await publishJobBranch(repo,job,sourceBranch,sha,change);emitBranchUpdated(repo.id,sourceBranch);const existing=change?.source===sourceBranch;const cr=existing?await refreshChange(change!):await createChange(repo,sourceBranch,targetBranch,job.title,job.authorId);change=put('changes',{...cr,originWorkflowId:job.workflowId});emitAutomation(existing?'change_updated':'change_created',change);job=put('jobs',{id:job.id,changeId:cr.id,sourceSha:sha,targetSha:cr.targetSha});}});
- const testStatus=await runTests(job,repo);if(jobStopped(job.id))return;if(change&&job.reviewAfter)queueRequestedReview(job,change,user);if(job.autonomy==='auto'&&change&&testStatus==='passed'){await maybeAutoMerge(change.id);}
+ if(shouldRunPostJobTests(job)){const testStatus=await runTests(job,repo);if(jobStopped(job.id))return;if(change&&job.reviewAfter)queueRequestedReview(job,change,user);if(job.autonomy==='auto'&&change&&testStatus==='passed'){await maybeAutoMerge(change.id);}}
  }else if(job.kind==='review'&&change&&!all('reviews').some(r=>r.jobId===job.id))put('reviews',{changeId:change.id,jobId:job.id,sourceSha:job.sourceSha,targetSha:job.targetSha,body:result,verdict:'commented',authorId:job.authorId,ai:true});
  if(jobStopped(job.id))return;if(change)await maybeAutoMerge(change.id);put('jobs',{id:job.id,status:job.testOutcome==='failed'?'failed':'completed',result,finished:new Date().toISOString(),resumePrompt:null,restartPending:false,restartDepth:0});if(result&&!resultEmitted)event(job.id,'result',result);event(job.id,'status','completed');
  }catch(e){if(jobStopped(job.id))return;put('jobs',{id:job.id,status:'failed',error:redact(String(e)),finished:new Date().toISOString()});event(job.id,'error',String(e));}finally{active.delete(job.id);}}
@@ -270,17 +269,6 @@ export async function forkJob(source:Row,user:Row,title?:string){
   return job;
 }
 const numstat=(out:string)=>out.split('\n').filter(Boolean).map(l=>{const [a,d,...p]=l.split('\t');return {path:p.join('\t'),additions:a==='-'?0:Number(a),deletions:d==='-'?0:Number(d),binary:a==='-'};});
-export async function jobDiff(job:Row){
-  const empty={base:null,head:null,diff:'',files:[],untracked:[],...(job.worktreePruned?{pruned:true}:{})};
-  if(!job.path||!existsSync(job.path)||!existsSync(join(job.path,'.git')))return empty;
-  const repo=get('repos',job.repoId);if(!repo)return empty;
-  const target=(job.targetBranch&&job.targetBranch!=='auto')?job.targetBranch:repo.base;
-  const head=await git(job.path,'rev-parse','HEAD').catch(()=>null);if(!head)return empty;
-  const base=job.baseSha||await git(job.path,'merge-base','HEAD',`refs/heads/${target}`).catch(()=>head);
-  const [diff,stats,names,others]=await Promise.all([git(job.path,'diff','--no-ext-diff','--no-color','--no-renames',base),git(job.path,'diff','--numstat','--no-renames',base),git(job.path,'diff','--name-status','--no-renames',base),git(job.path,'ls-files','--others','--exclude-standard','-z')]);
-  const status=new Map(names.split('\n').filter(Boolean).map(l=>{const [s,...p]=l.split('\t');return [p.join('\t'),s] as [string,string];}));
-  return {base,head,diff:diff.length>400000?diff.slice(0,400000)+'\n… diff truncated …':diff,truncated:diff.length>400000,files:numstat(stats).map(f=>({path:f.path,status:status.get(f.path)||'M',additions:f.additions,deletions:f.deletions,binary:f.binary})),untracked:others.split('\0').filter(Boolean),pruned:Boolean(job.worktreePruned)};
-}
 async function jobDiffManifest(job:Row){
   const empty={baseSha:null as string|null,headSha:null as string|null,files:[] as DiffFile[],untracked:[] as string[],...(job.worktreePruned?{pruned:true}:{})};
   if(!job.path||!existsSync(job.path)||!existsSync(join(job.path,'.git')))return empty;
@@ -288,12 +276,19 @@ async function jobDiffManifest(job:Row){
   const target=(job.targetBranch&&job.targetBranch!=='auto')?job.targetBranch:repo.base;
   const headSha=await git(job.path,'rev-parse','HEAD').catch(()=>null);if(!headSha)return empty;
   const baseSha=job.baseSha||await git(job.path,'merge-base','HEAD',`refs/heads/${target}`).catch(()=>headSha);
-  const [stats,names,others]=await Promise.all([git(job.path,'diff','--numstat','--no-renames',baseSha),git(job.path,'diff','--name-status','--no-renames',baseSha),git(job.path,'ls-files','--others','--exclude-standard','-z')]);
+  const [stats,names,others]=await Promise.all([git(job.path,...BASE_DIFF_ARGS,'--numstat','--no-renames',baseSha),git(job.path,...BASE_DIFF_ARGS,'--name-status','--no-renames',baseSha),git(job.path,'ls-files','--others','--exclude-standard','-z')]);
   const status=new Map(names.split('\n').filter(Boolean).map(l=>{const [s,...p]=l.split('\t');return [p.join('\t'),s] as [string,string];}));
   const untracked=others.split('\0').filter(Boolean);
   const trackedFiles:DiffFile[]=numstat(stats).map(f=>{const hiddenReason=hiddenDiffReason(f.path);return {path:f.path,status:status.get(f.path)||'M',additions:f.additions,deletions:f.deletions,binary:f.binary,hidden:hiddenReason!==null,hiddenReason};});
   const untrackedFiles:DiffFile[]=untracked.map(p=>{const hiddenReason=hiddenDiffReason(p);return {path:p,status:'?',additions:0,deletions:0,binary:false,hidden:hiddenReason!==null,hiddenReason};});
   return {baseSha,headSha,files:[...trackedFiles,...untrackedFiles],untracked,pruned:Boolean(job.worktreePruned)};
+}
+export async function jobDiff(job:Row){
+  const {baseSha,headSha,files,untracked,pruned}=await jobDiffManifest(job);
+  if(!baseSha||!headSha)return {base:null,head:null,diff:'',files:[],untracked:[],...(pruned?{pruned:true}:{})};
+  const rawDiff=await git(job.path,...BASE_DIFF_ARGS,'--no-renames',baseSha);
+  const capped=capUtf8(rawDiff,400_000);
+  return {base:baseSha,head:headSha,diff:capped.truncated?capped.text+'\n… diff truncated …':capped.text,truncated:capped.truncated,files:files.filter(f=>f.status!=='?').map(({hidden:_h,hiddenReason:_hr,...rest})=>rest),untracked,pruned:Boolean(pruned)};
 }
 export async function structuredJobDiff(job:Row,options:DiffOptions={}){
   const {baseSha,headSha,files,untracked,pruned}=await jobDiffManifest(job);
@@ -314,8 +309,7 @@ export async function structuredJobFileDiff(job:Row,path:string,options:Pick<Dif
    if(st.size>MAX_DIFF_FILE_BYTES)return {...result,tooLarge:true,hidden:false};
    const buf=await readFile(join(job.path,path));
    if(buf.includes(0))return {...result,file:{...file,binary:true},hidden:false};
-   const lines=buf.toString('utf8').split('\n');
-   const patch=`@@ -0,0 +1,${lines.length} @@\n`+lines.map(l=>`+${l}`).join('\n');
+   const patch=formatNewFileDiff(path,buf.toString('utf8'));
    return {...result,patch,hunks:parseDiffHunks(patch),hidden:false};
   }
   if(file.status!=='D'){
@@ -323,7 +317,7 @@ export async function structuredJobFileDiff(job:Row,path:string,options:Pick<Dif
    if(existsSync(workPath)&&(await stat(workPath)).size>MAX_DIFF_FILE_BYTES)return {...result,tooLarge:true,hidden:false};
   }
   try{
-   const patch=await gitOutput(job.path,['diff','--no-ext-diff','--no-color','--unified=3','--no-renames',baseSha!,'--',path],MAX_DIFF_PATCH_BYTES);
+   const patch=await gitOutput(job.path,[...BASE_DIFF_ARGS,'--unified=3','--no-renames',baseSha!,'--',path],MAX_DIFF_PATCH_BYTES);
    return {...result,patch,hunks:parseDiffHunks(patch),hidden:false};
   }catch(e){if(e instanceof GitCommandError&&e.code===null&&e.message==='Git output exceeds size limit')return {...result,tooLarge:true,hidden:false};throw e;}
 }
@@ -415,6 +409,9 @@ export function resumeInterruptedJobs(){
 const READ_ONLY_JOB_KINDS=new Set(['review','test']);
 export function isReadOnlyJob(job:Row):boolean{
  return !job.deploymentId&&typeof job.kind==='string'&&READ_ONLY_JOB_KINDS.has(job.kind);
+}
+export function shouldRunPostJobTests(job:Row):boolean{
+ return !job.pipelineId&&!job.deploymentId&&job.kind!=='review'&&job.kind!=='test';
 }
 export function selectQueuedJobsToStart(
  activeJobs:Row[],

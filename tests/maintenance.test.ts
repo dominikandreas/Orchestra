@@ -1017,3 +1017,39 @@ test('runExternalOperation cleans up external-runs/<opId> temporary directory in
   store.del('externalConnections', failConn.id);
   store.del('externalDeployments', extDep.id);
 });
+
+test('structuredJobFileDiff handles untracked and tracked files and shouldRunPostJobTests skips pipeline jobs', async () => {
+  const project = store.put('projects', { name: 'Diff & PostTest' });
+  const user = store.put('users', { name: 'User', role: 'owner' });
+  const srcDir = join(rootDir, 'diff-repo-src');
+  await mkdir(srcDir, { recursive: true });
+  await git.command('git', ['init', '-b', 'main', srcDir]);
+  await git.git(srcDir, 'config', 'user.name', 'Test');
+  await git.git(srcDir, 'config', 'user.email', 'test@example.com');
+  await writeFile(join(srcDir, 'tracked.txt'), 'line1\n');
+  await git.git(srcDir, 'add', '.');
+  await git.git(srcDir, 'commit', '-m', 'init');
+  const repo = await git.importRepository(srcDir, 'DiffRepo', project.id);
+  const wt = await git.createWorktree(repo, 'diff-job', 'main', 'Diff Job');
+  await writeFile(join(wt, 'tracked.txt'), 'line1\nline2\n');
+  await writeFile(join(wt, 'untracked.txt'), 'hello\nworld');
+
+  const job = store.put('jobs', { repoId: repo.id, projectId: project.id, authorId: user.id, kind: 'implement', title: 'Diff Job', path: wt, status: 'completed' });
+  const sDiff = await jobsMod.structuredJobDiff(job);
+  assert.ok(sDiff.files.some((f: any) => f.path === 'tracked.txt'));
+  assert.ok(sDiff.files.some((f: any) => f.path === 'untracked.txt' && f.status === '?'));
+  const untrackedFileDiff = await jobsMod.structuredJobFileDiff(job, 'untracked.txt');
+  assert.ok(untrackedFileDiff.patch.includes('--- /dev/null'));
+  assert.ok(untrackedFileDiff.patch.includes('+++ b/untracked.txt'));
+  assert.equal(untrackedFileDiff.hunks.length, 1);
+  const trackedFileDiff = await jobsMod.structuredJobFileDiff(job, 'tracked.txt');
+  assert.ok(trackedFileDiff.patch.includes('+line2'));
+
+  assert.equal(jobsMod.shouldRunPostJobTests({ kind: 'implement' } as any), true);
+  assert.equal(jobsMod.shouldRunPostJobTests({ kind: 'implement', pipelineId: 'cr-1' } as any), false);
+  assert.equal(jobsMod.shouldRunPostJobTests({ kind: 'review' } as any), false);
+  assert.equal(jobsMod.shouldRunPostJobTests({ kind: 'test' } as any), false);
+
+  await git.git(repo.path, 'worktree', 'remove', '--force', wt).catch(() => {});
+  store.del('jobs', job.id);
+});

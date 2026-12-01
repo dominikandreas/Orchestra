@@ -245,10 +245,39 @@ export interface CoalesceResult {
  maxSeq: number;
 }
 
+export function isTextDeltaObject(data: unknown): data is { turnId?: string; agentName?: string; text: string } {
+ return Boolean(data && typeof data === 'object' && !Array.isArray(data) && typeof (data as any).text === 'string');
+}
+
+export function canCoalesceEventPair(
+ prevType: string,
+ prevData: any,
+ nextType: string,
+ nextData: any,
+ options: { allowDeltaObjects?: boolean; allowTestOutput?: boolean } = {}
+): any | null {
+ if (prevType !== nextType) return null;
+ const allowTestOutput = options.allowTestOutput ?? true;
+ if (prevType !== 'text' && prevType !== 'thinking' && !(allowTestOutput && prevType === 'test_output')) {
+  return null;
+ }
+ if (typeof prevData === 'string' && typeof nextData === 'string') {
+  return prevData + nextData;
+ }
+ if (prevType === 'test_output') return null;
+ const allowDeltaObjects = options.allowDeltaObjects ?? true;
+ if (allowDeltaObjects && isTextDeltaObject(prevData) && isTextDeltaObject(nextData)) {
+  if ((prevData.turnId ?? null) === (nextData.turnId ?? null) && (prevData.agentName ?? null) === (nextData.agentName ?? null)) {
+   return { ...prevData, text: prevData.text + nextData.text };
+  }
+ }
+ return null;
+}
+
 /** Coalesce streaming text/thinking deltas and drop superseded progress events without losing the highest seq. */
 export function coalesceEvents(
  rows: any[],
- options: { stripNoise?: boolean; dropFinalDuplicates?: boolean } = {}
+ options: { stripNoise?: boolean; dropFinalDuplicates?: boolean; coalesceTestOutput?: boolean } = {}
 ): CoalesceResult {
  if (!rows.length) return { events: [], maxSeq: 0 };
  const completedToolIds = new Set<string>();
@@ -294,16 +323,20 @@ export function coalesceEvents(
    continue;
   }
 
-  if ((row.type === 'text' || row.type === 'thinking') && typeof row.data === 'string') {
-   if (row.type === 'text') turnText += row.data;
-   const prev = out.at(-1);
-   if (prev && prev.type === row.type && typeof prev.data === 'string') {
-    prev.data += row.data;
+  if (row.type === 'text' && typeof row.data === 'string') {
+   turnText += row.data;
+  }
+  const prev = out.at(-1);
+  if (prev) {
+   const mergedData = canCoalesceEventPair(prev.type, prev.data, row.type, row.data, {
+    allowDeltaObjects: false,
+    allowTestOutput: Boolean(options.coalesceTestOutput)
+   });
+   if (mergedData !== null) {
+    prev.data = mergedData;
     prev.seq = row.seq;
     continue;
    }
-   out.push({ ...row });
-   continue;
   }
 
   if (row.type === 'result' && options.dropFinalDuplicates && typeof row.data === 'string') {

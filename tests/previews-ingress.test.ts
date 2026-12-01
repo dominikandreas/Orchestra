@@ -12,7 +12,7 @@ process.env.RELAY_DATA_DIR=join(dir,'data');
 
 const store=await import('../src/server/store.js');
 const {createApp}=await import('../src/server/app.js');
-const {previewLink,servePreviews}=await import('../src/server/previews.js');
+const {previewLink,serveDeployments}=await import('../src/server/deployments.js');
 
 let app:any,ownerToken:string,user:any,project:any,repo:any;
 let mockAppServer:http.Server;
@@ -145,7 +145,7 @@ test('isolated preview-origin server handles /open, /claim, HTTP & WS proxying, 
  });
 
  const previewServer=await withEnv({RELAY_PREVIEW_PORT:'0'},async()=>{
-  const s=servePreviews('127.0.0.1');
+  const s=serveDeployments('127.0.0.1');
   await new Promise<void>(resolve=>s.once('listening',()=>resolve()));
   return s;
  });

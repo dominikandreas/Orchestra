@@ -1,8 +1,8 @@
-export type PipelineStage = 'design' | 'research' | 'implement' | 'review' | 'test' | 'address';
-export const PIPELINE_STAGES: PipelineStage[] = ['research', 'design', 'implement', 'test', 'review', 'address'];
+export const PIPELINE_STAGES = ['research', 'design', 'implement', 'test', 'review', 'address'] as const;
+export type PipelineStage = (typeof PIPELINE_STAGES)[number];
 /** Adaptive pipelines let the stage agent pick the follow-up; 'done' and 'stop' end the run. */
-export type PipelineDecision = PipelineStage | 'done' | 'stop';
-export const PIPELINE_DECISIONS: PipelineDecision[] = [...PIPELINE_STAGES, 'done', 'stop'];
+export const PIPELINE_DECISIONS = [...PIPELINE_STAGES, 'done', 'stop'] as const;
+export type PipelineDecision = (typeof PIPELINE_DECISIONS)[number];
 
 const adaptiveGuide: Record<PipelineStage, string> = {
   design: 'Typical follow-ups: research (if the codebase still needs investigation) or implement.',

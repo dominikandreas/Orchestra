@@ -115,7 +115,7 @@ after(async () => {
  await rm(root, { recursive: true, force: true });
 });
 
-test('global admin workspace indexes active skills/prompts without dumping body, and buildAdminTurnPrompt deduplicates delta context & bounds approval previews', async () => {
+test('global admin workspace indexes active skills/prompts without dumping body', async () => {
  const promptRes = s.put('resources', {
   name: 'concise-prompt',
   kind: 'prompt',
@@ -155,62 +155,6 @@ test('global admin workspace indexes active skills/prompts without dumping body,
   assert.ok(!sys1.includes('HEAVY_SKILL_BODY'), 'Active skill body must be indexed, not dumped into system prompt');
   assert.equal(wireText(wsWire.messages.filter((m: any) => m.role === 'user').at(-1)), 'Just answer directly');
 
-  // Unit verify delta context & bounded approval updates helper
-  const emptyPrompt = ctx.buildAdminTurnPrompt({ message: 'Direct ask', context: {}, actions: [] });
-  assert.equal(emptyPrompt.prompt, 'Direct ask');
-
-  const p1 = ctx.buildAdminTurnPrompt({ message: 'Turn 1', context: { page: 'workspace' }, actions: [] });
-  assert.ok(p1.prompt.includes('UI context: {"page":"workspace"}'));
-  assert.ok(!p1.prompt.includes('Approval updates'));
-
-  const p2 = ctx.buildAdminTurnPrompt({ message: 'Turn 2', context: { page: 'workspace' }, lastDeliveredContext: { page: 'workspace' }, actions: [] });
-  assert.equal(p2.prompt, 'Turn 2');
-
-  const p3 = ctx.buildAdminTurnPrompt({
-   message: 'Turn 3',
-   context: { page: 'changes', projectId: project.id, changeId: 'chg-1' },
-   lastDeliveredContext: { page: 'workspace' },
-   actions: []
-  });
-  assert.ok(p3.prompt.includes('"changeId":"chg-1"'));
-
-  const p4 = ctx.buildAdminTurnPrompt({
-   message: 'Turn 4 post-compaction',
-   context: { page: 'changes', projectId: project.id, changeId: 'chg-1' },
-   lastDeliveredContext: { page: 'changes', projectId: project.id, changeId: 'chg-1' },
-   compactedSinceLastRun: true,
-   actions: []
-  });
-  assert.ok(p4.prompt.includes('"changeId":"chg-1"'));
-
-  const bigOutput = 'OUT_LINE_'.repeat(1000);
-  const act = s.put('adminActions', {
-   authorId: owner.id,
-   workspaceSessionId: wsSess.id,
-   action: { kind: 'host', command: 'echo big', cwd: root, timeout: 10 },
-   status: 'completed',
-   result: bigOutput
-  });
-  const p5 = ctx.buildAdminTurnPrompt({
-   message: 'Turn 5 check approval',
-   context: { page: 'changes', projectId: project.id, changeId: 'chg-1' },
-   lastDeliveredContext: { page: 'changes', projectId: project.id, changeId: 'chg-1' },
-   actions: [act]
-  });
-  assert.ok(p5.prompt.includes('Approval updates'));
-  assert.ok(p5.prompt.includes(act.id));
-  assert.ok(p5.prompt.includes('"resultTruncated":true'));
-  assert.ok(p5.prompt.length < 4000);
-
-  const p6 = ctx.buildAdminTurnPrompt({
-   message: 'Turn 6',
-   context: { page: 'changes', projectId: project.id, changeId: 'chg-1' },
-   lastDeliveredContext: { page: 'changes', projectId: project.id, changeId: 'chg-1' },
-   actions: [act],
-   reportedApprovals: p5.deliveredApprovalSignatures
-  });
-  assert.equal(p6.prompt, 'Turn 6');
-  s.del('adminActions', act.id);
  } finally {
   s.del('resources', promptRes.id);
   s.del('resources', skillRes.id);

@@ -8,7 +8,7 @@ import { all, get, put, hash, admin, transaction, canOperate, canProject, type R
 import { PIPELINE_STAGES,PIPELINE_DECISIONS,adaptiveStagePrompt,type PipelineStage,type PipelineDecision } from './pipeline-stages.js';
 export { PIPELINE_STAGES,PIPELINE_DECISIONS,adaptiveStagePrompt } from './pipeline-stages.js';
 export type { PipelineStage,PipelineDecision } from './pipeline-stages.js';
-const stageEnum = z.enum(['design', 'research', 'implement', 'review', 'test', 'address']);
+const stageEnum = z.enum(PIPELINE_STAGES);
 const thinkingEnum = z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh']);
 const stageModelSchema = z.object({
   connectionId: z.string().min(1).max(200).nullable().optional(),
@@ -242,7 +242,8 @@ function step(id: string, dependencies: PipelineDependencies) {
       if (p.reviewPassed && job.status === 'completed' && checks.every(c => c.status === 'passed'))
         return put('changePipelines', { id: p.id, status: 'ready', reason: null, currentJobId: null, finished: new Date().toISOString() });
       if (!checks.every(c => ['passed', 'failed'].includes(c.status))) return pause(p, 'Tests did not finish', 'blocked');
-      if (p.repairCycles >= 3) return pause(p, 'Maximum of 3 repair cycles exhausted', 'blocked');
+      const maxRepairCycles = p.maxRepairCycles || 3;
+      if ((p.repairCycles || 0) >= maxRepairCycles) return pause(p, `Maximum of ${maxRepairCycles} repair cycles exhausted`, 'blocked');
       p = put('changePipelines', { id: p.id, repairCycles: p.repairCycles + 1, reviewPassed: false });
       next = 'address';
       break;
@@ -252,9 +253,6 @@ function step(id: string, dependencies: PipelineDependencies) {
   return dispatch(p, change, user, dependencies);
 }
 
-const fallbackNext: Record<PipelineStage, PipelineStage> = {
-  research: 'implement', design: 'implement', implement: 'test', address: 'test', review: 'address', test: 'review',
-};
 /** Latest gate evidence for the current revision across this run, independent of order. */
 function gates(p: Row, change: Row) {
   const runJobs = new Set(p.evidence.filter((e: any) => e.runId === p.runId).map((e: any) => e.jobId));
@@ -332,8 +330,26 @@ export function resumeChangePipeline(changeId: string, input: unknown, user: Row
     if (change.status !== 'open') throw Error('Change request is closed');
     if (!['paused', 'blocked', 'finished', 'ready'].includes(p.status)) throw Error('Only a paused, blocked, finished or ready pipeline can be resumed');
     if (p.currentJobId && activeStatuses.includes(get('jobs', p.currentJobId)?.status)) throw Error('The current pipeline task is still active');
-    return put('changePipelines', { id: p.id, status: 'running', stage: body.stage, currentJobId: null, reason: null, finished: null,
-      nextPrompt: body.prompt || null, decisions: [...(p.decisions || []), { from: p.stage, to: body.stage, reason: body.prompt || 'Resumed manually', chosenBy: 'human', at: new Date().toISOString() }] });
+    const currentMaxStages = p.settings?.maxStages || 16;
+    const nextSettings = (p.stageCount || 0) >= currentMaxStages
+      ? { ...(p.settings || {}), maxStages: Math.max(currentMaxStages, p.stageCount || 0) + 8 }
+      : p.settings;
+    const currentMaxRepairCycles = p.maxRepairCycles || 3;
+    const nextMaxRepairCycles = body.stage === 'address' && (p.repairCycles || 0) >= currentMaxRepairCycles
+      ? Math.max(currentMaxRepairCycles, p.repairCycles || 0) + 2
+      : currentMaxRepairCycles;
+    return put('changePipelines', {
+      id: p.id,
+      status: 'running',
+      stage: body.stage,
+      settings: nextSettings,
+      maxRepairCycles: nextMaxRepairCycles,
+      currentJobId: null,
+      reason: null,
+      finished: null,
+      nextPrompt: body.prompt || null,
+      decisions: [...(p.decisions || []), { from: p.stage, to: body.stage, reason: body.prompt || 'Resumed manually', chosenBy: 'human', at: new Date().toISOString() }]
+    });
   });
 }
 

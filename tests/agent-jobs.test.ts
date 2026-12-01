@@ -656,3 +656,157 @@ test('check_jobs bounds large admin action results, watches, and total list size
 
  s.put('workspaceTurns', { id: run.id, status: 'completed' });
 });
+
+test('resumeAgentJob wakes linked paused/blocked pipeline atomically, buildJobCounts tracks active subagents, and PIPELINE_STAGES order matches', async () => {
+  const { resumeAgentJob, checkAgentJobs, createAgentJobTools } = await import('../src/server/agent-jobs.js');
+  const { PIPELINE_STAGES } = await import('../src/server/pipeline-stages.js');
+
+  // 1. PIPELINE_STAGES canonical order in resume_pipeline schema
+  const thread = projectAgent.projectThread(owner.id, project.id);
+  const run = s.put('projectRuns', { threadId: thread.id, projectId: project.id, authorId: owner.id, status: 'running' });
+  const tools = createAgentJobTools(
+    { kind: 'project', projectId: project.id, threadId: thread.id, runId: run.id, userId: owner.id },
+    { connectionId: connection.id, model: 'fixture' },
+    () => owner,
+    (name, description, parameters, fn) => ({ name, description, parameters, execute: (_id: string, a: any) => fn(a) })
+  );
+  const resumePipeTool = tools.find((t: any) => t.name === 'resume_pipeline');
+  assert.deepEqual(resumePipeTool.parameters.properties.stage.anyOf.map((x: any) => x.const), [...PIPELINE_STAGES]);
+
+  // 2. resumeAgentJob transitions linked paused/blocked changePipelines back to running
+  const cr = s.put('changes', { repoId: repo.id, projectId: project.id, title: 'Resume pipeline job', source: 'feat/r', target: 'main', sourceSha: 's1', targetSha: 't1', status: 'open' });
+  const pipeJob = s.put('jobs', { repoId: repo.id, projectId: project.id, changeId: cr.id, authorId: owner.id, kind: 'implement', title: 'Impl', prompt: 'Do it', status: 'failed', error: 'Transient', pipelineId: cr.id, connectionId: connection.id, model: 'fixture' });
+  s.put('changePipelines', {
+    id: cr.id,
+    changeId: cr.id,
+    repoId: repo.id,
+    projectId: project.id,
+    authorId: owner.id,
+    runId: 'run-1',
+    settings: { mode: 'fixed' },
+    status: 'paused',
+    stage: 'implement',
+    mode: 'fixed',
+    currentJobId: pipeJob.id,
+    reason: 'Task did not complete: failed',
+    finished: new Date().toISOString(),
+    evidence: [{ runId: 'run-1', stage: 'implement', jobId: pipeJob.id, status: 'failed' }]
+  });
+  resumeAgentJob(
+    { kind: 'project', projectId: project.id, threadId: thread.id, runId: run.id, userId: owner.id },
+    { jobId: pipeJob.id, prompt: 'Retry now' },
+    () => owner
+  );
+  const updatedPipe = s.get('changePipelines', cr.id)!;
+  assert.equal(updatedPipe.status, 'running');
+  assert.equal(updatedPipe.reason, null);
+  assert.equal(updatedPipe.finished, null);
+  assert.equal(updatedPipe.evidence.length, 0);
+  assert.equal(s.get('jobs', pipeJob.id)?.status, 'queued');
+
+  // Complete resumed job and advance pipeline cleanly
+  s.put('jobs', { id: pipeJob.id, status: 'completed', result: 'Done', sourceSha: 's1', targetSha: 't1' });
+  pipeline.advanceChangePipelines({
+    enqueue(input: any, actor: any) {
+      return s.put('jobs', { ...input, authorId: actor.id, status: 'queued' });
+    }
+  });
+  const advanced = s.get('changePipelines', cr.id)!;
+  assert.equal(advanced.stage, 'review');
+  assert.equal(advanced.status, 'running');
+  s.del('changePipelines', cr.id);
+
+  // 3. buildJobCounts tracks active subagents in hasActiveWork / allDone / subagentsAllDone
+  const wsParent = workspaceRuntime.createSession(owner.id, ownerDevice.id, project.id, { title: 'Subagent count parent' });
+  const wsChild = workspaceRuntime.createSession(owner.id, ownerDevice.id, project.id, { title: 'Subagent count child', parentSessionId: wsParent.id });
+  s.put('workspaceSessions', { id: wsChild.id, status: 'running' });
+  const wsChildTurn = s.put('workspaceTurns', { sessionId: wsChild.id, projectId: project.id, status: 'running', message: 'Working' });
+  const activeCheck = checkAgentJobs({ kind: 'workspace', projectId: project.id, threadId: wsParent.id, runId: 'r', userId: owner.id, deviceId: ownerDevice.id }, { scope: 'thread' });
+  assert.equal(activeCheck.summary.activeSubagents, 1);
+  assert.equal(activeCheck.summary.hasActiveWork, true);
+  assert.equal(activeCheck.summary.allDone, false);
+  assert.equal(activeCheck.summary.subagentsAllDone, false);
+
+  s.put('workspaceTurns', { id: wsChildTurn.id, status: 'completed' });
+  s.put('workspaceSessions', { id: wsChild.id, status: 'idle' });
+  const settledCheck = checkAgentJobs({ kind: 'workspace', projectId: project.id, threadId: wsParent.id, runId: 'r', userId: owner.id, deviceId: ownerDevice.id }, { scope: 'thread' });
+  assert.equal(settledCheck.summary.activeSubagents, 0);
+  assert.equal(settledCheck.summary.hasActiveWork, false);
+  assert.equal(settledCheck.summary.allDone, true);
+  assert.equal(settledCheck.summary.subagentsAllDone, true);
+
+  s.put('projectRuns', { id: run.id, status: 'completed' });
+});
+
+test('processWatches does not strand watches as triggered when startResumedTurn throws transient or permanent errors', async () => {
+  const { registerWatchHandler, processWatches } = await import('../src/server/agent-jobs.js');
+  const watchChange = s.put('changes', { repoId: repo.id, projectId: project.id, title: 'Watch error change', source: 'feat/w', target: 'main', sourceSha: 's1', targetSha: 't1', status: 'open' });
+  const thread = projectAgent.projectThread(owner.id, project.id, watchChange.id);
+  const jobDone = s.put('jobs', { repoId: repo.id, projectId: project.id, authorId: owner.id, status: 'completed', title: 'Done' });
+
+  let mode: 'restart' | 'ok' | 'fatal' = 'restart';
+  let calls = 0;
+  registerWatchHandler('project', {
+    isThreadBusy: () => false,
+    startResumedTurn: () => {
+      calls++;
+      if (mode === 'restart') throw Error('Service is restarting; retry in a moment');
+      if (mode === 'fatal') throw Error('Permanent handler failure');
+    }
+  });
+
+  const w1 = s.put('agentWatches', {
+    kind: 'project',
+    threadId: thread.id,
+    projectId: project.id,
+    authorId: owner.id,
+    connectionId: connection.id,
+    model: 'fixture',
+    jobIds: [jobDone.id],
+    pipelineIds: [],
+    workflowIds: [],
+    subagentSessionIds: [],
+    actionIds: [],
+    releaseIds: [],
+    baselineJobIds: [],
+    includeChildren: true,
+    mode: 'all',
+    resumeMessage: 'Resume after watch',
+    status: 'watching'
+  });
+
+  await processWatches();
+  assert.equal(calls, 1);
+  assert.equal(s.get('agentWatches', w1.id)?.status, 'watching', 'Transient restart error must keep watch in watching');
+
+  mode = 'ok';
+  await processWatches();
+  assert.equal(calls, 2);
+  assert.equal(s.get('agentWatches', w1.id)?.status, 'triggered');
+
+  const w2 = s.put('agentWatches', {
+    kind: 'project',
+    threadId: thread.id,
+    projectId: project.id,
+    authorId: owner.id,
+    connectionId: connection.id,
+    model: 'fixture',
+    jobIds: [jobDone.id],
+    pipelineIds: [],
+    workflowIds: [],
+    subagentSessionIds: [],
+    actionIds: [],
+    releaseIds: [],
+    baselineJobIds: [],
+    includeChildren: true,
+    mode: 'all',
+    resumeMessage: 'Fail watch',
+    status: 'watching'
+  });
+
+  mode = 'fatal';
+  await processWatches();
+  assert.equal(s.get('agentWatches', w2.id)?.status, 'failed');
+  s.del('agentWatches', w1.id);
+  s.del('agentWatches', w2.id);
+});

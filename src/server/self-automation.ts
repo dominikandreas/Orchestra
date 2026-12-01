@@ -45,13 +45,26 @@ export async function pollSelfAutomation(deps:Dependencies={}){
   const authorize=()=>{administrator(config.actor);const latest=get('system',key);if(!latest?.enabled||latest.actor!==config.actor)throw Error('Automation disabled or administrator changed');};
   for(const c of (config.enabled?all('changes'):[]).filter(c=>c.repoId===repo.id&&c.status==='merged'&&c.target===repo.base&&!(config.baseline||[]).includes(c.id))){const id=hash(JSON.stringify([c.id,c.mergedSha]));if(!get('selfDeploymentRuns',id))put('selfDeploymentRuns',{id,changeId:c.id,repoId:repo.id,sha:c.mergedSha,status:'queued',attempt:1});}
   for(let run of all('selfDeploymentRuns').filter(r=>r.repoId===repo.id)){
-   if(['building','awaiting_approval'].includes(run.status)){const d=get('releases',run.releaseId);if(d?.status==='ready')put('selfDeploymentRuns',{id:run.id,status:'awaiting_approval'});else if(d?.status==='active')put('selfDeploymentRuns',{id:run.id,status:'active'});else if(!d||d.status==='failed')put('selfDeploymentRuns',{id:run.id,status:'blocked',error:d?.error||'Release missing'});continue;}
+   if(['building','awaiting_approval'].includes(run.status)){
+    const d=get('releases',run.releaseId);
+    if(d?.status==='ready'){
+     if(run.status!=='awaiting_approval')put('selfDeploymentRuns',{id:run.id,status:'awaiting_approval'});
+    }else if(d?.status==='active'){
+     if(run.status!=='active')put('selfDeploymentRuns',{id:run.id,status:'active'});
+    }else if(d?.status==='superseded'){
+     if(run.status!=='superseded')put('selfDeploymentRuns',{id:run.id,status:'superseded'});
+    }else if(!d||d.status==='failed'){
+     const error=d?.error||'Release missing';
+     if(run.status!=='blocked'||run.error!==error)put('selfDeploymentRuns',{id:run.id,status:'blocked',error});
+    }
+    continue;
+   }
    if(!config.enabled||!['queued','syncing'].includes(run.status))continue;
    try{
     authorize();if(await revision(repo,repo.base)!==run.sha){put('selfDeploymentRuns',{id:run.id,status:'superseded',error:'Managed main has a newer revision; no checkout was rolled back.'});continue;}
     if(all('jobs').some(j=>['queued','running'].includes(j.status))||all('releases').some(d=>d.status==='building'))continue;
     if(await realpath(config.installation)===await realpath(process.cwd()))throw Error('Run Orchestra from a prepared release before automatically updating installation sources');
-    put('selfDeploymentRuns',{id:run.id,status:'syncing'});
+    if(run.status!=='syncing')put('selfDeploymentRuns',{id:run.id,status:'syncing'});
     const sync=await (deps.sync||synchronizeMergedSources)(repo,run.sha,config.installation,authorize);authorize();
     // The release records its origin before any await, so restart cannot duplicate a build.
     const previous=all('releases').find(d=>d.automationRunId===run.id&&d.automationAttempt===(run.attempt||1));

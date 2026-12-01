@@ -53,3 +53,45 @@ test('older merged revisions are superseded and disabled automation still observ
  const f=await fixture();a.configureSelfAutomation(true,f.owner.id);const old=await f.merge('old');const latest=await f.merge('latest');await a.pollSelfAutomation({prepare:async(sha,actor,origin)=>s.put('releases',{sha,status:'ready',...origin})});
  const runs=a.selfAutomationState().runs.filter(r=>r.repoId===f.repo.id);assert.equal(runs.find(r=>r.changeId===old.change.id)?.status,'superseded');const run=runs.find(r=>r.changeId===latest.change.id)!;a.configureSelfAutomation(false,f.owner.id);await a.pollSelfAutomation();assert.equal(s.get('selfDeploymentRuns',run.id)?.status,'awaiting_approval');assert.equal(await g.git(f.installation,'rev-parse','HEAD'),latest.sha);
 });
+
+test('pollSelfAutomation avoids SQLite churn while awaiting_approval and observes superseded releases', async () => {
+ const f = await fixture();
+ a.configureSelfAutomation(true, f.owner.id);
+ await f.merge('steady');
+ await a.pollSelfAutomation({
+  prepare: async (sha, _actor, origin) => s.put('releases', { sha, status: 'ready', ...origin })
+ });
+ const run = a.selfAutomationState().runs.find((r) => r.repoId === f.repo.id)!;
+ await a.pollSelfAutomation();
+ assert.equal(s.get('selfDeploymentRuns', run.id)?.status, 'awaiting_approval');
+ const revBefore = s.storeRevision();
+ const updatedBefore = s.get('selfDeploymentRuns', run.id)!.updated;
+ for (let i = 0; i < 5; i++) await a.pollSelfAutomation();
+ assert.equal(s.storeRevision(), revBefore);
+ assert.equal(s.get('selfDeploymentRuns', run.id)!.updated, updatedBefore);
+
+ s.put('releases', { id: run.releaseId, status: 'superseded' });
+ await a.pollSelfAutomation();
+ assert.equal(s.get('selfDeploymentRuns', run.id)?.status, 'superseded');
+ const revSuperseded = s.storeRevision();
+ await a.pollSelfAutomation();
+ assert.equal(s.storeRevision(), revSuperseded);
+});
+
+test('synchronizeMergedSources handles git ls-files and diff output larger than 64 KiB', async () => {
+ const f = await fixture();
+ const wt = await g.createWorktree(f.repo, 'large-sync', 'main');
+ await mkdir(join(wt, 'bulk'), { recursive: true });
+ for (let i = 0; i < 1500; i++) {
+  const name = `long-checkout-entry-padding-to-exceed-64kib-stdout-${String(i).padStart(4, '0')}.txt`;
+  await writeFile(join(wt, 'bulk', name), 'x');
+ }
+ await g.git(wt, 'add', '.');
+ await g.git(wt, 'commit', '-m', 'large tree');
+ const old = await g.revision(f.repo, 'main');
+ const sha = await g.git(wt, 'rev-parse', 'HEAD');
+ await g.git(f.repo.path, 'update-ref', 'refs/heads/main', sha, old);
+ await a.synchronizeMergedSources(f.repo, sha, f.installation);
+ assert.equal(await g.git(f.installation, 'rev-parse', 'HEAD'), sha);
+ assert.equal(await g.git(f.mirror, 'rev-parse', 'HEAD'), sha);
+});

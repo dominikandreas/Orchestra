@@ -1,6 +1,6 @@
 import {test,before,after} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawn} from 'node:child_process';
@@ -9,7 +9,7 @@ import {DatabaseSync} from 'node:sqlite';
 const dir=await mkdtemp(join(tmpdir(),'external-test-'));process.env.RELAY_DATA_DIR=join(dir,'data');
 const store=await import('../src/server/store.js'),git=await import('../src/server/git.js'),external=await import('../src/server/external.js');
 const {createApp}=await import('../src/server/app.js');
-const {updateCheckout}=await import('../src/server/external-checkout.js');
+const {assertCleanCheckout,updateCheckout}=await import('../src/server/external-checkout.js');
 let app:any,owner:any,viewer:any,operator:any,outsider:any,project:any,repo:any,sha:string;
 const source=join(dir,'source');
 const request=(method:string,url:string,who=owner,payload?:any)=>app.inject({method,url,headers:{authorization:`Bearer ${who.token}`},payload});
@@ -76,7 +76,11 @@ test('failures, malformed exports, output limits, redaction and helper read-only
  const d=link(),c=draft(d,spec('export default async () => {console.log("😀".repeat(30000));return "tail";}'));approve(d,c);const o=await external.requestExternalOperation(d.id,{operation:'logs'},owner.user);const done=await finish(o.id);assert.equal(done.status,'succeeded');assert.equal(done.truncated,true);assert.match(done.log,/tail/);assert.ok(Buffer.byteLength(done.log)<=65536);
 });
 test('timeout kills host runner and reports failure without replay',async()=>{
- const d=link(),c=draft(d,spec('export default async () => new Promise(()=>setInterval(()=>{},1000));'));approve(d,c);const o=await external.requestExternalOperation(d.id,{operation:'status'},owner.user);const done=await finish(o.id);assert.equal(done.status,'failed');assert.match(done.error,/timed out after 15000ms/);
+ const realSetTimeout=globalThis.setTimeout;
+ globalThis.setTimeout=((fn:any,ms?:number,...args:any[])=>realSetTimeout(fn,ms===15000?500:ms,...args)) as typeof setTimeout;
+ try{
+  const d=link(),c=draft(d,spec('export default async () => new Promise(()=>setInterval(()=>{},1000));'));approve(d,c);const o=await external.requestExternalOperation(d.id,{operation:'status'},owner.user);const done=await finish(o.id);assert.equal(done.status,'failed');assert.match(done.error,/timed out after 15000ms/);
+ }finally{globalThis.setTimeout=realSetTimeout;}
 });
 test('revoked admin and connection approval stop running operations; deployment concurrency fails closed',async()=>{
  const d=link(),c=draft(d,spec('export default async () => new Promise(()=>setInterval(()=>{},1000));'));approve(d,c);const o=await external.requestExternalOperation(d.id,{operation:'status'},owner.user);
@@ -103,7 +107,14 @@ test('safe updater preserves tracked/untracked/ignored files, rejects non-fast-f
  await writeFile(join(source,'file'),'new');await git.git(source,'add','.');await git.git(source,'commit','-m','next');await git.git(repo.path,'fetch','origin');const next=await git.git(source,'rev-parse','HEAD');
  await writeFile(join(checkout,'file'),'local');await assert.rejects(()=>updateCheckout(checkout,[checkout],repo.path,next),/local changes/);assert.equal(await readFile(join(checkout,'file'),'utf8'),'local');await writeFile(join(checkout,'file'),'initial');
  await writeFile(join(checkout,'untracked'),'preserve');await assert.rejects(()=>updateCheckout(checkout,[checkout],repo.path,next),/local changes/);assert.equal(await readFile(join(checkout,'untracked'),'utf8'),'preserve');await rm(join(checkout,'untracked'));
- await writeFile(join(checkout,'.git','info','exclude'),'ignored\n');await writeFile(join(checkout,'ignored'),'preserve');await assert.rejects(()=>updateCheckout(checkout,[checkout],repo.path,next),/local changes/);assert.equal(await readFile(join(checkout,'ignored'),'utf8'),'preserve');await rm(join(checkout,'ignored'));
+ await writeFile(join(checkout,'.git','info','exclude'),'ignored\nnode_modules/\n.env\ndist/\n');
+ await writeFile(join(checkout,'ignored'),'preserve');
+ await mkdir(join(checkout,'node_modules','pkg'),{recursive:true});
+ await writeFile(join(checkout,'node_modules','pkg','index.js'),'dep');
+ await writeFile(join(checkout,'.env'),'SECRET=keep');
+ await mkdir(join(checkout,'dist'),{recursive:true});
+ await writeFile(join(checkout,'dist','bundle.js'),'bundle');
+ await assertCleanCheckout(checkout);
  await git.git(checkout,'update-index','--assume-unchanged','file');await assert.rejects(()=>updateCheckout(checkout,[checkout],repo.path,next),/assume-unchanged/);await git.git(checkout,'update-index','--no-assume-unchanged','file');
  await assert.rejects(()=>updateCheckout(checkout,[],repo.path,next),/not declared/);
  assert.equal(await updateCheckout(checkout,[checkout],repo.path,next),next);assert.equal(await readFile(join(checkout,'file'),'utf8'),'new');
@@ -113,4 +124,38 @@ test('safe updater preserves tracked/untracked/ignored files, rejects non-fast-f
 });
 test('restart recovery interrupts running/ready work but preserves pending approvals and links',()=>{
  const d=link();const waiting=store.put('externalOperations',{deploymentId:d.id,status:'awaiting_approval'});for(const status of ['running','ready'])store.put('externalOperations',{deploymentId:d.id,status});external.recoverExternalOperations();assert.equal(store.get('externalOperations',waiting.id)?.status,'awaiting_approval');assert.ok(store.all('externalOperations').filter(o=>o.deploymentId===d.id&&o.id!==waiting.id).every(o=>o.status==='interrupted'));assert.ok(store.get('externalDeployments',d.id));
+});
+
+test('assertCleanCheckout and updateCheckout allow ignored build artifacts, block skip-worktree and overlapping merges, and handle >64 KiB ls-files output',async()=>{
+ const checkout=join(dir,'checkout-ignored');await git.command('git',['clone',source,checkout]);
+ await writeFile(join(source,'.gitignore'),'node_modules/\n.env\ndist/\n');await git.git(source,'add','.');await git.git(source,'commit','-m','gitignore');
+ await writeFile(join(source,'file'),'updated');
+ await mkdir(join(source,'bulk'),{recursive:true});
+ for(let i=0;i<1500;i++){await writeFile(join(source,'bulk',`external-checkout-large-list-entry-${String(i).padStart(4,'0')}.txt`),'x');}
+ await git.git(source,'add','.');await git.git(source,'commit','-m','large commit');
+ await git.git(repo.path,'fetch','origin');const largeSha=await git.git(source,'rev-parse','HEAD');
+
+ await mkdir(join(checkout,'node_modules','dep'),{recursive:true});
+ await writeFile(join(checkout,'node_modules','dep','index.js'),'keep-dep');
+ await writeFile(join(checkout,'.env'),'TOKEN=keep');
+ await mkdir(join(checkout,'dist'),{recursive:true});
+ await writeFile(join(checkout,'dist','app.js'),'keep-dist');
+ await writeFile(join(checkout,'.git','info','exclude'),'node_modules/\n.env\ndist/\n');
+
+ await git.git(checkout,'update-index','--skip-worktree','file');
+ await assert.rejects(()=>assertCleanCheckout(checkout),/skip-worktree/);
+ await git.git(checkout,'update-index','--no-skip-worktree','file');
+
+ assert.equal(await updateCheckout(checkout,[checkout],repo.path,largeSha),largeSha);
+ assert.equal(await readFile(join(checkout,'node_modules','dep','index.js'),'utf8'),'keep-dep');
+ assert.equal(await readFile(join(checkout,'.env'),'utf8'),'TOKEN=keep');
+ assert.equal(await readFile(join(checkout,'dist','app.js'),'utf8'),'keep-dist');
+
+ // Incoming commit overlapping an ignored file is rejected and preserves local ignored file
+ await writeFile(join(source,'.env'),'TOKEN=overwrite');
+ await git.git(source,'add','-f','.env');await git.git(source,'commit','-m','track env');
+ await git.git(repo.path,'fetch','origin');const overlapSha=await git.git(source,'rev-parse','HEAD');
+ await assert.rejects(()=>updateCheckout(checkout,[checkout],repo.path,overlapSha),/overlap/);
+ assert.equal(await readFile(join(checkout,'.env'),'utf8'),'TOKEN=keep');
+ assert.equal(await git.git(checkout,'rev-parse','HEAD'),largeSha);
 });

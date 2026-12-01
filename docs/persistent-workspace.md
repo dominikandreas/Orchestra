@@ -59,12 +59,6 @@ window. Acknowledgments require an actual persisted JSONL entry; fresh Pi sessio
 may buffer custom context until the first user message flushes it. Incoming
 messages do not autonomously start a new side-effecting turn.
 
-## Environment evidence
-
-Completed research could not access /home/dominik/home-assistant or installed .data.
-No observations or credentials are invented. Docker integration requires a Docker
-host and image and must be reported separately when unavailable.
-
 ## Delivery notes / limitations
 
 New navigation defaults to chat; legacy inspection/controls are secondary. Workspace
@@ -144,35 +138,8 @@ the same SQLite/data directory. Memory is local persistent storage, not a cloud 
   and retains complete event pagination. It is not a fabricated new chat transcript
   or a portable backup of SDK JSONL. Original transcript files remain on disk.
 
-## Validation evidence for this implementation
+## Testing and verification
 
-The real pinned SDK is exercised against a deterministic loopback model, with real
-SQLite, temporary Git repositories and JSONL transcripts. New backend/runtime tests
-cover direct edits/resume, mapping boundaries (including broken symlinks), memory
-CAS/new-session isolation, child delegation/mailbox deduplication, exact command
-approval, provider/device/user/membership revocation, cancellation/subtree cancellation,
-tracked-process recovery, lease quarantine, unavailable sandbox and additive export.
-Follow-up regressions also cover first-turn mailbox delivery, identity switching,
-cancellation cleanup gating, administrator demotion during approved execution,
-oversized/FIFO/hardlinked files, pinned-parent symlink swaps and large legacy imports.
-JSDOM frontend tests cover deep-link reload rendering, tree/parent return, attribution,
-escaped output, memory saves, viewer controls, explicit scope/identity/sandbox selection,
-mode unavailability and stale responses. Credentials/context tests reject ambient
-model-auth fallback and redact known stored connection secrets before model requests.
-No paid/external model execution or installed project data is used by these tests.
+The pinned Pi SDK is exercised in tests against a deterministic loopback model, real SQLite, temporary Git repositories, and JSONL transcripts. Backend and runtime tests cover direct edits/resume, mapping boundaries (including broken symlinks), memory CAS/new-session isolation, child delegation/mailbox deduplication, exact command approval, provider/device/user/membership revocation, cancellation/subtree cancellation, tracked-process recovery, lease quarantine, unavailable sandbox, and additive export. Regression tests also cover first-turn mailbox delivery, identity switching, cancellation cleanup gating, administrator demotion during approved execution, oversized/FIFO/hardlinked files, pinned-parent symlink swaps, and large legacy imports.
 
-Final local full suite: **178 tests, 173 passed, 5 existing opt-in integration skips,
-0 failed** (`npm test`, ~77s). Targeted workspace tests: **21 passed, 0 skipped**
-(real SDK/runtime + JSDOM). `npm run build` passed (TypeScript and Vite). The five
-existing skips cover adaptive/fixed Docker pipelines, the Docker Pi worker, worker
-SIGTERM shutdown and Docker worktree layout. Docker and
-Chrome executables / the previously documented Chrome MCP CLI are absent in this task
-environment; real Docker and browser validation were **not** run. JSDOM is not claimed
-as browser visual or physical interaction testing. `tests/browser-redesign-smoke.mjs`
-targets the historical coordinator, not this new default workspace.
-
-Remaining validation: independent test/review of the final revision, Docker integration
-on a capable host, and isolated browser QA. Existing `npm audit --omit=dev` findings
-(3 moderate, 1 high, in @fastify/static / follow-redirects / glob / minimatch) were not
-changed by this redesign. Vite reports the existing large-chunk warning. No merge,
-production activation, extension activation or rollback is included.
+JSDOM frontend tests cover deep-link reload rendering, tree/parent return, attribution, escaped output, memory saves, viewer controls, explicit scope/identity/sandbox selection, mode unavailability, and stale responses. Credential and context tests reject ambient model-auth fallback and redact known stored connection secrets before model requests. Full Docker integration requires a host with Docker and the `node:24-bookworm` image (`ORCHESTRA_DOCKER_TEST=1 npm test`).

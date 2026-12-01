@@ -12,7 +12,7 @@ npm run build
 npm start
 ```
 
-Dashboard: `http://localhost:4310`. The first single-use owner invitation is saved in `.data/bootstrap-url` (expires after 24 hours). Open that URL, enter your name, create a project, import a repository, and add a provider in **Settings & connections**. Select its model in repository settings. No password is needed. Browser access tokens live in local storage; provider credentials are encrypted on the server.
+Dashboard: `http://localhost:4310`. The first single-use owner invitation is saved in `.data/bootstrap-url` (expires after 24 hours). Open that URL, enter your name, create a project, import a repository, and add a provider in **Settings → Connections**. Select its model in repository or workspace settings. No password is needed. Browser access tokens live in local storage; provider credentials are encrypted on the server.
 
 Install a persistent Linux user service:
 
@@ -26,7 +26,7 @@ The service starts with the user's systemd session. Enable user lingering throug
 
 ## Software workflow
 
-Projects group multiple repositories. Imports create managed **bare clones** and isolated worktrees; your original checkout is not modified. Orchestra polls repository heads every 30 seconds, fetching new source commits and fast-forwarding managed refs where safe. Divergent refs are retained and reported. Changes merge into the **managed clone**, not automatically back into the original repository. Fetch a managed branch into your original checkout when ready:
+Projects group multiple repositories, persistent assistant sessions, and versioned project knowledge. Imports create managed **bare clones** and isolated worktrees; your original checkout is not modified. Orchestra polls repository heads every 30 seconds, fetching new source commits and fast-forwarding managed refs where safe. Divergent refs are retained and reported. Changes merge into the **managed clone**, not automatically back into the original repository. Fetch a managed branch into your original checkout when ready:
 
 ```sh
 git fetch /absolute/path/to/orchestra/.data/repos/REPOSITORY_ID main
@@ -39,7 +39,7 @@ Every AI job uses the Pi TypeScript SDK. Its shell tool runs in an unprivileged 
 
 Select one of three autonomy levels: approval before edits, automatic preparation/manual merge (default), or automatic merging when required checks pass. Repository settings cap job/workflow autonomy. Automatic merge also requires an explicit test command. AI reviews can submit a structured verdict. Direct human reviews are supported. Recurring schedules use minute intervals; event workflows cover new/updated changes, comments, conflicts, and failed tests. Event jobs are deduplicated, bounded to three attempts per workflow/change, and do not trigger their own originating workflow.
 
-An **Adapt** task can propose versioned prompts, skills, extensions, and disabled workflow drafts. Activate drafts in Automations. Extensions are TypeScript syntax-checked and require an admin to activate; an activated extension is trusted server code and can extend Pi's tools. Prompt changes cannot change server-side permissions or merge gates.
+An **Adapt** task can propose versioned prompts, skills, extensions, and disabled workflow drafts. Activate drafts in **Automations**. Extensions are TypeScript syntax-checked and require an admin to activate; an activated extension is trusted server code and can extend Pi's tools. Prompt changes cannot change server-side permissions or merge gates.
 
 ## Provider connections
 
@@ -59,13 +59,13 @@ npm run cli -- revoke DEVICE_ID
 
 Use the same `ORCHESTRA_DATA_DIR` and `ORCHESTRA_BASE_URL` as the service when invoking the CLI. Anyone with OS-level access to the service data directory can recover ownership; keep that directory private.
 
-## Previews
+## Previews and deployments
 
-Configure a preview command (for example `npm ci && npm run dev -- --host 0.0.0.0`) and its container port. Launch from a task or the Previews page. Docker chooses a loopback-only host port; Orchestra proxies it through a separate preview origin on port 4311, including WebSocket upgrades. Open with a short-lived grant, exchanged for an HttpOnly cookie; the dashboard token is never forwarded. Previews stop after 30 minutes without requests. Logs and explicit stop controls are available.
+Configure a preview command (for example `npm ci && npm run dev -- --host 0.0.0.0`) and its container port. Launch from a task or the **Deployments** page. Docker chooses a loopback-only host port; Orchestra proxies it through a separate preview origin on port `4311`, including WebSocket upgrades. Open with a short-lived grant, exchanged for an HttpOnly cookie; the dashboard token is never forwarded. Previews stop after 30 minutes without requests. Logs and explicit stop controls are available.
 
 ## Updating Orchestra with Orchestra
 
-Admins can register this app as a repository from **Settings → Maintenance**. Run normal tasks against it, review/test/merge its change requests, then build a release. Release installation and checks run in Docker. An admin must activate a successful build. Activation restarts the systemd service through a launcher retaining the previous release; startup failures within 30 seconds automatically restore that version. A manual rollback is also available. Quiesce active jobs before activating or rolling back.
+Admins can register this app as a repository from **Settings → System**. Run normal tasks against it, review/test/merge its change requests, then build a release. Release installation and checks run in Docker. An admin must activate a successful build. Activation restarts the systemd service through a launcher retaining the previous release; startup failures within 30 seconds automatically restore that version. A manual rollback is also available. Quiesce active jobs before activating or rolling back.
 
 ## Configuration and persistence
 
@@ -77,7 +77,7 @@ Admins can register this app as a repository from **Settings → Maintenance**. 
 
 Legacy `RELAY_*` environment variables remain supported; `ORCHESTRA_*` takes precedence. The service installer migrates the previous `relay-workspace` service to `orchestra-workspace`. Existing database filenames, browser storage keys, Git branch prefixes, and container identifiers are retained for compatibility, so existing installations keep their data and device sign-ins.
 
-SQLite uses WAL and schema version 1. Back up the entire data directory **including `master.key`**, with the service stopped or using a SQLite-consistent backup. Losing the key loses access to encrypted provider credentials. Session logs, artifacts, releases, and worktrees persist for inspection. The service marks in-flight jobs interrupted after restart; users explicitly resume them rather than repeating side effects automatically.
+SQLite uses WAL and schema version 1. Back up the entire data directory **including `master.key`**, with the service stopped or using a SQLite-consistent backup. Losing the key loses access to encrypted provider credentials. Session logs, artifacts, releases, and worktrees persist for inspection. The service marks in-flight jobs and workspace turns interrupted after restart; users explicitly resume them rather than repeating side effects automatically.
 
 ## Verification
 
@@ -90,19 +90,16 @@ npm audit
 
 Core tests cover access control, invite reuse/expiry, device revocation, original-checkout preservation, stale merge gates, approval restrictions, encryption/redaction, and owner protection. The Docker suite runs the actual Pi worker against a deterministic local OpenAI-compatible streaming fixture, executes a tool, commits a change request, and tests the candidate. It does not require or consume a paid provider account.
 
+## Workspace, Project Assistant, and Pi plugins
 
-## Admin AI and Pi plugins
+The unified **Workspace** (`/` and `/chat`) provides persistent **Project Assistant** sessions scoped to each project (with optional subproject checkout mappings), as well as the administrator-only **Global Admin Workspace** (`__global__`) for cross-project orchestration, host operations, Pi extensions, and self-improvement releases. Conversations persist Pi `SessionManager` JSONL transcripts and streamed events across restarts; interrupted runs are never automatically replayed.
 
-Owners and administrators can open **Admin AI** from the bottom-right of any screen. Choose a connected provider and model, then ask about the current project, job, or change request. Context is attached to each message. Conversations, streamed tool activity, and runs survive restarts; interrupted actions are never automatically replayed.
+In the Project Assistant or Global Admin Workspace, authorized users can inspect project knowledge and state, delegate to child sessions (`spawn_agent`), start or steer jobs, and launch an adaptive implementation → test → independent review pipeline. Automatic merges respect the repository's maximum autonomy and require current test/review evidence. Local managed change requests are used; hosted GitHub/GitLab PR synchronization is not implemented.
 
-The assistant can inspect changes, start or steer jobs, and request an implementation → test → independent review pipeline. Automatic merges respect the repository's maximum autonomy and require current test/review evidence. An approval request can change repository autonomy or merge a specific reviewed revision. These are local managed change requests; hosted GitHub/GitLab PR synchronization is not implemented.
+Asking the assistant to improve Orchestra itself (`start_job(self=true)`) creates a named change with a tracked **research** stage against the registered application repository. Agents select justified adaptive follow-ups rather than blindly executing a fixed sequence. Follow persisted artifacts, transitions, effective models, tests, and independent reviews in the change view; interrupted runs can be explicitly resumed and repairs are bounded. Configure stage provider/model defaults in **Settings → System**; unavailable explicit models fail visibly without silent substitution.
 
-Ask it to improve Orchestra itself to create a named change with one tracked **research** stage against the registered application repository. Agents select justified adaptive follow-ups rather than blindly executing a fixed sequence. Follow persisted artifacts, transitions, effective models, tests, and independent review in **Agent work** or **Admin AI → Admin work**; interrupted runs can be explicitly resumed and repairs are bounded. Configure stage provider/model defaults in **Settings → system releases**; unavailable explicit models fail visibly, without silent substitution.
+After merge, optional post-merge automation synchronizes sources and prepares a SHA/artifact-bound, tested, and health-checked release for approval; synchronization is not deployment. Activation and rollback require explicit approval even in YOLO. See [the workflow and recovery guide](docs/self-improvement.md) for source versus running-release evidence and local-configuration safeguards.
 
-After merge, optional post-merge automation synchronizes sources and prepares a SHA/artifact-bound, tested and health-checked release for approval; synchronization is not deployment. Activation and rollback require explicit approval even in YOLO. See [the workflow and recovery guide](docs/self-improvement.md) for source versus running-release evidence and local-configuration safeguards.
+**Identities → Pi Extensions & Packages** (admin-only) manages packages through Pi's `DefaultPackageManager` and supports custom TypeScript extension drafts. Installation, updates, removal, and enabling/disabling extensions require approval. Extensions are pinned to the draft content digest at approval; package requests show the exact source (use a version or commit pin for reproducible installs). Installing or enabling a Pi plugin authorizes trusted host code, including install scripts and later extension execution with the service user's permissions.
 
-**Pi plugins** manages packages through Pi's `DefaultPackageManager` and supports custom TypeScript extension drafts. Installation, updates, removal, and enabling/disabling extensions require approval. Extensions are pinned to the draft content digest at approval; package requests show the exact source (use a version or commit pin for reproducible installs). Packages and custom extensions apply to the admin assistant's next turn. Repository agents retain their separate project resource configuration.
-
-Host commands are shown with their exact command, working directory, timeout, and reason under **Approvals**. Only an active administrator can approve; execution is recorded once with output and status. Installing or enabling a Pi plugin authorizes trusted host code, including install scripts and later extension execution with the service user's permissions. The built-in assistant has no unrestricted shell/edit tool and cannot approve its own requests. Approval results are included in its next turn; send a follow-up message to continue after deciding an action.
-
-Self-improvement, release approval, and source synchronization: see [the workflow guide](docs/self-improvement.md).
+Privileged actions—including host shell commands, repository autonomy or merge changes, Pi extension/package requests, external deployments, and release activation/rollback—are presented with their exact command, working directory, timeout, and reason under **Settings → Approvals** (and in the workspace approvals dock for admins). Only an active administrator can approve; execution is recorded once with output and status.

@@ -1,0 +1,188 @@
+import { z } from 'zod';
+import {
+  admin,
+  all,
+  canOperate,
+  canProject,
+  get,
+  GLOBAL_WORKSPACE_PROJECT_ID,
+  type Row
+} from '../store.js';
+
+export const str = z.string().trim().min(1).max(20000);
+export const id = z.string().uuid();
+export const mode = z.enum(['approve', 'prepare', 'auto']);
+export const kind = z.enum(['implement', 'review', 'address', 'conflict', 'test', 'coverage', 'improve', 'adapt', 'system']);
+export const thinking = z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh']);
+export const optId = id.or(z.literal('')).nullable().optional();
+export const optMode = mode.or(z.literal('')).nullable().optional();
+export const optThinking = thinking.or(z.literal('')).nullable().optional();
+
+export const imageSchema = z.object({
+  type: z.literal('image'),
+  data: z.string(),
+  mimeType: z.string(),
+  name: z.string().optional(),
+  url: z.string().optional()
+});
+
+export const attachmentSchema = z.object({
+  name: z.string(),
+  size: z.number().optional(),
+  type: z.string().optional(),
+  data: z.string()
+});
+
+/** Validate that a string parses as an http: or https: URL. */
+export function isHttpUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+export function snippet(text: string | undefined, needle: string): string | undefined {
+  if (!text) return undefined;
+  const idx = text.toLowerCase().indexOf(needle);
+  if (idx === -1) return undefined;
+  const start = Math.max(0, idx - 40);
+  const end = Math.min(text.length, idx + needle.length + 80);
+  return (start > 0 ? '…' : '') + text.slice(start, end).replace(/\s+/g, ' ').trim() + (end < text.length ? '…' : '');
+}
+
+/** Bounded in-memory timestamp map that prunes expired entries and evicts oldest keys on overflow. */
+export class BoundedTimestampMap {
+  private readonly map = new Map<string, number>();
+
+  constructor(
+    private readonly maxSize = 2048,
+    private readonly ttlMs = 60_000,
+    private readonly pruneAt = 512
+  ) {}
+
+  get(key: string): number | undefined {
+    return this.map.get(key);
+  }
+
+  set(key: string, ts: number): void {
+    if (this.map.size >= this.pruneAt) {
+      for (const [k, entryTs] of this.map) {
+        if (ts - entryTs > this.ttlMs) {
+          this.map.delete(k);
+        }
+      }
+    }
+    this.map.delete(key);
+    while (this.map.size >= this.maxSize) {
+      const oldest = this.map.keys().next().value;
+      if (oldest === undefined) break;
+      this.map.delete(oldest);
+    }
+    this.map.set(key, ts);
+  }
+
+  delete(key: string): boolean {
+    return this.map.delete(key);
+  }
+
+  clear(): void {
+    this.map.clear();
+  }
+
+  get size(): number {
+    return this.map.size;
+  }
+}
+
+export interface AppContext {
+  user: (req: any) => Row;
+  needAdmin: (req: any) => void;
+  entity: (req: any, type: string, key: string, write?: boolean) => Row;
+  guardProjectWrite: (req: any, projectId: string) => void;
+  base: (req: any) => string;
+  body: <T extends z.ZodTypeAny>(req: any, schema: T) => z.infer<T>;
+  changeRefreshAt: BoundedTimestampMap;
+}
+
+export function createAppContext(): AppContext {
+  const user = (req: any): Row => req.user;
+  const needAdmin = (req: any) => {
+    if (!admin(user(req))) throw Error('Administrator access required');
+  };
+  const entity = (req: any, type: string, key: string, write = false): Row => {
+    if (type === 'projects' && key === GLOBAL_WORKSPACE_PROJECT_ID) {
+      throw Object.assign(Error('__global__ is a virtual workspace scope only'), { statusCode: 400 });
+    }
+    const r = get(type, key);
+    if (!r) throw Error('Not found');
+    const projectId = type === 'projects' ? r.id : r.projectId;
+    const allowed = !projectId
+      ? (write ? admin(user(req)) : true)
+      : (write ? canOperate(user(req), projectId) : canProject(user(req), projectId));
+    if (!allowed) throw Error('Project access denied');
+    return r;
+  };
+  const guardProjectWrite = (req: any, projectId: string) => {
+    const actor = get('users', user(req).id);
+    if (!actor || actor.disabled || !get('projects', projectId) || !canOperate(actor, projectId)) {
+      throw Error('Project access denied');
+    }
+  };
+  const base = (req: any) =>
+    process.env.RELAY_BASE_URL || `${process.env.RELAY_TLS_CERT ? 'https' : 'http'}://${req.headers.host}`;
+  const body = <T extends z.ZodTypeAny>(req: any, schema: T): z.infer<T> => schema.parse(req.body);
+
+  return {
+    user,
+    needAdmin,
+    entity,
+    guardProjectWrite,
+    base,
+    body,
+    changeRefreshAt: new BoundedTimestampMap(2048, 60_000, 512)
+  };
+}
+
+/** Reject cascade deletion when active background jobs, pipelines, turns, or operations are running in scope. */
+export function assertNoActiveExecution(scope: { projectId?: string; repoId?: string; changeId?: string }): void {
+  const activeJob = (j: Row) => ['queued', 'running'].includes(j.status);
+  const activePipeline = (p: Row) => ['queued', 'running'].includes(p.status);
+  const activeExtOp = (op: Row) => ['queued', 'running', 'ready'].includes(op.status);
+
+  if (scope.changeId) {
+    if (
+      all('jobs').some((j) => j.changeId === scope.changeId && activeJob(j)) ||
+      all('changePipelines').some((p) => (p.changeId === scope.changeId || p.id === scope.changeId) && activePipeline(p)) ||
+      all('projectRuns').some((r) => r.changeId === scope.changeId && r.status === 'running')
+    ) {
+      throw Object.assign(Error('Cannot delete change request while active execution is in progress'), { statusCode: 409 });
+    }
+  }
+
+  if (scope.repoId) {
+    const repoChangeIds = new Set(all('changes').filter((c) => c.repoId === scope.repoId).map((c) => c.id));
+    if (
+      all('jobs').some((j) => j.repoId === scope.repoId && activeJob(j)) ||
+      all('changePipelines').some(
+        (p) => (p.repoId === scope.repoId || repoChangeIds.has(p.changeId) || repoChangeIds.has(p.id)) && activePipeline(p)
+      ) ||
+      all('externalOperations').some((op) => op.repoId === scope.repoId && activeExtOp(op))
+    ) {
+      throw Object.assign(Error('Cannot delete repository while active execution is in progress'), { statusCode: 409 });
+    }
+  }
+
+  if (scope.projectId) {
+    if (
+      all('jobs').some((j) => j.projectId === scope.projectId && activeJob(j)) ||
+      all('changePipelines').some((p) => p.projectId === scope.projectId && activePipeline(p)) ||
+      all('externalOperations').some((op) => op.projectId === scope.projectId && activeExtOp(op)) ||
+      all('workspaceTurns').some((t) => t.projectId === scope.projectId && ['queued', 'running'].includes(t.status)) ||
+      all('projectRuns').some((r) => r.projectId === scope.projectId && r.status === 'running')
+    ) {
+      throw Object.assign(Error('Cannot delete project while active execution is in progress'), { statusCode: 409 });
+    }
+  }
+}

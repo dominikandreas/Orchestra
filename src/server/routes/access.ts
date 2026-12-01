@@ -1,0 +1,77 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { admin, all, audit, del, get, GLOBAL_WORKSPACE_PROJECT_ID, issueInvite, put } from '../store.js';
+import { id, type AppContext } from './context.js';
+
+export function registerAccessRoutes(app: FastifyInstance, ctx: AppContext): void {
+  app.get('/api/access', (req) => {
+    const u = ctx.user(req);
+    return {
+      users: admin(u) ? all('users') : [u],
+      devices: all('devices').filter((d) => admin(u) || d.userId === u.id).map(({ hash, ...d }) => d),
+      invites: admin(u) ? all('invites').map(({ hash, ...i }) => i) : []
+    };
+  });
+
+  app.post('/api/invites', (req) => {
+    const b = ctx.body(req, z.object({ userId: id.optional(), role: z.enum(['admin', 'operator', 'viewer']).default('viewer'), projects: z.array(id).default([]) }));
+    if (!b.userId || b.userId !== ctx.user(req).id) ctx.needAdmin(req);
+    let inv;
+    if (b.userId) {
+      const target = get('users', b.userId);
+      if (!target) throw Error('User not found');
+      if (target.disabled) throw Error('Cannot issue an invite for a disabled user');
+      inv = issueInvite(b.userId, target.role, target.projects || []);
+    } else {
+      for (const p of b.projects) {
+        if (p === GLOBAL_WORKSPACE_PROJECT_ID || !get('projects', p)) throw Error('Project not found');
+      }
+      inv = issueInvite(undefined, b.role, b.projects);
+    }
+    audit(ctx.user(req).id, 'invite.create', inv.id);
+    return { url: `${ctx.base(req)}/onboarding#${inv.token}`, id: inv.id };
+  });
+
+  app.delete('/api/invites/:id', (req: any) => {
+    ctx.needAdmin(req);
+    const inv = get('invites', req.params.id);
+    if (!inv) throw Error('Invite not found');
+    del('invites', inv.id);
+    audit(ctx.user(req).id, 'invite.delete', inv.id);
+    return { ok: true };
+  });
+
+  app.delete('/api/devices/:id', (req: any) => {
+    const d = get('devices', req.params.id);
+    if (!d) throw Error('Device not found');
+    if (d.userId !== ctx.user(req).id) ctx.needAdmin(req);
+    del('devices', d.id);
+    audit(ctx.user(req).id, 'device.delete', d.id);
+    return { ok: true };
+  });
+
+  app.patch('/api/users/:id', (req: any) => {
+    ctx.needAdmin(req);
+    const b = ctx.body(req, z.object({ role: z.enum(['owner', 'admin', 'operator', 'viewer']).optional(), projects: z.array(id).optional(), disabled: z.boolean().optional() }));
+    const target = get('users', req.params.id);
+    if (!target) throw Error('User not found');
+    if ((target.role === 'owner' || b.role === 'owner') && ctx.user(req).role !== 'owner') {
+      throw Error('Only an owner can manage owners');
+    }
+    if (
+      target.role === 'owner' &&
+      (b.disabled || (b.role && b.role !== 'owner')) &&
+      all('users').filter((u) => u.role === 'owner' && !u.disabled).length === 1
+    ) {
+      throw Error('Keep at least one active owner');
+    }
+    if (b.projects !== undefined) {
+      for (const p of b.projects) {
+        if (p === GLOBAL_WORKSPACE_PROJECT_ID || !get('projects', p)) throw Error('Project not found');
+      }
+    }
+    const updated = put('users', { id: target.id, ...b });
+    audit(ctx.user(req).id, 'user.update', target.id);
+    return updated;
+  });
+}

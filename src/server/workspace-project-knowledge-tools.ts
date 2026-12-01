@@ -143,9 +143,9 @@ export function createProjectKnowledgeTools(rt: ProjectToolRuntime) {
     ),
     wrapTool(
       'inspect_change',
-      'Read a change request, structured file manifest, bounded diff (or single file via path), comments, reviews, and test checks.',
+      'Read a change request, structured file manifest, bounded diff (or single file via path), comments, reviews, and test checks. Defaults changeId in change-scoped sessions.',
       Type.Object({
-        changeId: Type.String(),
+        changeId: Type.Optional(Type.String()),
         includeDiff: Type.Optional(Type.Boolean()),
         diffOffset: Type.Optional(Type.Number()),
         diffLimit: Type.Optional(Type.Number()),
@@ -153,7 +153,11 @@ export function createProjectKnowledgeTools(rt: ProjectToolRuntime) {
         includeLogs: Type.Optional(Type.Boolean()),
         includeAllRevisions: Type.Optional(Type.Boolean())
       }),
-      async (a) => summarizeChangeForAgent(resolveScopedChange(a.changeId), a)
+      async (a) => {
+        const targetChangeId = a?.changeId || session.changeId;
+        if (!targetChangeId) throw Error('changeId is required');
+        return summarizeChangeForAgent(resolveScopedChange(targetChangeId), a);
+      }
     ),
     wrapTool(
       'inspect_record',

@@ -120,7 +120,7 @@ test('createApp registers canonical project/change conversations with shared thr
   refused(await request('GET',path,outsider));refused(await request('POST',path,viewer,{message:'no',connectionId:'fixture',model:'fixture'}));refused(await request('POST',path+'/stop',viewer,{}));
  }
  assert.equal((await app.inject({url:'/api'+projectPath})).statusCode,401);
- assert.equal(s.all('projectRuns').length,0,'smoke must never launch a coordinator');
+ assert.equal(s.all('workspaceTurns').length,0,'smoke must never launch a coordinator');
 });
 
 test('createApp registers pipeline read/start/stop routes without executing jobs',async()=>{

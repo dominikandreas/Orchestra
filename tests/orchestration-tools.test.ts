@@ -14,7 +14,7 @@ const s = await import('../src/server/store.js');
 const g = await import('../src/server/git.js');
 const control = await import('../src/server/admin-control.js');
 const workspaceRuntime = await import('../src/server/workspace-runtime.js');
-const projectAgent = await import('../src/server/project-agent.js');
+const conv = await import('../src/server/project-conversation.js');
 const jobs = await import('../src/server/jobs.js');
 const docker = await import('../src/server/docker.js');
 const selfMod = await import('../src/server/self.js');
@@ -22,6 +22,7 @@ const selfMod = await import('../src/server/self.js');
 let owner: any;
 let ownerDevice: any;
 let operator: any;
+let operatorDevice: any;
 let outsider: any;
 let project: any;
 let otherProject: any;
@@ -88,6 +89,7 @@ before(async () => {
  project = s.put('projects', { name: 'Main Project' });
  otherProject = s.put('projects', { name: 'Secret Project' });
  operator = s.put('users', { name: 'Operator', role: 'operator', projects: [project.id] });
+ operatorDevice = s.put('devices', { userId: operator.id });
  outsider = s.put('users', { name: 'Outsider', role: 'operator', projects: [otherProject.id] });
 
  const src = join(root, 'repo-src');
@@ -134,7 +136,6 @@ after(async () => {
  if (prevOrchestraInstallation === undefined) delete process.env.ORCHESTRA_INSTALLATION;
  else process.env.ORCHESTRA_INSTALLATION = prevOrchestraInstallation;
  await workspaceRuntime.shutdownWorkspace();
- await projectAgent.shutdownProjectAgent();
  await control.waitForAdminActions();
  await new Promise<void>((r) => server.close(() => r()));
  s.db.close();
@@ -256,9 +257,9 @@ test('repo_tree, repo_file, repo_search, and repo_commits work read-only and enf
  await assert.rejects(() => callAdmin('repo_search', { repoId: repo.id, query: 'x', ref: 'HEAD:src' }), /Invalid ref/);
 
  // Project coordinator scoping
- const pThread = projectAgent.projectThread(operator.id, project.id);
- const pRun = s.put('projectRuns', { threadId: pThread.id, projectId: project.id, authorId: operator.id, status: 'running' });
- const pTools = projectAgent.projectTools(pRun, { connectionId: connection.id, model: 'fixture' });
+ const pThread = conv.projectConversationSession(operator.id, operatorDevice.id, project.id);
+ const pRun = s.put('workspaceTurns', { sessionId: pThread.id, projectId: project.id, authorId: operator.id, deviceId: operatorDevice.id, connectionId: connection.id, model: 'fixture', allowEdits: false, allowCommands: false, status: 'running' });
+ const pTools = workspaceRuntime.workspaceTools(pRun, undefined, new AbortController().signal);
  const callProj = async (name: string, args: any) => JSON.parse((await pTools.find((t) => t.name === name)!.execute('p', args)).content[0].text);
 
  const pSearch = await callProj('repo_search', { repoId: repo.id, query: 'HELP_TOKEN', path: 'src/nested' });
@@ -271,7 +272,7 @@ test('repo_tree, repo_file, repo_search, and repo_commits work read-only and enf
  await assert.rejects(() => callProj('repo_commits', { repoId: otherRepo.id }), /access denied/);
 
  s.put('workspaceTurns', { id: adminRun.id, status: 'completed' });
- s.put('projectRuns', { id: pRun.id, status: 'completed' });
+ s.put('workspaceTurns', { id: pRun.id, status: 'completed' });
 });
 
 test('selectQueuedJobsToStart permits parallel read-only jobs on same repo while serializing mutating jobs', () => {
@@ -431,11 +432,11 @@ test('merge_change enforces gates without force-merge audit; release watch resum
  s.put('workspaceTurns', { id: run.id, status: 'completed' });
 
  // Project agent cannot watch releaseIds
- const pThread = projectAgent.projectThread(operator.id, project.id);
- const pRun = s.put('projectRuns', { threadId: pThread.id, projectId: project.id, authorId: operator.id, status: 'running' });
- const pTools = projectAgent.projectTools(pRun, { connectionId: connection.id, model: 'fixture' });
- await assert.rejects(() => pTools.find((t) => t.name === 'watch_jobs')!.execute('pw', { releaseIds: [badRel.id], resumeMessage: 'No' }), /not available to project agents/);
- s.put('projectRuns', { id: pRun.id, status: 'completed' });
+ const pThread = conv.projectConversationSession(operator.id, operatorDevice.id, project.id);
+ const pRun = s.put('workspaceTurns', { sessionId: pThread.id, projectId: project.id, authorId: operator.id, deviceId: operatorDevice.id, connectionId: connection.id, model: 'fixture', allowEdits: false, allowCommands: false, status: 'running' });
+ const pTools = workspaceRuntime.workspaceTools(pRun, undefined, new AbortController().signal);
+ await assert.rejects(() => pTools.find((t: any) => t.name === 'watch_jobs')!.execute('pw', { releaseIds: [badRel.id], resumeMessage: 'No' }), /not available to project agents/);
+ s.put('workspaceTurns', { id: pRun.id, status: 'completed' });
 
  // watch_jobs on releaseIds resumes Global Admin Workspace session automatically when release becomes ready
  const rel = s.put('releases', { repoId: selfRepo.id, sha: nextSha, status: 'building' });

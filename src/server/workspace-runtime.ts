@@ -516,6 +516,8 @@ async function runTurn(turn: Row, state: ActiveTurnState) {
       allowEdits: Boolean(turn.allowEdits),
       allowCommands: Boolean(turn.allowCommands),
       parentSessionId: s.parentSessionId,
+      changeId: s.changeId,
+      conversationScope: s.conversationScope,
       hasSelfRepo: projectRepos.some((r) => r.self),
       isAdmin: admin(currentUser),
       isGlobal,

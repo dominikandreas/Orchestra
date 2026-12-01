@@ -148,7 +148,6 @@ export interface MaintenanceStorageUsage {
     externalRunsBytes: number;
     npmCacheBytes: number;
     adminPiBytes: number;
-    projectAgentBytes: number;
     workspaceSessionsBytes: number;
     workspaceCheckoutsBytes: number;
     projectMetadataBytes: number;
@@ -376,7 +375,6 @@ export function isTerminalJob(job: Row): boolean {
 
 export function hasActiveExecution(): boolean {
   if (all('jobs').some((j) => RUNNING_JOB_STATUSES.has(j.status) || Boolean(j.restartPending))) return true;
-  if (all('projectRuns').some((r) => ['queued', 'running'].includes(r.status))) return true;
   if (all('workspaceTurns').some((t) => ['queued', 'running'].includes(t.status))) return true;
   if (all('releases').some((r) => r.status === 'building')) return true;
   if (all('externalOperations').some((op) => op.status === 'running')) return true;
@@ -405,7 +403,6 @@ export async function computeStorageUsage(): Promise<MaintenanceStorageUsage> {
     externalRuns,
     npmCache,
     adminPi,
-    projectAgent,
     workspaceSessions,
     workspaceCheckouts,
     projectMetadata,
@@ -417,7 +414,6 @@ export async function computeStorageUsage(): Promise<MaintenanceStorageUsage> {
     measurePathStats(join(dataDir, 'external-runs')),
     measurePathStats(join(dataDir, 'npm-cache')),
     measurePathStats(join(dataDir, 'admin-pi')),
-    measurePathStats(join(dataDir, 'project-agent')),
     measurePathStats(join(dataDir, 'workspace-sessions')),
     measurePathStats(join(dataDir, 'workspace-checkouts')),
     measurePathStats(join(dataDir, 'project-metadata')),
@@ -432,7 +428,6 @@ export async function computeStorageUsage(): Promise<MaintenanceStorageUsage> {
     externalRuns.bytes +
     npmCache.bytes +
     adminPi.bytes +
-    projectAgent.bytes +
     workspaceSessions.bytes +
     workspaceCheckouts.bytes +
     projectMetadata.bytes +
@@ -453,7 +448,6 @@ export async function computeStorageUsage(): Promise<MaintenanceStorageUsage> {
       externalRunsBytes: externalRuns.bytes,
       npmCacheBytes: npmCache.bytes,
       adminPiBytes: adminPi.bytes,
-      projectAgentBytes: projectAgent.bytes,
       workspaceSessionsBytes: workspaceSessions.bytes,
       workspaceCheckoutsBytes: workspaceCheckouts.bytes,
       projectMetadataBytes: projectMetadata.bytes,

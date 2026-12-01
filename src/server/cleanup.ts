@@ -49,25 +49,6 @@ async function removeMatchingPrefixes(dir: string, prefixes: string[]): Promise<
   );
 }
 
-/** Delete a project agent thread and its associated messages, runs, events, watches, and Pi session files. */
-export async function deleteProjectThreadCascade(thread: Row): Promise<void> {
-  for (const w of all('agentWatches').filter((x) => x.threadId === thread.id)) {
-    del('agentWatches', w.id);
-  }
-  for (const r of all('projectRuns').filter((x) => x.threadId === thread.id)) {
-    deleteEventsForJob(r.id);
-    del('projectRuns', r.id);
-  }
-  for (const m of all('projectMessages').filter((x) => x.threadId === thread.id)) {
-    del('projectMessages', m.id);
-  }
-  const sessionDir = safeJoin(join(dataDir, 'project-agent', 'sessions'), thread.id);
-  if (sessionDir) {
-    await rm(sessionDir, { recursive: true, force: true }).catch(() => {});
-  }
-  del('projectThreads', thread.id);
-}
-
 /** Delete a workspace session and all associated turns, approvals, deliveries, leases, processes, events, and Pi files. */
 export async function deleteWorkspaceSessionCascade(session: Row): Promise<void> {
   const turns = all('workspaceTurns').filter((t) => t.sessionId === session.id);
@@ -190,15 +171,8 @@ export async function deleteChangeCascade(change: Row): Promise<void> {
     const parts = String(trig.id || '').split(':');
     if (parts[1] === change.id) del('triggers', trig.id);
   }
-  for (const t of all('projectThreads').filter((x) => x.changeId === change.id)) {
-    await deleteProjectThreadCascade(t);
-  }
-  for (const r of all('projectRuns').filter((x) => x.changeId === change.id)) {
-    deleteEventsForJob(r.id);
-    del('projectRuns', r.id);
-  }
-  for (const m of all('projectMessages').filter((x) => x.changeId === change.id)) {
-    del('projectMessages', m.id);
+  for (const s of all('workspaceSessions').filter((x) => x.changeId === change.id)) {
+    await deleteWorkspaceSessionCascade(s);
   }
   for (const j of all('jobs').filter((x) => x.changeId === change.id)) {
     put('jobs', { id: j.id, changeId: null });
@@ -311,16 +285,6 @@ export async function deleteProjectCascade(project: Row): Promise<void> {
   }
   for (const j of all('jobs').filter((x) => x.projectId === project.id)) {
     await deleteJobCascade(j, { skipGitCleanup: true });
-  }
-  for (const t of all('projectThreads').filter((x) => x.projectId === project.id)) {
-    await deleteProjectThreadCascade(t);
-  }
-  for (const r of all('projectRuns').filter((x) => x.projectId === project.id)) {
-    deleteEventsForJob(r.id);
-    del('projectRuns', r.id);
-  }
-  for (const m of all('projectMessages').filter((x) => x.projectId === project.id)) {
-    del('projectMessages', m.id);
   }
   for (const s of all('workspaceSessions').filter((x) => x.projectId === project.id)) {
     await deleteWorkspaceSessionCascade(s);

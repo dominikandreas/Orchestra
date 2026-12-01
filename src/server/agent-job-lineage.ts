@@ -10,9 +10,16 @@ export const RELEASE_SETTLED_STATUSES = new Set(['ready', 'failed', 'active']);
 
 export const RESULT_PREVIEW_LIMIT = 1500;
 
-export type AgentScope =
-  | { kind: 'project'; projectId: string; threadId: string; runId: string; userId: string; changeId?: string }
-  | { kind: 'workspace'; projectId: string; threadId: string; runId: string; userId: string; deviceId: string; isAdmin?: boolean };
+export type AgentScope = {
+  kind: 'workspace';
+  projectId: string;
+  threadId: string;
+  runId: string;
+  userId: string;
+  deviceId: string;
+  changeId?: string;
+  isAdmin?: boolean;
+};
 
 export type WatchHandler = {
   isThreadBusy: (threadId: string) => boolean;
@@ -27,7 +34,7 @@ export type ToolWrapper = (
 ) => any;
 
 export function isGlobalWorkspaceScope(scope: AgentScope): boolean {
-  return scope.kind === 'workspace' && scope.projectId === GLOBAL_WORKSPACE_PROJECT_ID;
+  return scope.projectId === GLOBAL_WORKSPACE_PROJECT_ID;
 }
 
 export function scopedProjectIdOf(scope: AgentScope): string | undefined {
@@ -35,7 +42,7 @@ export function scopedProjectIdOf(scope: AgentScope): string | undefined {
 }
 
 export function canUseAdminTargets(scope: AgentScope): boolean {
-  return scope.kind === 'workspace' && Boolean(scope.isAdmin);
+  return Boolean(scope.isAdmin);
 }
 
 export function assertInProject(kind: string, id: string, projectId: string): Row {
@@ -86,12 +93,8 @@ export function collectLineage(scope: AgentScope, includeChildren = true, includ
   const threadPipelineIds = new Set<string>();
   const runPipelineIds = new Set<string>();
   for (const p of pipelines) {
-    const matchesThread = scope.kind === 'workspace'
-      ? p.workspaceSessionId === scope.threadId
-      : p.parentProjectThreadId === scope.threadId;
-    const matchesRun = scope.kind === 'workspace'
-      ? p.workspaceTurnId === scope.runId
-      : p.parentRunId === scope.runId;
+    const matchesThread = p.workspaceSessionId === scope.threadId || p.parentProjectThreadId === scope.threadId;
+    const matchesRun = p.workspaceTurnId === scope.runId || p.parentRunId === scope.runId;
     if (matchesThread) threadPipelineIds.add(p.id);
     if (matchesRun) runPipelineIds.add(p.id);
   }
@@ -99,21 +102,26 @@ export function collectLineage(scope: AgentScope, includeChildren = true, includ
   const threadJobIds = new Set<string>();
   const runJobIds = new Set<string>();
   for (const j of jobs) {
-    const matchesThread = scope.kind === 'workspace'
-      ? j.workspaceSessionId === scope.threadId
-      : (j.projectThreadId === scope.threadId || j.parentProjectThreadId === scope.threadId || j.parentThreadId === scope.threadId);
-    const matchesRun = scope.kind === 'workspace'
-      ? j.workspaceTurnId === scope.runId
-      : (j.parentRunId === scope.runId || j.projectRunId === scope.runId);
+    const matchesThread =
+      j.workspaceSessionId === scope.threadId ||
+      j.projectThreadId === scope.threadId ||
+      j.parentProjectThreadId === scope.threadId ||
+      j.parentThreadId === scope.threadId;
+    const matchesRun =
+      j.workspaceTurnId === scope.runId ||
+      j.parentRunId === scope.runId ||
+      j.projectRunId === scope.runId;
     if (matchesThread || (j.pipelineId && threadPipelineIds.has(j.pipelineId))) threadJobIds.add(j.id);
     if (matchesRun || (j.pipelineId && runPipelineIds.has(j.pipelineId))) runJobIds.add(j.id);
   }
 
   const threadWorkflowIds = new Set<string>();
   for (const w of workflows) {
-    const matchesThread = scope.kind === 'workspace'
-      ? w.workspaceSessionId === scope.threadId
-      : (w.projectThreadId === scope.threadId || w.parentProjectThreadId === scope.threadId || w.parentThreadId === scope.threadId);
+    const matchesThread =
+      w.workspaceSessionId === scope.threadId ||
+      w.projectThreadId === scope.threadId ||
+      w.parentProjectThreadId === scope.threadId ||
+      w.parentThreadId === scope.threadId;
     if (matchesThread) threadWorkflowIds.add(w.id);
   }
 

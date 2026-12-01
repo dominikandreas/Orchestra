@@ -65,7 +65,7 @@ export function resumeAgentJob(scope: AgentScope, rawArgs: unknown, guardFn: () 
   const actor = guardFn();
   const args = resumeJobSchema.parse(rawArgs || {});
   const j = getScopedRecord('jobs', args.jobId, scope, 'Job not found');
-  if (j.deploymentId && !(scope.kind === 'workspace' && admin(actor))) {
+  if (j.deploymentId && !admin(actor)) {
     throw Error('Administrator access required for deployment connection jobs');
   }
   if (['running', 'queued'].includes(j.status)) throw Error('Job is already active');
@@ -227,12 +227,9 @@ export function createAgentJobTools(
   wrapTool: ToolWrapper
 ) {
   const isGlobalWs = isGlobalWorkspaceScope(scope);
-  const scopeLabel =
-    isGlobalWs
-      ? 'this global workspace session (or across all projects)'
-      : scope.kind === 'workspace'
-        ? 'this project assistant session (or across this project)'
-        : 'this project/change conversation (or across this project)';
+  const scopeLabel = isGlobalWs
+    ? 'this global workspace session (or across all projects)'
+    : 'this project assistant session (or across this project)';
   const canCrossProject = isGlobalWs;
   const scopeEnum = isGlobalWs
     ? Type.Union([Type.Literal('thread'), Type.Literal('run'), Type.Literal('project'), Type.Literal('all')])
@@ -412,7 +409,7 @@ export function createWorkspaceJobTools(session: Row, wrapTool: ToolWrapper) {
           projectId: session.projectId,
           sessionId: session.id,
           summary: buildJobCounts(jobs, pipelines, subagents as Array<{ isActive: boolean }>, workflows, []),
-          jobs: jobs.map(j => summarizeJobBriefForAgent(j, { scopeKind: 'project' })),
+          jobs: jobs.map(j => summarizeJobBriefForAgent(j, { scopeKind: 'workspace' })),
           pipelines: pipelines.map(p => summarizePipeline(p)),
           workflows: workflows.map(w => summarizeWorkflowForAgent(w, projectJobs)),
           subagents

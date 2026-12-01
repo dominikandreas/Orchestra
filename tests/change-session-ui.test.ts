@@ -542,3 +542,62 @@ test('SessionView renders tools via shared renderer, deduplicates loadCheckLog, 
     dom.window.close();
   }
 });
+
+test('SessionView routes Project conversation button to workspace chat when workspaceSessionId is present', async () => {
+  const dom = setupDom('http://localhost/sessions/job-ws-1');
+  const { createRoot } = await import('react-dom/client');
+  const { WorkspaceContext } = await import('../src/web/ui.js');
+  const { clearApiCache } = await import('../src/web/lib.js');
+  const { SessionView } = await import('../src/web/session-view.js');
+
+  const host = document.getElementById('root')!;
+  const root = createRoot(host);
+  const origFetch = globalThis.fetch;
+  const goCalls: any[] = [];
+  const jobItem = {
+    id: 'job-ws-1',
+    repoId: 'r1',
+    projectId: 'p1',
+    workspaceSessionId: 'ws-1',
+    projectThreadId: 'ws-1',
+    title: 'Workspace session nav',
+    kind: 'implement',
+    status: 'completed',
+    prompt: 'Inspect repo',
+    created: '2026-01-01T00:00:00Z',
+    maxSeq: 1,
+    checks: [],
+    events: [{ seq: 1, type: 'text', data: 'Done.' }],
+  };
+
+  clearApiCache();
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    if (url.includes('/events')) return ssePendingResponse(init?.signal);
+    if (url.startsWith('/api/jobs/job-ws-1?view=summary')) return jsonResponse(structuredClone(jobItem));
+    return jsonResponse({});
+  }) as typeof fetch;
+
+  try {
+    await act(async () => {
+      root.render(
+        React.createElement(
+          WorkspaceContext.Provider,
+          { value: makeWorkspaceValue({ go: (...args: any[]) => goCalls.push(args) }) },
+          React.createElement(SessionView, { id: 'job-ws-1' })
+        )
+      );
+    });
+    const projConvBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Project conversation')) as HTMLButtonElement;
+    assert.ok(projConvBtn);
+    await act(async () => {
+      projConvBtn.click();
+    });
+    assert.deepEqual(goCalls, [['chat', 'ws-1', { project: 'p1' }]]);
+  } finally {
+    await act(async () => root.unmount());
+    globalThis.fetch = origFetch;
+    clearApiCache();
+    dom.window.close();
+  }
+});

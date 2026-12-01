@@ -12,7 +12,7 @@ process.env.ORCHESTRA_DATA_DIR = process.env.RELAY_DATA_DIR;
 const s = await import('../src/server/store.js');
 const g = await import('../src/server/git.js');
 const control = await import('../src/server/admin-control.js');
-const projectAgent = await import('../src/server/project-agent.js');
+const conv = await import('../src/server/project-conversation.js');
 const planner = await import('../src/server/planned-change.js');
 const pipeline = await import('../src/server/change-pipeline.js');
 const workspaceData = await import('../src/server/workspace-data.js');
@@ -51,15 +51,6 @@ function wireText(m: any): string {
    .join('\n');
  }
  return String(m.content ?? '');
-}
-
-async function waitProjectRun(runId: string) {
- for (let i = 0; i < 400; i++) {
-  const run = s.get('projectRuns', runId)!;
-  if (run.status !== 'running') return run;
-  await new Promise((r) => setTimeout(r, 20));
- }
- throw Error('Project run timed out');
 }
 
 async function waitWorkspaceTurn(turnId: string) {
@@ -107,7 +98,6 @@ before(async () => {
 });
 
 after(async () => {
- await projectAgent.shutdownProjectAgent();
  await workspaceRuntime.shutdownWorkspace();
  await control.waitForAdminActions();
  await new Promise<void>((r) => server.close(() => r()));
@@ -301,10 +291,10 @@ test('project coordinator compacts project_state, inspect_change, and indexes pr
   version: 1
  });
 
- const thread = projectAgent.projectThread(owner.id, project.id);
- const run = s.put('projectRuns', { threadId: thread.id, projectId: project.id, authorId: owner.id, status: 'running' });
- const tools = projectAgent.projectTools(run, { connectionId: connection.id, model: 'fixture' });
- const callTool = async (name: string, args: any = {}) => JSON.parse((await tools.find((t) => t.name === name)!.execute('p', args)).content[0].text);
+ const thread = conv.projectConversationSession(owner.id, device.id, project.id);
+ const run = s.put('workspaceTurns', { sessionId: thread.id, projectId: project.id, authorId: owner.id, deviceId: device.id, connectionId: connection.id, model: 'fixture', allowEdits: false, allowCommands: false, status: 'running' });
+ const tools = workspaceRuntime.workspaceTools(run, undefined, new AbortController().signal);
+ const callTool = async (name: string, args: any = {}) => JSON.parse((await tools.find((t: any) => t.name === name)!.execute('p', args)).content[0].text);
 
  const ps = await callTool('project_state', {});
  assert.ok(!JSON.stringify(ps).includes('IMPL_HUGE_'));
@@ -328,15 +318,15 @@ test('project coordinator compacts project_state, inspect_change, and indexes pr
  const usedSkill = await callTool('use_skill', { nameOrId: 'project-guideline' });
  assert.ok(usedSkill.content.includes('PROJECT_SKILL_CONTENT'));
 
- s.put('projectRuns', { id: run.id, status: 'completed' });
+ s.put('workspaceTurns', { id: run.id, status: 'completed' });
 
  // Verify real turn indexes skill rather than dumping body
- const convRun = projectAgent.startProjectTurn(owner.id, project.id, undefined, {
+ const convRun = conv.startProjectConversationTurn(owner.id, device.id, project.id, undefined, {
   message: 'Check project skills',
   connectionId: connection.id,
   model: 'fixture'
  });
- assert.equal((await waitProjectRun(convRun.id)).status, 'completed');
+ assert.equal((await waitWorkspaceTurn(convRun.id)).status, 'completed');
  const pWire = wireRequests.at(-1);
  const pSys = JSON.stringify(pWire.messages.filter((m: any) => m.role === 'system' || m.role === 'developer'));
  assert.ok(pSys.includes('project-guideline'));

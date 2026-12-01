@@ -317,7 +317,7 @@ test('ProjectConversation bounds 25 delegated tasks with active-first prioritiza
   const jobs = Array.from({ length: 25 }, (_, i) => ({
     id: `delegated-${i + 1}`,
     projectId: 'p1',
-    projectThreadId: 'thr-1',
+    ...(i % 2 === 0 ? { workspaceSessionId: 'thr-1' } : { projectThreadId: 'thr-1' }),
     title: `Delegated task ${i + 1}`,
     kind: 'task',
     status: i === 2 ? 'running' : i === 5 ? 'failed' : 'completed',
@@ -405,6 +405,11 @@ test('ProjectConversation bounds 25 delegated tasks with active-first prioritiza
     assert.equal(activeChips.length, 1);
     await act(async () => { activeChips[0].click(); });
     assert.deepEqual(navigated, ['sessions:delegated-3']);
+
+    const openWsBtn = [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('Open in Workspace')) as HTMLButtonElement;
+    assert.ok(openWsBtn, 'Open in Workspace button should render');
+    await act(async () => { openWsBtn.click(); });
+    assert.deepEqual(navigated, ['sessions:delegated-3', 'chat:thr-1']);
 
     const searchInput = section.querySelector('input[aria-label="Search delegated tasks"]') as HTMLInputElement;
     await act(async () => { setInputValue(dom, searchInput, 'none-matching'); });

@@ -360,13 +360,11 @@ export function compactEventsPass(
   const graceMs = policy.eventCompactionGraceHours * HOUR_MS;
 
   const jobs = all('jobs');
-  const projectRuns = all('projectRuns');
   const workspaceSessions = all('workspaceSessions');
   const workspaceTurns = all('workspaceTurns');
 
   const liveOwners = new Set<string>([
     ...jobs.map((j) => j.id),
-    ...projectRuns.map((r) => r.id),
     ...workspaceSessions.map((s) => s.id)
   ]);
 
@@ -393,11 +391,6 @@ export function compactEventsPass(
   for (const j of jobs) {
     if (isTerminalJob(j) && nowMs - rowTimestampMs(j, nowMs) >= graceMs) {
       compactTargets.push(j.id);
-    }
-  }
-  for (const r of projectRuns) {
-    if (!['queued', 'running'].includes(r.status) && nowMs - rowTimestampMs(r, nowMs) >= graceMs) {
-      compactTargets.push(r.id);
     }
   }
   const activeTurnsBySession = new Set(

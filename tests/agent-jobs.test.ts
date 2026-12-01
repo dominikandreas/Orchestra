@@ -13,13 +13,14 @@ const s = await import('../src/server/store.js');
 const g = await import('../src/server/git.js');
 const jobs = await import('../src/server/jobs.js');
 const control = await import('../src/server/admin-control.js');
-const projectAgent = await import('../src/server/project-agent.js');
+const conv = await import('../src/server/project-conversation.js');
 const pipeline = await import('../src/server/change-pipeline.js');
 const workspaceRuntime = await import('../src/server/workspace-runtime.js');
 
 let owner: any;
 let ownerDevice: any;
 let operator: any;
+let operatorDevice: any;
 let outsider: any;
 let project: any;
 let otherProject: any;
@@ -140,6 +141,7 @@ before(async () => {
  project = s.put('projects', { name: 'Alpha Project' });
  otherProject = s.put('projects', { name: 'Secret Beta Project' });
  operator = s.put('users', { name: 'Alpha Operator', role: 'operator', projects: [project.id] });
+ operatorDevice = s.put('devices', { userId: operator.id });
  outsider = s.put('users', { name: 'Beta Outsider', role: 'operator', projects: [otherProject.id] });
 
  const src = join(root, 'repo-alpha');
@@ -191,7 +193,6 @@ before(async () => {
 });
 
 after(async () => {
- await projectAgent.shutdownProjectAgent();
  await workspaceRuntime.shutdownWorkspace();
  await control.waitForAdminActions();
  await new Promise<void>(r => server.close(() => r()));
@@ -364,10 +365,10 @@ test('project coordinator tools enforce strict project scoping, wait_for_jobs, r
  const foreignWorkflow = s.put('workflows', { projectId: otherProject.id, repoId: otherRepo.id, name: 'Foreign wf', trigger: 'schedule', enabled: true, intervalMinutes: 5, nextRun: Date.now() });
  const foreignSubagent = workspaceRuntime.createSession(outsider.id, s.put('devices', { userId: outsider.id }).id, otherProject.id, { title: 'Foreign subagent' });
 
- const thread = projectAgent.projectThread(operator.id, project.id);
- const run = s.put('projectRuns', { threadId: thread.id, projectId: project.id, authorId: operator.id, status: 'running' });
- const tools = projectAgent.projectTools(run, { connectionId: connection.id, model: 'fixture' });
- const invoke = async (name: string, args: any = {}) => JSON.parse((await tools.find(t => t.name === name)!.execute('p', args)).content[0].text);
+ const thread = conv.projectConversationSession(operator.id, operatorDevice.id, project.id);
+ const run = s.put('workspaceTurns', { sessionId: thread.id, projectId: project.id, authorId: operator.id, deviceId: operatorDevice.id, connectionId: connection.id, model: 'fixture', allowEdits: false, allowCommands: false, status: 'running' });
+ const tools = workspaceRuntime.workspaceTools(run, undefined, new AbortController().signal);
+ const invoke = async (name: string, args: any = {}) => JSON.parse((await tools.find((t: any) => t.name === name)!.execute('p', args)).content[0].text);
 
  // Cross-project isolation
  await assert.rejects(() => invoke('check_jobs', { jobIds: [foreignJob.id] }), /access denied/);
@@ -433,10 +434,10 @@ test('project coordinator tools enforce strict project scoping, wait_for_jobs, r
  // wait_for_jobs aborts immediately if turn is cancelled or access revoked mid-wait
  const abortJob = s.put('jobs', { repoId: repo.id, projectId: project.id, authorId: operator.id, status: 'running', title: 'Abort wait' });
  const waitPromise = invoke('wait_for_jobs', { jobIds: [abortJob.id], timeoutSeconds: 10 });
- setTimeout(() => { s.put('projectRuns', { id: run.id, status: 'cancelled' }); }, 80);
+ setTimeout(() => { s.put('workspaceTurns', { id: run.id, status: 'cancelled' }); }, 80);
  await assert.rejects(waitPromise, /no longer running/);
 
- s.put('projectRuns', { id: run.id, status: 'completed' });
+ s.put('workspaceTurns', { id: run.id, status: 'completed' });
 });
 
 test('watch_jobs automatically resumes Global Admin Workspace when watched job and child review finish (and handles fast-completion race)', async () => {
@@ -514,10 +515,10 @@ test('watch_jobs resumes Project Coordinator for scheduled workflows, pipelines,
  });
  s.put('jobs', { repoId: repo.id, projectId: project.id, authorId: operator.id, workflowId: wf.id, status: 'completed', title: 'Old run' });
 
- const wfThread = projectAgent.projectThread(operator.id, project.id);
- const wfRun = s.put('projectRuns', { threadId: wfThread.id, projectId: project.id, authorId: operator.id, status: 'completed' });
- const wfTools = projectAgent.projectTools(s.put('projectRuns', { id: wfRun.id, status: 'running' }), { connectionId: connection.id, model: 'fixture' });
- const invokeWf = (name: string, args: any) => wfTools.find(t => t.name === name)!.execute('wf', args);
+ const wfThread = conv.projectConversationSession(operator.id, operatorDevice.id, project.id);
+ const wfRun = s.put('workspaceTurns', { sessionId: wfThread.id, projectId: project.id, authorId: operator.id, deviceId: operatorDevice.id, connectionId: connection.id, model: 'fixture', allowEdits: false, allowCommands: false, status: 'running' });
+ const wfTools = workspaceRuntime.workspaceTools(wfRun, undefined, new AbortController().signal);
+ const invokeWf = (name: string, args: any) => wfTools.find((t: any) => t.name === name)!.execute('wf', args);
 
  const watchRes = JSON.parse((await invokeWf('watch_jobs', { workflowIds: [wf.id], resumeMessage: 'Check nightly test run' })).content[0].text);
  assert.equal(watchRes.status, 'watching');
@@ -529,7 +530,7 @@ test('watch_jobs resumes Project Coordinator for scheduled workflows, pipelines,
  await invokeWf('watch_jobs', { action: 'cancel', watchId: cancelWatch.watchId });
  assert.equal(s.get('agentWatches', cancelWatch.watchId)?.status, 'cancelled');
 
- s.put('projectRuns', { id: wfRun.id, status: 'completed' });
+ s.put('workspaceTurns', { id: wfRun.id, status: 'completed' });
 
  // Trigger new scheduled job and complete it -> triggers continuation turn
  const newSchedJob = jobs.enqueue({ repoId: repo.id, workflowId: wf.id, title: wf.name, kind: 'test' }, operator);
@@ -537,7 +538,7 @@ test('watch_jobs resumes Project Coordinator for scheduled workflows, pipelines,
  s.put('jobs', { id: newSchedJob.id, status: 'completed', result: 'Nightly checks passed' });
 
  const wfResumed = await until(() =>
-  s.all('projectRuns').find(r => r.threadId === wfThread.id && r.watchId === watchRes.watchId && r.status === 'completed')
+  s.all('workspaceTurns').find(r => r.sessionId === wfThread.id && r.watchId === watchRes.watchId && r.status === 'completed')
  );
  assert.equal(wfResumed.watchDepth, 1);
 
@@ -547,15 +548,15 @@ test('watch_jobs resumes Project Coordinator for scheduled workflows, pipelines,
  const sub = workspaceRuntime.createSession(owner.id, ownerDevice.id, project.id, { title: 'Watched subagent' });
  const subTurn = s.put('workspaceTurns', { sessionId: sub.id, projectId: project.id, status: 'running' });
 
- const chThread = projectAgent.projectThread(operator.id, project.id, ch.id);
- const chRun = s.put('projectRuns', { threadId: chThread.id, projectId: project.id, changeId: ch.id, authorId: operator.id, status: 'running' });
- const chTools = projectAgent.projectTools(chRun, { connectionId: connection.id, model: 'fixture' });
- const chWatch = JSON.parse((await chTools.find(t => t.name === 'watch_jobs')!.execute('cw', {
+ const chThread = conv.projectConversationSession(operator.id, operatorDevice.id, project.id, ch.id);
+ const chRun = s.put('workspaceTurns', { sessionId: chThread.id, projectId: project.id, authorId: operator.id, deviceId: operatorDevice.id, connectionId: connection.id, model: 'fixture', allowEdits: false, allowCommands: false, status: 'running' });
+ const chTools = workspaceRuntime.workspaceTools(chRun, undefined, new AbortController().signal);
+ const chWatch = JSON.parse((await chTools.find((t: any) => t.name === 'watch_jobs')!.execute('cw', {
   pipelineIds: [p.id],
   subagentSessionIds: [sub.id],
   resumeMessage: 'Continue after pipeline and subagent finish'
  })).content[0].text);
- s.put('projectRuns', { id: chRun.id, status: 'completed' });
+ s.put('workspaceTurns', { id: chRun.id, status: 'completed' });
 
  // Settle pipeline first -> still waiting on subagent
  s.put('changePipelines', { id: p.id, status: 'ready', reason: null });
@@ -566,21 +567,21 @@ test('watch_jobs resumes Project Coordinator for scheduled workflows, pipelines,
  s.put('workspaceTurns', { id: subTurn.id, status: 'completed' });
  s.put('workspaceSessions', { id: sub.id, status: 'idle' });
  const chResumed = await until(() =>
-  s.all('projectRuns').find(r => r.threadId === chThread.id && r.watchId === chWatch.watchId && r.status === 'completed')
+  s.all('workspaceTurns').find(r => r.sessionId === chThread.id && r.watchId === chWatch.watchId && r.status === 'completed')
  );
  assert.ok(chResumed);
 
  // 3. Revoked membership must fail watch instead of running turn
- const revokedThread = projectAgent.projectThread(operator.id, project.id);
- const revokedRun = s.put('projectRuns', { threadId: revokedThread.id, projectId: project.id, authorId: operator.id, status: 'running' });
+ const revokedThread = conv.projectConversationSession(operator.id, operatorDevice.id, project.id);
+ const revokedRun = s.put('workspaceTurns', { sessionId: revokedThread.id, projectId: project.id, authorId: operator.id, deviceId: operatorDevice.id, connectionId: connection.id, model: 'fixture', allowEdits: false, allowCommands: false, status: 'running' });
  const revokedJob = s.put('jobs', { repoId: repo.id, projectId: project.id, authorId: operator.id, status: 'running', title: 'Revoke check' });
- const revWatch = JSON.parse((await projectAgent.projectTools(revokedRun, { connectionId: connection.id, model: 'fixture' })
-  .find(t => t.name === 'watch_jobs')!.execute('rw', { jobIds: [revokedJob.id], resumeMessage: 'Must not run' })).content[0].text);
- s.put('projectRuns', { id: revokedRun.id, status: 'completed' });
+ const revWatch = JSON.parse((await workspaceRuntime.workspaceTools(revokedRun, undefined, new AbortController().signal)
+  .find((t: any) => t.name === 'watch_jobs')!.execute('rw', { jobIds: [revokedJob.id], resumeMessage: 'Must not run' })).content[0].text);
+ s.put('workspaceTurns', { id: revokedRun.id, status: 'completed' });
  s.put('users', { id: operator.id, projects: [] });
  s.put('jobs', { id: revokedJob.id, status: 'completed' });
  await until(() => s.get('agentWatches', revWatch.watchId)?.status === 'failed');
- assert.equal(s.all('projectRuns').filter(r => r.watchId === revWatch.watchId).length, 0);
+ assert.equal(s.all('workspaceTurns').filter(r => r.watchId === revWatch.watchId).length, 0);
  s.put('users', { id: operator.id, projects: [project.id] });
 });
 
@@ -662,10 +663,10 @@ test('resumeAgentJob wakes linked paused/blocked pipeline atomically, buildJobCo
   const { PIPELINE_STAGES } = await import('../src/server/pipeline-stages.js');
 
   // 1. PIPELINE_STAGES canonical order in resume_pipeline schema
-  const thread = projectAgent.projectThread(owner.id, project.id);
-  const run = s.put('projectRuns', { threadId: thread.id, projectId: project.id, authorId: owner.id, status: 'running' });
+  const thread = conv.projectConversationSession(owner.id, ownerDevice.id, project.id);
+  const run = s.put('workspaceTurns', { sessionId: thread.id, projectId: project.id, authorId: owner.id, deviceId: ownerDevice.id, status: 'running' });
   const tools = createAgentJobTools(
-    { kind: 'project', projectId: project.id, threadId: thread.id, runId: run.id, userId: owner.id },
+    { kind: 'workspace', projectId: project.id, threadId: thread.id, runId: run.id, userId: owner.id, deviceId: ownerDevice.id },
     { connectionId: connection.id, model: 'fixture' },
     () => owner,
     (name, description, parameters, fn) => ({ name, description, parameters, execute: (_id: string, a: any) => fn(a) })
@@ -693,7 +694,7 @@ test('resumeAgentJob wakes linked paused/blocked pipeline atomically, buildJobCo
     evidence: [{ runId: 'run-1', stage: 'implement', jobId: pipeJob.id, status: 'failed' }]
   });
   resumeAgentJob(
-    { kind: 'project', projectId: project.id, threadId: thread.id, runId: run.id, userId: owner.id },
+    { kind: 'workspace', projectId: project.id, threadId: thread.id, runId: run.id, userId: owner.id, deviceId: ownerDevice.id },
     { jobId: pipeJob.id, prompt: 'Retry now' },
     () => owner
   );
@@ -735,18 +736,18 @@ test('resumeAgentJob wakes linked paused/blocked pipeline atomically, buildJobCo
   assert.equal(settledCheck.summary.allDone, true);
   assert.equal(settledCheck.summary.subagentsAllDone, true);
 
-  s.put('projectRuns', { id: run.id, status: 'completed' });
+  s.put('workspaceTurns', { id: run.id, status: 'completed' });
 });
 
 test('processWatches does not strand watches as triggered when startResumedTurn throws transient or permanent errors', async () => {
   const { registerWatchHandler, processWatches } = await import('../src/server/agent-jobs.js');
   const watchChange = s.put('changes', { repoId: repo.id, projectId: project.id, title: 'Watch error change', source: 'feat/w', target: 'main', sourceSha: 's1', targetSha: 't1', status: 'open' });
-  const thread = projectAgent.projectThread(owner.id, project.id, watchChange.id);
+  const thread = conv.projectConversationSession(owner.id, ownerDevice.id, project.id, watchChange.id);
   const jobDone = s.put('jobs', { repoId: repo.id, projectId: project.id, authorId: owner.id, status: 'completed', title: 'Done' });
 
   let mode: 'restart' | 'ok' | 'fatal' = 'restart';
   let calls = 0;
-  registerWatchHandler('project', {
+  const prevHandler = registerWatchHandler('workspace', {
     isThreadBusy: () => false,
     startResumedTurn: () => {
       calls++;
@@ -756,10 +757,11 @@ test('processWatches does not strand watches as triggered when startResumedTurn 
   });
 
   const w1 = s.put('agentWatches', {
-    kind: 'project',
+    kind: 'workspace',
     threadId: thread.id,
     projectId: project.id,
     authorId: owner.id,
+    deviceId: ownerDevice.id,
     connectionId: connection.id,
     model: 'fixture',
     jobIds: [jobDone.id],
@@ -785,10 +787,11 @@ test('processWatches does not strand watches as triggered when startResumedTurn 
   assert.equal(s.get('agentWatches', w1.id)?.status, 'triggered');
 
   const w2 = s.put('agentWatches', {
-    kind: 'project',
+    kind: 'workspace',
     threadId: thread.id,
     projectId: project.id,
     authorId: owner.id,
+    deviceId: ownerDevice.id,
     connectionId: connection.id,
     model: 'fixture',
     jobIds: [jobDone.id],
@@ -807,6 +810,7 @@ test('processWatches does not strand watches as triggered when startResumedTurn 
   mode = 'fatal';
   await processWatches();
   assert.equal(s.get('agentWatches', w2.id)?.status, 'failed');
+  if (prevHandler) registerWatchHandler('workspace', prevHandler);
   s.del('agentWatches', w1.id);
   s.del('agentWatches', w2.id);
 });

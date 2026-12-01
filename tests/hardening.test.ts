@@ -330,7 +330,6 @@ test('cleanup.ts cascades clean mcpServers, users/connections project refs, admi
   const outsideDir = join(root, 'outside-secret');
   await mkdir(outsideDir, { recursive: true });
   await writeFile(join(outsideDir, 'keep.txt'), 'safe');
-  await cleanup.deleteProjectThreadCascade({ id: '../../outside-secret', created: '', updated: '' });
   await cleanup.deleteWorkspaceSessionCascade({ id: '../../outside-secret', created: '', updated: '' });
   assert.ok(existsSync(join(outsideDir, 'keep.txt')));
 
@@ -341,9 +340,9 @@ test('cleanup.ts cascades clean mcpServers, users/connections project refs, admi
   await git.git(wt, 'commit', '-m', 'cl');
   const chg = await git.createChange(repo, 'relay/cleanup-chg', 'main', 'Cleanup branch test', owner.id);
   const jobRef = s.put('jobs', { repoId: repo.id, projectId: project.id, changeId: chg.id, status: 'running' });
-  const watchThread = s.put('projectThreads', { projectId: project.id });
+  const watchThread = s.put('workspaceSessions', { projectId: project.id, status: 'idle' });
   const watchConn = s.put('connections', { name: 'WatchConn', ownerId: owner.id, provider: 'openai', status: 'connected', shared: true, projects: [project.id] });
-  const watch = s.put('agentWatches', { kind: 'project', projectId: project.id, threadId: watchThread.id, authorId: owner.id, connectionId: watchConn.id, model: 'fixture', status: 'watching', pipelineIds: [chg.id], jobIds: [jobRef.id] });
+  const watch = s.put('agentWatches', { kind: 'workspace', projectId: project.id, threadId: watchThread.id, authorId: owner.id, connectionId: watchConn.id, model: 'fixture', status: 'watching', pipelineIds: [chg.id], jobIds: [jobRef.id] });
   await cleanup.deleteChangeCascade(chg);
   assert.equal(s.get('jobs', jobRef.id)?.changeId, null);
   assert.deepEqual(s.get('agentWatches', watch.id)?.pipelineIds, []);

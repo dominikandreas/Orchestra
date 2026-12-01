@@ -724,7 +724,7 @@ export function SessionView({id}:{id:string}){
      </div>
 
      <div className="session-actions">
-      {!item.changeId&&item.projectThreadId&&<button type="button" className="btn btn-sm" onClick={()=>go('home',null,item.projectId?{project:item.projectId}:undefined)}>Project conversation</button>}
+      {!item.changeId&&(item.workspaceSessionId||item.projectThreadId)&&<button type="button" className="btn btn-sm" onClick={()=>item.workspaceSessionId?go('chat',item.workspaceSessionId,item.projectId?{project:item.projectId}:undefined):go('home',null,item.projectId?{project:item.projectId}:undefined)}>Project conversation</button>}
       {item.changeId&&(
        <button type="button" className="btn btn-sm" onClick={()=>go('changes',item.changeId)} title="Discuss the change in its shared project-level conversation">
         <GitPullRequest size={13}/>

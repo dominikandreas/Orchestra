@@ -28,7 +28,7 @@ async function fixture(autonomy = 'prepare') {
 }
 
 async function snapshot(repo: any) {
-  return { rows: store.all('changes'), threads: store.all('projectThreads'), pipelines: store.all('changePipelines'), jobs: store.all('jobs'), branches: await git.branchDetails(repo) };
+  return { rows: store.all('changes'), threads: store.all('workspaceSessions'), pipelines: store.all('changePipelines'), jobs: store.all('jobs'), branches: await git.branchDetails(repo) };
 }
 
 test('plans without code changes: unique meaningful source, pinned empty diff, saved request and canonical conversation', async () => {
@@ -44,7 +44,8 @@ test('plans without code changes: unique meaningful source, pinned empty diff, s
   assert.equal(c.description, f.input.description);
   assert.equal(c.status, 'open');
   assert.equal(c.threadId, store.hash(JSON.stringify(['project-conversation', f.project.id, c.id])));
-  assert.equal(store.get('projectThreads', c.threadId)!.changeId, c.id);
+  assert.equal(store.get('workspaceSessions', c.threadId)!.changeId, c.id);
+  assert.equal(store.get('workspaceSessions', c.threadId)!.conversationScope, 'change');
   assert.ok(c.pipeline);
   assert.equal(c.pipeline.stage, 'design');
   assert.equal(c.pipeline.currentJobId, null);

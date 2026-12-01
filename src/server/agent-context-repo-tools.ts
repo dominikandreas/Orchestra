@@ -30,7 +30,7 @@ export function createRepoReadTools(
     ? all('repos').find((r) => r.self)
     : all('repos').find((r) => r.self && r.projectId === scope.projectId);
    if (selfRepo) return selfRepo;
-   const candidates = [resolve('.'), process.env.ORCHESTRA_INSTALLATION].filter((p): p is string => Boolean(p));
+   const candidates = [process.env.ORCHESTRA_INSTALLATION, resolve('.')].filter((p): p is string => Boolean(p));
    for (const root of candidates) {
     if (existsSync(join(root, '.git'))) {
      const headSha = await git(root, 'rev-parse', 'HEAD').catch(() => '');

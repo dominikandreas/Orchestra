@@ -29,9 +29,12 @@ export const imageSchema = z.object({
 
 export const attachmentSchema = z.object({
   name: z.string().min(1).max(255),
-  size: z.number().nonnegative().max(512 * 1024).optional(),
-  type: z.string().max(120).optional(),
-  data: z.string().max(512 * 1024)
+  size: z.number().int().nonnegative().max(512 * 1024).optional(),
+  // Missing browser MIME types are treated as plain text, never as arbitrary content.
+  type: z.enum(['', 'text/plain', 'text/markdown', 'text/csv', 'text/html', 'text/xml',
+    'application/json', 'application/xml', 'application/yaml', 'text/yaml', 'image/svg+xml'])
+    .optional().transform(value => value || 'text/plain'),
+  data: z.string().max(512 * 1024).refine(value => Buffer.byteLength(value, 'utf8') <= 512 * 1024, 'Attachment exceeds byte limit')
 });
 
 /** Validate that a string parses as an http: or https: URL. */

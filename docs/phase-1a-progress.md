@@ -340,3 +340,16 @@ At source revision `4063734b671a34bc082aaf73f34507f3236a5377`, the isolated list
 Browser test environment investigation: Playwright's Chromium 159.0.8154.6 was successfully downloaded without changing the project's dependencies, but it did not launch: `error while loading shared libraries: libnspr4.so: cannot open shared object file: No such file or directory`. `ldd` also showed missing NSS, ATK, D-Bus, X11, GBM, xkbcommon and ALSA libraries. The downloaded temporary browser was removed; no system packages or permissions were changed. A subsequent implementer needs an environment with these runtime libraries and a usable browser sandbox, or an approved isolated browser test environment. Download success alone is not browser-test evidence.
 
 Checks: `npm ci --ignore-scripts` installed dependencies and reported 7 vulnerabilities (1 moderate, 3 high, 3 critical), not remediated. `NODE_ENV=test npx tsx --test tests/preview-grant-concurrency.test.ts tests/previews-ingress.test.ts` passed 7/7; these tests exercise grant atomicity and existing ingress, including the still-enabled same-origin opt-in, not cross-deployment browser isolation. No current-revision build or full test suite was run in this continuation. Required work remains the complete per-deployment origin implementation, real-browser adversarial and compatibility regressions, other outstanding high findings, and independent review. Do not merge or treat this as security approval.
+
+## Cross-process delivery boundary reassessment (design only)
+
+Rechecked the current owner/worker/CLI and stream paths. The detailed candidate
+single-owner design, its required enforceability assumptions, an explicit SSE
+acknowledgment boundary, and separate-process regression matrix are recorded in
+`docs/phase-1a-delivery-boundary-plan.md`. It also records exact browser-test
+requirements and explicitly does not claim that a real-browser test exists or
+passed. This continuation makes no security code change: the existing processes
+still write directly and use process-local events and polling. No current-revision
+build or tests were run; dependencies and browser executable were absent. This
+is not a fix or security approval. Preview isolation, event/revocation delivery,
+job signaling, Docker isolation, and independent review remain open; do not merge.

@@ -183,21 +183,36 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
     const j = ctx.entity(req, 'jobs', req.params.id, true);
     if (jobActionRequiresAdmin(j, ctx.user(req))) ctx.needAdmin(req);
     const b = ctx.body(req, z.object({ title: z.string().trim().min(1).max(200).optional(), archived: z.boolean().optional(), connectionId: z.string().optional(), model: z.string().optional(), thinkingLevel: thinking.optional() }));
-    const targetConnId = b.connectionId !== undefined ? b.connectionId : j.connectionId;
-    const conn = targetConnId ? usable(targetConnId, ctx.user(req).id, j.projectId) : undefined;
-    if (b.connectionId !== undefined && b.connectionId !== '' && !conn) {
-      throw Object.assign(Error('Selected connection is unavailable'), { statusCode: 400 });
-    }
-    const updated = put('jobs', {
-      id: j.id,
-      ...(b.title !== undefined ? { title: b.title } : {}),
-      ...(b.archived !== undefined ? { archived: b.archived } : {}),
-      ...(b.connectionId !== undefined ? { connectionId: b.connectionId, provider: conn?.provider } : conn ? { provider: conn.provider } : {}),
-      ...(b.model !== undefined ? { model: b.model } : {}),
-      ...(b.thinkingLevel !== undefined ? { thinkingLevel: b.thinkingLevel } : {})
+    const updated = transaction(() => {
+      const fresh = get('jobs', j.id);
+      const actor = get('users', req.device.userId);
+      const device = get('devices', req.device.id);
+      if (!fresh || !actor || actor.disabled || !device || device.userId !== actor.id ||
+          !fresh.projectId || !canOperate(actor, fresh.projectId)) {
+        throw Object.assign(Error('Project access denied'), { statusCode: 403 });
+      }
+      if (jobActionRequiresAdmin(fresh, actor) && !admin(actor)) {
+        throw Object.assign(Error('Administrator access required for this job'), { statusCode: 403 });
+      }
+      const targetConnId = b.connectionId !== undefined ? b.connectionId : fresh.connectionId;
+      const conn = targetConnId ? usable(targetConnId, actor.id, fresh.projectId) : undefined;
+      if (b.connectionId && (!conn || !usable(b.connectionId, fresh.authorId, fresh.projectId))) {
+        throw Object.assign(Error('Selected connection is unavailable'), { statusCode: 400 });
+      }
+      const result = put('jobs', {
+        id: fresh.id,
+        ...(b.title !== undefined ? { title: b.title } : {}),
+        ...(b.archived !== undefined ? { archived: b.archived } : {}),
+        ...(b.connectionId !== undefined ? { connectionId: b.connectionId, provider: conn?.provider } : conn ? { provider: conn.provider } : {}),
+        ...(b.model !== undefined ? { model: b.model } : {}),
+        ...(b.thinkingLevel !== undefined ? { thinkingLevel: b.thinkingLevel } : {})
+      });
+      audit(actor.id, 'job.configure', fresh.id);
+      return result;
     });
+    // Runtime delivery remains separate from the database transaction; see the
+    // documented signal-identity race for running jobs.
     if (b.thinkingLevel) updateJobSettings(j.id, b.thinkingLevel);
-    audit(ctx.user(req).id, 'job.configure', j.id);
     return updated;
   });
 

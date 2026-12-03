@@ -801,3 +801,16 @@ test('direct entity routes fail closed for absent or deleted project scope', asy
     s.del('resources', global.id);
   }
 });
+
+test('job configuration requires the selected connection to be usable by its execution author', async () => {
+  const author = s.redeemInvite(s.issueInvite(undefined, 'operator', [project.id]).token, 'Job author');
+  const connection = s.put('connections', { ownerId: operator.id, provider: 'openai', status: 'connected' });
+  const job = s.put('jobs', { projectId: project.id, repoId: repo.id, authorId: author.user.id, kind: 'review', status: 'failed' });
+  const denied = await req('PATCH', `/api/jobs/${job.id}`, operatorToken, { connectionId: connection.id });
+  assert.equal(denied.statusCode, 400, denied.body);
+  assert.notEqual(s.get('jobs', job.id)?.connectionId, connection.id);
+  const ownConnection = s.put('connections', { ownerId: author.user.id, provider: 'openai', status: 'connected' });
+  const allowed = await req('PATCH', `/api/jobs/${job.id}`, author.token, { connectionId: ownConnection.id });
+  assert.equal(allowed.statusCode, 200, allowed.body);
+  assert.equal(s.get('jobs', job.id)?.connectionId, ownConnection.id);
+});

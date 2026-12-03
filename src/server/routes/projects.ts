@@ -205,8 +205,8 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
     const projectId = b.projectId || undefined;
     if (projectId) ctx.entity(req, 'projects', projectId, true);
     else ctx.needAdmin(req);
-    if (b.type === 'sse' && !b.url) throw Error('SSE MCP servers require an HTTP(S) URL');
-    if (b.type === 'stdio' && !b.command) throw Error('Stdio MCP servers require a command');
+    if (b.type === 'sse' && !b.url) throw httpError(400, 'SSE MCP servers require an HTTP(S) URL');
+    if (b.type === 'stdio' && !b.command) throw httpError(400, 'Stdio MCP servers require a command');
     const server = put('mcpServers', {
       name: b.name,
       description: b.description,
@@ -257,8 +257,8 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
     const nextType = patch.type !== undefined ? patch.type : s.type;
     const nextCommand = 'command' in patch ? patch.command : s.command;
     const nextUrl = 'url' in patch ? patch.url : s.url;
-    if (nextType === 'sse' && !nextUrl) throw Error('SSE MCP servers require an HTTP(S) URL');
-    if (nextType === 'stdio' && !nextCommand) throw Error('Stdio MCP servers require a command');
+    if (nextType === 'sse' && !nextUrl) throw httpError(400, 'SSE MCP servers require an HTTP(S) URL');
+    if (nextType === 'stdio' && !nextCommand) throw httpError(400, 'Stdio MCP servers require a command');
     const updated = put('mcpServers', patch);
     audit(ctx.user(req).id, 'mcp_server.update', s.id);
     if (updated.enabled) void syncMcpServerTools(updated).catch(() => {});

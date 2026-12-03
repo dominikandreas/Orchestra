@@ -50,7 +50,7 @@ export async function locked<T>(id: string, fn: () => Promise<T>): Promise<T> {
 }
 
 export async function createLocalRepository(destinationPath: string, name: string, defaultBranch = 'main') {
- if (destinationPath.startsWith('-')) throw Error('Invalid repository location');
+ if (destinationPath.startsWith('-')) throw httpError(400, 'Invalid repository location');
  const target = resolve(destinationPath.replace(/^~(?=$|\/)/, process.env.HOME || ''));
  await mkdir(target, { recursive: true });
  try {
@@ -87,7 +87,7 @@ function assertSafeRemote(source: string): void {
 }
 
 export async function importRepository(source: string, name: string, projectId: string, base?: string) {
- if (source.startsWith('-')) throw Error('Invalid repository location');
+ if (source.startsWith('-')) throw httpError(400, 'Invalid repository location');
  assertSafeRemote(source);
  const isRemote = /^(https:\/\/|ssh:\/\/|git@)/.test(source);
  if (!isRemote) source = await realpath(resolve(source));
@@ -600,7 +600,7 @@ export async function mergeChange(id: string, options?: MergeOptions) {
   authorize();
   const source = await revision(r, c.source), target = await revision(r, c.target);
   if (source !== c.sourceSha || target !== c.targetSha || options && (options.sourceSha !== source || options.targetSha !== target)) {
-   throw Error('Branches changed. Refresh and retest before merging.');
+   throw httpError(400, 'Branches changed. Refresh and retest before merging.');
   }
   const checks = all('checks').filter((x) => x.changeId === id && x.sourceSha === source && x.targetSha === target).sort((a, b) => b.created.localeCompare(a.created));
   const reviews = all('reviews').filter((x) => x.changeId === id && x.sourceSha === source && x.targetSha === target).sort((a, b) => a.created.localeCompare(b.created));
@@ -649,16 +649,18 @@ export async function mergeChange(id: string, options?: MergeOptions) {
 }
 
 export async function updateRepositorySource(repo: Row, sourceInput: string): Promise<string> {
- if (repo.self) throw Error('Cannot change source of Orchestra self-repository');
+ if (repo.self) throw httpError(400, 'Cannot change source of Orchestra self-repository');
  const trimmed = typeof sourceInput === 'string' ? sourceInput.trim() : '';
- if (!trimmed || trimmed.startsWith('-') || /[\x00-\x1f\x7f]/.test(trimmed)) throw Error('Invalid repository location');
+ if (!trimmed || trimmed.startsWith('-') || /[\x00-\x1f\x7f]/.test(trimmed)) throw httpError(400, 'Invalid repository location');
  assertSafeRemote(trimmed);
  const isRemote = /^(https:\/\/|ssh:\/\/|git@)/.test(trimmed);
- const nextSource = isRemote ? trimmed : await realpath(resolve(trimmed));
+ let nextSource: string;
+ try { nextSource = isRemote ? trimmed : await realpath(resolve(trimmed)); }
+ catch (err: any) { if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') throw httpError(400, 'Repository location not found'); throw err; }
  return locked(repo.id, async () => {
   const latest = get('repos', repo.id);
   if (!latest) throw Error('Repository not found');
-  if (latest.self) throw Error('Cannot change source of Orchestra self-repository');
+  if (latest.self) throw httpError(400, 'Cannot change source of Orchestra self-repository');
   if (!latest.path || !existsSync(latest.path)) throw Error('Repository checkout not initialized');
   await gitOutput(tmpdir(), ['-c', 'protocol.file.allow=always', 'ls-remote', '--heads', '--', nextSource], 2 * 1024 * 1024, 30000);
   const remotes = (await git(latest.path, 'remote')).split('\n').map((x) => x.trim()).filter(Boolean);

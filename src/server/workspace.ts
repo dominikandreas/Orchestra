@@ -830,7 +830,7 @@ export function registerWorkspaceRoutes(
     const parsedAction = actionSchema.parse(b.action);
     if (parsedAction.kind === 'extension_enable' || parsedAction.kind === 'extension_disable') {
       const p = get('adminPlugins', parsedAction.pluginId);
-      if (!p || p.digest !== parsedAction.digest) throw Error('Extension not found or digest mismatch');
+      if (!p || p.digest !== parsedAction.digest) throw Object.assign(Error('Extension not found or digest mismatch'), { statusCode: 400 });
     }
     const act = proposeAction(userId, b.reason, parsedAction, {
       workspaceSessionId: b.workspaceSessionId,

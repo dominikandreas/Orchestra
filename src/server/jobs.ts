@@ -122,7 +122,7 @@ export function signalJob(id:string,type:string,text?:string,images?:any[],attac
   const j=get('jobs',id);
   if(!j)throw Error('Job not found');
   if(type==='cancel'){
-    if(['completed','failed','cancelled'].includes(j.status))throw Error('Job is already finished');
+    if(['completed','failed','cancelled'].includes(j.status))throw Object.assign(Error('Job is already finished'), { statusCode: 400 });
     put('jobs',{id,status:'cancelled'});
     for(const action of all('adminActions').filter(a=>a.jobId===id&&a.status==='awaiting_approval'))put('adminActions',{id:action.id,status:'rejected',error:'Owning task was cancelled',decided:new Date().toISOString()});
     active.get(id)?.send({type});

@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { httpError } from '../http-error.js';
 import { z } from 'zod';
 import { deleteRepoCascade } from '../cleanup.js';
 import {
@@ -37,7 +38,7 @@ export function registerRepoRoutes(app: FastifyInstance, ctx: AppContext): void 
   app.delete('/api/repos/:id', async (req) => {
     ctx.needAdmin(req);
     const r = ctx.entity(req, 'repos', (req.params as any).id, true);
-    if (r.self) throw Error('Cannot delete Orchestra self-repository');
+    if (r.self) throw httpError(400, 'Cannot delete Orchestra self-repository');
     assertNoActiveExecution({ repoId: r.id });
     await deleteRepoCascade(r);
     audit(ctx.user(req).id, 'repository.delete', r.id);

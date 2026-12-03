@@ -246,7 +246,7 @@ export function startTurn(
   }
   if (s.scopeId) {
     const scope = get('workspaceScopes', s.scopeId);
-    if (!scope || scope.projectId !== s.projectId) throw Error('Subproject mapping was deleted; create a new session');
+    if (!scope || scope.projectId !== s.projectId) throw Object.assign(Error('Subproject mapping was deleted; create a new session'), { statusCode: 400 });
     if (scope.revision !== s.scopeRevision) throw Error('Subproject mapping changed; create a new session');
   }
   setWatchKindActive('workspace', true);

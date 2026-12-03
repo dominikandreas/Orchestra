@@ -67,7 +67,7 @@ export function validateScopeName(name:string):string{
 }
 export function validateScopeDirectory(directory:string):string{
  const trimmed=typeof directory==='string'?directory.trim():'';
- if(!trimmed||trimmed.includes('\\')||trimmed.startsWith('/')||trimmed.split('/').some(p=>p==='..'||p===''||isProtectedSegment(p))||/[\x00-\x1f\x7f]/.test(trimmed))throw Error('Invalid subproject directory');
+ if(!trimmed||trimmed.includes('\\')||trimmed.startsWith('/')||trimmed.split('/').some(p=>p==='..'||p===''||isProtectedSegment(p))||/[\x00-\x1f\x7f]/.test(trimmed))throw httpError(400, 'Invalid subproject directory');
  return trimmed;
 }
 export function mapRepositories(projectId:string){
@@ -127,7 +127,7 @@ export async function initializeWorkspaceCheckout(checkout:string, source:string
 export async function resolveScope(projectId:string,scopeId?:string){
  if(!scopeId)return undefined;
  const rawScope=get('workspaceScopes',scopeId);
- if(!rawScope)throw Error('Subproject mapping was deleted; create a new session');
+ if(!rawScope)throw httpError(400, 'Subproject mapping was deleted; create a new session');
  if(rawScope.projectId!==projectId)throw Error('Workspace resource outside project');
  const scope=rawScope,repo=scoped('repos',scope.repoId,projectId);
  const checkout=checkoutPath(repo.id);

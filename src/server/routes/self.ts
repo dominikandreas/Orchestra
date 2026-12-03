@@ -4,7 +4,7 @@ import { getMaintenanceState, maintenancePolicySchema, runMaintenance, saveMaint
 import { makeEtag, sendNotModifiedIfMatch } from '../protocol.js';
 import { activateDeployment, prepareDeployment, prepareMainRelease, registerSelf, restartApp, rollbackDeployment, selfReleaseLog, selfStatus } from '../self.js';
 import { configureSelfAutomation, retrySelfAutomation, selfAutomationState } from '../self-automation.js';
-import { audit } from '../store.js';
+import { audit, redact } from '../store.js';
 import { id, type AppContext } from './context.js';
 
 export function registerSelfRoutes(app: FastifyInstance, ctx: AppContext): void {
@@ -29,14 +29,16 @@ export function registerSelfRoutes(app: FastifyInstance, ctx: AppContext): void 
     const summary = req.query?.view === 'summary';
     const result = await selfStatus({ summary });
     if (sendNotModifiedIfMatch(req, reply, makeEtag('self', summary ? 'summary' : 'full', result))) return;
-    return result;
+    return redact(result);
   });
 
   app.get('/api/self/releases/:id/log', (req: any, reply) => {
     ctx.needAdmin(req);
     const result = selfReleaseLog(req.params.id);
-    if (sendNotModifiedIfMatch(req, reply, makeEtag('self-log', result.id, result.log.length, result.error))) return;
-    return result;
+    const safeResult = redact(result);
+    reply.header('Cache-Control', 'private, no-cache');
+    if (sendNotModifiedIfMatch(req, reply, makeEtag('self-log', safeResult))) return;
+    return safeResult;
   });
 
   app.post('/api/self/register', async (req) => {

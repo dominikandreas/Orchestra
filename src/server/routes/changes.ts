@@ -5,7 +5,7 @@ import { deleteChangeCascade } from '../cleanup.js';
 import { createChange, diffChange, mergeChange, refreshChange, revision } from '../git.js';
 import { emitAutomation, maybeAutoMerge } from '../jobs.js';
 import { makeEtag, sendNotModifiedIfMatch, summarizeCheck, summarizeComment, summarizePipeline } from '../protocol.js';
-import { admin, all, audit, canProject, get, put } from '../store.js';
+import { admin, all, audit, canProject, get, put, redact } from '../store.js';
 import { structuredChangeDiff, structuredChangeFileDiff } from '../structured-diff.js';
 import { httpError } from '../http-error.js';
 import { assertNoActiveExecution, attachmentSchema, id, imageSchema, str, type AppContext } from './context.js';
@@ -32,7 +32,7 @@ export function registerChangeRoutes(app: FastifyInstance, ctx: AppContext): voi
       try {
         c = await refreshChange(c);
       } catch (e) {
-        mergeCheckError = e instanceof Error ? e.message : String(e);
+        mergeCheckError = redact(e instanceof Error ? e.message : String(e));
       }
     }
     const pipeline = getChangePipeline(c.id) || null;
@@ -63,7 +63,7 @@ export function registerChangeRoutes(app: FastifyInstance, ctx: AppContext): voi
       pipeline: summary ? summarizePipeline(pipeline) : pipeline,
       comments: summary ? comments.map(summarizeComment) : comments,
       reviews,
-      checks: summary ? checks.map(summarizeCheck) : checks
+      checks: redact(summary ? checks.map(summarizeCheck) : checks)
     };
   });
 
@@ -81,8 +81,10 @@ export function registerChangeRoutes(app: FastifyInstance, ctx: AppContext): voi
     if (!ck) throw httpError(404, 'Check not found');
     const projectId = get('jobs', ck.jobId)?.projectId || get('changes', ck.changeId)?.projectId;
     if (!projectId || !canProject(ctx.user(req), projectId)) throw httpError(403, 'Project access denied');
-    if (sendNotModifiedIfMatch(req, reply, makeEtag('check-log', ck.id, ck.updated, ck.status))) return;
-    return { id: ck.id, status: ck.status, exitCode: ck.exitCode, log: ck.log || '' };
+    const log = redact(ck.log || '');
+    reply.header('Cache-Control', 'private, no-cache');
+    if (sendNotModifiedIfMatch(req, reply, makeEtag('check-log', ck.id, ck.updated, ck.status, log))) return;
+    return { id: ck.id, status: ck.status, exitCode: ck.exitCode, log };
   });
 
   app.get('/api/changes/:id/files', async (req: any) => {

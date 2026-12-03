@@ -15,7 +15,7 @@ import {
 } from '../jobs.js';
 import { coalesceEvents, makeEtag, openSseStream, sendNotModifiedIfMatch, summarizeCheck, summarizeJobDetail } from '../protocol.js';
 import { usable } from '../providers.js';
-import { admin, all, allEvents, audit, canProject, del, event, eventBus, events, get, maxEventSeq, put } from '../store.js';
+import { admin, all, allEvents, audit, canProject, del, event, eventBus, events, get, maxEventSeq, put, redact } from '../store.js';
 import { attachmentSchema, id, imageSchema, kind, optId, optMode, optThinking, str, thinking, type AppContext } from './context.js';
 
 export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
@@ -57,7 +57,7 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
     const includeEvents = req.query?.includeEvents !== 'false';
     const after = Math.max(0, Math.floor(Number(req.query?.after) || 0));
     const coalesce = req.query?.coalesce === '1' || req.query?.coalesce === 'true';
-    const checks = all('checks').filter((x) => x.jobId === j.id);
+    const checks = redact(all('checks').filter((x) => x.jobId === j.id));
     const latestSeq = maxEventSeq(j.id);
     const etag = makeEtag(
       'job',
@@ -68,7 +68,7 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
       coalesce ? 'c1' : 'c0',
       j.updated,
       includeEvents ? latestSeq : 0,
-      checks.map((c) => `${c.id}:${c.updated}:${c.status}`)
+      checks
     );
     if (sendNotModifiedIfMatch(req, reply, etag)) return;
     if (!summary && includeEvents && !coalesce && after === 0) {

@@ -26,7 +26,7 @@ import { connectionContract } from '../external-contract.js';
 import { command } from '../git.js';
 import { enqueue } from '../jobs.js';
 import { makeEtag, sendNotModifiedIfMatch } from '../protocol.js';
-import { audit, canOperate, canProject, get, put, storeRevision } from '../store.js';
+import { audit, canOperate, canProject, get, put, redact, storeRevision } from '../store.js';
 import { httpError } from '../http-error.js';
 import { id, str, type AppContext } from './context.js';
 
@@ -80,8 +80,8 @@ export function registerDeploymentRoutes(app: FastifyInstance, ctx: AppContext):
 
   const handleDeploymentLogs = async (req: any) => {
     const p = getDeploymentEntity(req, req.params.id);
-    if (!p.name) return { log: p.error || 'Container has not started yet.' };
-    return { log: await command('docker', ['logs', '--tail', '100', p.name]).catch(String) };
+    if (!p.name) return { log: redact(p.error || 'Container has not started yet.') };
+    return { log: redact(await command('docker', ['logs', '--tail', '100', p.name]).catch(String)) };
   };
   app.get('/api/deployments/:id/logs', handleDeploymentLogs);
   app.get('/api/previews/:id/logs', handleDeploymentLogs);
@@ -174,8 +174,10 @@ export function registerDeploymentRoutes(app: FastifyInstance, ctx: AppContext):
 
   app.get('/api/external-operations/:id/log', (req: any, reply) => {
     const op = externalOperationLog(ctx.user(req), req.params.id);
-    if (sendNotModifiedIfMatch(req, reply, makeEtag('ext-op-log', op.id, op.log.length, op.error))) return;
-    return op;
+    const safeOp = redact(op);
+    reply.header('Cache-Control', 'private, no-cache');
+    if (sendNotModifiedIfMatch(req, reply, makeEtag('ext-op-log', safeOp))) return;
+    return safeOp;
   });
 
   app.post('/api/external-deployments/:id/revise', (req: any) => {

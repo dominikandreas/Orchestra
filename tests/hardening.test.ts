@@ -629,3 +629,21 @@ test('operators cannot steer or resume privileged jobs and unavailable connectio
  assert.ok(ownerRes.statusCode >= 400);
  assert.equal(s.get('jobs', job.id)?.status, 'failed');
 });
+
+test('check and deployment log endpoints redact stored secrets', async () => {
+  const secret = 'regression-secret-check-and-deployment';
+  s.put('connections', { provider: 'openai', secret: s.encrypt({ key: secret }) });
+  const job = s.put('jobs', { projectId: project.id, repoId: repo.id, authorId: owner.id, status: 'completed' });
+  const check = s.put('checks', { jobId: job.id, status: 'failed', log: `before ${secret} after` });
+  const deployment = s.put('deployments', { projectId: project.id, repoId: repo.id, status: 'failed', error: `failed ${secret}` });
+  for (const url of [`/api/checks/${check.id}/log`, `/api/deployments/${deployment.id}/logs`]) {
+    const result = await req('GET', url, viewerToken);
+    assert.equal(result.statusCode, 200);
+    assert.ok(!result.body.includes(secret));
+    assert.match(result.json().log, /\[REDACTED\]/);
+  }
+  const detail = await req('GET', `/api/jobs/${job.id}`, viewerToken);
+  assert.equal(detail.statusCode, 200);
+  assert.ok(!detail.body.includes(secret));
+  assert.match(detail.json().checks[0].log, /\[REDACTED\]/);
+});

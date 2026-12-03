@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { hasHostConfiguredAuth, isCliProvider, runtime, safeConnection } from '../providers.js';
 import { httpError } from '../http-error.js';
-import { admin, del, get, installationDeviceId, put } from '../store.js';
+import { admin, del, get, installationDeviceId, put, redact } from '../store.js';
 import { id, isHttpUrl, str, type AppContext } from './context.js';
 
 type LoginState = {
@@ -190,7 +190,7 @@ export function registerProviderRoutes(app: FastifyInstance, ctx: AppContext): v
   app.get('/api/connections/:id/login', (req: any) => {
     connection(req);
     const s = logins.get(req.params.id);
-    return s ? { status: s.status, events: s.events, prompt: s.prompt, error: s.error } : { status: 'idle' };
+    return s ? { status: s.status, events: s.events, prompt: s.prompt, error: redact(s.error) } : { status: 'idle' };
   });
 
   app.post('/api/connections/:id/answer', (req: any) => {

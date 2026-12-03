@@ -243,5 +243,8 @@ test('workspace model selection rejects CLI API aliases even with an HTTP base U
  assert.equal(isAllowedWorkspaceModel(network,{baseUrl:'https://example.test',api:'agy-runner'}),false);
  assert.equal(isAllowedWorkspaceModel(network,{baseUrl:'cli:agy',api:'openai-completions'}),false);
  assert.equal(isAllowedWorkspaceModel({provider:'agy',config:{}},{baseUrl:'https://example.test',api:'agy-runner'}),false);
+ assert.equal(isAllowedWorkspaceModel({provider:'agy'},{baseUrl:'https://example.test',api:'agy-runner'}),false);
+ assert.equal(isAllowedWorkspaceModel({provider:'agy'},{baseUrl:'cli:other',api:'agy-runner'}),false);
+ assert.equal(isAllowedWorkspaceModel({provider:'agy'},{baseUrl:'cli:agy',api:'openai-completions'}),false);
  assert.equal(isAllowedWorkspaceModel({provider:'agy'},{baseUrl:'cli:agy',api:'agy-runner'}),true);
 });

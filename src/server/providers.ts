@@ -605,7 +605,7 @@ export function isAllowedWorkspaceModel(connection: Record<string, any>, model: 
  // permitted to select its CLI transport, and only through its isolated runtime.
  if (model.api === 'agy-runner' || (typeof model.baseUrl === 'string' && model.baseUrl.startsWith('cli:'))) {
   return connection.provider === 'agy' && !connection.config &&
-   (model.baseUrl === 'cli:agy' || model.api === 'agy-runner');
+   model.baseUrl === 'cli:agy' && model.api === 'agy-runner';
  }
  return typeof model.baseUrl === 'string' && /^https?:\/\//.test(model.baseUrl);
 }
@@ -629,7 +629,7 @@ export async function workspaceModelRuntime(id:string){
   const r=await ModelRuntime.create({credentials,modelsPath:null,refreshOnCreate:false});
   const extensionProviders=await getExtensionProviders();
   for(const reg of extensionProviders){
-   if(reg.name==='agy'&&(reg.config?.baseUrl==='cli:agy'||reg.config?.api==='agy-runner')){
+   if(reg.name==='agy'&&reg.config?.baseUrl==='cli:agy'&&reg.config?.api==='agy-runner'){
     try{
      const config=bindAgyBridgeConfig(reg.name,reg.config,()=>getAgyBridge(r));
      r.registerProvider(reg.name,config);

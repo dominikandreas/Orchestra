@@ -813,3 +813,32 @@ test('job SSE drains external events in sequence before local events and while i
  assert.deepEqual(notices.map(e => e.data), ['external-first', 'local-second', 'external-idle']);
  assert.ok(notices[0].seq < notices[1].seq && notices[1].seq < notices[2].seq);
 });
+
+test('legacy credential-bearing repository sources are not exposed by state or configuration', async () => {
+ const secret = 'legacy-secret-90123';
+ const repo = store.put('repos', { projectId: projectA.id, name: 'legacy', source: `https://user:${secret}@example.test/repo?token=${secret}` });
+ try {
+  for (const suffix of ['', '?view=summary']) {
+   const response = await req('GET', `/api/state${suffix}`, operatorA.token);
+   assert.equal(response.statusCode, 200);
+   assert.equal(response.json().repos.find((r: any) => r.id === repo.id).source, '[Redacted repository source]');
+   assert.ok(!response.body.includes(secret));
+  }
+  const response = await req('PATCH', `/api/repos/${repo.id}`, inviteAdmin.token, {}, { name: 'renamed' });
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.json().source, '[Redacted repository source]');
+  assert.ok(!response.body.includes(secret));
+  assert.ok(store.get('repos', repo.id)!.source.includes(secret), 'projection must not mutate persisted source');
+ } finally { store.del('repos', repo.id); }
+});
+
+test('repository source projection fails closed for ambiguous URL forms without changing safe locations', async () => {
+ const { safeRepository } = await import('../src/server/repository-projection.js');
+ const hidden = '[Redacted repository source]';
+ for (const source of ['https://token@example.test/repo', 'ssh://git:password@example.test/repo', 'https://example.test/repo#secret', 'https://example.test/repo?secret', 'https://%zz@host/repo', 'custom://token@host/repo', 'name@host:repo?secret']) {
+  assert.equal(safeRepository({ source }).source, hidden, source);
+ }
+ for (const source of ['/tmp/repo', 'https://example.test/repo', 'ssh://git@example.test/repo', 'git@example.test:org/repo']) {
+  assert.equal(safeRepository({ source }).source, source, source);
+ }
+});

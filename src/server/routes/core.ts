@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { safeMcpServer } from '../mcp.js';
+import { safeRepository } from '../repository-projection.js';
 import {
   isChangeVisibleToUser,
   makeEtag,
@@ -93,7 +94,7 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
     return {
       revision: storeRevision(),
       projects: all('projects').filter((p) => canProject(u, p.id)),
-      repos: all('repos').filter(visible),
+      repos: all('repos').filter(visible).map(safeRepository),
       changes: all('changes').filter(visible),
       jobs: summary ? rawJobs.map(summarizeJob) : rawJobs,
       workflows: all('workflows').filter(visible),

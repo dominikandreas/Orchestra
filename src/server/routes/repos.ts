@@ -18,6 +18,7 @@ import {
   updateRepositorySource
 } from '../git.js';
 import { usable } from '../providers.js';
+import { safeRepository } from '../repository-projection.js';
 import { all, audit, put } from '../store.js';
 import { assertNoActiveExecution, id, mode, str, thinking, type AppContext } from './context.js';
 
@@ -32,7 +33,7 @@ export function registerRepoRoutes(app: FastifyInstance, ctx: AppContext): void 
     }
     const repo = await importRepository(source, b.name, b.projectId, b.base);
     audit(ctx.user(req).id, b.createLocal ? 'repository.create' : 'repository.import', repo.id);
-    return repo;
+    return safeRepository(repo);
   });
 
   app.delete('/api/repos/:id', async (req) => {
@@ -94,7 +95,7 @@ export function registerRepoRoutes(app: FastifyInstance, ctx: AppContext): void 
     if (Object.keys(rest).length > 0 || nextSource === undefined) {
       audit(ctx.user(req).id, 'repository.configure', r.id);
     }
-    return put('repos', { id: r.id, ...rest, ...(nextSource !== undefined ? { source: nextSource } : {}) });
+    return safeRepository(put('repos', { id: r.id, ...rest, ...(nextSource !== undefined ? { source: nextSource } : {}) }));
   });
 
   app.post('/api/repos/:id/sync', async (req: any) => {

@@ -65,6 +65,29 @@ const req = (method: string, url: string, token?: string, payload?: unknown) =>
     ...(payload !== undefined ? { payload: payload as any } : {})
   });
 
+test('owner invitations and device revocation require an owner and token responses are not cacheable', async () => {
+  const adminUser = s.redeemInvite(s.issueInvite(undefined, 'admin').token, 'Admin');
+  const otherOwner = s.redeemInvite(s.issueInvite(undefined, 'owner').token, 'Other owner');
+  const device = s.all('devices').find((d) => d.userId === otherOwner.user.id)!;
+  const before = s.all('invites').length;
+  const deniedInvite = await req('POST', '/api/invites', adminUser.token, { userId: otherOwner.user.id });
+  assert.equal(deniedInvite.statusCode, 403);
+  assert.equal(deniedInvite.headers['cache-control'], 'no-store');
+  assert.equal(s.all('invites').length, before);
+  assert.equal((await req('DELETE', `/api/devices/${device.id}`, adminUser.token)).statusCode, 403);
+  assert.ok(s.get('devices', device.id));
+
+  const issued = await req('POST', '/api/invites', ownerToken, { userId: otherOwner.user.id });
+  assert.equal(issued.statusCode, 200, issued.body);
+  assert.equal(issued.headers['cache-control'], 'no-store');
+  const token = new URL(issued.json().url).hash.slice(1);
+  const redeemed = await req('POST', '/api/redeem', undefined, { token, name: 'Owner device' });
+  assert.equal(redeemed.statusCode, 200, redeemed.body);
+  assert.equal(redeemed.headers['cache-control'], 'no-store');
+  assert.equal((await req('DELETE', `/api/devices/${device.id}`, ownerToken)).statusCode, 200);
+  assert.equal(s.get('devices', device.id), undefined);
+});
+
 test('POST /api/deployments/cleanup & /api/previews/cleanup enforce admin/operator authorization', async () => {
   const depProj = s.put('deployments', { projectId: project.id, repoId: repo.id, status: 'stopped', branch: 'main' });
   const depOther = s.put('deployments', { projectId: otherProject.id, repoId: repo.id, status: 'stopped', branch: 'main' });

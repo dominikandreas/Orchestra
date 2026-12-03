@@ -662,7 +662,15 @@ export async function updateRepositorySource(repo: Row, sourceInput: string): Pr
   if (!latest) throw Error('Repository not found');
   if (latest.self) throw httpError(400, 'Cannot change source of Orchestra self-repository');
   if (!latest.path || !existsSync(latest.path)) throw Error('Repository checkout not initialized');
-  await gitOutput(tmpdir(), ['-c', 'protocol.file.allow=always', 'ls-remote', '--heads', '--', nextSource], 2 * 1024 * 1024, 30000);
+  try {
+   await gitOutput(tmpdir(), ['-c', 'protocol.file.allow=always', 'ls-remote', '--heads', '--', nextSource], 2 * 1024 * 1024, 30000);
+  } catch (err) {
+   // A local Git process that exits normally with a failure indicates an invalid
+   // or inaccessible source. Never expose its stderr, which may contain paths
+   // or credentials; timeouts, signals and spawn failures remain server errors.
+   if (!isRemote && err instanceof GitCommandError && err.code !== null) throw httpError(400, 'Unable to access local repository');
+   throw err;
+  }
   const remotes = (await git(latest.path, 'remote')).split('\n').map((x) => x.trim()).filter(Boolean);
   if (remotes.includes('origin')) await git(latest.path, 'remote', 'set-url', 'origin', '--', nextSource);
   else await git(latest.path, 'remote', 'add', 'origin', '--', nextSource);

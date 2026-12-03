@@ -412,7 +412,12 @@ test('PATCH /api/repos/:id source update enforces admin, self protection, ls-rem
   // Non-git directory rejected by git ls-remote verification
   const nonGitDir = join(root, 'plain-dir');
   await mkdir(nonGitDir, { recursive: true });
-  refused(await req('PATCH', `/repos/${repo.id}`, owner, { source: nonGitDir }));
+  const beforeInvalid = s.get('repos', repo.id)!.source;
+  const invalid = await req('PATCH', `/repos/${repo.id}`, owner, { source: nonGitDir });
+  refused(invalid);
+  assert.equal(invalid.json().error, 'Unable to access local repository');
+  assert.ok(!JSON.stringify(invalid.body).includes(nonGitDir));
+  assert.equal(s.get('repos', repo.id)!.source, beforeInvalid);
 
   // Valid local git repo path via symlink gets resolved via realpath, updates git origin remote, and syncs
   const symlinkSource = join(root, 'source-b-link');

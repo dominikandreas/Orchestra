@@ -460,7 +460,11 @@ export function searchEvents(q: string, types: string[], limit = 2000, jobs?: st
 }
 
 export const admin = (u: Row) => ['owner', 'admin'].includes(u.role);
-export const canProject = (u: Row, id: string) => id === GLOBAL_WORKSPACE_PROJECT_ID ? admin(u) : admin(u) || (u.projects || []).includes(id);
+// A stale membership (or an administrator role) does not make a deleted scope
+// accessible. The global workspace is a deliberate virtual exception.
+export const canProject = (u: Row, id: string) => id === GLOBAL_WORKSPACE_PROJECT_ID
+ ? admin(u)
+ : typeof id === 'string' && !!get('projects', id) && (admin(u) || (u.projects || []).includes(id));
 export const canOperate = (u: Row, id: string) => canProject(u, id) && u.role !== 'viewer';
 export function audit(actor: string, action: string, target: string) { put('audit', { actor, action, target }); }
 

@@ -739,7 +739,14 @@ test('direct entity routes fail closed for absent or deleted project scope', asy
     for (const token of [operatorToken, ownerToken]) {
       assert.equal((await req('GET', `/api/jobs/${orphan.id}`, token)).statusCode, 403);
       assert.equal((await req('GET', `/api/jobs/${scoped.id}`, token)).statusCode, 403);
+      const state = await req('GET', '/api/state?view=summary', token);
+      assert.equal(state.statusCode, 200, state.body);
+      assert.ok(!state.json().jobs.some((job: any) => job.id === scoped.id));
+      assert.ok(!state.json().jobs.some((job: any) => job.id === orphan.id));
     }
+    assert.equal(s.canProject(s.get('users', operator.id)!, deletedProject.id), false);
+    assert.equal(s.canProject(owner, deletedProject.id), false);
+    assert.equal(s.canProject(owner, s.GLOBAL_WORKSPACE_PROJECT_ID), true);
     assert.equal((await req('GET', `/api/resources/${global.id}`, operatorToken)).statusCode, 403);
     assert.equal((await req('GET', `/api/resources/${global.id}`, ownerToken)).statusCode, 200);
   } finally {

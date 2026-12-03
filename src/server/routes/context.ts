@@ -122,9 +122,12 @@ export function createAppContext(): AppContext {
     const r = get(type, key);
     if (!r) throw httpError(404, 'Not found');
     const projectId = type === 'projects' ? r.id : r.projectId;
+    // Only resources may intentionally be global. An orphaned job, change,
+    // repository or workflow must not become readable merely by losing scope.
+    // A membership entry is not proof that the project still exists.
     const allowed = !projectId
-      ? (write ? admin(user(req)) : true)
-      : (write ? canOperate(user(req), projectId) : canProject(user(req), projectId));
+      ? type === 'resources' && admin(user(req))
+      : !!get('projects', projectId) && (write ? canOperate(user(req), projectId) : canProject(user(req), projectId));
     if (!allowed) throw httpError(403, 'Project access denied');
     return r;
   };

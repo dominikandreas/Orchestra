@@ -726,3 +726,26 @@ test('job resume rejects an execution author who lost project access', async () 
   assert.equal(s.get('jobs', job.id)?.status, 'failed');
   assert.equal(s.get('changePipelines', pipeline.id)?.status, 'paused');
 });
+
+
+test('direct entity routes fail closed for absent or deleted project scope', async () => {
+  const orphan = s.put('jobs', { title: 'orphan secret', status: 'failed', authorId: owner.id });
+  const deletedProject = s.put('projects', { name: 'Deleted scope' });
+  const scoped = s.put('jobs', { projectId: deletedProject.id, title: 'deleted project secret', status: 'failed', authorId: owner.id });
+  s.put('users', { id: operator.id, projects: [project.id, deletedProject.id] });
+  s.del('projects', deletedProject.id);
+  const global = s.put('resources', { name: 'Global', kind: 'prompt', content: 'admin only' });
+  try {
+    for (const token of [operatorToken, ownerToken]) {
+      assert.equal((await req('GET', `/api/jobs/${orphan.id}`, token)).statusCode, 403);
+      assert.equal((await req('GET', `/api/jobs/${scoped.id}`, token)).statusCode, 403);
+    }
+    assert.equal((await req('GET', `/api/resources/${global.id}`, operatorToken)).statusCode, 403);
+    assert.equal((await req('GET', `/api/resources/${global.id}`, ownerToken)).statusCode, 200);
+  } finally {
+    s.put('users', { id: operator.id, projects: [project.id] });
+    s.del('jobs', orphan.id);
+    s.del('jobs', scoped.id);
+    s.del('resources', global.id);
+  }
+});

@@ -93,6 +93,14 @@ export function registerAccessRoutes(app: FastifyInstance, ctx: AppContext): voi
           if (p === GLOBAL_WORKSPACE_PROJECT_ID) throw httpError(400, 'Project not found'); if (!get('projects', p)) throw httpError(404, 'Project not found');
         }
       }
+      // Do not let an old credential become valid again after a role is
+      // changed back or a disabled account is re-enabled. Serialize deletion
+      // with invite issuance and redemption under the same write lock.
+      if ((b.role !== undefined && b.role !== target.role) || (b.disabled === true && !target.disabled)) {
+        for (const invite of all('invites')) {
+          if (invite.userId === target.id) del('invites', invite.id);
+        }
+      }
       const updated = put('users', { id: target.id, ...b });
       audit(actor.id, 'user.update', target.id);
       return updated;

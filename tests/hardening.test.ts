@@ -118,6 +118,21 @@ test('existing-account invites cannot acquire a later owner role', async () => {
   assert.equal((await req('POST', '/api/redeem', undefined, { token: freshToken, name: 'Owner device' })).statusCode, 200);
 });
 
+test('account changes permanently invalidate pending existing-account invites', async () => {
+  const target = s.redeemInvite(s.issueInvite(undefined, 'operator').token, 'Invite lifecycle');
+  const roleInvite = await req('POST', '/api/invites', ownerToken, { userId: target.user.id });
+  const roleToken = new URL(roleInvite.json().url).hash.slice(1);
+  assert.equal((await req('PATCH', `/api/users/${target.user.id}`, ownerToken, { role: 'admin' })).statusCode, 200);
+  assert.equal((await req('PATCH', `/api/users/${target.user.id}`, ownerToken, { role: 'operator' })).statusCode, 200);
+  assert.equal((await req('POST', '/api/redeem', undefined, { token: roleToken, name: 'stale' })).statusCode, 400);
+  const disabledInvite = await req('POST', '/api/invites', ownerToken, { userId: target.user.id });
+  const disabledToken = new URL(disabledInvite.json().url).hash.slice(1);
+  assert.equal((await req('PATCH', `/api/users/${target.user.id}`, ownerToken, { disabled: true })).statusCode, 200);
+  assert.equal((await req('PATCH', `/api/users/${target.user.id}`, ownerToken, { disabled: false })).statusCode, 200);
+  assert.equal((await req('POST', '/api/redeem', undefined, { token: disabledToken, name: 'stale' })).statusCode, 400);
+  assert.equal(s.all('devices').filter(d => d.userId === target.user.id).length, 1);
+});
+
 test('POST /api/deployments/cleanup & /api/previews/cleanup enforce admin/operator authorization', async () => {
   const depProj = s.put('deployments', { projectId: project.id, repoId: repo.id, status: 'stopped', branch: 'main' });
   const depOther = s.put('deployments', { projectId: otherProject.id, repoId: repo.id, status: 'stopped', branch: 'main' });

@@ -406,3 +406,32 @@ Validation: the targeted new regression passed; `npm run build` passed with a
 Vite chunk-size warning; `ORCHESTRA_TEST_CONCURRENCY=2 npm test` passed 415,
 skipped 6, failed 0 (421 total). `npm ci` reported 7 dependency vulnerabilities
 (1 moderate, 3 high, 3 critical); no audit remediation was attempted.
+
+## CLI revocation and deletion atomicity continuation (partial only)
+
+`del()` now executes its read/delete/notification in the same `BEGIN IMMEDIATE`
+transaction when called outside an existing transaction. This prevents a second
+SQLite writer from changing the row between the read used for the deletion
+notification and the delete. A local regression covers commit, rollback and
+repeated deletion. This does not propagate notifications between processes.
+
+A live HTTP regression invokes the actual CLI in a separate process to revoke a
+shared device while both general and job streams are open, then generates local
+job changes and events after the CLI has exited. It verifies those subsequent
+local notifications close the streams without delivering the test marker. The
+synchronous child wait intentionally holds the server event loop, so this is not
+an in-flight check-to-send interleaving test, does not demonstrate immediate
+idle closure, and does not establish a cross-process synchronization boundary.
+No actual worker write path was tested here.
+
+The requested boundary and the alternative enforced safe deployment contract
+remain unimplemented; no independent review of a completed implementation has
+occurred. General changes are still incomplete and polled; external revocation
+still races with event delivery. Preview isolation is a separate merge blocker.
+Do not merge or rely on immediate cross-process revocation.
+
+Validation: the targeted actual-CLI test passed; the store transaction tests
+passed 3/3; `npm run build` passed with a Vite chunk-size warning; and
+`ORCHESTRA_TEST_CONCURRENCY=2 npm test` passed 417, skipped 6, failed 0 (423
+total). `npm ci` reported 7 dependency vulnerabilities (1 moderate, 3 high,
+3 critical); no audit remediation was attempted.

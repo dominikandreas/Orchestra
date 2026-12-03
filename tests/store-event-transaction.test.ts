@@ -52,3 +52,25 @@ test('committed revocation notifications precede job events from the same transa
   store.eventBus.off('event:other-job', event);
  }
 });
+
+
+test('deletion notification follows commit and is suppressed on rollback', () => {
+ const row = store.put('devices', { id: 'delete-device', userId: 'owner' });
+ const seen: any[] = [];
+ const change = (e: any) => { if (e.kind === 'devices' && e.id === row.id) seen.push(e); };
+ store.eventBus.on('change', change);
+ try {
+  assert.throws(() => store.transaction(() => {
+   store.del('devices', row.id);
+   assert.deepEqual(seen, []);
+   throw Error('rollback deletion');
+  }), /rollback deletion/);
+  assert.equal(store.get('devices', row.id)?.userId, 'owner');
+  assert.deepEqual(seen, []);
+  store.del('devices', row.id);
+  assert.equal(store.get('devices', row.id), undefined);
+  assert.equal(seen.length, 1);
+  store.del('devices', row.id);
+  assert.equal(seen.length, 1);
+ } finally { store.eventBus.off('change', change); }
+});

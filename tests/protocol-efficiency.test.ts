@@ -799,6 +799,42 @@ test('idle streams close after authorization changes from another process', asyn
  }
 });
 
+test('actual CLI revocation closes both streams before subsequent local delivery', async () => {
+ const identity = store.redeemInvite(store.issueInvite(undefined, 'operator', [projectA.id]).token, 'CLI revoke');
+ const device = store.all('devices').find(d => d.userId === identity.user.id)!;
+ const job = store.put('jobs', { projectId: projectA.id, repoId: repoA.id, status: 'queued', kind: 'review' });
+ const abort = new AbortController();
+ const timeout = setTimeout(() => abort.abort(), 8000);
+ try {
+  const responses = await Promise.all(['/api/stream', `/api/jobs/${job.id}/events`].map(url =>
+   fetch(baseUrl + url, { headers: { authorization: `Bearer ${identity.token}` }, signal: abort.signal })));
+  const readers = responses.map(response => {
+   assert.equal(response.status, 200);
+   return response.body!.getReader();
+  });
+  for (const reader of readers) assert.equal((await reader.read()).done, false);
+  // Synchronously wait for the real CLI commit: the server cannot run timers or
+  // deliver events while the child runs. This tests a post-commit local event,
+  // not the unresolved cross-process check-to-send race or immediate idle close.
+  const output = execFileSync(process.execPath, ['--import', 'tsx', 'src/server/cli.ts', 'revoke', device.id], { encoding: 'utf8' });
+  assert.match(output, /Device revoked/);
+  store.put('jobs', { id: job.id, prompt: 'after-cli-revoke-secret' });
+  store.event(job.id, 'notice', 'after-cli-revoke-secret');
+  for (const reader of readers) {
+   let contents = '';
+   for (;;) {
+    const part = await reader.read();
+    if (part.done) break;
+    contents += new TextDecoder().decode(part.value);
+   }
+   assert.doesNotMatch(contents, /after-cli-revoke-secret|job_update|invalidate/);
+  }
+ } finally {
+  clearTimeout(timeout);
+  abort.abort();
+ }
+});
+
 test('state validators observe commits from another SQLite connection even after cache refresh', async () => {
  const { DatabaseSync } = await import('node:sqlite');
  const first = await req('GET', '/api/state?view=summary');

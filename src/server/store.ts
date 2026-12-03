@@ -265,7 +265,10 @@ export function put(kind: string, entry: Partial<Row> & { id?: string }): Row {
  return row;
 }
 
-export function del(kind: string, id: string) {
+export function del(kind: string, id: string): void {
+ // Keep the scope used for deletion notifications consistent with the row
+ // actually deleted, including when another SQLite connection is writing.
+ if (txDepth === 0) return transaction(() => del(kind, id));
  const old = get(kind, id);
  deleteRecordStmt.run(kind, id);
  if (kind === 'devices') invalidateDevicesCache();

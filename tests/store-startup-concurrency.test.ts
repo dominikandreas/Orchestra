@@ -70,3 +70,26 @@ test('store rejects a pre-existing incomplete master key without replacing it', 
   assert.equal(await readFile(keyFile, 'utf8'), 'incomplete');
  } finally { await rm(dir, {recursive:true, force:true}); }
 });
+
+test('store startup fails rather than waiting indefinitely for a persistent lock', async () => {
+ const dir = await mkdtemp(join(tmpdir(), 'store-startup-timeout-'));
+ const db = new DatabaseSync(join(dir, 'relay.sqlite'));
+ try {
+  db.exec('CREATE TABLE existing (id INTEGER); BEGIN EXCLUSIVE; INSERT INTO existing VALUES (1)');
+  const script = `await import(${JSON.stringify(resolve('src/server/store.ts'))});`;
+  const result = await new Promise<{code:number|null;stderr:string}>((ok, fail) => {
+   const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {env:{...process.env, RELAY_DATA_DIR:dir}, stdio:['ignore','ignore','pipe']});
+   let stderr = '';
+   const timer = setTimeout(() => { child.kill('SIGKILL'); fail(Error('store startup did not time out')); }, 12000);
+   child.stderr.on('data', data => stderr += data);
+   child.on('error', error => { clearTimeout(timer); fail(error); });
+   child.on('close', code => { clearTimeout(timer); ok({code, stderr}); });
+  });
+  assert.notEqual(result.code, 0);
+  assert.match(result.stderr, /database is locked/);
+ } finally {
+  db.exec('ROLLBACK');
+  db.close();
+  await rm(dir, {recursive:true, force:true});
+ }
+});

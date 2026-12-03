@@ -15,7 +15,26 @@ export const dataDir = resolve(process.env.RELAY_DATA_DIR || process.env.ORCHEST
 mkdirSync(dataDir, { recursive: true, mode: 0o700 });
 
 export const db = new DatabaseSync(join(dataDir, 'relay.sqlite'));
-db.exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS records(kind TEXT NOT NULL,id TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(kind,id)); CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,job TEXT NOT NULL,type TEXT NOT NULL,data TEXT NOT NULL,created TEXT NOT NULL); CREATE INDEX IF NOT EXISTS events_job ON events(job,seq); CREATE INDEX IF NOT EXISTS events_job_type ON events(job,type); PRAGMA user_version=1;`);
+// Concurrent first opens can make journal_mode return SQLITE_BUSY immediately,
+// even with a busy handler. Retry only busy errors and only idempotent startup
+// statements; never retry arbitrary transactions or hide other SQLite errors.
+db.exec('PRAGMA busy_timeout=250');
+const startupDeadline = performance.now() + 5000;
+const startupWait = new Int32Array(new SharedArrayBuffer(4));
+try {
+ for (;;) {
+  try {
+   db.exec(`PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS records(kind TEXT NOT NULL,id TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(kind,id)); CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,job TEXT NOT NULL,type TEXT NOT NULL,data TEXT NOT NULL,created TEXT NOT NULL); CREATE INDEX IF NOT EXISTS events_job ON events(job,seq); CREATE INDEX IF NOT EXISTS events_job_type ON events(job,type); PRAGMA user_version=1;`);
+   break;
+  } catch (err) {
+   const code = (err as { errcode?: number }).errcode;
+   if (typeof code !== 'number' || (code & 0xff) !== 5 || performance.now() >= startupDeadline) throw err;
+   Atomics.wait(startupWait, 0, 0, Math.min(25, Math.max(0, startupDeadline - performance.now())));
+  }
+ }
+} finally {
+ db.exec('PRAGMA busy_timeout=5000');
+}
 
 import { GLOBAL_WORKSPACE_PROJECT_ID } from '../shared/constants.js';
 export { GLOBAL_WORKSPACE_PROJECT_ID };

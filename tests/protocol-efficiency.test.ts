@@ -945,3 +945,35 @@ test('batched invalidations recheck project membership at delivery', async () =>
   store.del('users', viewer.user.id);
  }
 });
+
+test('general SSE polls cross-process store writes to checks and admin actions with visibility', async () => {
+ const job = store.put('jobs', { projectId: projectA.id, repoId: repoA.id, status: 'queued', kind: 'review' });
+ const suffix = `${Date.now()}-${job.id}`;
+ const checkId = `child-check-${suffix}`;
+ const actionId = `child-action-${suffix}`;
+ const operator = openSseUntil('/api/stream', operatorA.token,
+  evs => evs.some(e => e.event === 'invalidate' && e.data.ids.includes(checkId)), 8000);
+ const administrator = openSseUntil('/api/stream', inviteAdmin.token,
+  evs => evs.some(e => e.event === 'invalidate' && e.data.ids.includes(actionId)), 8000);
+ try {
+  await Promise.all([operator.ready, administrator.ready]);
+  // Use the real store API in a different Node process rather than injecting
+  // SQL, so transaction and process-local event dispatch match worker writes.
+  execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
+   import { put, db } from './src/server/store.ts';
+   put('adminActions', { id: process.argv[1], status: 'awaiting_approval' });
+   put('checks', { id: process.argv[2], jobId: process.argv[3], status: 'running' });
+   db.close();
+  `, actionId, checkId, job.id], { cwd: process.cwd(), env: process.env });
+  const [operatorEvents, adminEvents] = await Promise.all([operator.done, administrator.done]);
+  assert.ok(operatorEvents.some(e => e.event === 'invalidate' && e.data.ids.includes(checkId)));
+  assert.ok(operatorEvents.every(e => !e.data?.ids?.includes(actionId)));
+  assert.ok(adminEvents.some(e => e.event === 'invalidate' && e.data.ids.includes(actionId)));
+ } finally {
+  operator.abort();
+  administrator.abort();
+  store.del('checks', checkId);
+  store.del('adminActions', actionId);
+  store.del('jobs', job.id);
+ }
+});

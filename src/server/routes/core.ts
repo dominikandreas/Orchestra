@@ -130,10 +130,10 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
     // project may change while the batching timer is pending.
     const dirtyChanges = new Map<string, any>();
     let latestRev = storeRevision();
-    // These worker-written records are polled with per-user visibility, never
-    // via a global database version that would reveal unrelated activity.
-    // This is a best-effort snapshot, not an ordered cross-process change feed.
-    const polledKinds = ['jobs', 'resources', 'workflows'] as const;
+    // Best-effort snapshots of common worker-written kinds, scoped per user.
+    // This is not a complete or ordered cross-process change feed: intermediate
+    // updates can disappear between polls and revocations are not immediate.
+    const polledKinds = ['jobs', 'resources', 'workflows', 'checks', 'changePipelines', 'adminActions'] as const;
     const visibleRecords = () => new Map(polledKinds.flatMap((kind) => all(kind)
       .filter((row) => isChangeVisibleToUser({ ...row, kind }, u.id))
       .map((row) => [`${kind}:${row.id}`, { kind, row, value: JSON.stringify(row) }] as const)));

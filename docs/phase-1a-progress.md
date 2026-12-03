@@ -380,3 +380,29 @@ passed 2/2; `npm run build` passed with a Vite chunk-size warning;
 These tests do not establish the missing cross-process guarantees. `npm ci`
 reported 7 dependency vulnerabilities (1 moderate, 3 high, 3 critical); no audit
 remediation was attempted.
+
+## Cross-process snapshot coverage continuation (partial only)
+
+The general SSE snapshot now also polls `checks`, `changePipelines`, and
+`adminActions`, applying the existing per-user visibility checks. A live-stream
+regression writes a check and an admin action via the real store API in a
+separate Node process and verifies that the check reaches a project operator,
+while the admin action reaches an administrator and is not included in the
+operator's observed invalidations. This test does not launch the actual worker;
+it exercises the same store write path, not its transitive worker operations.
+The additional full-table, per-stream scans increase polling cost and have not
+been load-tested.
+
+This is **not** the requested delivery or revocation boundary, nor an enforced
+safe deployment contract. Polling still misses intermediate/reverted changes,
+other record kinds, ordered delivery, and immediate revocation; authorization
+and sends still race with external commits. The one-second idle close test is
+not evidence of immediate revocation. No actual-worker write, in-flight
+revocation interleaving, durable reconnect, or independent review is provided
+in this continuation. The plan in `docs/phase-1a-delivery-boundary-plan.md`
+remains unimplemented. Preview isolation is separately blocked; do not merge.
+
+Validation: the targeted new regression passed; `npm run build` passed with a
+Vite chunk-size warning; `ORCHESTRA_TEST_CONCURRENCY=2 npm test` passed 415,
+skipped 6, failed 0 (421 total). `npm ci` reported 7 dependency vulnerabilities
+(1 moderate, 3 high, 3 critical); no audit remediation was attempted.

@@ -126,8 +126,9 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
   app.get('/api/stream', (req: any, reply) => {
     const u = ctx.user(req);
     const deviceId = req.device.id;
-    const dirtyKinds = new Set<string>();
-    const dirtyIds = new Set<string>();
+    // Keep the visibility context until delivery: membership or an entity's
+    // project may change while the batching timer is pending.
+    const dirtyChanges = new Map<string, any>();
     let latestRev = storeRevision();
     // These worker-written records are polled with per-user visibility, never
     // via a global database version that would reveal unrelated activity.
@@ -140,13 +141,23 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
     let flushTimer: ReturnType<typeof setTimeout> | undefined;
     const flush = () => {
       flushTimer = undefined;
-      if (sse.isClosed() || dirtyKinds.size === 0) return;
+      if (sse.isClosed() || dirtyChanges.size === 0) return;
       const current = get('users', u.id);
       const device = get('devices', deviceId);
       if (!current || current.disabled || !device || device.userId !== u.id) { sse.close(); return; }
-      sse.send({ revision: latestRev, kinds: [...dirtyKinds], ids: [...dirtyIds].slice(0, 100) }, 'invalidate', latestRev);
-      dirtyKinds.clear();
-      dirtyIds.clear();
+      const kinds = new Set<string>();
+      const ids = new Set<string>();
+      for (const ev of dirtyChanges.values()) {
+        // Prefer the current record to avoid publishing a stale project scope
+        // after a move. For a deletion retain its last known scope.
+        const row = ev.id ? get(ev.kind, ev.id) : undefined;
+        const candidate = row ? { ...ev, ...row, kind: ev.kind } : ev;
+        if (!isChangeVisibleToUser(candidate, u.id)) continue;
+        kinds.add(ev.kind);
+        if (ev.id) ids.add(ev.id);
+      }
+      dirtyChanges.clear();
+      if (kinds.size) sse.send({ revision: latestRev, kinds: [...kinds], ids: [...ids].slice(0, 100) }, 'invalidate', latestRev);
     };
     const onChange = (ev: any) => {
       const current = get('users', u.id);
@@ -155,8 +166,7 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
       if (!ev || ev.kind === 'locks' || ev.kind === 'triggers' || ev.kind === 'workspaceLeases' || ev.kind === 'workspaceProcesses' || ev.kind === 'workspaceMigrations') return;
       if (!isChangeVisibleToUser(ev, u.id)) return;
       latestRev = Math.max(latestRev, ev.revision || 0);
-      dirtyKinds.add(ev.kind);
-      if (ev.id) dirtyIds.add(ev.id);
+      dirtyChanges.set(`${ev.kind}:${ev.id || ''}`, ev);
       if (!flushTimer) {
         flushTimer = setTimeout(flush, 60);
         flushTimer.unref?.();

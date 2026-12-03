@@ -886,3 +886,41 @@ test('general SSE observes external workflow and resource drafts only in visible
   assert.ok(invalidations.every(e => !e.data.ids.includes(x.hidden.id)));
  }
 });
+
+test('batched invalidations recheck an entity moved out of the viewer project', async () => {
+ const stream = openSseUntil('/api/stream', operatorA.token,
+  evs => evs.some(e => e.event === 'invalidate' && e.data.ids.includes(projectA.id)));
+ let job: any;
+ try {
+  await stream.ready;
+  // All changes are synchronous, before the 60ms invalidation flush.
+  job = store.put('jobs', { projectId: projectA.id, title: 'Moving job', status: 'queued' });
+  store.put('jobs', { id: job.id, projectId: projectB.id });
+  store.put('projects', { id: projectA.id, name: 'Visible sentinel' });
+  const events = await stream.done;
+  assert.ok(!events.some(e => e.event === 'invalidate' && e.data.ids.includes(job.id)));
+ } finally {
+  stream.abort();
+  if (job) store.del('jobs', job.id);
+ }
+});
+
+test('batched invalidations recheck project membership at delivery', async () => {
+ const viewer = store.redeemInvite(store.issueInvite(undefined, 'operator', [projectA.id, projectB.id]).token, 'Batch viewer');
+ const stream = openSseUntil('/api/stream', viewer.token,
+  evs => evs.some(e => e.event === 'invalidate' && e.data.ids.includes(projectB.id)));
+ let job: any;
+ try {
+  await stream.ready;
+  job = store.put('jobs', { projectId: projectA.id, title: 'Private job', status: 'queued' });
+  store.put('users', { id: viewer.user.id, projects: [projectB.id] });
+  store.put('projects', { id: projectB.id, name: 'Visible batch sentinel' });
+  const events = await stream.done;
+  assert.ok(!events.some(e => e.event === 'invalidate' && e.data.ids.includes(job.id)));
+ } finally {
+  stream.abort();
+  if (job) store.del('jobs', job.id);
+  for (const device of store.all('devices').filter(d => d.userId === viewer.user.id)) store.del('devices', device.id);
+  store.del('users', viewer.user.id);
+ }
+});

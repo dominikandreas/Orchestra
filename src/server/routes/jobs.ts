@@ -114,16 +114,18 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
       const device = get('devices', req.device.id);
       return Boolean(currentJob && current && !current.disabled && device && device.userId === current.id && canProject(current, currentJob.projectId));
     };
-    const onNewEvent = (e: any) => {
-      if (e.seq <= after) return;
-      if (!isAuthorized()) {
-        sse.close();
-        return;
+    // The local event bus cannot see writes from worker or other server processes.
+    // Always drain in database sequence order, including on local notifications:
+    // sending the local event directly could skip an earlier external event.
+    const drainEvents = () => {
+      for (const e of allEvents(j.id, after)) {
+        if (!isAuthorized()) { sse.close(); return false; }
+        after = e.seq;
+        if (!summary || !['usage', 'status', 'session', 'final_text'].includes(e.type)) sse.send(e, undefined, e.seq);
       }
-      after = e.seq;
-      if (summary && ['usage', 'status', 'session', 'final_text'].includes(e.type)) return;
-      sse.send(e, undefined, e.seq);
+      return true;
     };
+    const onNewEvent = () => { drainEvents(); };
     const onChange = (ev: any) => {
       if (!isAuthorized()) { sse.close(); return; }
       if ((ev.kind === 'jobs' && ev.id === j.id) || (ev.kind === 'checks' && ev.jobId === j.id)) {
@@ -141,7 +143,7 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
         eventBus.off(channel, onNewEvent);
         eventBus.off('change', onChange);
       },
-      isAuthorized,
+      () => isAuthorized() && drainEvents(),
       1000
     );
     const pastRaw = allEvents(j.id, after);

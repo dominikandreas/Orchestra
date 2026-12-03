@@ -798,3 +798,18 @@ test('state validators observe commits from another SQLite connection even after
   db.close();
  }
 });
+
+test('job SSE drains external events in sequence before local events and while idle', async () => {
+ const job = store.put('jobs', { projectId: projectA.id, repoId: repoA.id, status: 'queued', kind: 'review' });
+ const stream = openSseUntil(`/api/jobs/${job.id}/events`, inviteAdmin.token,
+  evs => evs.filter(e => e.event === 'message' && e.data?.type === 'notice').length >= 3, 6000);
+ await stream.ready;
+ const insertExternal = (text: string) => execFileSync(process.execPath, ['-e', `const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(process.argv[1]);db.prepare('INSERT INTO events(job,type,data,created) VALUES(?,?,?,?)').run(process.argv[2],'notice',JSON.stringify(process.argv[3]),new Date().toISOString());db.close()`, join(store.dataDir, 'relay.sqlite'), job.id, text]);
+ insertExternal('external-first');
+ store.event(job.id, 'notice', 'local-second');
+ insertExternal('external-idle');
+ const events = await stream.done;
+ const notices = events.filter(e => e.event === 'message' && e.data?.type === 'notice').map(e => e.data);
+ assert.deepEqual(notices.map(e => e.data), ['external-first', 'local-second', 'external-idle']);
+ assert.ok(notices[0].seq < notices[1].seq && notices[1].seq < notices[2].seq);
+});

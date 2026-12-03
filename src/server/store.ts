@@ -235,13 +235,26 @@ export function del(kind: string, id: string) {
  if (old) emitChange(kind, id, old);
 }
 
+// Transactions use a synchronous SQLite connection. Never let a callback return a
+// promise: committing before it settles would silently split the operation.
+function runTransactionCallback<T>(fn: () => T): T {
+ if (fn.constructor?.name === 'AsyncFunction') throw Error('Transaction callback must be synchronous');
+ const result = fn();
+ if (result !== null && (typeof result === 'object' || typeof result === 'function') && typeof (result as any).then === 'function') {
+  // Avoid an unhandled rejection from an accidentally returned native promise.
+  if (result instanceof Promise) void result.catch(() => {});
+  throw Error('Transaction callback must be synchronous');
+ }
+ return result;
+}
+
 export function transaction<T>(fn: () => T): T {
  if (txDepth === 0) {
   db.exec('BEGIN IMMEDIATE');
   txDepth = 1;
   let active = true;
   try {
-   const result = fn();
+   const result = runTransactionCallback(fn);
    db.exec('COMMIT');
    active = false;
    txDepth = 0;
@@ -265,7 +278,7 @@ export function transaction<T>(fn: () => T): T {
  txDepth++;
  let depthActive = true;
  try {
-  const result = fn();
+  const result = runTransactionCallback(fn);
   db.exec(`RELEASE SAVEPOINT ${sp}`);
   depthActive = false;
   txDepth--;

@@ -208,3 +208,30 @@ test('agy connections are unavailable to non-admin and disabled users', async ()
  store.put('users', { id: owner.id, disabled: true });
  assert.equal(usable(connection.id, owner.id, 'p'), undefined);
 });
+
+
+test('transactions reject async callbacks and roll back promise-returning callbacks at both depths', async () => {
+ let called = false;
+ assert.throws(() => store.transaction(async () => { called = true; }), /Transaction callback must be synchronous/);
+ assert.equal(called, false);
+ const changes: any[] = [];
+ const listener = (ev: any) => changes.push(ev);
+ store.eventBus.on('change', listener);
+ try {
+  assert.throws(() => store.transaction(() => {
+   store.put('projects', { id: 'promise-rollback', name: 'rolled back' });
+   return Promise.resolve();
+  }), /Transaction callback must be synchronous/);
+  assert.equal(store.get('projects', 'promise-rollback'), undefined);
+  store.transaction(() => {
+   assert.throws(() => store.transaction(() => {
+    store.put('projects', { id: 'nested-promise-rollback', name: 'rolled back' });
+    return Promise.resolve();
+   }), /Transaction callback must be synchronous/);
+   store.put('projects', { id: 'after-promise-rollback', name: 'committed' });
+  });
+  assert.equal(store.get('projects', 'nested-promise-rollback'), undefined);
+  assert.ok(store.get('projects', 'after-promise-rollback'));
+  assert.deepEqual(changes.map(e => e.id), ['after-promise-rollback']);
+ } finally { store.eventBus.off('change', listener); }
+});

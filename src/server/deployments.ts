@@ -670,6 +670,11 @@ function createDeploymentProxy() {
   proxy.on('proxyRes', (response) => {
     delete response.headers['set-cookie'];
     delete response.headers['service-worker-allowed'];
+    // Deployments share an origin and grant cookies. Until per-deployment origins
+    // exist, render responses as inert, opaque-origin documents. An upstream
+    // must not be able to relax this policy. This intentionally disables apps.
+    response.headers['content-security-policy'] = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'";
+    response.headers['x-content-type-options'] = 'nosniff';
   });
   proxy.on('error', (_err, _req, res: any) => {
     if (res && res.writeHead && !res.headersSent) {

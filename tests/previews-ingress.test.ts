@@ -39,7 +39,7 @@ before(async()=>{
   mockAppServer=http.createServer((req,res)=>{
    receivedRequests.push({url:req.url||'/',headers:req.headers});
    if(req.url==='/'){
-    res.writeHead(200,{'content-type':'text/html'});
+    res.writeHead(200,{'content-type':'text/html','content-security-policy':"default-src * 'unsafe-inline' 'unsafe-eval'"});
     res.end('<!doctype html><html><body><h1>Mock Preview App</h1></body></html>');
     return;
    }
@@ -197,6 +197,8 @@ test('isolated preview-origin server handles /open, /claim, HTTP & WS proxying, 
    // 3. Root & sub-resource HTTP requests proxy through isolated origin without leaking Orchestra cookies
    const rootRes=await fetch(`${previewOrigin}/`,{headers:{cookie:`${cookieHeader}; app_session=keepme`}});
    assert.equal(rootRes.status,200);
+   assert.equal(rootRes.headers.get('content-security-policy'),"sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'");
+   assert.equal(rootRes.headers.get('x-content-type-options'),'nosniff');
    assert.ok((await rootRes.text()).includes('Mock Preview App'));
 
    const apiRes=await fetch(`${previewOrigin}/api/data?query=test`,{headers:{cookie:`${cookieHeader}; app_session=keepme`}});

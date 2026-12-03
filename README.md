@@ -116,3 +116,11 @@ Existing repository records and Git configs are not automatically scrubbed.
 Sandboxed jobs cannot access repository Git metadata or run Git commands against
 the mounted checkout. Git operations that require metadata must be performed by
 Orchestra on the host. This restriction may break project scripts that invoke Git.
+
+Deployment preview responses are currently rendered with a restrictive CSP sandbox
+because deployments share a preview origin. Scripts, forms, external stylesheets,
+network resources and most interactive applications will not work. This applies to
+both isolated and explicitly enabled same-origin previews; it is a temporary
+security mitigation, not per-deployment origin isolation. Previously registered
+service workers on a preview origin may persist; administrators should retire or
+clear any previously used preview origin before relying on this mitigation.

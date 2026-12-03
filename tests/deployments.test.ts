@@ -793,6 +793,8 @@ test('root-relative imports use the active grant, not another deployment’s rec
       const both = `${grantA}; ${grantB}`;
       const seed = await app.inject({url:`/deployment/${b.id}/src/shared.js`,headers:{cookie:both}});
       assert.equal(seed.body,'other deployment');
+      assert.match(String(seed.headers['content-security-policy']), /^sandbox; default-src 'none'/);
+      assert.equal(seed.headers['x-content-type-options'], 'nosniff');
       const response = await app.inject({url:'/src/nested.js',headers:{cookie:`${both}; relay_active_deployment=${a.id}`,referer:'http://localhost:4310/src/shared.js'}});
       assert.equal(response.body,'echo: /src/nested.js');
       const foreign = await app.inject({url:'/src/foreign.js',headers:{cookie:`${both}; relay_active_deployment=${a.id}`,referer:`https://evil.example/deployment/${b.id}/`}});

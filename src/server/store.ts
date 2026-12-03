@@ -155,7 +155,15 @@ function getDevicesCache(): DevicesCache {
 }
 
 let revision = 1;
-export function storeRevision() { return revision; }
+// data_version changes only for commits by other connections. Keep this marker
+// independent of the cache marker: device/secret reads may refresh their caches
+// before an HTTP request asks for a state validator.
+let revisionDataVersion = Number((dataVersionStmt.get() as any).data_version);
+export function storeRevision() {
+ const version = Number((dataVersionStmt.get() as any).data_version);
+ if (version !== revisionDataVersion) { revisionDataVersion = version; revision++; }
+ return revision;
+}
 
 interface PendingChange {
  kind: string;

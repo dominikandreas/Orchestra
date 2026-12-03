@@ -777,3 +777,24 @@ test('idle streams close after authorization changes from another process', asyn
   }
  }
 });
+
+test('state validators observe commits from another SQLite connection even after cache refresh', async () => {
+ const { DatabaseSync } = await import('node:sqlite');
+ const first = await req('GET', '/api/state?view=summary');
+ assert.equal(first.statusCode, 200);
+ const etag = first.headers.etag as string;
+ const db = new DatabaseSync(join(process.env.RELAY_DATA_DIR!, 'relay.sqlite'));
+ try {
+  const row = { ...projectA, name: 'External project update' };
+  db.prepare('UPDATE records SET data=? WHERE kind=? AND id=?').run(JSON.stringify(row), 'projects', projectA.id);
+  // Refreshing another data_version consumer must not swallow the revision update.
+  store.findDeviceByHash('not-a-device');
+  const next = await req('GET', '/api/state?view=summary', inviteAdmin.token, { 'if-none-match': etag });
+  assert.equal(next.statusCode, 200);
+  assert.notEqual(next.headers.etag, etag);
+  assert.equal(next.json().projects.find((p: any) => p.id === projectA.id).name, row.name);
+ } finally {
+  db.prepare('UPDATE records SET data=? WHERE kind=? AND id=?').run(JSON.stringify(projectA), 'projects', projectA.id);
+  db.close();
+ }
+});

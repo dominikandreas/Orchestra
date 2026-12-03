@@ -131,8 +131,18 @@ export function createAppContext(): AppContext {
     if (!get('projects', projectId)) throw httpError(404, 'Project not found');
     if (!canOperate(actor, projectId)) throw httpError(403, 'Project access denied');
   };
-  const base = (req: any) =>
-    process.env.RELAY_BASE_URL || `${process.env.RELAY_TLS_CERT ? 'https' : 'http'}://${req.headers.host}`;
+  const base = (req: any) => {
+    if (process.env.RELAY_BASE_URL) return process.env.RELAY_BASE_URL.replace(/\/$/, '');
+    // Host is client controlled. Without a configured public origin, generate links
+    // only for literal loopback hosts; external installations must configure one.
+    const host = req.headers.host;
+    if (typeof host !== 'string' || !/^(?:localhost|127\.0\.0\.1|\[::1\])(?::(?:[1-9]\d{0,4}))?$/i.test(host)) {
+      throw httpError(400, 'Configure ORCHESTRA_BASE_URL to generate external links');
+    }
+    const port = host.match(/:(\d+)$/)?.[1];
+    if (port && Number(port) > 65535) throw httpError(400, 'Invalid Host header');
+    return `${process.env.RELAY_TLS_CERT ? 'https' : 'http'}://${host}`;
+  };
   const body = <T extends z.ZodTypeAny>(req: any, schema: T): z.infer<T> => schema.parse(req.body);
 
   return {

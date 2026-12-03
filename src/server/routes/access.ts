@@ -18,6 +18,7 @@ export function registerAccessRoutes(app: FastifyInstance, ctx: AppContext): voi
     reply.header('Cache-Control', 'no-store');
     const b = ctx.body(req, z.object({ userId: id.optional(), role: z.enum(['admin', 'operator', 'viewer']).default('viewer'), projects: z.array(id).default([]) }));
     if (!b.userId || b.userId !== ctx.user(req).id) ctx.needAdmin(req);
+    const base = ctx.base(req);
     let inv;
     if (b.userId) {
       const target = get('users', b.userId);
@@ -32,7 +33,7 @@ export function registerAccessRoutes(app: FastifyInstance, ctx: AppContext): voi
       inv = issueInvite(undefined, b.role, b.projects);
     }
     audit(ctx.user(req).id, 'invite.create', inv.id);
-    return { url: `${ctx.base(req)}/onboarding#${inv.token}`, id: inv.id };
+    return { url: `${base}/onboarding#${inv.token}`, id: inv.id };
   });
 
   app.delete('/api/invites/:id', (req: any) => {

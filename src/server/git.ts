@@ -1,3 +1,4 @@
+import { httpError } from './http-error.js';
 import { gitOutput, processOutput, spawnGit, GitCommandError, commitId } from './git-process.js';
 import { rawChangeDiff } from './structured-diff.js';
 export { structuredDiff, structuredFileDiff, structuredChangeDiff, structuredChangeFileDiff } from './structured-diff.js';
@@ -74,8 +75,20 @@ export async function createLocalRepository(destinationPath: string, name: strin
  return target;
 }
 
+// Credentials embedded in a remote are persisted by git clone/set-url and may
+// appear in API responses and command failures. Use a credential helper instead.
+function assertSafeRemote(source: string): void {
+ if (!/^(?:https?|ssh):\/\//i.test(source)) return;
+ let url: URL;
+ try { url = new URL(source); } catch { throw httpError(400, 'Invalid repository location'); }
+ if (url.password || (url.protocol !== 'ssh:' && url.username) || url.search || url.hash) {
+  throw httpError(400, 'Repository URLs must not contain credentials, query strings, or fragments');
+ }
+}
+
 export async function importRepository(source: string, name: string, projectId: string, base?: string) {
  if (source.startsWith('-')) throw Error('Invalid repository location');
+ assertSafeRemote(source);
  const isRemote = /^(https:\/\/|ssh:\/\/|git@)/.test(source);
  if (!isRemote) source = await realpath(resolve(source));
  const row = put('repos', {
@@ -639,6 +652,7 @@ export async function updateRepositorySource(repo: Row, sourceInput: string): Pr
  if (repo.self) throw Error('Cannot change source of Orchestra self-repository');
  const trimmed = typeof sourceInput === 'string' ? sourceInput.trim() : '';
  if (!trimmed || trimmed.startsWith('-') || /[\x00-\x1f\x7f]/.test(trimmed)) throw Error('Invalid repository location');
+ assertSafeRemote(trimmed);
  const isRemote = /^(https:\/\/|ssh:\/\/|git@)/.test(trimmed);
  const nextSource = isRemote ? trimmed : await realpath(resolve(trimmed));
  return locked(repo.id, async () => {

@@ -543,16 +543,25 @@ export function redact(value: any): any {
  refreshExternalCaches();
  const patterns = redactPatternsCache ?? buildSecretsCache().patterns;
  const seen = new WeakMap<object, any>();
+ const mask = (text: string): string => {
+  for (const p of patterns) if (text.includes(p)) text = text.split(p).join('[REDACTED]');
+  return text;
+ };
  const walk = (item: any): any => {
-  if (typeof item === 'string') {
-   for (const p of patterns) if (item.includes(p)) item = item.split(p).join('[REDACTED]');
-   return item;
-  }
+  if (typeof item === 'string') return mask(item);
   if (!item || typeof item !== 'object') return item;
   if (seen.has(item)) return seen.get(item);
   const result: any = Array.isArray(item) ? [] : {};
   seen.set(item, result);
-  for (const [key, val] of Object.entries(item)) result[key] = walk(val);
+  for (const [key, val] of Object.entries(item)) {
+   const masked = mask(key);
+   let target = masked;
+   // Distinct keys can collapse after masking. Preserve both values without
+   // restoring either secret, including when a literal suffixed key exists.
+   let suffix = 2;
+   while (Object.hasOwn(result, target)) target = `${masked} (${suffix++})`;
+   Object.defineProperty(result, target, { value: walk(val), enumerable: true, writable: true, configurable: true });
+  }
   return result;
  };
  return walk(value);

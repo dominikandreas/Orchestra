@@ -198,6 +198,21 @@ test('redact walks nested strings without corrupting quotes or object shape', ()
  } finally { store.del('connections', c.id); }
 });
 
+test('redact masks secret-bearing object keys without losing collisions or mutating prototypes', () => {
+ const secret = 'secret-object-key-123';
+ const c = store.put('connections', { provider: 'test', secret: store.encrypt({key: secret}) });
+ try {
+  const value = JSON.parse(`{"${secret}":"first","[REDACTED]":"second","__proto__":{"${secret}":"third"}}`);
+  const safe = store.redact(value);
+  assert.equal(JSON.stringify(safe).includes(secret), false);
+  assert.equal(safe['[REDACTED]'], 'first');
+  assert.equal(safe['[REDACTED] (2)'], 'second');
+  assert.equal(Object.getPrototypeOf(safe), Object.prototype);
+  assert.equal(Object.hasOwn(safe, '__proto__'), true);
+  assert.equal(safe.__proto__['[REDACTED]'], 'third');
+ } finally { store.del('connections', c.id); }
+});
+
 test('agy connections are unavailable to non-admin and disabled users', async () => {
  const { usable } = await import('../src/server/providers.js');
  const operator = store.put('users', { role: 'operator' });

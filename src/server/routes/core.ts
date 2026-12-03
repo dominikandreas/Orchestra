@@ -68,7 +68,7 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
     const includeProviders = summary ? req.query?.includeProviders === 'true' : true;
     const etag = makeEtag('state', storeRevision(), u.id, u.role, u.projects || [], summary ? 'summary' : 'full', includeProviders ? 'p1' : 'p0');
     if (sendNotModifiedIfMatch(req, reply, etag)) return;
-    const visible = (x: Row) => !x.projectId || canProject(u, x.projectId);
+    const visible = (x: Row) => Boolean(x.projectId && canProject(u, x.projectId));
     const r = includeProviders ? await runtime() : undefined;
     const isAdmin = admin(u);
     const providers = r
@@ -84,7 +84,7 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
         )
       : undefined;
     const rawJobs = all('jobs').filter(visible);
-    const rawResources = all('resources').filter(visible);
+    const rawResources = all('resources').filter((r) => visible(r) || (!r.projectId && admin(u)));
     const rawDeployments = all('deployments').filter(visible);
     const rawMcp = all('mcpServers').filter((s) => !s.projectId || canProject(u, s.projectId)).map((s) => safeMcpServer(s, u));
     const rawConnections = all('connections')
@@ -132,11 +132,17 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
     const flush = () => {
       flushTimer = undefined;
       if (sse.isClosed() || dirtyKinds.size === 0) return;
+      const current = get('users', u.id);
+      const device = get('devices', deviceId);
+      if (!current || current.disabled || !device || device.userId !== u.id) { sse.close(); return; }
       sse.send({ revision: latestRev, kinds: [...dirtyKinds], ids: [...dirtyIds].slice(0, 100) }, 'invalidate', latestRev);
       dirtyKinds.clear();
       dirtyIds.clear();
     };
     const onChange = (ev: any) => {
+      const current = get('users', u.id);
+      const device = get('devices', deviceId);
+      if (!current || current.disabled || !device || device.userId !== u.id) { sse.close(); return; }
       if (!ev || ev.kind === 'locks' || ev.kind === 'triggers' || ev.kind === 'workspaceLeases' || ev.kind === 'workspaceProcesses' || ev.kind === 'workspaceMigrations') return;
       if (!isChangeVisibleToUser(ev, u.id)) return;
       latestRev = Math.max(latestRev, ev.revision || 0);
@@ -157,7 +163,7 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
       () => {
         const current = get('users', u.id);
         const dev = get('devices', deviceId);
-        return Boolean(current && !current.disabled && dev);
+        return Boolean(current && !current.disabled && dev && dev.userId === current.id);
       }
     );
     eventBus.on('change', onChange);
@@ -170,23 +176,25 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
     const limit = Math.min(Math.max(Number(req.query?.limit) || 30, 1), 100);
     if (q.length < 2) return { sessions: [], changes: [], workspaceSessions: [] };
     const needle = q.toLowerCase();
+    const secrets = collectSecrets();
+    const safeSnippet = (text: unknown) => snippet(redactText(String(text || ''), secrets), needle);
     const visibleJobs = all('jobs').filter((j) => canProject(u, j.projectId)).sort((a, b) => b.updated.localeCompare(a.updated));
     const jobSet = new Set(visibleJobs.map((j) => j.id));
     const eventSnippets = new Map<string, string>();
     for (const ev of searchEvents(q, ['user', 'text', 'result', 'final_text'])) {
       if (!jobSet.has(ev.job) || eventSnippets.has(ev.job)) continue;
       const text = typeof ev.data === 'string' ? ev.data : typeof ev.data?.text === 'string' ? ev.data.text : '';
-      const s = snippet(text, needle);
+      const s = safeSnippet(text);
       if (s) eventSnippets.set(ev.job, s);
     }
     const sessions: any[] = [];
     for (const j of visibleJobs) {
       if (sessions.length >= limit) break;
-      const titleMatch = snippet(j.title, needle);
-      const promptMatch = snippet(j.prompt, needle);
+      const titleMatch = safeSnippet(j.title);
+      const promptMatch = safeSnippet(j.prompt);
       const evMatch = eventSnippets.get(j.id);
       const matched = promptMatch || evMatch || titleMatch;
-      if (matched) sessions.push({ id: j.id, title: j.title, repoId: j.repoId, projectId: j.projectId, status: j.status, updated: j.updated, snippet: matched });
+      if (matched) sessions.push({ id: j.id, title: redactText(String(j.title || ''), secrets), repoId: j.repoId, projectId: j.projectId, status: j.status, updated: j.updated, snippet: matched });
     }
     const visibleChanges = all('changes').filter((c) => canProject(u, c.projectId)).sort((a, b) => b.updated.localeCompare(a.updated));
     const comments = all('comments');
@@ -194,11 +202,11 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
     const changes: any[] = [];
     for (const c of visibleChanges) {
       if (changes.length >= limit) break;
-      let matched = snippet(c.title, needle) || snippet(c.source, needle) || snippet(c.target, needle);
+      let matched = safeSnippet(c.title) || safeSnippet(c.source) || safeSnippet(c.target);
       if (!matched) {
         for (const cm of comments) {
           if (cm.changeId === c.id) {
-            matched = snippet(cm.text, needle);
+            matched = safeSnippet(cm.text);
             if (matched) break;
           }
         }
@@ -206,18 +214,17 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
       if (!matched) {
         for (const rv of reviews) {
           if (rv.changeId === c.id) {
-            matched = snippet(rv.body, needle);
+            matched = safeSnippet(rv.body);
             if (matched) break;
           }
         }
       }
-      if (matched) changes.push({ id: c.id, title: c.title, repoId: c.repoId, projectId: c.projectId, status: c.status, updated: c.updated, snippet: matched });
+      if (matched) changes.push({ id: c.id, title: redactText(String(c.title || ''), secrets), repoId: c.repoId, projectId: c.projectId, status: c.status, updated: c.updated, snippet: matched });
     }
     const visibleWorkspaceSessions = all('workspaceSessions')
       .filter((ws) => canProject(u, ws.projectId))
       .sort((a, b) => String(b.updated || '').localeCompare(String(a.updated || '')));
     const visibleWorkspaceIds = visibleWorkspaceSessions.map((ws) => ws.id);
-    const secrets = collectSecrets();
     const workspaceEventSnippets = new Map<string, string>();
     for (const ev of searchEvents(q, ['user', 'result', 'communication', 'child_result', 'text'], 1000, visibleWorkspaceIds)) {
       if (workspaceEventSnippets.has(ev.job)) continue;

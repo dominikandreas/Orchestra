@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { Type } from 'typebox';
 import { z } from 'zod';
 import { all, get, put, audit, event, admin, transaction, waitForStoreCondition, GLOBAL_WORKSPACE_PROJECT_ID, type Row } from './store.js';
@@ -65,9 +66,12 @@ export function resumeAgentJob(scope: AgentScope, rawArgs: unknown, guardFn: () 
   const actor = guardFn();
   const args = resumeJobSchema.parse(rawArgs || {});
   const j = getScopedRecord('jobs', args.jobId, scope, 'Job not found');
-  if (j.deploymentId && !admin(actor)) {
-    throw Error('Administrator access required for deployment connection jobs');
+  const author = get('users', j.authorId);
+  const agent = j.agentId ? get('agents', j.agentId) : undefined;
+  if (!admin(actor) && (j.deploymentId || j.kind === 'system' || agent?.kind === 'system' || agent?.tools?.includes('host_terminal') || (author && admin(author) && author.id !== actor.id))) {
+    throw Error('Administrator access required for this job');
   }
+  if ((j.deploymentId || !['review', 'test'].includes(j.kind)) && (j.worktreePruned || (j.path && !existsSync(j.path)))) throw Error('Task workspace directory is missing or was pruned. Fork this task to recreate it.');
   if (['running', 'queued'].includes(j.status)) throw Error('Job is already active');
   if (j.status === 'awaiting_approval') throw Error('Approve this job before it can run; resume cannot bypass approval');
   const repo = get('repos', j.repoId);
@@ -76,7 +80,7 @@ export function resumeAgentJob(scope: AgentScope, rawArgs: unknown, guardFn: () 
   const targetModel = j.model || repo.model;
   const targetThinking = args.thinkingLevel || j.thinkingLevel || repo.thinkingLevel || 'off';
   const conn = targetConnId ? usable(targetConnId, actor.id, j.projectId) : undefined;
-  if (j.kind !== 'test' && !conn) {
+  if (j.kind !== 'test' && (!conn || !usable(targetConnId, j.authorId, j.projectId))) {
     throw Error('No connected model provider available to resume this job');
   }
 

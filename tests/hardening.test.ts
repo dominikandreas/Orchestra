@@ -618,3 +618,14 @@ export default function(pi) {
     s.del('changes', chg.id);
   }
 });
+
+test('operators cannot steer or resume privileged jobs and unavailable connections are rejected', async () => {
+ const job = s.put('jobs', { projectId: project.id, repoId: repo.id, authorId: owner.id, kind: 'implement', status: 'failed', title: 'privileged', connectionId: 'missing' });
+ for (const action of ['steer', 'resume']) {
+  const res = await app.inject({ method: 'POST', url: `/api/jobs/${job.id}/action`, headers: { authorization: `Bearer ${operatorToken}` }, payload: { action, text: 'do this' } });
+  assert.equal(res.statusCode, 403);
+ }
+ const ownerRes = await app.inject({ method: 'POST', url: `/api/jobs/${job.id}/action`, headers: { authorization: `Bearer ${ownerToken}` }, payload: { action: 'resume', connectionId: 'missing' } });
+ assert.ok(ownerRes.statusCode >= 400);
+ assert.equal(s.get('jobs', job.id)?.status, 'failed');
+});

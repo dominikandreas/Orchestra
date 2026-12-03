@@ -737,3 +737,9 @@ test('coalesceEvents supports coalesceTestOutput and shared canCoalesceEventPair
  assert.equal(withTestOut.events.length, 3);
  assert.deepEqual(canCoalesceEventPair('text', rows[2].data, 'text', rows[3].data), { turnId: 't1', agentName: 'A', text: 'hi there' });
 });
+
+test('orphan change notifications fail closed', async () => {
+ const { isChangeVisibleToUser } = await import('../src/server/protocol.js');
+ assert.equal(isChangeVisibleToUser({ kind: 'jobs', id: 'missing-orphan' }, operatorA.user.id), undefined);
+ assert.equal(isChangeVisibleToUser({ kind: 'projects' }, operatorA.user.id), undefined);
+});

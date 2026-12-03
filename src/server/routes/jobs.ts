@@ -15,7 +15,7 @@ import {
 } from '../jobs.js';
 import { coalesceEvents, makeEtag, openSseStream, sendNotModifiedIfMatch, summarizeCheck, summarizeJobDetail } from '../protocol.js';
 import { usable } from '../providers.js';
-import { all, allEvents, audit, canProject, del, event, eventBus, events, get, maxEventSeq, put } from '../store.js';
+import { admin, all, allEvents, audit, canProject, del, event, eventBus, events, get, maxEventSeq, put } from '../store.js';
 import { attachmentSchema, id, imageSchema, kind, optId, optMode, optThinking, str, thinking, type AppContext } from './context.js';
 
 export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
@@ -110,7 +110,8 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
     const isAuthorized = () => {
       const currentJob = get('jobs', j.id);
       const current = get('users', ctx.user(req).id);
-      return Boolean(currentJob && current && !current.disabled && canProject(current, j.projectId));
+      const device = get('devices', req.device.id);
+      return Boolean(currentJob && current && !current.disabled && device && device.userId === current.id && canProject(current, currentJob.projectId));
     };
     const onNewEvent = (e: any) => {
       if (e.seq <= after) return;
@@ -123,6 +124,7 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
       sse.send(e, undefined, e.seq);
     };
     const onChange = (ev: any) => {
+      if (!isAuthorized()) { sse.close(); return; }
       if ((ev.kind === 'jobs' && ev.id === j.id) || (ev.kind === 'checks' && ev.jobId === j.id)) {
         if (!isAuthorized()) {
           sse.close();
@@ -183,7 +185,10 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
 
   app.post('/api/jobs/:id/action', (req: any) => {
     const j = ctx.entity(req, 'jobs', req.params.id, true);
-    if (j.deploymentId) ctx.needAdmin(req);
+    const actor = ctx.user(req);
+    const author = get('users', j.authorId);
+    const agent = j.agentId ? get('agents', j.agentId) : undefined;
+    if (j.deploymentId || j.kind === 'system' || agent?.kind === 'system' || agent?.tools?.includes('host_terminal') || (author && admin(author) && author.id !== actor.id)) ctx.needAdmin(req);
     const b = ctx.body(
       req,
       z.object({
@@ -212,6 +217,7 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
     const targetModel = b.model !== undefined ? b.model : j.model || repo.model;
     const targetThinking = b.thinkingLevel !== undefined ? b.thinkingLevel : j.thinkingLevel || repo.thinkingLevel || 'off';
     const conn = targetConnId ? usable(targetConnId, ctx.user(req).id, j.projectId) : undefined;
+    if (!conn || !usable(targetConnId!, j.authorId, j.projectId)) throw Error('No connected model provider available to resume this job');
     if (b.text?.trim() || b.images?.length || b.attachments?.length) {
       event(j.id, 'user', { text: b.text, images: b.images, attachments: b.attachments, mode: 'resume' });
     }

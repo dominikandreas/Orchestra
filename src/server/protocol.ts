@@ -515,6 +515,8 @@ export function isChangeVisibleToUser(ev: any, userId: string): Row | undefined 
   if (!projectId || !canProject(u, projectId)) return undefined;
   return u;
  }
+ if (ev.kind !== 'projects' && !ev.projectId) return undefined;
+ if (ev.kind === 'projects' && !ev.id) return undefined;
  if (ev.projectId && !canProject(u, ev.projectId)) {
   return undefined;
  }

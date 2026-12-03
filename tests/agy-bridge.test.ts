@@ -476,3 +476,29 @@ export default function (pi) {
     invalidateExtensionProvidersCache();
   }
 });
+
+test('isolated worker rejects Agy before starting a sandbox or invoking its CLI', async () => {
+  const { fork } = await import('node:child_process');
+  const { resolve } = await import('node:path');
+  const bin = join(dataRoot, 'worker-policy-bin');
+  const log = join(dataRoot, 'worker-policy-docker.log');
+  await (await import('node:fs/promises')).mkdir(bin, { recursive: true });
+  await writeFile(join(bin, 'docker'), `#!/bin/sh\necho "$*" >> '${log}'\n`, { mode: 0o755 });
+  const conn = s.put('connections', { provider: 'agy', ownerId: adminUser.id, status: 'connected' });
+  const repo = s.put('repos', { projectId: project.id, image: 'node:24-bookworm' });
+  const job = s.put('jobs', { repoId: repo.id, authorId: adminUser.id, path: dataRoot, connectionId: conn.id, provider: 'agy', model: 'agy', kind: 'implement' });
+  const messages: any[] = [];
+  const child = fork(resolve('src/server/worker.ts'), [job.id], {
+    execArgv: ['--import', 'tsx'],
+    env: { ...process.env, RELAY_DATA_DIR: dataRoot, PATH: `${bin}:${process.env.PATH}` },
+    stdio: ['ignore', 'ignore', 'pipe', 'ipc']
+  });
+  let stderr = '';
+  child.stderr!.on('data', chunk => { stderr += chunk; });
+  child.on('message', message => messages.push(message));
+  const code = await new Promise<number | null>((ok, fail) => { child.on('error', fail); child.on('exit', ok); });
+  assert.notEqual(code, 0, stderr);
+  assert.ok(messages.some(m => m.type === 'failure' && /CLI providers are unavailable for isolated jobs/.test(m.data)), JSON.stringify(messages));
+  const dockerCalls = existsSync(log) ? await readFile(log, 'utf8') : '';
+  assert.doesNotMatch(dockerCalls, /^run /m);
+});

@@ -5,7 +5,7 @@ import { join,resolve } from 'node:path';
 import { Type } from 'typebox';
 import { mkdir } from 'node:fs/promises';
 import { get,all,put,dataDir,event,canOperate,admin,waitForStoreCondition } from './store.js';
-import { protectExtensionProviderRegistrations,runtime } from './providers.js';
+import { protectExtensionProviderRegistrations,runtime,usable,isCliProvider } from './providers.js';
 import { attachAgyBridge,createAgyToolBridge,type AgyToolSpec,type AgyTurnBridge } from './agy-bridge.js';
 import { loadRuleTemplate } from './assistant-rules.js';
 import { startSandbox,stopSandbox,dockerExec } from './docker.js';
@@ -16,15 +16,30 @@ import { formatPromptsAndSkills } from './agent-context.js';
 const id=process.argv[2],job=get('jobs',id)!,repo=get('repos',job.repoId)!;
 if(job?.path){try{process.chdir(job.path);}catch{}}
 let session:any;let mcpSession:ActiveMcpSession|undefined;let agyBridge:AgyTurnBridge|undefined;const container=`relay-job-${id}`;
-process.on('disconnect',()=>{void stopSandbox(container).finally(()=>process.exit(0))});
+let finishing=false;
+process.on('disconnect',()=>{if(!finishing)void stopSandbox(container).finally(()=>process.exit(0))});
 process.on('SIGTERM',()=>{void Promise.resolve(session?.abort()).catch(()=>{}).finally(()=>stopSandbox(container)).finally(()=>process.exit(0));});
 const send=(type:string,data:any)=>process.send?.({type,data});
 process.on('message',async(m:any)=>{try{if(m.type==='cancel'){await session?.abort();await stopSandbox(container);process.exit(0);}else if(m.type==='update_settings'){if(m.thinkingLevel&&session?.setThinkingLevel)session.setThinkingLevel(m.thinkingLevel);}else if(m.type==='steer')await session?.steer(m.text,m.images);else if(m.type==='followup')await session?.followUp(m.text,m.images);}catch(e){send('notice',String(e))}});
 try {
- await startSandbox(container,job.path,repo.image,['review','test'].includes(job.kind)||!!job.deploymentId,{cacheKey:repo.self?'self':repo.id});send('notice','Isolated workspace ready');
+ // Jobs have no host/YOLO turn grant. A CLI model would execute on the host,
+ // regardless of the Docker shell tool, so never start one from this worker.
+ const checkConnection=()=>{
+  const author=get('users',job.authorId);
+  const connection=usable(job.connectionId,job.authorId,repo.projectId);
+  if(!author||author.disabled||!canOperate(author,repo.projectId)||!connection||connection.provider!==job.provider)
+   throw Error('Job owner or provider access was revoked');
+  if(connection.provider==='agy')throw Error('CLI providers are unavailable for isolated jobs');
+  return connection;
+ };
+ checkConnection();
  const mr=await runtime(job.connectionId);
+ checkConnection();
+ if(isCliProvider(mr,job.provider))throw Error('CLI providers are unavailable for isolated jobs');
  let model=mr.getModel(job.provider,job.model);
  if(!model)throw Error('Selected model is not available. Choose a model in repository settings.');
+ await startSandbox(container,job.path,repo.image,['review','test'].includes(job.kind)||!!job.deploymentId,{cacheKey:repo.self?'self':repo.id});send('notice','Isolated workspace ready');
+ checkConnection();
  const resources=(job.deploymentId||job.kind==='test')?[]:all('resources').filter(x=>(!x.projectId||x.projectId===repo.projectId)&&x.active);
  const {promptSection,skillSection,indexedSkills}=formatPromptsAndSkills(resources,{hasSkillTool:!job.deploymentId&&job.kind!=='test',includeSkillsInlineMaxChars:1200,totalSkillBudgetChars:3600});
  const resourceBlock=[promptSection,skillSection].filter(Boolean).join('\n\n');
@@ -210,4 +225,4 @@ try {
    await session.prompt(`Orchestra: the ${job.pipelineStage} stage has finished. ${adaptiveStagePrompt(job.pipelineStage)} Call choose_next_stage now; do not do further work.`);
    const l=session.messages.filter((m:any)=>m.role==='assistant').at(-1);if(l?.stopReason==='error'||l?.stopReason==='aborted')break;
   }
-}catch(e){send('failure',String(e));process.exitCode=1;}finally{await agyBridge?.close().catch(()=>{});await mcpSession?.close().catch(()=>{});session?.dispose();await stopSandbox(container);process.disconnect?.();}
+}catch(e){send('failure',String(e));process.exitCode=1;}finally{await agyBridge?.close().catch(()=>{});await mcpSession?.close().catch(()=>{});session?.dispose();await stopSandbox(container);finishing=true;process.disconnect?.();}

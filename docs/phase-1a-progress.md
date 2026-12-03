@@ -353,3 +353,30 @@ still write directly and use process-local events and polling. No current-revisi
 build or tests were run; dependencies and browser executable were absent. This
 is not a fix or security approval. Preview isolation, event/revocation delivery,
 job signaling, Docker isolation, and independent review remain open; do not merge.
+
+## Cross-process delivery boundary continuation
+
+`src/server/store.ts` defers job-event notifications made within its synchronous
+transaction helper until after commit, discards them on outer or nested rollback,
+and dispatches local record changes before job events from the same commit. This
+prevents a local listener from observing a rolled-back event and gives local
+revocation listeners an opportunity to close before those job notifications.
+`tests/store-event-transaction.test.ts` exercises outer and savepoint rollback,
+commit visibility and notification ordering. These are local-process properties,
+not a cross-process solution or an enforced supported deployment contract.
+
+The requested cross-process delivery/revocation boundary remains **unimplemented**:
+worker and CLI mutations can bypass the server's event bus; no lifetime-exclusive
+owner or narrow worker/CLI IPC is enforced; no durable globally ordered general
+change feed exists; cross-process stream revocation is still polled and can race
+with delivery. Do not rely on immediate cross-process revocation. The design and
+required multi-process regression evidence remain in
+`docs/phase-1a-delivery-boundary-plan.md`. Preview isolation remains a separate
+merge blocker. Independent review of the completed scope is still required.
+
+Validation: `NODE_ENV=test npx tsx --test tests/store-event-transaction.test.ts`
+passed 2/2; `npm run build` passed with a Vite chunk-size warning;
+`ORCHESTRA_TEST_CONCURRENCY=2 npm test` passed 414, skipped 6, failed 0 (420 total).
+These tests do not establish the missing cross-process guarantees. `npm ci`
+reported 7 dependency vulnerabilities (1 moderate, 3 high, 3 critical); no audit
+remediation was attempted.

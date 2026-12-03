@@ -11,9 +11,10 @@ isolated from each other.
 * `src/server/store.ts` emits `change` on a process-local EventEmitter after a
   local transaction commits. `storeRevision()` increments a process-local
   counter on SQLite `data_version` changes; it is not a globally ordered log.
-  `event()` inserts a job event and emits immediately, including when invoked
-  inside an outer transaction. A replacement must publish only after commit and
-  discard rolled-back entries, including nested savepoints.
+  `event()` inserts a job event and, for transactions using `transaction()`,
+  now publishes the process-local notification after commit, discarding entries
+  on rollback or nested savepoint rollback. This does not propagate across
+  processes and is not a durable change feed.
 * `src/server/worker.ts` and functions it invokes write records and job events
   directly, including draft resources, workflows and admin actions. Forwarding
   only the two draft writes is insufficient. `src/server/cli.ts` also writes

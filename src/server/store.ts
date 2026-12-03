@@ -193,6 +193,10 @@ interface PendingChange {
 let txDepth = 0;
 let savepointSeq = 0;
 const pendingChanges: PendingChange[] = [];
+// Job events must not escape an uncommitted transaction (including a rolled
+// back savepoint). Changes are dispatched first after commit so revocations
+// close local streams before any job event from the same commit is delivered.
+const pendingEvents: { channel: string; value: { seq: number; job: string; type: string; data: any; created: string } }[] = [];
 
 const EPHEMERAL_KINDS = new Set(['locks', 'triggers', 'workspaceLeases', 'workspaceProcesses', 'workspaceMigrations']);
 
@@ -293,10 +297,13 @@ export function transaction<T>(fn: () => T): T {
    active = false;
    txDepth = 0;
    const toEmit = pendingChanges.splice(0);
+   const eventsToEmit = pendingEvents.splice(0);
    for (const item of toEmit) dispatchChange(item);
+   for (const item of eventsToEmit) eventBus.emit(item.channel, item.value);
    return result;
   } catch (e) {
    pendingChanges.length = 0;
+   pendingEvents.length = 0;
    invalidateAllCaches();
    if (active) {
     txDepth = 0;
@@ -308,6 +315,7 @@ export function transaction<T>(fn: () => T): T {
 
  const sp = `sp_${++savepointSeq}`;
  const changeCheckpoint = pendingChanges.length;
+ const eventCheckpoint = pendingEvents.length;
  db.exec(`SAVEPOINT ${sp}`);
  txDepth++;
  let depthActive = true;
@@ -319,6 +327,7 @@ export function transaction<T>(fn: () => T): T {
   return result;
  } catch (e) {
   pendingChanges.length = changeCheckpoint;
+  pendingEvents.length = eventCheckpoint;
   invalidateAllCaches();
   if (depthActive) txDepth--;
   try {
@@ -337,7 +346,9 @@ export function event(job: string, type: string, data: any) {
  const redacted = redact(data);
  const info = insertEventStmt.run(job, type, JSON.stringify(redacted), now);
  const seq = Number(info.lastInsertRowid);
- eventBus.emit(`event:${job}`, { seq, job, type, data: redacted, created: now });
+ const notification = { channel: `event:${job}`, value: { seq, job, type, data: redacted, created: now } };
+ if (txDepth > 0) pendingEvents.push(notification);
+ else eventBus.emit(notification.channel, notification.value);
 }
 
 export function events(job: string, after = 0) {

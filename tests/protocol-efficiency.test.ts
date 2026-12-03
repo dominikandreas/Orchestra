@@ -745,6 +745,27 @@ test('orphan change notifications fail closed', async () => {
  assert.equal(isChangeVisibleToUser({ kind: 'projects' }, operatorA.user.id), undefined);
 });
 
+test('change visibility rejects deleted project scopes even for stale members and owners', async () => {
+ const { isChangeVisibleToUser } = await import('../src/server/protocol.js');
+ const project = store.put('projects', { name: 'Deleted notification scope' });
+ const member = store.put('users', { name: 'Stale member', role: 'operator', projects: [project.id] });
+ const check = store.put('checks', { projectId: project.id });
+ const events = [
+  { kind: 'jobs', id: 'deleted-project-job', projectId: project.id },
+  { kind: 'projects', id: project.id },
+  { kind: 'checks', id: check.id },
+  { kind: 'workspaceMigrations', id: project.id },
+  { kind: 'connections', id: 'removed-connection', shared: true, projects: [project.id] }
+ ];
+ for (const event of events) assert.ok(isChangeVisibleToUser(event, member.id));
+ store.del('projects', project.id);
+ for (const event of events) {
+  assert.equal(isChangeVisibleToUser(event, member.id), undefined, event.kind);
+  // Connections are deliberately administrator-visible regardless of project.
+  if (event.kind !== 'connections') assert.equal(isChangeVisibleToUser(event, owner.id), undefined, event.kind);
+ }
+});
+
 test('idle streams close after authorization changes from another process', async () => {
  {
   const job = store.put('jobs', { projectId: projectA.id, repoId: repoA.id, status: 'queued', kind: 'review' });

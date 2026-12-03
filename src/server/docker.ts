@@ -1,9 +1,9 @@
-import { relative, join } from 'node:path';
-import { chmodSync, chownSync, lchownSync, mkdirSync, readdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { chmodSync, chownSync, lchownSync, mkdirSync, readdirSync, statSync, lstatSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { dataDir } from './store.js';
-import { command, git } from './git.js';
+import { command } from './git.js';
 
 export type SandboxOptions = {
  cacheKey?: string;
@@ -88,8 +88,11 @@ export async function dockerExec(name: string, cmd: string, onData: (b: Buffer) 
 
 export async function startSandbox(name: string, path: string, image: string, readOnly = false, options: SandboxOptions = {}) {
  if (!/^[a-zA-Z0-9][a-zA-Z0-9._/:@-]+$/.test(image)) throw Error('Invalid container image');
- const gitDir = await git(path, 'rev-parse', '--absolute-git-dir');
- const commonDir = await git(path, 'rev-parse', '--path-format=absolute', '--git-common-dir');
+ // Never mount host Git metadata: config masks do not hide worktree configs,
+ // hooks, alternate object stores, or arbitrary credential-bearing files.
+ // Until a safe scoped Git view exists, Git is unavailable inside sandboxes.
+ const metadata = lstatSync(join(path, '.git'));
+ if (!metadata.isFile() && !metadata.isDirectory()) throw Error('Unsupported sandbox Git metadata');
  const { uid, gid } = sandboxUserIds();
  const args = [
   'run', '-d', '--name', name, '--label', 'relay.managed=true',
@@ -97,13 +100,9 @@ export async function startSandbox(name: string, path: string, image: string, re
   '--pids-limit=256', '--memory=2g', '--cpus=2',
   '--user', `${uid}:${gid}`,
   '--mount', `type=bind,source=${path},target=/workspace${readOnly ? ',readonly' : ''}`,
-  '--mount', `type=bind,source=${path}/.git,target=/workspace/.git,readonly`,
-  '--mount', `type=bind,source=${commonDir},target=/orchestra-git,readonly`,
-  '--mount', 'type=bind,source=/dev/null,target=/orchestra-git/config,readonly',
-  '--env', `GIT_DIR=/orchestra-git/${relative(commonDir, gitDir)}`,
-  '--env', 'GIT_COMMON_DIR=/orchestra-git',
-  '--env', 'GIT_WORK_TREE=/workspace',
-  '--env', 'GIT_OPTIONAL_LOCKS=0',
+  ...(metadata.isDirectory()
+   ? ['--tmpfs', '/workspace/.git:ro,noexec,nosuid,nodev']
+   : ['--mount', 'type=bind,source=/dev/null,target=/workspace/.git,readonly']),
   '--workdir', '/workspace',
   '--env', 'HOME=/tmp'
  ];

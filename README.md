@@ -112,3 +112,7 @@ trust untrusted clients; the proxy must overwrite incoming forwarding headers.
 Repository remote URLs must not contain embedded HTTP credentials, passwords,
 query strings, or fragments; use a Git credential helper or SSH keys instead.
 Existing repository records and Git configs are not automatically scrubbed.
+
+Sandboxed jobs cannot access repository Git metadata or run Git commands against
+the mounted checkout. Git operations that require metadata must be performed by
+Orchestra on the host. This restriction may break project scripts that invoke Git.

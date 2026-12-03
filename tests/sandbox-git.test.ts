@@ -25,7 +25,7 @@ after(async () => {
  await cleanupTempRoot(suiteRoot, store?.db);
 });
 
-test('Docker preserves worktree Git layout and keeps metadata read-only', { skip: process.env.ORCHESTRA_DOCKER_TEST !== '1' }, async () => {
+test('Docker hides linked and non-linked Git metadata', { skip: process.env.ORCHESTRA_DOCKER_TEST !== '1' }, async () => {
  const root = await mkdtemp(join(suiteRoot, 'git-layout-'));
  const name = 'orchestra-git-layout-' + process.pid;
  try {
@@ -38,20 +38,23 @@ test('Docker preserves worktree Git layout and keeps metadata read-only', { skip
   await gitMod.git(source, 'commit', '-m', 'base');
   const repo = await gitMod.importRepository(source, 'Test', 'project');
   const path = await gitMod.createWorktree(repo, 'fixture', 'main');
-  const sha = await gitMod.git(path, 'rev-parse', 'HEAD');
-  // Simulate a legacy repository with a credential already stored in the bare config.
   const commonDir = await gitMod.git(path, 'rev-parse', '--path-format=absolute', '--git-common-dir');
-  await gitMod.command('git', ['config', '--file', join(commonDir, 'config'), 'remote.origin.url', 'https://legacy-user:legacy-secret@example.invalid/repo']);
+  await writeFile(join(commonDir, 'legacy-credentials'), 'common-secret');
+  const worktreeDir = await gitMod.git(path, 'rev-parse', '--absolute-git-dir');
+  await writeFile(join(worktreeDir, 'config.worktree'), 'worktree-secret');
   await dockerMod.startSandbox(name, path, 'node:24-bookworm', true);
   let out = '';
-  const result = await dockerMod.dockerExec(name, 'git rev-parse HEAD && git status --porcelain', (b) => { out += b; });
-  assert.equal(result.exitCode, 0);
-  assert.equal(out.trim(), sha);
-  let config = '';
-  const configResult = await dockerMod.dockerExec(name, 'cat /orchestra-git/config && git config --local --list', (b) => { config += b; });
-  assert.equal(configResult.exitCode, 0);
-  assert.doesNotMatch(config, /legacy-user|legacy-secret|example\.invalid/);
-  assert.notEqual((await dockerMod.dockerExec(name, 'touch "$GIT_DIR/forbidden"', () => {})).exitCode, 0);
+  assert.equal((await dockerMod.dockerExec(name, 'cat .git; test ! -e /orchestra-git', (b) => { out += b; })).exitCode, 0);
+  assert.notEqual((await dockerMod.dockerExec(name, 'git rev-parse HEAD', () => {})).exitCode, 0);
+  assert.doesNotMatch(out, /common-secret|worktree-secret|worktrees\//);
+  await dockerMod.stopSandbox(name);
+  await writeFile(join(source, '.git', 'legacy-credentials'), 'nonlinked-secret');
+  await dockerMod.startSandbox(name, source, 'node:24-bookworm', true);
+  let direct = '';
+  const directResult = await dockerMod.dockerExec(name, 'cat .git/legacy-credentials', (b) => { direct += b; });
+  assert.notEqual(directResult.exitCode, 0);
+  assert.notEqual((await dockerMod.dockerExec(name, 'git rev-parse HEAD', () => {})).exitCode, 0);
+  assert.doesNotMatch(direct, /nonlinked-secret/);
  } finally {
   await dockerMod.stopSandbox(name);
   await rm(root, { recursive: true, force: true });

@@ -14,13 +14,15 @@ export function registerAccessRoutes(app: FastifyInstance, ctx: AppContext): voi
     };
   });
 
-  app.post('/api/invites', (req) => {
+  app.post('/api/invites', (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
     const b = ctx.body(req, z.object({ userId: id.optional(), role: z.enum(['admin', 'operator', 'viewer']).default('viewer'), projects: z.array(id).default([]) }));
     if (!b.userId || b.userId !== ctx.user(req).id) ctx.needAdmin(req);
     let inv;
     if (b.userId) {
       const target = get('users', b.userId);
       if (!target) throw httpError(404, 'User not found');
+      if (target.role === 'owner' && ctx.user(req).role !== 'owner') throw httpError(403, 'Only an owner can manage owners');
       if (target.disabled) throw Error('Cannot issue an invite for a disabled user');
       inv = issueInvite(b.userId, target.role, target.projects || []);
     } else {
@@ -46,6 +48,7 @@ export function registerAccessRoutes(app: FastifyInstance, ctx: AppContext): voi
     const d = get('devices', req.params.id);
     if (!d) throw httpError(404, 'Device not found');
     if (d.userId !== ctx.user(req).id) ctx.needAdmin(req);
+    if (get('users', d.userId)?.role === 'owner' && ctx.user(req).role !== 'owner') throw httpError(403, 'Only an owner can manage owners');
     del('devices', d.id);
     audit(ctx.user(req).id, 'device.delete', d.id);
     return { ok: true };

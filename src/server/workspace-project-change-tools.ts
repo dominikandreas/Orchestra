@@ -17,6 +17,15 @@ import {
   type ProjectToolRuntime
 } from './workspace-project-tool-helpers.js';
 
+const startJobSchema = z.strictObject({
+  repoId: z.string().optional(), changeId: z.string().optional(), self: z.boolean().optional(),
+  agentId: z.string().optional(), title: z.string().optional(), prompt: z.string().optional(),
+  kind: z.enum(['implement', 'review', 'address', 'conflict', 'test', 'coverage', 'improve', 'adapt']),
+  initialStage: z.enum(PIPELINE_STAGES).optional(), standalone: z.boolean().optional(),
+  reviewAfter: z.boolean().optional(), autonomy: z.enum(['approve', 'prepare', 'auto']).optional(),
+  thinkingLevel: z.enum(THINKING_LEVELS).optional()
+});
+
 export function createProjectChangeTools(rt: ProjectToolRuntime) {
   const {
     turn,
@@ -171,7 +180,8 @@ export function createProjectChangeTools(rt: ProjectToolRuntime) {
         autonomy: Type.Optional(Type.Union(['approve', 'prepare', 'auto'].map((v) => Type.Literal(v)))),
         thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v))))
       }),
-      async (a) => {
+      async (args) => {
+        const a = startJobSchema.parse(args);
         const { user } = guardFn();
         const effectiveChangeId = a.changeId || session.changeId;
         const scopedChange = effectiveChangeId ? resolveScopedChange(effectiveChangeId) : undefined;
@@ -262,7 +272,8 @@ export function createProjectChangeTools(rt: ProjectToolRuntime) {
         }
         const job = enqueue(
           {
-            ...a,
+            agentId: a.agentId, title: a.title, prompt: a.prompt, kind: a.kind,
+            autonomy: a.autonomy,
             changeId: effectiveChangeId,
             repoId: repo.id,
             ...(selection.connectionId ? { connectionId: selection.connectionId } : {}),

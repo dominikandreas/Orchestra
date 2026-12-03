@@ -3,9 +3,9 @@ import { requireExternalAdmin } from './external.js';
 import { httpError } from './http-error.js';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdtemp,mkdir,rm,stat,cp,copyFile,readFile } from 'node:fs/promises';
+import { mkdtemp,mkdir,rm,stat,lstat,realpath,readlink,cp,copyFile,readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join,dirname,basename } from 'node:path';
+import { join,dirname,basename,relative,isAbsolute } from 'node:path';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { all,get,put,event,admin,canOperate,canProject,copyEvents,redact,dataDir,type Row } from './store.js';
 import { createWorktree,worktreeBranchName,git,locked,createChange,refreshChange,mergeChange,revision,syncRepository,emitBranchUpdated } from './git.js';
@@ -160,11 +160,11 @@ export async function runTests(job:Row,repo:Row){
 }
 
 export function runJob(job:Row){const work=executeJob(job);runs.set(job.id,work);return work.finally(()=>{runs.delete(job.id);});}
-async function executeJob(job:Row){active.set(job.id,null);try{const repo=get('repos',job.repoId)!,user=get('users',job.authorId);if(!user||!canOperate(user,repo.projectId)||user.disabled)throw Error('The job owner no longer has access');if(job.deploymentId){requireExternalAdmin(user);if(get('externalDeployments',job.deploymentId)?.jobId!==job.id)throw Error('Onboarding job is no longer current');}let change=job.changeId?get('changes',job.changeId):undefined;if(change){change=await refreshChange(change);if(change.status!=='open')throw Error('Change request is closed');if(!isReadOnlyJob(job)&&job.worktreePruned)throw Error('Task workspace directory is missing or was pruned. Fork this task to recreate it.');if(job.path&&!existsSync(job.path)){if(isReadOnlyJob(job)){job=put('jobs',{id:job.id,path:null,worktreePruned:true});}else{throw Error('Task workspace directory is missing or was pruned. Fork this task to recreate it.');}}if(job.path&&job.sourceSha&&await git(job.path,'branch','--show-current')===change.source)await git(job.path,'update-ref','--no-deref','HEAD',job.sourceSha);if(job.path&&await git(job.path,'rev-parse','HEAD')!==change.sourceSha)throw Error('This task workspace is behind the change source. Start a new linked task to preserve newer work.');job=put('jobs',{...job,sourceSha:change.sourceSha,targetSha:change.targetSha});}
+async function executeJob(job:Row){active.set(job.id,null);try{job=put('jobs',{id:job.id,status:'running',started:new Date().toISOString(),error:null,restartPending:false});event(job.id,'status','running');const repo=get('repos',job.repoId)!,user=get('users',job.authorId);if(!user||!canOperate(user,repo.projectId)||user.disabled)throw Error('The job owner no longer has access');if(job.deploymentId){requireExternalAdmin(user);if(get('externalDeployments',job.deploymentId)?.jobId!==job.id)throw Error('Onboarding job is no longer current');}let change=job.changeId?get('changes',job.changeId):undefined;if(change){change=await refreshChange(change);if(change.status!=='open')throw Error('Change request is closed');if(!isReadOnlyJob(job)&&job.worktreePruned)throw Error('Task workspace directory is missing or was pruned. Fork this task to recreate it.');if(job.path&&!existsSync(job.path)){if(isReadOnlyJob(job)){job=put('jobs',{id:job.id,path:null,worktreePruned:true});}else{throw Error('Task workspace directory is missing or was pruned. Fork this task to recreate it.');}}if(job.path&&job.sourceSha&&await git(job.path,'branch','--show-current')===change.source)await git(job.path,'update-ref','--no-deref','HEAD',job.sourceSha);if(job.path&&await git(job.path,'rev-parse','HEAD')!==change.sourceSha)throw Error('This task workspace is behind the change source. Start a new linked task to preserve newer work.');job=put('jobs',{...job,sourceSha:change.sourceSha,targetSha:change.targetSha});}
  if(!isReadOnlyJob(job)&&job.worktreePruned)throw Error('Task workspace directory is missing or was pruned. Fork this task to recreate it.');
  if(!job.path){const targetBranch=(job.targetBranch&&job.targetBranch!=='auto')?job.targetBranch:undefined;const base=change?.sourceSha||(targetBranch?await revision(repo,targetBranch).catch(()=>revision(repo,repo.base)):await revision(repo,repo.base));const detached=isReadOnlyJob(job);const path=await locked(repo.id,()=>createWorktree(repo,job.id,base,job.title,{detached}));job=put('jobs',{...job,path,sourceSha:base,baseSha:base,targetSha:change?.targetSha,worktreePruned:false});}else if(!existsSync(job.path)){if(isReadOnlyJob(job)){const targetBranch=(job.targetBranch&&job.targetBranch!=='auto')?job.targetBranch:undefined;const base=change?.sourceSha||(targetBranch?await revision(repo,targetBranch).catch(()=>revision(repo,repo.base)):await revision(repo,repo.base));const path=await locked(repo.id,()=>createWorktree(repo,job.id,base,job.title,{detached:true}));job=put('jobs',{...job,path,sourceSha:base,baseSha:base,targetSha:change?.targetSha,worktreePruned:false});}else{throw Error('Task workspace directory is missing or was pruned. Fork this task to recreate it.');}}
  if(jobStopped(job.id))return;
- put('jobs',{id:job.id,status:'running',started:new Date().toISOString(),error:null,restartPending:false});event(job.id,'status','running');
+
  if(job.kind==='test'){const status=await runTests(job,repo);if(status==='cancelled')return;if(job.changeId)await maybeAutoMerge(job.changeId);if(job.pipelineMode!=='adaptive'){put('jobs',{id:job.id,status:status==='failed'?'failed':'completed',result:`Tests ${status.replace('_',' ')}`,finished:new Date().toISOString()});return;}const jobChecks=all('checks').filter(c=>c.jobId===job.id);const checkSummary=jobChecks.map(c=>{const tail=c.log?truncateText(c.log,DEFAULT_CHECK_LOG_TAIL,{fromTail:true}).text:'(no output)';return `Check ${c.id}: status=${c.status}${c.exitCode!==undefined?`, exitCode=${c.exitCode}`:''}\n${tail}`;}).join('\n\n');const basePrompt=job.basePrompt??job.prompt;job=put('jobs',{id:job.id,basePrompt,testOutcome:status,prompt:`Tests finished with status ${status}.\n${checkSummary}\nInspect the recorded test output above, report the result, then choose the next stage when Orchestra asks. Do not edit files.\n${basePrompt}`});}
  const connection=usable(job.connectionId,job.authorId,repo.projectId);if(!connection){put('jobs',{id:job.id,status:'blocked',error:'Provider connection is missing or access was revoked.'});return;}job=put('jobs',{id:job.id,provider:connection.provider});
  if(job.kind==='conflict'&&change){const inMerge=await git(job.path,'rev-parse','-q','--verify','MERGE_HEAD').then(()=>true,()=>false);if(!inMerge){try{await git(job.path,'merge','--no-commit','--no-ff',change.targetSha);}catch{}}const basePrompt=job.basePrompt??job.prompt;job=put('jobs',{id:job.id,basePrompt,prompt:`Resolve the merge of target branch ${change.target} into this source branch. Resolve all conflicts, retain intended behavior, and test. Do not run git commands; Orchestra will commit the result.\n${basePrompt}`});}
@@ -307,9 +307,18 @@ export async function structuredJobFileDiff(job:Row,path:string,options:Pick<Dif
   if(file.hidden&&!options.includeHidden)return {...result,hidden:true};
   if(file.binary)return {...result,hidden:false};
   if(file.status==='?'){
-   const st=await stat(join(job.path,path));
+   const full=join(job.path,path);
+   const root=await realpath(job.path), parent=await realpath(dirname(full));
+   const rel=relative(root,parent);
+   if(rel==='..'||rel.startsWith('../')||isAbsolute(rel))throw Error('File is outside the job workspace');
+   const st=await lstat(full);
+   if(st.isSymbolicLink()){
+    const patch=formatNewFileDiff(path,await readlink(full));
+    return {...result,patch,hunks:parseDiffHunks(patch),hidden:false};
+   }
+   if(!st.isFile())throw Error('File is not a regular file');
    if(st.size>MAX_DIFF_FILE_BYTES)return {...result,tooLarge:true,hidden:false};
-   const buf=await readFile(join(job.path,path));
+   const buf=await readFile(full);
    if(buf.includes(0))return {...result,file:{...file,binary:true},hidden:false};
    const patch=formatNewFileDiff(path,buf.toString('utf8'));
    return {...result,patch,hunks:parseDiffHunks(patch),hidden:false};
@@ -431,10 +440,12 @@ export function selectQueuedJobsToStart(
    runningReadOnlyChanges.add(activeJob.changeId);
   }
  }
+ const activeIds=new Set(activeJobs.map(j=>j.id));
  const chosen:Row[]=[];
  let totalActive=activeJobs.length;
  const sorted=[...queuedJobs].sort((a,b)=>String(a.created||'').localeCompare(String(b.created||'')));
  for(const j of sorted){
+  if(activeIds.has(j.id))continue;
   if(totalActive>=maxConcurrent)break;
   if(isReadOnlyJob(j)){
    if(j.changeId&&runningMutatingChanges.has(j.changeId))continue;
@@ -446,6 +457,7 @@ export function selectQueuedJobsToStart(
    if(j.changeId)runningMutatingChanges.add(j.changeId);
   }
   chosen.push(j);
+  activeIds.add(j.id);
   totalActive++;
  }
  return chosen;

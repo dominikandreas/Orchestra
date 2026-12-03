@@ -35,6 +35,7 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
 
   const attempts = new Map<string, { n: number; until: number }>();
   app.post('/api/redeem', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
     const key = req.ip;
     const now = Date.now();
     const prev = attempts.get(key);

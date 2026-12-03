@@ -1,7 +1,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, statSync, utimesSync, writeFileSync } from 'node:fs';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, writeFile, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -1032,6 +1032,9 @@ test('structuredJobFileDiff handles untracked and tracked files and shouldRunPos
   await writeFile(join(wt, 'tracked.txt'), 'line1\nline2\n');
   await writeFile(join(wt, 'untracked.txt'), 'hello\nworld');
 
+  const secret = join(rootDir, 'diff-secret');
+  await writeFile(secret, 'SECRET_CONTENT');
+  await symlink(secret, join(wt, 'untracked-link'));
   const job = store.put('jobs', { repoId: repo.id, projectId: project.id, authorId: user.id, kind: 'implement', title: 'Diff Job', path: wt, status: 'completed' });
   const sDiff = await jobsMod.structuredJobDiff(job);
   assert.ok(sDiff.files.some((f: any) => f.path === 'tracked.txt'));
@@ -1040,6 +1043,9 @@ test('structuredJobFileDiff handles untracked and tracked files and shouldRunPos
   assert.ok(untrackedFileDiff.patch.includes('--- /dev/null'));
   assert.ok(untrackedFileDiff.patch.includes('+++ b/untracked.txt'));
   assert.equal(untrackedFileDiff.hunks.length, 1);
+  const linkDiff = await jobsMod.structuredJobFileDiff(job, 'untracked-link');
+  assert.ok(linkDiff.patch.includes(secret));
+  assert.ok(!linkDiff.patch.includes('SECRET_CONTENT'));
   const trackedFileDiff = await jobsMod.structuredJobFileDiff(job, 'tracked.txt');
   assert.ok(trackedFileDiff.patch.includes('+line2'));
 

@@ -299,6 +299,8 @@ test('selectQueuedJobsToStart permits parallel read-only jobs on same repo while
  const pickedWithActiveMut = jobs.selectQueuedJobsToStart([mut1], [mut2, rev1, rev2, test2, resA, resB], 4);
  assert.deepEqual(pickedWithActiveMut.map((j) => j.id), ['rev2', 't2', 'resA']);
 
+ assert.deepEqual(jobs.selectQueuedJobsToStart([rev1], [rev1, rev2, rev2], 4).map(j => j.id), ['rev2']);
+
  // No active jobs: multiple read-only jobs on same repo dispatch together alongside one mutating job
  const pickedFresh = jobs.selectQueuedJobsToStart([], [resA, resB, rev2, mut2, mut1], 4);
  assert.deepEqual(pickedFresh.map((j) => j.id), ['m1', 'rev2', 'resA', 'resB']);

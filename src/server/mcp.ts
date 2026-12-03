@@ -1,6 +1,8 @@
 import { McpClient, StdioTransport, StreamableHttpTransport, toLlmContent, type Tool } from '@earendil-works/pi-mcp';
 import { Type } from 'typebox';
-import { get, put, admin, type Row } from './store.js';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { get, put, admin, dataDir, type Row } from './store.js';
 
 const SAFE_STDIO_ENV_KEYS = ['PATH', 'HOME', 'LANG', 'LC_ALL', 'TZ', 'TMPDIR', 'TERM', 'NODE_ENV'] as const;
 
@@ -69,10 +71,12 @@ export function createTransport(server: Row) {
   }
 
   if (!server.command) throw Error('stdio MCP server requires a command');
+  const defaultCwd = join(dataDir, 'mcp-cwd');
+  mkdirSync(defaultCwd, { recursive: true, mode: 0o700 });
   return new StdioTransport({
     command: server.command,
     args: Array.isArray(server.args) ? server.args : (server.args ? String(server.args).split(/\s+/).filter(Boolean) : []),
-    cwd: server.cwd || process.cwd(),
+    cwd: server.cwd || defaultCwd,
     env: buildStdioEnv(server.env),
     inheritEnv: false
   });

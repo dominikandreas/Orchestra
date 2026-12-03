@@ -235,3 +235,13 @@ test('transactions reject async callbacks and roll back promise-returning callba
   assert.deepEqual(changes.map(e => e.id), ['after-promise-rollback']);
  } finally { store.eventBus.off('change', listener); }
 });
+
+test('workspace model selection rejects CLI API aliases even with an HTTP base URL', async () => {
+ const {isAllowedWorkspaceModel}=await import('../src/server/providers.js');
+ const network={provider:'custom'};
+ assert.equal(isAllowedWorkspaceModel(network,{baseUrl:'https://example.test',api:'openai-completions'}),true);
+ assert.equal(isAllowedWorkspaceModel(network,{baseUrl:'https://example.test',api:'agy-runner'}),false);
+ assert.equal(isAllowedWorkspaceModel(network,{baseUrl:'cli:agy',api:'openai-completions'}),false);
+ assert.equal(isAllowedWorkspaceModel({provider:'agy',config:{}},{baseUrl:'https://example.test',api:'agy-runner'}),false);
+ assert.equal(isAllowedWorkspaceModel({provider:'agy'},{baseUrl:'cli:agy',api:'agy-runner'}),true);
+});

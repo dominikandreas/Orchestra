@@ -600,11 +600,14 @@ export function isCliProvider(r: ModelRuntime, providerId: string): boolean {
 
 export function isAllowedWorkspaceModel(connection: Record<string, any>, model: any): boolean {
  if (!model) return false;
- if (typeof model.baseUrl === 'string' && /^https?:\/\//.test(model.baseUrl)) return true;
- if (connection.provider === 'agy' && !connection.config && (model.baseUrl === 'cli:agy' || model.api === 'agy-runner')) {
-  return true;
+ // Check the transport before accepting an HTTP base URL: an executable API
+ // implementation can ignore that URL. Only the dedicated Agy connection is
+ // permitted to select its CLI transport, and only through its isolated runtime.
+ if (model.api === 'agy-runner' || (typeof model.baseUrl === 'string' && model.baseUrl.startsWith('cli:'))) {
+  return connection.provider === 'agy' && !connection.config &&
+   (model.baseUrl === 'cli:agy' || model.api === 'agy-runner');
  }
- return false;
+ return typeof model.baseUrl === 'string' && /^https?:\/\//.test(model.baseUrl);
 }
 
 /**

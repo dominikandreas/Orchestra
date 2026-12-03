@@ -583,6 +583,10 @@ export async function hasHostConfiguredAuth(r: ModelRuntime, providerId: string)
  }
 }
 
+export function isCliModel(model: any): boolean {
+ return (typeof model?.baseUrl === "string" && model.baseUrl.startsWith("cli:")) || model?.api === "agy-runner";
+}
+
 export function isCliProvider(r: ModelRuntime, providerId: string): boolean {
  const provider = r.getProvider(providerId) as any;
  if (
@@ -591,11 +595,7 @@ export function isCliProvider(r: ModelRuntime, providerId: string): boolean {
  ) {
   return true;
  }
- return r.getModels(providerId).some(
-  (m: any) =>
-   (typeof m?.baseUrl === "string" && m.baseUrl.startsWith("cli:")) ||
-   m?.api === "agy-runner"
- );
+ return r.getModels(providerId).some(isCliModel);
 }
 
 export function isAllowedWorkspaceModel(connection: Record<string, any>, model: any): boolean {

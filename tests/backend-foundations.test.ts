@@ -248,3 +248,15 @@ test('workspace model selection rejects CLI API aliases even with an HTTP base U
  assert.equal(isAllowedWorkspaceModel({provider:'agy'},{baseUrl:'cli:agy',api:'openai-completions'}),false);
  assert.equal(isAllowedWorkspaceModel({provider:'agy'},{baseUrl:'cli:agy',api:'agy-runner'}),true);
 });
+
+test('isolated worker CLI classification checks individual resolved models as well as provider enumeration', async () => {
+ const { isCliModel, isCliProvider } = await import('../src/server/providers.js');
+ const network = { api: 'openai-completions', baseUrl: 'https://example.test' };
+ // A dynamic runtime need not enumerate the same object returned by getModel.
+ const runtime = { getProvider: () => network, getModels: () => [network], getModel: () => ({ api: 'agy-runner', baseUrl: 'https://example.test' }) } as any;
+ assert.equal(isCliProvider(runtime, 'example'), false);
+ assert.equal(isCliModel(runtime.getModel()), true);
+ assert.equal(isCliModel({ api: 'openai-completions', baseUrl: 'cli:custom' }), true);
+ assert.equal(isCliModel(network), false);
+ assert.equal(isCliProvider({ ...runtime, getModels: () => [{ api: 'agy-runner' }] }, 'example'), true);
+});

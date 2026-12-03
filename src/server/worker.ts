@@ -5,7 +5,7 @@ import { join,resolve } from 'node:path';
 import { Type } from 'typebox';
 import { mkdir } from 'node:fs/promises';
 import { get,all,put,dataDir,event,canOperate,admin,waitForStoreCondition } from './store.js';
-import { protectExtensionProviderRegistrations,runtime,usable,isCliProvider } from './providers.js';
+import { protectExtensionProviderRegistrations,runtime,usable,isCliProvider,isCliModel } from './providers.js';
 import { attachAgyBridge,createAgyToolBridge,type AgyToolSpec,type AgyTurnBridge } from './agy-bridge.js';
 import { loadRuleTemplate } from './assistant-rules.js';
 import { startSandbox,stopSandbox,dockerExec } from './docker.js';
@@ -38,6 +38,9 @@ try {
  if(isCliProvider(mr,job.provider))throw Error('CLI providers are unavailable for isolated jobs');
  let model=mr.getModel(job.provider,job.model);
  if(!model)throw Error('Selected model is not available. Choose a model in repository settings.');
+ // A runtime may resolve a model not present in its enumeration. Check the
+ // exact selection too, before creating any sandbox or agent session.
+ if(isCliModel(model))throw Error('CLI providers are unavailable for isolated jobs');
  await startSandbox(container,job.path,repo.image,['review','test'].includes(job.kind)||!!job.deploymentId,{cacheKey:repo.self?'self':repo.id});send('notice','Isolated workspace ready');
  checkConnection();
  const resources=(job.deploymentId||job.kind==='test')?[]:all('resources').filter(x=>(!x.projectId||x.projectId===repo.projectId)&&x.active);

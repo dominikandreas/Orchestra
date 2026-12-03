@@ -234,7 +234,7 @@ export function startTurn(
   if (!usable(input.connectionId, userId, s.projectId)) {
     throw Error('Choose a connected provider available to this project');
   }
-  if (get('connections', input.connectionId)?.provider === 'agy' && (!admin(user) || s.mode !== 'host' || s.permissionMode !== 'yolo')) throw Error('Agy requires an administrator in host YOLO mode');
+  if (get('connections', input.connectionId)?.provider === 'agy' && (!admin(user) || s.mode !== 'host' || s.permissionMode !== 'yolo')) throw Object.assign(Error('Agy requires an administrator in host YOLO mode'), { statusCode: 403 });
   if (mutatingSessions.has(s.id)) {
     throw Object.assign(Error('Session transcript is currently being modified; retry shortly'), { statusCode: 409 });
   }

@@ -864,8 +864,10 @@ test('pruned non-read-only job rejects resume and submitChangeForJob, forks from
 
   // Also create a pruned read-only review job to verify read-only resume still recreates detached worktree
   const revWt = await git.createWorktree(repo, 'rev-pruned-job', repo.base, 'Pruned review task', { detached: true });
+  const reviewConnection = store.put('connections', { name: 'Review fixture', provider: 'openai', ownerId: owner.id, status: 'connected' });
   const revJob = store.put('jobs', {
     id: 'rev-pruned-job',
+    connectionId: reviewConnection.id,
     repoId: repo.id,
     projectId: project.id,
     authorId: owner.id,

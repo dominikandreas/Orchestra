@@ -107,7 +107,7 @@ test('createAgyToolBridge exposes admin workspace tools over MCP JSON-RPC 2.0, v
   });
   const session = createSession(adminUser.id, adminDevice.id, s.GLOBAL_WORKSPACE_PROJECT_ID, {
     mode: 'host',
-    permissionMode: 'manual',
+    permissionMode: 'yolo',
     connectionId: 'conn-agy',
     model: 'gemini-3.8-flash-low',
   });
@@ -311,7 +311,7 @@ test('createAgyToolBridge preserves toolGuidance ahead of oversized systemPrompt
   }
 });
 
-test('workspaceTools agy bridge for operator strictly excludes admin tools', async () => {
+test('workspaceTools rejects agy for operators', async () => {
   const opDevice = s.put('devices', { userId: operatorUser.id });
   const opConn = s.put('connections', { name: 'Op Agy', provider: 'agy', ownerId: operatorUser.id, status: 'connected' });
   const thread = projectConversationSession(operatorUser.id, opDevice.id, project.id);
@@ -326,18 +326,8 @@ test('workspaceTools agy bridge for operator strictly excludes admin tools', asy
     allowCommands: false,
     status: 'running',
   });
-  const tools = workspaceTools(run, undefined, new AbortController().signal);
-  const bridge = await createAgyToolBridge({ tools });
-  try {
-    assert.ok(bridge.toolNames.includes('project_state'));
-    assert.ok(bridge.toolNames.includes('start_job'));
-    for (const forbidden of ['terminal', 'request_admin_action', 'prepare_release', 'request_rollback']) {
-      assert.equal(bridge.toolNames.includes(forbidden), false, `Forbidden tool leaked into project bridge: ${forbidden}`);
-    }
-  } finally {
-    s.put('workspaceTurns', { id: run.id, status: 'completed' });
-    await bridge.close();
-  }
+  assert.throws(() => workspaceTools(run, undefined, new AbortController().signal), /Provider access revoked/);
+  s.put('workspaceTurns', { id: run.id, status: 'completed' });
 });
 
 test('worker job-worker AGENTS.md rule template and Agy bridge expose worker MCP tools', async () => {
@@ -457,7 +447,7 @@ export default function (pi) {
   try {
     const session = createSession(adminUser.id, adminDevice.id, s.GLOBAL_WORKSPACE_PROJECT_ID, {
       mode: 'host',
-      permissionMode: 'manual',
+      permissionMode: 'yolo',
     });
     const turn = startTurn(adminUser.id, adminDevice.id, session.id, {
       message: 'Check workspace admin MCP bridge',

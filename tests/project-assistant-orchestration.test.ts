@@ -388,6 +388,8 @@ export default function (pi) {
   try {
     const parent = w.createSession(owner.id, ownerDevice.id, project.id, {
       title: 'Top Project Assistant',
+      mode: 'host',
+      permissionMode: 'yolo',
       scopeId: scope.id,
       connectionId: agyConn.id,
       model: 'gemini-4-hydrogen'
@@ -403,6 +405,8 @@ export default function (pi) {
 
     const child = w.createSession(owner.id, ownerDevice.id, project.id, {
       title: 'Child Subagent Session',
+      mode: 'host',
+      permissionMode: 'yolo',
       parentSessionId: parent.id,
       scopeId: scope.id,
       connectionId: agyConn.id,

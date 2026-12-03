@@ -1094,12 +1094,13 @@ export default function(pi) {
   s.put('connections',{id:agyConn.id,projects:[]});
   assert.equal((await request('GET',`/projects/${p.id}/connections/${agyConn.id}/models`,undefined,operator,operatorDevice)).statusCode,404);
   s.put('connections',{id:agyConn.id,projects:[p.id]});
-  assert.equal((await request('GET',`/projects/${p.id}/connections/${agyConn.id}/models`,undefined,operator,operatorDevice)).statusCode,200);
+  assert.equal((await request('GET',`/projects/${p.id}/connections/${agyConn.id}/models`,undefined,operator,operatorDevice)).statusCode,404);
 
   const chatRes=await request('POST',`/projects/${p.id}/sessions`,{
    title:'Agy workspace chat',
    scopeId:scope.id,
    mode:'host',
+   permissionMode:'yolo',
    connectionId:agyConn.id,
    model:'gemini-4-hydrogen',
    thinkingLevel:'medium'

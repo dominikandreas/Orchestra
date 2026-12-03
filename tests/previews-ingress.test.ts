@@ -101,6 +101,7 @@ test('previewLink and main-origin preview ingress fail closed by default without
  });
 
  await withEnv({
+  RELAY_BASE_URL:'https://orchestra.ddienlin.de',
   RELAY_PREVIEW_URL:undefined,
   ORCHESTRA_PREVIEW_URL:undefined,
   RELAY_ALLOW_SAME_ORIGIN_PREVIEW:undefined,
@@ -152,6 +153,7 @@ test('isolated preview-origin server handles /open, /claim, HTTP & WS proxying, 
   const previewOrigin=`http://127.0.0.1:${previewPort}`;
 
   await withEnv({
+   RELAY_BASE_URL:'https://orchestra.ddienlin.de',
    RELAY_PREVIEW_URL:previewOrigin,
    RELAY_ALLOW_SAME_ORIGIN_PREVIEW:undefined
   },async()=>{
@@ -215,6 +217,7 @@ test('isolated preview-origin server handles /open, /claim, HTTP & WS proxying, 
       `Connection: Upgrade\r\n`+
       `Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n`+
       `Sec-WebSocket-Version: 13\r\n`+
+      `Origin: ${previewOrigin}\r\n`+
       `Cookie: ${cookieHeader}\r\n\r\n`
      );
     });
@@ -251,7 +254,7 @@ test('same-origin opt-in previewLink returns external base URL ingress without i
   name:'mock-preview'
  });
 
- await withEnv({RELAY_PREVIEW_URL:undefined,RELAY_ALLOW_SAME_ORIGIN_PREVIEW:'1'},async()=>{
+ await withEnv({RELAY_BASE_URL:'https://orchestra.ddienlin.de',RELAY_PREVIEW_URL:undefined,RELAY_ALLOW_SAME_ORIGIN_PREVIEW:'1'},async()=>{
   const link=previewLink(preview,user.id,'https://orchestra.ddienlin.de');
   assert.ok(link.startsWith(`https://orchestra.ddienlin.de/preview/${preview.id}/open#`));
   assert.ok(!link.includes(':4311'));
@@ -276,7 +279,7 @@ test('same-origin opt-in preview ingress serves bootstrap page, claims token, an
   name:'mock-preview-2'
  });
 
- await withEnv({RELAY_PREVIEW_URL:undefined,RELAY_ALLOW_SAME_ORIGIN_PREVIEW:'1'},async()=>{
+ await withEnv({RELAY_BASE_URL:'http://localhost:4310',RELAY_PREVIEW_URL:undefined,RELAY_ALLOW_SAME_ORIGIN_PREVIEW:'1'},async()=>{
   const link=previewLink(preview,user.id,'http://localhost:4310');
   const rawToken=link.split('#')[1];
   assert.ok(rawToken);

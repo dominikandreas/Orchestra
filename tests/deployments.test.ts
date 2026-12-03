@@ -145,6 +145,7 @@ test('deploymentLink and previewLink fail closed by default, support isolated RE
   });
 
   await withEnv({
+    RELAY_BASE_URL:'https://orchestra.example.com',
     RELAY_PREVIEW_URL:undefined,
     ORCHESTRA_PREVIEW_URL:undefined,
     RELAY_ALLOW_SAME_ORIGIN_PREVIEW:undefined,
@@ -163,6 +164,7 @@ test('deploymentLink and previewLink fail closed by default, support isolated RE
   });
 
   await withEnv({
+    RELAY_BASE_URL:'https://orchestra.example.com',
     RELAY_PREVIEW_URL:'https://orchestra.example.com',
     RELAY_ALLOW_SAME_ORIGIN_PREVIEW:undefined
   },async()=>{
@@ -170,6 +172,7 @@ test('deploymentLink and previewLink fail closed by default, support isolated RE
   });
 
   await withEnv({
+    RELAY_BASE_URL:'https://orchestra.example.com',
     RELAY_PREVIEW_URL:'https://preview.example.com',
     RELAY_ALLOW_SAME_ORIGIN_PREVIEW:undefined
   },async()=>{
@@ -187,6 +190,7 @@ test('deploymentLink and previewLink fail closed by default, support isolated RE
   });
 
   await withEnv({
+    RELAY_BASE_URL:'https://orchestra.example.com',
     RELAY_PREVIEW_URL:undefined,
     RELAY_ALLOW_SAME_ORIGIN_PREVIEW:'1'
   },async()=>{

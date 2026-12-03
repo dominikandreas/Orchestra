@@ -69,13 +69,13 @@ export function registerDeploymentRoutes(app: FastifyInstance, ctx: AppContext):
   const handleDeploymentLink = (req: any) => {
     const p = getDeploymentEntity(req, req.params.id);
     if (p.status !== 'running') throw Error('Deployment is not running');
-    return { url: deploymentLink(p, ctx.user(req).id, ctx.base(req)) };
+    return { url: deploymentLink(p, ctx.user(req).id, () => ctx.base(req)) };
   };
   app.post('/api/deployments/:id/link', handleDeploymentLink);
   app.post('/api/previews/:id/link', (req: any) => {
     const p = getDeploymentEntity(req, req.params.id);
     if (p.status !== 'running') throw Error('Preview is not running');
-    return { url: previewLink(p, ctx.user(req).id, ctx.base(req)) };
+    return { url: previewLink(p, ctx.user(req).id, () => ctx.base(req)) };
   });
 
   const handleDeploymentLogs = async (req: any) => {

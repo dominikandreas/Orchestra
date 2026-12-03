@@ -1,3 +1,4 @@
+import '../src/server/exclusive-writer.js';
 // Exports committed installation history only. Never activates a deployment.
 import {resolve,join} from 'node:path';
 import {git,locked} from '../src/server/git.js';

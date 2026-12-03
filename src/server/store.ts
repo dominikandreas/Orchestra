@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, readFileSync, writeFileSync, linkSync, unlinkSync } from 'node:fs';
-import { resolve, join } from 'node:path';
+import { join } from 'node:path';
+import { resolveDataDir } from './data-dir.js';
 import { randomBytes, createHash, createCipheriv, createDecipheriv, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 
@@ -11,10 +12,21 @@ for (const [name, value] of Object.entries(process.env)) {
  }
 }
 
-export const dataDir = resolve(process.env.RELAY_DATA_DIR || process.env.ORCHESTRA_DATA_DIR || '.data');
+export const dataDir = resolveDataDir();
 mkdirSync(dataDir, { recursive: true, mode: 0o700 });
 
-export const db = new DatabaseSync(join(dataDir, 'relay.sqlite'));
+/**
+ * Isolated job workers open the database read-only. All of their domain
+ * mutations go through authenticated, job-scoped IPC to the single owner
+ * process (see owner-ipc.ts); a write attempted here fails closed.
+ */
+export const storeReadOnly = process.env.RELAY_STORE_ROLE === 'readonly';
+export class StoreReadOnlyError extends Error {
+  constructor(op: string) { super('Store is read-only in this process (' + op + '); route mutations through the owner IPC'); this.name = 'StoreReadOnlyError'; }
+}
+function assertWritable(op: string) { if (storeReadOnly) throw new StoreReadOnlyError(op); }
+
+export const db = new DatabaseSync(join(dataDir, 'relay.sqlite'), storeReadOnly ? { readOnly: true } : {});
 // Concurrent first opens can make journal_mode return SQLITE_BUSY immediately,
 // even with a busy handler. Retry only busy errors and only idempotent startup
 // statements; never retry arbitrary transactions or hide other SQLite errors.
@@ -23,6 +35,7 @@ const startupDeadline = performance.now() + 5000;
 const startupWait = new Int32Array(new SharedArrayBuffer(4));
 try {
  for (;;) {
+  if (storeReadOnly) break;
   try {
    db.exec(`PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS records(kind TEXT NOT NULL,id TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(kind,id)); CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,job TEXT NOT NULL,type TEXT NOT NULL,data TEXT NOT NULL,created TEXT NOT NULL); CREATE INDEX IF NOT EXISTS events_job ON events(job,seq); CREATE INDEX IF NOT EXISTS events_job_type ON events(job,type); PRAGMA user_version=1;`);
    break;
@@ -68,6 +81,7 @@ function cachedSearchStmt(sql: string) {
 }
 
 export function ensureMasterKey(filePath: string): Buffer {
+  if (storeReadOnly) { const k = readFileSync(filePath); if (k.length !== 32) throw Error('Invalid master key length'); return k; }
  // Publish only a fully written key: creating the final pathname before writing
  // lets another process read an empty or partially written key at startup.
  const temporary = `${filePath}.${randomUUID()}.tmp`;
@@ -178,10 +192,49 @@ let revision = 1;
 // independent of the cache marker: device/secret reads may refresh their caches
 // before an HTTP request asks for a state validator.
 let revisionDataVersion = Number((dataVersionStmt.get() as any).data_version);
+
+/**
+ * Ordered change feed (owner process). Every committed, non-ephemeral change gets
+ * a strictly increasing sequence number (the store revision). A bounded ring
+ * keeps recent entries with the scope they had at commit time, so deletions and
+ * moves can still be visibility-filtered. A cursor from another epoch (owner
+ * restart) or older than the retained window is expired: consumers must take a
+ * full authorized snapshot instead of replaying.
+ */
+export const storeEpoch = randomUUID();
+export const CHANGE_LOG_LIMIT = Number(process.env.RELAY_CHANGE_LOG_LIMIT) > 0 ? Number(process.env.RELAY_CHANGE_LOG_LIMIT) : 5000;
+export interface ChangeEntry { revision: number; kind: string; id?: string; [scope: string]: any }
+const changeLog: ChangeEntry[] = [];
+let changeLogFloor = revision; // highest revision no longer (or never) retained
+function recordChange(entry: ChangeEntry) {
+  changeLog.push(entry);
+  while (changeLog.length > CHANGE_LOG_LIMIT) changeLogFloor = changeLog.shift()!.revision;
+}
+/** Unscoped marker for writes made outside the owner (unsupported writers). */
+function noteExternalChange() {
+  revision++;
+  recordChange({ revision, kind: '*' });
+}
 export function storeRevision() {
- const version = Number((dataVersionStmt.get() as any).data_version);
- if (version !== revisionDataVersion) { revisionDataVersion = version; revision++; }
- return revision;
+  const version = Number((dataVersionStmt.get() as any).data_version);
+  if (version !== revisionDataVersion) { revisionDataVersion = version; noteExternalChange(); }
+  return revision;
+}
+/** Entries after the cursor, or null when it is expired or invalid (take a snapshot). */
+export function changesSince(epoch: string | undefined, cursor: number): ChangeEntry[] | null {
+  storeRevision();
+  if (epoch !== storeEpoch || !Number.isSafeInteger(cursor) || cursor < changeLogFloor || cursor > revision) return null;
+  return changeLog.filter((e) => e.revision > cursor);
+}
+
+// Streams re-validate their authorization synchronously on the commit path, before
+// any stream-visible notification is dispatched, so a committed revocation closes
+// matching streams and no further data is enqueued for them (bytes already
+// handed to the socket may still arrive).
+const authorityListeners = new Set<(change: ChangeEntry) => void>();
+export function onCommittedChange(fn: (change: ChangeEntry) => void): () => void {
+  authorityListeners.add(fn);
+  return () => { authorityListeners.delete(fn); };
 }
 
 interface PendingChange {
@@ -203,7 +256,7 @@ const EPHEMERAL_KINDS = new Set(['locks', 'triggers', 'workspaceLeases', 'worksp
 function dispatchChange(change: PendingChange) {
  if (!EPHEMERAL_KINDS.has(change.kind)) revision++;
  const row = change.row;
- eventBus.emit('change', {
+ const entry: ChangeEntry = {
   revision,
   kind: change.kind,
   id: change.id,
@@ -220,7 +273,10 @@ function dispatchChange(change: PendingChange) {
   ownerId: row?.ownerId,
   shared: row?.shared,
   projects: row?.projects
- });
+ };
+ if (!EPHEMERAL_KINDS.has(change.kind)) recordChange(entry);
+ for (const fn of [...authorityListeners]) { try { fn(entry); } catch {} }
+ eventBus.emit('change', entry);
 }
 
 function emitChange(kind: string, id: string, row?: Row) {
@@ -253,6 +309,7 @@ export function findDeviceByHash(tokenHash: string): Row | undefined {
 }
 
 export function put(kind: string, entry: Partial<Row> & { id?: string }): Row {
+ assertWritable('put');
  if (kind === 'projects' && entry.id === GLOBAL_WORKSPACE_PROJECT_ID) throw Error('Reserved project ID');
  if (txDepth === 0) return transaction(() => put(kind, entry));
  const old = entry.id ? get(kind, entry.id) : undefined;
@@ -266,6 +323,7 @@ export function put(kind: string, entry: Partial<Row> & { id?: string }): Row {
 }
 
 export function del(kind: string, id: string): void {
+ assertWritable('del');
  // Keep the scope used for deletion notifications consistent with the row
  // actually deleted, including when another SQLite connection is writing.
  if (txDepth === 0) return transaction(() => del(kind, id));
@@ -290,6 +348,7 @@ function runTransactionCallback<T>(fn: () => T): T {
 }
 
 export function transaction<T>(fn: () => T): T {
+ assertWritable('transaction');
  if (txDepth === 0) {
   db.exec('BEGIN IMMEDIATE');
   txDepth = 1;
@@ -345,6 +404,7 @@ export const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 export const token = () => randomBytes(32).toString('base64url');
 
 export function event(job: string, type: string, data: any) {
+ assertWritable('event');
  const now = new Date().toISOString();
  const redacted = redact(data);
  const info = insertEventStmt.run(job, type, JSON.stringify(redacted), now);
@@ -437,10 +497,12 @@ export function maxEventSeq(job: string): number {
 }
 
 export function copyEvents(fromJob: string, toJob: string) {
+ assertWritable('copyEvents');
  copyEventsStmt.run(toJob, fromJob);
 }
 
 export function deleteEventsForJob(jobId: string): number {
+ assertWritable('deleteEventsForJob');
  if (!jobId) return 0;
  const info = deleteEventsForJobStmt.run(jobId);
  return Number(info.changes || 0);

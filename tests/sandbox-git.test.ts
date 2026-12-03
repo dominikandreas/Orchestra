@@ -1,6 +1,6 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readFile, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createTempRoot, cleanupTempRoot } from './helpers/temp-dir.js';
@@ -271,6 +271,7 @@ if [ "$cmd" = "exec" ]; then
   fi
   exit 0
 fi
+if [ "$cmd" = "inspect" ]; then printf '[{"Type":"tmpfs","Source":"tmpfs","Destination":"/workspace/.git","Mode":"ro","RW":false}]'; fi
 exit 0
 `;
  await writeFile(join(binDir, 'docker'), mockDocker, { mode: 0o755 });
@@ -327,4 +328,156 @@ exit 0
   process.getuid = prevGetuid;
   process.getgid = prevGetgid;
  }
+});
+
+
+async function withMockDocker<T>(script: string, fn: (logFile: string, root: string) => Promise<T>): Promise<T> {
+  const root = await mkdtemp(join(suiteRoot, 'mask-docker-'));
+  const binDir = join(root, 'bin');
+  const logFile = join(root, 'docker.log');
+  await mkdir(binDir, { recursive: true });
+  await writeFile(join(binDir, 'docker'), `#!/bin/sh\n${script.replaceAll('$LOG', `'${logFile}'`)}`, { mode: 0o755 });
+  const prevPath = process.env.PATH;
+  process.env.PATH = `${binDir}:${prevPath}`;
+  try { return await fn(logFile, root); } finally { process.env.PATH = prevPath; }
+}
+const logLines = async (f: string) => existsSync(f) ? (await readFile(f, 'utf8')).trim().split('\n').filter(Boolean) : [];
+
+test('startSandbox always masks /workspace/.git (dir, file, missing) and rejects symlinks without touching host metadata', async () => {
+  await withMockDocker(`printf '%s\\n' "$*" >> $LOG\nif [ "$1" = "inspect" ]; then\n case "$4" in\n  mask-file*) printf '[{"Type":"bind","Source":"/dev/null","Destination":"/workspace/.git","Mode":"ro","RW":false}]' ;;\n  *) printf '[{"Type":"tmpfs","Source":"tmpfs","Destination":"/workspace/.git","Mode":"ro","RW":false}]' ;;\n esac\nfi\nexit 0\n`, async (log, root) => {
+    const dirRepo = join(root, 'dir-repo');
+    await mkdir(join(dirRepo, '.git'), { recursive: true });
+    await writeFile(join(dirRepo, '.git', 'config'), 'https://user:token@example.com/x.git');
+
+    const fileRepo = join(root, 'file-repo');
+    await mkdir(fileRepo, { recursive: true });
+    await writeFile(join(fileRepo, '.git'), 'gitdir: /somewhere/bare/worktrees/w1\n');
+
+    const bareRepo = join(root, 'bare-repo');
+    await mkdir(bareRepo, { recursive: true });
+
+    const linkRepo = join(root, 'link-repo');
+    await mkdir(linkRepo, { recursive: true });
+    await symlink(join(dirRepo, '.git'), join(linkRepo, '.git'));
+    const danglingRepo = join(root, 'dangling-repo');
+    await mkdir(danglingRepo, { recursive: true });
+    await symlink('/nonexistent/host/.git', join(danglingRepo, '.git'));
+
+    for (const readOnly of [true, false]) {
+      await dockerMod.startSandbox('mask-dir', dirRepo, 'node:24-bookworm', readOnly);
+      await dockerMod.startSandbox('mask-file', fileRepo, 'node:24-bookworm', readOnly);
+      await dockerMod.startSandbox('mask-missing', bareRepo, 'node:24-bookworm', readOnly);
+    }
+    const runs = (await logLines(log)).filter((l) => l.startsWith('run '));
+    assert.equal(runs.length, 6);
+    const kinds = { dir: 0, file: 0, missing: 0 };
+    for (const line of runs) {
+      assert.ok(!line.includes('/orchestra-git'), 'no bare-repo/common-dir mount may exist in the sandbox');
+      assert.doesNotMatch(line, /source=[^, ]*\/\.git(,| )/, 'host .git path must never be a mount source');
+      const masks = line.match(/target=\/workspace\/\.git|--tmpfs \/workspace\/\.git/g) || [];
+      assert.equal(masks.length, 1, 'exactly one .git mask per sandbox');
+      if (line.includes('--name mask-dir ')) { kinds.dir++; assert.match(line, /--tmpfs \/workspace\/\.git:ro,noexec,nosuid,nodev/); }
+      if (line.includes('--name mask-file ')) { kinds.file++; assert.match(line, /type=bind,source=\/dev\/null,target=\/workspace\/\.git,readonly/); }
+      if (line.includes('--name mask-missing ')) { kinds.missing++; assert.match(line, /--tmpfs \/workspace\/\.git:ro,noexec,nosuid,nodev/); }
+    }
+    assert.deepEqual(kinds, { dir: 2, file: 2, missing: 2 });
+    // Every start is followed by a host-side proof against the container's actual
+    // mount table; no command is executed inside the container itself.
+    const verifies = (await logLines(log)).filter((l) => l.startsWith('inspect --format {{json .Mounts}} mask-'));
+    assert.equal(verifies.length, 6);
+    assert.ok(!(await logLines(log)).some((l) => l.startsWith('exec ')), 'sandbox startup must not exec inside the container');
+
+    // Host metadata is unchanged; missing .git became an empty dir created by the lock holder.
+    assert.equal(await readFile(join(dirRepo, '.git', 'config'), 'utf8'), 'https://user:token@example.com/x.git');
+    assert.equal(await readFile(join(fileRepo, '.git'), 'utf8'), 'gitdir: /somewhere/bare/worktrees/w1\n');
+    assert.ok((await lstat(join(bareRepo, '.git'))).isDirectory());
+
+    // Symlinked .git (valid or dangling) fails closed before docker is invoked.
+    const before = (await logLines(log)).length;
+    for (const repo of [linkRepo, danglingRepo]) {
+      await assert.rejects(dockerMod.startSandbox('mask-link', repo, 'node:24-bookworm'), /Unsupported sandbox Git metadata/);
+    }
+    assert.equal((await logLines(log)).length, before);
+    assert.equal(await readlink(join(linkRepo, '.git')), join(dirRepo, '.git'));
+    assert.equal(await readlink(join(danglingRepo, '.git')), '/nonexistent/host/.git');
+
+    // Mount-option injection through the path is rejected.
+    const comma = join(root, 'evil,readonly=false');
+    await mkdir(join(comma, '.git'), { recursive: true });
+    await assert.rejects(dockerMod.startSandbox('mask-comma', comma, 'node:24-bookworm'), /Unsupported characters/);
+  });
+});
+
+test('startSandbox verifies the mask against container mounts and tears the container down when verification fails', async () => {
+  await withMockDocker(`printf '%s\\n' "$*" >> $LOG\nif [ "$1" = "inspect" ]; then printf '[]'; fi\nexit 0\n`, async (log, root) => {
+    const repo = join(root, 'repo');
+    await mkdir(join(repo, '.git'), { recursive: true });
+    await assert.rejects(dockerMod.startSandbox('mask-bad', repo, 'node:24-bookworm', true), /mask verification failed/);
+    assert.ok((await logLines(log)).includes('rm -f mask-bad'), 'unverified container must be removed');
+  });
+});
+
+test('startSandbox serializes per worktree path and per container name', async () => {
+  // `run` records begin/end around a short sleep so interleaving would be visible.
+  const script = `if [ "$1" = run ]; then\n n="$4"\n echo "begin $n" >> $LOG\n sleep 0.2\n echo "end $n" >> $LOG\nfi\nif [ "$1" = "inspect" ]; then printf '[{"Type":"tmpfs","Source":"tmpfs","Destination":"/workspace/.git","Mode":"ro","RW":false}]'; fi
+exit 0\n`;
+  await withMockDocker(script, async (log, root) => {
+    const a = join(root, 'a'); const b = join(root, 'b');
+    await mkdir(join(a, '.git'), { recursive: true });
+    await mkdir(join(b, '.git'), { recursive: true });
+    const aLink = join(root, 'a-link');
+    await symlink(a, aLink);
+
+    // Same canonical path (one via a symlinked alias), different container names.
+    await Promise.all([
+      dockerMod.startSandbox('ser-1', a, 'node:24-bookworm', true),
+      dockerMod.startSandbox('ser-2', aLink, 'node:24-bookworm', true),
+      dockerMod.startSandbox('ser-3', a, 'node:24-bookworm', true)
+    ]);
+    let lines = await logLines(log);
+    assert.equal(lines.length, 6);
+    for (let i = 0; i < lines.length; i += 2) {
+      assert.match(lines[i], /^begin ser-\d$/);
+      assert.equal(lines[i + 1], lines[i].replace('begin', 'end'), 'create calls on one worktree must not interleave');
+    }
+
+    // Same container name, different paths.
+    await rm(log);
+    await Promise.all([
+      dockerMod.startSandbox('same-name', a, 'node:24-bookworm', true),
+      dockerMod.startSandbox('same-name', b, 'node:24-bookworm', true)
+    ]);
+    lines = await logLines(log);
+    assert.deepEqual(lines, ['begin same-name', 'end same-name', 'begin same-name', 'end same-name']);
+
+    // Independent worktrees and names still run concurrently.
+    await rm(log);
+    await Promise.all([
+      dockerMod.startSandbox('par-a', a, 'node:24-bookworm', true),
+      dockerMod.startSandbox('par-b', b, 'node:24-bookworm', true)
+    ]);
+    lines = await logLines(log);
+    assert.deepEqual(lines.slice(0, 2).sort(), ['begin par-a', 'begin par-b']);
+
+    // A failure releases the lock for later callers.
+    await assert.rejects(dockerMod.startSandbox('ser-x', join(root, 'does-not-exist'), 'node:24-bookworm'));
+    await dockerMod.startSandbox('ser-4', a, 'node:24-bookworm', true);
+  });
+});
+
+test('defaultSandboxImage honours ORCHESTRA_SANDBOX_IMAGE, then RELAY_SANDBOX_IMAGE, then node:24-bookworm', async () => {
+  const { defaultSandboxImage } = await import('../src/server/sandbox-image.js');
+  const prev = { o: process.env.ORCHESTRA_SANDBOX_IMAGE, r: process.env.RELAY_SANDBOX_IMAGE };
+  try {
+    delete process.env.ORCHESTRA_SANDBOX_IMAGE; delete process.env.RELAY_SANDBOX_IMAGE;
+    assert.equal(defaultSandboxImage(), 'node:24-bookworm');
+    process.env.RELAY_SANDBOX_IMAGE = 'legacy:1';
+    assert.equal(defaultSandboxImage(), 'legacy:1');
+    process.env.ORCHESTRA_SANDBOX_IMAGE = 'orchestra-sandbox:node24-chrome';
+    assert.equal(defaultSandboxImage(), 'orchestra-sandbox:node24-chrome');
+  } finally {
+    for (const [k, v] of [['ORCHESTRA_SANDBOX_IMAGE', prev.o], ['RELAY_SANDBOX_IMAGE', prev.r]] as const) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  }
 });

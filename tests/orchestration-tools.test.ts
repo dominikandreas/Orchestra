@@ -310,15 +310,21 @@ test('docker startSandbox mounts per-scope npm-cache only for writable sandboxes
  const binDir = join(root, 'mock-bin');
  const dockerLog = join(root, 'docker-args.log');
  await mkdir(binDir, { recursive: true });
- await writeFile(join(binDir, 'docker'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${dockerLog}'\nexit 0\n`, { mode: 0o700 });
+ await writeFile(join(binDir, 'docker'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${dockerLog}'\nif [ "$1" = "inspect" ]; then printf '[{"Type":"tmpfs","Source":"tmpfs","Destination":"/workspace/.git","Mode":"ro","RW":false}]'; fi\nexit 0\n`, { mode: 0o700 });
  const oldPath = process.env.PATH;
  process.env.PATH = `${binDir}:${oldPath}`;
  const wt = await g.createWorktree(repo, 'docker-cache-wt', 'main');
  try {
   await docker.startSandbox('test-rw', wt, 'node:24-bookworm', false, { cacheKey: 'repo-123' });
   await docker.startSandbox('test-ro', wt, 'node:24-bookworm', true, { cacheKey: 'repo-123' });
-  const lines = (await readFile(dockerLog, 'utf8')).trim().split('\n');
+  const allLines = () => readFile(dockerLog, 'utf8').then((t) => t.trim().split('\n'));
+  const runLines = async () => (await allLines()).filter((l) => l.startsWith('run '));
+  const lines = await runLines();
   assert.equal(lines.length, 2);
+  // Each start is followed by a host-side proof against the container's actual mount
+  // table; no command is executed inside the container itself.
+  assert.equal((await allLines()).filter((l) => l.startsWith('inspect --format {{json .Mounts}} test-')).length, 2);
+  assert.ok(!(await allLines()).some((l) => l.startsWith('exec ')), 'sandbox startup must not exec inside the container');
   for (const line of lines) {
    assert.ok(line.includes('type=bind,source=/dev/null,target=/workspace/.git,readonly'));
    assert.ok(!line.includes('/orchestra-git'));
@@ -333,7 +339,7 @@ test('docker startSandbox mounts per-scope npm-cache only for writable sandboxes
   await mkdir(join(plain, '.git'), { recursive: true });
   await writeFile(join(plain, '.git', 'credentials'), 'secret');
   await docker.startSandbox('test-direct', plain, 'node:24-bookworm', true);
-  const directLine = (await readFile(dockerLog, 'utf8')).trim().split('\n')[2];
+  const directLine = (await runLines())[2];
   assert.ok(directLine.includes('--tmpfs /workspace/.git:ro,noexec,nosuid,nodev'));
   assert.ok(!directLine.includes(`source=${plain}/.git`));
   assert.ok(!directLine.includes('/orchestra-git'));
@@ -341,7 +347,7 @@ test('docker startSandbox mounts per-scope npm-cache only for writable sandboxes
   await mkdir(hostile, { recursive: true });
   await symlink(join(plain, '.git'), join(hostile, '.git'));
   await assert.rejects(docker.startSandbox('test-hostile', hostile, 'node:24-bookworm'), /Unsupported sandbox Git metadata/);
-  assert.equal((await readFile(dockerLog, 'utf8')).trim().split('\n').length, 3);
+  assert.equal((await runLines()).length, 3);
 
  } finally {
   process.env.PATH = oldPath;

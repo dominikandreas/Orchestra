@@ -18,13 +18,16 @@ import {
   admin,
   all,
   canProject,
+  changesSince,
   collectSecrets,
   eventBus,
   get,
+  onCommittedChange,
   redact,
   redactText,
   redeemInvite,
   searchEvents,
+  storeEpoch,
   storeRevision,
   type Row
 } from '../store.js';
@@ -172,17 +175,24 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
         flushTimer.unref?.();
       }
     };
+    const offAuthority = onCommittedChange(onChange);
     const sse = openSseStream(
       reply,
       25000,
       () => {
         if (flushTimer) clearTimeout(flushTimer);
+        offAuthority();
         eventBus.off('change', onChange);
       },
       () => {
         const current = get('users', u.id);
         const dev = get('devices', deviceId);
         if (!current || current.disabled || !dev || dev.userId !== current.id) return false;
+        // Ordered replay of anything committed since the last delivered revision.
+        // A null result means the cursor is expired (owner restart or retention
+        // window passed): fall through to the full authorized snapshot below.
+        const missed = changesSince(storeEpoch, latestRev);
+        if (missed) for (const entry of missed) onChange(entry);
         const next = visibleRecords();
         for (const [key, entry] of next) {
           if (recordSnapshot.get(key)?.value !== entry.value) onChange({ ...entry.row, kind: entry.kind, revision: storeRevision() });

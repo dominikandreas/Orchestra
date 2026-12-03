@@ -435,3 +435,65 @@ passed 3/3; `npm run build` passed with a Vite chunk-size warning; and
 `ORCHESTRA_TEST_CONCURRENCY=2 npm test` passed 417, skipped 6, failed 0 (423
 total). `npm ci` reported 7 dependency vulnerabilities (1 moderate, 3 high,
 3 critical); no audit remediation was attempted.
+
+## Owner/IPC/signal/SSE continuation (approved decisions 1–3)
+
+Implemented the approved single-owner contract on this branch:
+
+1. Owner lock + no direct worker writes. `src/server/owner-lock.ts` (SQLite
+   EXCLUSIVE lifetime lock on `owner.lock`, `tryAcquireOwnerLock` fails closed
+   with `OwnerLockError`) is acquired in `src/server/index.ts` at server start
+   (second server exits 1). `src/server/store.ts` gains
+   `RELAY_STORE_ROLE=readonly` (`StoreReadOnlyError` in `put/del/transaction/
+   event`) and `storeReadOnly()`. Job workers are forked read-only with a
+   per-job capability (`ORCHESTRA_JOB_ID/ORCHESTRA_JOB_TOKEN/
+   ORCHESTRA_OWNER_SOCKET`); `src/server/worker.ts` routes `propose_resource`,
+   `propose_workflow`, `host_terminal` through authenticated owner IPC and only
+   reads SQLite directly. `src/server/cli.ts` uses the same IPC when an owner
+   socket exists (8s timeout, fail-closed on unreachable owner) and only writes
+   directly when the lock is free. Direct SQLite writers outside this remain
+   outside the threat model (documented in the delivery-boundary plan).
+2. Owner IPC. `src/server/owner-client.ts` (`ownerCall`, line-delimited
+   JSON-RPC, 4MB cap, `OwnerUnavailableError` with `outcomeUnknown` on
+   timeout) and `src/server/owner-ipc.ts` (`startOwnerIpc`, socket dir 0700,
+   socket 0600). Job ops re-validate live job/author/project access
+   (`canOperate`) so revoked authors stop worker writes immediately;
+   `proposeHostAction` commits proposal + admin action + event in one owner
+   transaction (execution still requires admin approval). CLI ops use a
+   0600 file token (`owner-cli.token`) with constant-time comparison.
+3. Job signals. `src/server/jobs.ts` `withJobSignalLock` serializes
+   steer/followup/cancel/settings per job; `signalJobAuthorized` and
+   `deliverJobSettingsAuthorized` re-read job/actor/device/project inside the
+   lock (stale signals rejected: 401 revoked device, 403 access/admin,
+   400 not-running). Routes in `src/server/routes/jobs.ts` (action + thinking
+   level) call the authorized entry points. Distinguishes 404 missing job from
+   403 forbidden target.
+4. SSE authority. `src/server/store.ts` dispatches committed changes to
+   `authorityListeners` synchronously, then the legacy event bus; job events
+   are dispatched post-commit as well (`changesSince/storeEpoch`,
+   `CHANGE_LOG_LIMIT=5000`, expired/future cursor => null => full authorized
+   snapshot). `src/server/routes/core.ts` and `src/server/routes/jobs.ts`
+   subscribe via `onCommittedChange`; heartbeats replay `changesSince` and
+   take a full snapshot when the cursor is expired.
+5. Sandbox mounts. Removed the host `.git` bind-mount from
+   `src/server/workspace-runtime.ts`; Docker sandbox logic already always
+   masks `/workspace/.git` and `/orchestra-git/config`. Git inside the sandbox
+   not working is the accepted trade-off (host performs Git ops).
+6. Previews. Per-deployment origins are already implemented
+   (`src/server/preview-origin.ts`, `src/server/deployments.ts`): exact
+   `<label>.<base>` matching, unknown host => 421, cross-origin claim => 403,
+   service-worker scripts => 403, `Set-Cookie` stripped upstream.
+
+New runnable proofs: `tests/browser/preview-isolation.mjs` (dependency-free
+CDP via built-in WebSocket, same-profile two hostile deployments, asserts
+cross-deployment fetch/cookie/storage/SW/WS isolation; SKIP without Chrome)
+and `tests/docker/sandbox-git-mask.mjs` (SKIP without docker/image); npm
+scripts `test:browser` and `test:docker` added to `package.json`.
+`tests/owner-isolation.test.ts` (7/7 passing): second-owner fail-closed +
+reacquire, read-only worker child throws `StoreReadOnlyError`, IPC
+round-trip + cross-job/stale rejection, CLI token auth, signal-lock ordering
++ stale-signal refusal + revoked-device cancel, synchronous revocation
+delivery + ordered replay, no host `.git` mount in the runtime source.
+
+Remaining in this continuation: `npm run build`, full
+`ORCHESTRA_TEST_CONCURRENCY=2 npm test`, commit, fresh independent review.

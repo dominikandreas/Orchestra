@@ -2,21 +2,22 @@ import type { FastifyInstance } from 'fastify';
 import { existsSync } from 'node:fs';
 import { z } from 'zod';
 import {
+
+  deliverJobSettingsIfRunning,
   enqueue,
   forkJob,
   isReadOnlyJob,
   jobDiff,
-  signalJob,
+  signalJobAuthorized,
   structuredJobDiff,
   structuredJobFileDiff,
   submitChangeForJob,
-  updateJobSettings,
   visibleAgent
 } from '../jobs.js';
 import { coalesceEvents, makeEtag, openSseStream, sendNotModifiedIfMatch, summarizeCheck, summarizeJobDetail } from '../protocol.js';
 import { usable } from '../providers.js';
 import { jobActionRequiresAdmin, reactivateJobPipeline } from '../job-action-policy.js';
-import { admin, all, allEvents, audit, canOperate, canProject, del, event, eventBus, events, get, maxEventSeq, put, redact, storeRevision, transaction } from '../store.js';
+import { admin, all, allEvents, audit, canOperate, canProject, del, event, eventBus, events, get, maxEventSeq, onCommittedChange, put, redact, storeRevision, transaction } from '../store.js';
 import { attachmentSchema, id, imageSchema, kind, optId, optMode, optThinking, str, thinking, type AppContext } from './context.js';
 
 export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
@@ -155,11 +156,16 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
         sse.send({ revision: ev.revision, kind: ev.kind, id: ev.id }, 'job_update', ev.revision);
       }
     };
+    // Revocation and job/check updates arrive synchronously on the commit path
+    // (owner authority); job events are also emitted in the owner process now that
+    // worker writes are routed through the owner IPC.
+    const offAuthority = onCommittedChange(onChange);
     const sse = openSseStream(
       reply,
       15000,
       () => {
         eventBus.off(channel, onNewEvent);
+        offAuthority();
         eventBus.off('change', onChange);
       },
       poll,
@@ -210,9 +216,9 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
       audit(actor.id, 'job.configure', fresh.id);
       return result;
     });
-    // Runtime delivery remains separate from the database transaction; see the
-    // documented signal-identity race for running jobs.
-    if (b.thinkingLevel) updateJobSettings(j.id, b.thinkingLevel);
+    // Live delivery only when the job is actually running; the persisted value
+    // above is honored on resume either way.
+    if (b.thinkingLevel) await deliverJobSettingsIfRunning(j.id, req.device.userId, req.device.id, b.thinkingLevel);
     return updated;
   });
 
@@ -224,7 +230,7 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
     return forked;
   });
 
-  app.post('/api/jobs/:id/action', (req: any) => {
+  app.post('/api/jobs/:id/action', async (req: any) => {
     const j = ctx.entity(req, 'jobs', req.params.id, true);
     const actor = ctx.user(req);
     if (jobActionRequiresAdmin(j, actor)) ctx.needAdmin(req);
@@ -241,7 +247,9 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
       })
     );
     if (['cancel', 'steer', 'followup'].includes(b.action)) {
-      signalJob(j.id, b.action, b.text, b.images, b.attachments);
+      // Authorize and deliver under the same per-job lock with a fresh re-read
+      // at delivery time; stale signals are rejected (approved decision 3).
+      await signalJobAuthorized(j.id, actor.id, req.device.id, b.action, b.text, b.images, b.attachments);
       if (b.action === 'cancel') audit(ctx.user(req).id, 'job.cancel', j.id);
       return { ok: true };
     }

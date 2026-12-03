@@ -10,6 +10,12 @@ import { attachAgyBridge,createAgyToolBridge,type AgyToolSpec,type AgyTurnBridge
 import { loadRuleTemplate } from './assistant-rules.js';
 import { startSandbox,stopSandbox,dockerExec } from './docker.js';
 import { proposeAction } from './admin-control.js';
+import { workerCall } from './owner-client.js';
+// Worker mutations are routed through the owner IPC when this process was spawned
+// as a job worker (ORCHESTRA_JOB_ID set with a per-job capability token). Direct
+// store writes are read-only-blocked there; the owner validates job scope.
+const workerJobId = process.env.ORCHESTRA_JOB_ID || '';
+const workerUsesOwnerIpc = Boolean(workerJobId && process.env.ORCHESTRA_JOB_TOKEN && process.env.ORCHESTRA_OWNER_SOCKET);
 import { connectMcpServers,selectMcpServers,type ActiveMcpSession } from './mcp.js';
 import { PIPELINE_DECISIONS,adaptiveStagePrompt } from './pipeline-stages.js';
 import { formatPromptsAndSkills } from './agent-context.js';
@@ -72,13 +78,13 @@ try {
  if(agentTools.includes('propose_resource')){
   additionalTools.push({
    name:'propose_resource',label:'Propose resource',description:'Save a versioned draft prompt, skill, or Pi TypeScript extension for this project. Activation is controlled by the dashboard.',parameters:Type.Object({name:Type.String(),kind:Type.Union([Type.Literal('prompt'),Type.Literal('skill'),Type.Literal('extension')]),content:Type.String()}),
-   execute:async(_id:string,args:any)=>{const r=put('resources',{...args,projectId:repo.projectId,authorId:job.authorId,active:false,version:all('resources').filter(r=>r.projectId===repo.projectId&&r.name===args.name).length+1,jobId:id});return {content:[{type:'text',text:`Draft ${r.id} saved. An authorized user must activate it.`}],details:{id:r.id}};}
+   execute:async (_id:string,args:any)=>{const r=(workerUsesOwnerIpc?await workerCall('putResource',{name:args?.name,kind:args?.kind,content:args?.content}):put('resources',{...args,projectId:repo.projectId,authorId:job.authorId,active:false,version:all('resources').filter(r=>r.projectId===repo.projectId&&r.name===args.name).length+1,jobId:id})) as any;return {content:[{type:'text',text:`Draft ${r.id} saved. An authorized user must activate it.`}],details:{id:r.id}};}
   });
  }
  if(agentTools.includes('propose_workflow')){
   additionalTools.push({
    name:'propose_workflow',label:'Propose workflow',description:'Save a disabled workflow draft. A user must enable it in the dashboard.',parameters:Type.Object({name:Type.String(),prompt:Type.String(),kind:Type.Union(['implement','review','address','conflict','test','coverage','improve','adapt','system'].map(x=>Type.Literal(x))),trigger:Type.Union(['schedule','change_created','change_updated','comment','conflict','test_failed'].map(x=>Type.Literal(x))),intervalMinutes:Type.Optional(Type.Number({minimum:5}))}),
-   execute:async(_id:string,args:any)=>{const r=put('workflows',{...args,projectId:repo.projectId,repoId:repo.id,authorId:job.authorId,enabled:false,autonomy:'prepare',intervalMinutes:args.intervalMinutes||60,nextRun:Date.now()+(args.intervalMinutes||60)*60000,jobId:id,...(job.workspaceSessionId?{workspaceSessionId:job.workspaceSessionId}:{}),...(job.workspaceTurnId?{workspaceTurnId:job.workspaceTurnId}:{}),...(job.projectThreadId?{projectThreadId:job.projectThreadId}:{}),...(job.parentProjectThreadId?{parentProjectThreadId:job.parentProjectThreadId}:{}),...(job.parentThreadId?{parentThreadId:job.parentThreadId}:{}),...(job.parentRunId?{parentRunId:job.parentRunId}:{}),...(job.projectRunId?{projectRunId:job.projectRunId}:{})});return {content:[{type:'text',text:`Workflow draft ${r.id} saved for review.`}],details:{id:r.id}};}
+   execute:async (_id:string,args:any)=>{const wfArgs:any={name:args?.name,prompt:args?.prompt,kind:args?.kind,trigger:args?.trigger,intervalMinutes:args?.intervalMinutes};for(const k of ['workspaceSessionId','workspaceTurnId','projectThreadId','parentProjectThreadId','parentThreadId','parentRunId','projectRunId','projectThreadId'] as const){if((job as any)[k]!==undefined)wfArgs[k]=(job as any)[k];}const r=(workerUsesOwnerIpc?await workerCall('putWorkflow',wfArgs):put('workflows',{...args,projectId:repo.projectId,repoId:repo.id,authorId:job.authorId,enabled:false,autonomy:'prepare',intervalMinutes:args.intervalMinutes||60,nextRun:Date.now()+(args.intervalMinutes||60)*60000,jobId:id,...(job.workspaceSessionId?{workspaceSessionId:job.workspaceSessionId}:{}),...(job.workspaceTurnId?{workspaceTurnId:job.workspaceTurnId}:{}),...(job.projectThreadId?{projectThreadId:job.projectThreadId}:{}),...(job.parentProjectThreadId?{parentProjectThreadId:job.parentProjectThreadId}:{}),...(job.parentThreadId?{parentThreadId:job.parentThreadId}:{}),...(job.parentRunId?{parentRunId:job.parentRunId}:{}),...(job.projectRunId?{projectRunId:job.projectRunId}:{})})) as any;return {content:[{type:'text',text:`Workflow draft ${r.id} saved for review.`}],details:{id:r.id}};}
   });
  }
  if(enableHostTerminal){
@@ -89,10 +95,8 @@ try {
     const user=get('users',job.authorId);if(!user||user.disabled)throw Error('Job author unavailable');
     const cwd=args.cwd||job.path||resolve('.');
     const timeout=Math.min(Math.max(1,Number(args.timeout)||120),1800);
-    const action=proposeAction(job.authorId,args.reason,{kind:'host',command:args.command,cwd,timeout});
-    put('adminActions',{id:action.id,jobId:job.id});
+    const action=(workerUsesOwnerIpc?await workerCall('proposeHostAction',{command:args.command,reason:args.reason,cwd,timeout}):(()=>{const a=proposeAction(job.authorId,args.reason,{kind:'host',command:args.command,cwd,timeout});put('adminActions',{id:a.id,jobId:job.id});event(job.id,'action_proposed',{actionId:a.id,command:args.command,reason:args.reason});return a;})()) as any;
     send('notice',`Host command proposed (Action ${action.id}): "${args.command}". Awaiting administrator approval in Approvals dashboard...`);
-    event(job.id,'action_proposed',{actionId:action.id,command:args.command,reason:args.reason});
     const decisionResult=await waitForStoreCondition({
      kinds:['adminActions','jobs'],
      fallbackIntervalMs:500,
@@ -129,7 +133,7 @@ try {
    execute:async(_id:string,args:any)=>{const skill=indexedSkills.find(s=>s.id===args.nameOrId||s.name===args.nameOrId);if(!skill)throw Error(`Skill "${args.nameOrId}" not found`);return {content:[{type:'text',text:JSON.stringify({id:skill.id,name:skill.name,description:skill.description,content:skill.content})}],details:{id:skill.id}};}
   });
  }
- if(job.deploymentId){additionalTools.length=0;additionalTools.push({name:'propose_deployment_connection',label:'Propose deployment connection',description:'Save an unapproved, immutable host connection draft. This never executes the connection or authorizes operations.',parameters:Type.Object({content:Type.String(),notes:Type.String(),checkoutPaths:Type.Array(Type.String())}),execute:async(_id:string,args:any)=>{const user=get('users',job.authorId);if(!user)throw Error('Job owner unavailable');requireExternalAdmin(user);const c=saveConnectionDraft(job.deploymentId,args,user,id);return {content:[{type:'text',text:`Draft ${c.id} saved, digest ${c.digest}. Administrator review is required before any host execution.`}],details:{id:c.id,digest:c.digest}};}});}
+ if(job.deploymentId){additionalTools.length=0;additionalTools.push({name:'propose_deployment_connection',label:'Propose deployment connection',description:'Save an unapproved, immutable host connection draft. This never executes the connection or authorizes operations.',parameters:Type.Object({content:Type.String(),notes:Type.String(),checkoutPaths:Type.Array(Type.String())}),execute:async(_id:string,args:any)=>{const c=(workerUsesOwnerIpc?await workerCall('proposeConnectionDraft',{deploymentId:job.deploymentId,content:args?.content,notes:args?.notes,checkoutPaths:args?.checkoutPaths}):(()=>{const user=get('users',job.authorId);if(!user)throw Error('Job owner unavailable');requireExternalAdmin(user);return saveConnectionDraft(job.deploymentId,args,user,id);})()) as any;return {content:[{type:'text',text:`Draft ${c.id} saved, digest ${c.digest}. Administrator review is required before any host execution.`}],details:{id:c.id,digest:c.digest}};}});}
  const planningStage=['design','research'].includes(job.pipelineStage);
  const adaptiveStage=job.pipelineMode==='adaptive'&&job.pipelineId&&job.pipelineStage;
  let decision:any=null;let choosingNext=false;

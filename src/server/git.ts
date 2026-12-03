@@ -9,6 +9,7 @@ import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { StringDecoder } from 'node:string_decoder';
 import { dataDir, get, put, all, admin, type Row } from './store.js';
+import { defaultSandboxImage } from './sandbox-image.js';
 
 export async function command(exe: string, args: string[], cwd?: string, timeout = 120000): Promise<string> {
  return (await processOutput(exe, args, cwd, 2 * 1024 * 1024, timeout)).trim();
@@ -100,7 +101,7 @@ export async function importRepository(source: string, name: string, projectId: 
   requireReview: true,
   testCommand: '',
   previewCommand: '',
-  image: 'node:24-bookworm',
+  image: defaultSandboxImage(),
   port: 5173
  });
  const path = join(dataDir, 'repos', row.id);

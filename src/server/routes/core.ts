@@ -129,6 +129,13 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
     const dirtyKinds = new Set<string>();
     const dirtyIds = new Set<string>();
     let latestRev = storeRevision();
+    // Worker processes do not publish on this process's event bus. Track only
+    // jobs visible to this user, rather than broadcasting SQLite data_version,
+    // which would reveal activity in unrelated projects.
+    const visibleJobs = () => new Map(all('jobs')
+      .filter((job) => isChangeVisibleToUser({ ...job, kind: 'jobs' }, u.id))
+      .map((job) => [job.id, { row: job, value: JSON.stringify(job) }]));
+    let jobSnapshot = visibleJobs();
     let flushTimer: ReturnType<typeof setTimeout> | undefined;
     const flush = () => {
       flushTimer = undefined;
@@ -164,7 +171,18 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
       () => {
         const current = get('users', u.id);
         const dev = get('devices', deviceId);
-        return Boolean(current && !current.disabled && dev && dev.userId === current.id);
+        if (!current || current.disabled || !dev || dev.userId !== current.id) return false;
+        const next = visibleJobs();
+        for (const [id, entry] of next) {
+          if (jobSnapshot.get(id)?.value !== entry.value) onChange({ ...entry.row, kind: 'jobs', revision: storeRevision() });
+        }
+        for (const [id, entry] of jobSnapshot) {
+          if (!next.has(id) && isChangeVisibleToUser({ ...entry.row, kind: 'jobs' }, u.id)) {
+            onChange({ ...entry.row, kind: 'jobs', revision: storeRevision() });
+          }
+        }
+        jobSnapshot = next;
+        return true;
       },
       1000
     );

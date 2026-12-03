@@ -856,3 +856,20 @@ test('job SSE observes cross-process job and check record changes', async () => 
  assert.equal(events.filter(e => e.event === 'job_update').length, 2);
  assert.ok(events.filter(e => e.event === 'job_update').every(e => e.data.id === job.id));
 });
+
+test('general SSE observes external visible job updates without reporting unrelated jobs', async () => {
+ const visible = store.put('jobs', { projectId: projectA.id, repoId: repoA.id, status: 'queued', kind: 'review' });
+ const hidden = store.put('jobs', { projectId: projectB.id, status: 'queued', kind: 'review' });
+ const writeExternal = (row: any) => execFileSync(process.execPath, ['-e', `const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(process.argv[1]);const row=JSON.parse(process.argv[2]);db.prepare('UPDATE records SET data=? WHERE kind=? AND id=?').run(JSON.stringify(row),'jobs',row.id);db.close()`, join(store.dataDir, 'relay.sqlite'), JSON.stringify(row)]);
+ const events = await readSseUntil('/api/stream', operatorA.token,
+  evs => evs.some(e => e.event === 'invalidate' && e.data?.ids?.includes(visible.id)), 7000,
+  ev => {
+   if (ev.event === 'ready') {
+    writeExternal({ ...hidden, status: 'running' });
+    writeExternal({ ...visible, status: 'running' });
+   }
+  });
+ const invalidations = events.filter(e => e.event === 'invalidate');
+ assert.ok(invalidations.some(e => e.data.ids.includes(visible.id)));
+ assert.ok(invalidations.every(e => !e.data.ids.includes(hidden.id)));
+});

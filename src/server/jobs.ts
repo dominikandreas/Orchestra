@@ -25,7 +25,7 @@ let automationTimer:ReturnType<typeof setInterval>|undefined;
 let deploymentTimer:ReturnType<typeof setInterval>|undefined;
 const jobStopped=(id:string)=>['cancelled','interrupted'].includes(get('jobs',id)?.status);
 const levels=['approve','prepare','auto'];
-export function visibleAgent(user:Row,agentId:string,projectId:string){const a=get('agents',agentId);if(!a||(a.projectId&&(a.projectId!==projectId||!canProject(user,a.projectId))))throw Error('Agent is not available for this project');return a;}
+export function visibleAgent(user:Row,agentId:string,projectId:string){const a=get('agents',agentId);if(!a||(a.projectId&&(a.projectId!==projectId||!canProject(user,a.projectId))))throw Object.assign(new Error('Agent is not available for this project'), {statusCode:400});return a;}
 export function enqueue(input:any,user:Row){
   if(input.kind==='deployment_connection')requireExternalAdmin(user);
   const r=get('repos',input.repoId);
@@ -73,7 +73,7 @@ export function enqueue(input:any,user:Row){
     if(defaultPrompts[kind]){
       promptText=defaultPrompts[kind];
     }else if(!input.attachments?.length&&!input.images?.length&&!agentPrompt){
-      throw Error('Prompt is required');
+      throw Object.assign(new Error('Prompt is required'), {statusCode:400});
     }
   }
 

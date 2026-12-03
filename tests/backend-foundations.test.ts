@@ -177,3 +177,34 @@ test('reentrant transaction uses SAVEPOINTs, defers change events until outermos
   store.eventBus.off('change',listener);
  }
 });
+
+test('device and redaction caches observe writes from another SQLite connection', async () => {
+ const { DatabaseSync } = await import('node:sqlite');
+ const device = store.put('devices', { hash: 'cross-process-hash', userId: 'cache-user' });
+ assert.ok(store.findDeviceByHash('cross-process-hash'));
+ const other = new DatabaseSync(join(store.dataDir, 'relay.sqlite'));
+ try {
+  other.prepare('DELETE FROM records WHERE kind=? AND id=?').run('devices', device.id);
+  assert.equal(store.findDeviceByHash('cross-process-hash'), undefined);
+ } finally { other.close(); }
+});
+
+test('redact walks nested strings without corrupting quotes or object shape', () => {
+ const secret = 'secret-with-"quotes"-and-\\-slashes';
+ const c = store.put('connections', { provider: 'test', secret: store.encrypt({key: secret}) });
+ try {
+  const value = { nested: [`prefix ${secret} suffix`, 42], ok: true };
+  assert.deepEqual(store.redact(value), { nested: ['prefix [REDACTED] suffix', 42], ok: true });
+ } finally { store.del('connections', c.id); }
+});
+
+test('agy connections are unavailable to non-admin and disabled users', async () => {
+ const { usable } = await import('../src/server/providers.js');
+ const operator = store.put('users', { role: 'operator' });
+ const owner = store.put('users', { role: 'owner' });
+ const connection = store.put('connections', { provider: 'agy', ownerId: operator.id, status: 'connected', shared: true, projects: ['p'] });
+ assert.equal(usable(connection.id, operator.id, 'p'), undefined);
+ assert.equal(usable(connection.id, owner.id, 'p')?.id, connection.id);
+ store.put('users', { id: owner.id, disabled: true });
+ assert.equal(usable(connection.id, owner.id, 'p'), undefined);
+});

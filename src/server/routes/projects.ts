@@ -108,10 +108,11 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
         thinkingLevel: optThinking,
         autonomy: optMode,
         kind: kind.default('implement'),
-        tools: z.array(z.string()).optional(),
+        tools: z.array(z.enum(['workspace', 'propose_resource', 'propose_workflow', 'host_terminal'])).optional(),
         mcpServers: z.array(z.string()).optional()
       })
     );
+    if (b.kind === 'system' || b.tools?.includes('host_terminal')) ctx.needAdmin(req);
     const projectId = b.projectId || undefined;
     if (projectId) ctx.entity(req, 'projects', projectId, true);
     else ctx.needAdmin(req);
@@ -150,10 +151,11 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
         thinkingLevel: optThinking,
         autonomy: optMode,
         kind: kind.optional(),
-        tools: z.array(z.string()).optional(),
+        tools: z.array(z.enum(['workspace', 'propose_resource', 'propose_workflow', 'host_terminal'])).optional(),
         mcpServers: z.array(z.string()).optional()
       })
     );
+    if ((b.kind ?? a.kind) === 'system' || (b.tools ?? a.tools)?.includes('host_terminal')) ctx.needAdmin(req);
     if (b.projectId !== undefined) {
       if (b.projectId) ctx.entity(req, 'projects', b.projectId, true);
       else ctx.needAdmin(req);

@@ -21,17 +21,17 @@ export const optThinking = thinking.or(z.literal('')).nullable().optional();
 
 export const imageSchema = z.object({
   type: z.literal('image'),
-  data: z.string(),
-  mimeType: z.string(),
-  name: z.string().optional(),
-  url: z.string().optional()
+  data: z.string().min(1).max(15 * 1024 * 1024),
+  mimeType: z.enum(['image/png', 'image/jpeg', 'image/gif', 'image/webp']),
+  name: z.string().max(255).optional(),
+  url: z.string().max(2048).optional()
 });
 
 export const attachmentSchema = z.object({
-  name: z.string(),
-  size: z.number().optional(),
-  type: z.string().optional(),
-  data: z.string()
+  name: z.string().min(1).max(255),
+  size: z.number().nonnegative().max(512 * 1024).optional(),
+  type: z.string().max(120).optional(),
+  data: z.string().max(512 * 1024)
 });
 
 /** Validate that a string parses as an http: or https: URL. */

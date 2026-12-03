@@ -110,6 +110,12 @@ interface DevicesCache {
 }
 
 let devicesCache: DevicesCache | null = null;
+let cacheDataVersion = -1;
+const dataVersionStmt = db.prepare('PRAGMA data_version');
+function refreshExternalCaches() {
+ const version = Number((dataVersionStmt.get() as any).data_version);
+ if (version !== cacheDataVersion) { invalidateAllCaches(); cacheDataVersion = version; }
+}
 let secretsCache: string[] | null = null;
 let redactPatternsCache: string[] | null = null;
 
@@ -128,6 +134,7 @@ function invalidateAllCaches() {
 }
 
 function getDevicesCache(): DevicesCache {
+ refreshExternalCaches();
  if (devicesCache) return devicesCache;
  const rows = (selectAllStmt.all('devices') as any[]).map((r) => JSON.parse(r.data) as Row);
  const byId = new Map<string, Row>();
@@ -209,6 +216,7 @@ export function findDeviceByHash(tokenHash: string): Row | undefined {
 
 export function put(kind: string, entry: Partial<Row> & { id?: string }): Row {
  if (kind === 'projects' && entry.id === GLOBAL_WORKSPACE_PROJECT_ID) throw Error('Reserved project ID');
+ if (txDepth === 0) return transaction(() => put(kind, entry));
  const old = entry.id ? get(kind, entry.id) : undefined;
  const now = new Date().toISOString();
  const row = { id: randomUUID(), created: now, ...old, ...entry, updated: now } as Row;
@@ -465,13 +473,14 @@ function buildSecretsCache(): { secrets: string[]; patterns: string[] } {
   }
  }
  const secrets = [...new Set(raw)].sort((a, b) => b.length - a.length);
- const patterns = expandSecretVariants(secrets, false);
+ const patterns = expandSecretVariants(secrets, true);
  secretsCache = secrets;
  redactPatternsCache = patterns;
  return { secrets, patterns };
 }
 
 export function collectSecrets(): string[] {
+ refreshExternalCaches();
  return [...(secretsCache ?? buildSecretsCache().secrets)];
 }
 
@@ -484,17 +493,22 @@ export function redactText(input: string, secrets: string[]): string {
 }
 
 export function redact(value: any): any {
- let text = JSON.stringify(value);
- if (text === undefined) return value;
+ refreshExternalCaches();
  const patterns = redactPatternsCache ?? buildSecretsCache().patterns;
- for (const p of patterns) {
-  if (text.includes(p)) text = text.split(p).join('[REDACTED]');
- }
- try {
-  return JSON.parse(text);
- } catch {
-  return '[Redacted output]';
- }
+ const seen = new WeakMap<object, any>();
+ const walk = (item: any): any => {
+  if (typeof item === 'string') {
+   for (const p of patterns) if (item.includes(p)) item = item.split(p).join('[REDACTED]');
+   return item;
+  }
+  if (!item || typeof item !== 'object') return item;
+  if (seen.has(item)) return seen.get(item);
+  const result: any = Array.isArray(item) ? [] : {};
+  seen.set(item, result);
+  for (const [key, val] of Object.entries(item)) result[key] = walk(val);
+  return result;
+ };
+ return walk(value);
 }
 
 // Persist across restarts and share across provider connections on this installation.

@@ -4,7 +4,7 @@ import { saveConnectionDraft,requireExternalAdmin } from './external.js';
 import { join,resolve } from 'node:path';
 import { Type } from 'typebox';
 import { mkdir } from 'node:fs/promises';
-import { get,all,put,dataDir,event,canOperate,waitForStoreCondition } from './store.js';
+import { get,all,put,dataDir,event,canOperate,admin,waitForStoreCondition } from './store.js';
 import { protectExtensionProviderRegistrations,runtime } from './providers.js';
 import { attachAgyBridge,createAgyToolBridge,type AgyToolSpec,type AgyTurnBridge } from './agy-bridge.js';
 import { loadRuleTemplate } from './assistant-rules.js';
@@ -32,6 +32,7 @@ try {
  const agentTools:string[]=job.tools||agent?.tools||['workspace','propose_resource','propose_workflow'];
  const enableWorkspace=agentTools.includes('workspace');
  const enableHostTerminal=job.kind==='system'||agent?.kind==='system'||agentTools.includes('host_terminal');
+ if(enableHostTerminal){const author=get('users',job.authorId);if(!author||author.disabled||!admin(author))throw Error('System jobs require an active administrator');}
  const activeMcpServerIds:string[]|undefined=job.mcpServers||agent?.mcpServers;
  const selectedMcpServers=job.deploymentId?[]:selectMcpServers(all('mcpServers'),repo.projectId,activeMcpServerIds);
  mcpSession=await connectMcpServers(selectedMcpServers,server=>{

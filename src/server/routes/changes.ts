@@ -158,8 +158,8 @@ export function registerChangeRoutes(app: FastifyInstance, ctx: AppContext): voi
         side: z.enum(['old', 'new']).optional(),
         sourceSha: z.string().optional(),
         targetSha: z.string().optional(),
-        images: z.array(imageSchema).optional(),
-        attachments: z.array(attachmentSchema).optional()
+        images: z.array(imageSchema).max(10).optional(),
+        attachments: z.array(attachmentSchema).max(10).optional()
       })
     );
     if (b.path && b.file && b.path !== b.file) throw Error('Comment paths do not match');

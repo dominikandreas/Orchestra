@@ -35,8 +35,8 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
         thinkingLevel: optThinking,
         targetBranch: z.string().optional(),
         sourceBranch: z.string().optional(),
-        images: z.array(imageSchema).optional(),
-        attachments: z.array(attachmentSchema).optional()
+        images: z.array(imageSchema).max(10).optional(),
+        attachments: z.array(attachmentSchema).max(10).optional()
       })
     );
     return enqueue(
@@ -189,8 +189,8 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
       z.object({
         action: z.enum(['cancel', 'steer', 'followup', 'resume', 'approve']),
         text: z.string().max(20000).optional(),
-        images: z.array(imageSchema).optional(),
-        attachments: z.array(attachmentSchema).optional(),
+        images: z.array(imageSchema).max(10).optional(),
+        attachments: z.array(attachmentSchema).max(10).optional(),
         connectionId: z.string().optional(),
         model: z.string().optional(),
         thinkingLevel: thinking.optional()

@@ -185,7 +185,9 @@ export function guardTurnAccess(turn: Row, allowedStatuses: readonly string[] = 
     if (!scope || scope.projectId !== s.projectId) throw Error('Subproject mapping was deleted; permission expired');
     if (scope.revision !== turn.scopeRevision) throw Error('Subproject mapping changed; permission expired');
   }
-  if (!usable(turn.connectionId, turn.authorId, turn.projectId)) throw Error('Provider access revoked');
+  const connection = usable(turn.connectionId, turn.authorId, turn.projectId);
+  if (!connection) throw Error('Provider access revoked');
+  if (connection.provider === 'agy' && (!admin(user) || s.mode !== 'host' || s.permissionMode !== 'yolo')) throw Error('Agy requires an administrator in host YOLO mode');
   return { session: s, user };
 }
 
@@ -221,7 +223,7 @@ export function startTurn(
   if (closing) throw Error('Service is restarting; retry in a moment');
   const s = get('workspaceSessions', sessionId);
   if (!s) throw Error('Session not found');
-  access(userId, deviceId, s.projectId, true);
+  const user = access(userId, deviceId, s.projectId, true);
   const rawMessage = typeof input.message === 'string' ? input.message : '';
   const images = Array.isArray(input.images) && input.images.length ? input.images : undefined;
   const attachments = Array.isArray(input.attachments) && input.attachments.length ? input.attachments : undefined;
@@ -232,6 +234,7 @@ export function startTurn(
   if (!usable(input.connectionId, userId, s.projectId)) {
     throw Error('Choose a connected provider available to this project');
   }
+  if (get('connections', input.connectionId)?.provider === 'agy' && (!admin(user) || s.mode !== 'host' || s.permissionMode !== 'yolo')) throw Error('Agy requires an administrator in host YOLO mode');
   if (mutatingSessions.has(s.id)) {
     throw Object.assign(Error('Session transcript is currently being modified; retry shortly'), { statusCode: 409 });
   }

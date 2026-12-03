@@ -99,6 +99,7 @@ export async function startSandbox(name: string, path: string, image: string, re
   '--mount', `type=bind,source=${path},target=/workspace${readOnly ? ',readonly' : ''}`,
   '--mount', `type=bind,source=${path}/.git,target=/workspace/.git,readonly`,
   '--mount', `type=bind,source=${commonDir},target=/orchestra-git,readonly`,
+  '--mount', 'type=bind,source=/dev/null,target=/orchestra-git/config,readonly',
   '--env', `GIT_DIR=/orchestra-git/${relative(commonDir, gitDir)}`,
   '--env', 'GIT_COMMON_DIR=/orchestra-git',
   '--env', 'GIT_WORK_TREE=/workspace',

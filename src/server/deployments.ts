@@ -667,6 +667,10 @@ async function handleClaimRequest(
 
 function createDeploymentProxy() {
   const proxy = httpProxy.createProxyServer({ ws: true });
+  proxy.on('proxyRes', (response) => {
+    delete response.headers['set-cookie'];
+    delete response.headers['service-worker-allowed'];
+  });
   proxy.on('error', (_err, _req, res: any) => {
     if (res && res.writeHead && !res.headersSent) {
       res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' });
@@ -700,6 +704,10 @@ function createDeploymentProxy() {
       port: number,
       options?: { isSecure?: boolean; forwardedPrefix?: string }
     ) {
+      if (String(req.headers['service-worker'] || '').toLowerCase() === 'script') {
+        sendPlainError(res, 403, 'Service workers are not allowed');
+        return;
+      }
       prepareHeaders(req, options);
       proxy.web(req, res, { target: `http://127.0.0.1:${port}` });
     },

@@ -785,3 +785,27 @@ test('processWatches does not strand watches as triggered when startResumedTurn 
   s.del('agentWatches', w1.id);
   s.del('agentWatches', w2.id);
 });
+
+test('agent resume revalidates execution inputs, author access and device under the write lock', async () => {
+  const { resumeAgentJob } = await import('../src/server/agent-jobs.js');
+  const author = s.put('users', { name: 'Temporary author', role: 'operator', projects: [project.id] });
+  const device = s.put('devices', { userId: owner.id });
+  const scope = { kind: 'workspace' as const, projectId: project.id, threadId: 'thread', runId: 'run', userId: owner.id, deviceId: device.id };
+  const makeJob = () => s.put('jobs', { repoId: repo.id, projectId: project.id, authorId: author.id, kind: 'review', title: 'Resume race', status: 'failed', connectionId: connection.id, model: 'fixture' });
+  for (const change of ['worktree', 'model', 'author-access', 'device']) {
+    s.put('users', { id: author.id, projects: [project.id] });
+    s.put('devices', { id: device.id, userId: owner.id });
+    const job = makeJob();
+    let calls = 0;
+    assert.throws(() => resumeAgentJob(scope, { jobId: job.id }, () => {
+      if (++calls === 2) {
+        if (change === 'worktree') s.put('jobs', { id: job.id, worktreePruned: true });
+        if (change === 'model') s.put('jobs', { id: job.id, model: 'changed' });
+        if (change === 'author-access') s.put('users', { id: author.id, projects: [] });
+        if (change === 'device') s.del('devices', device.id);
+      }
+      return owner;
+    }), /Job changed|Project access denied/);
+    assert.equal(s.get('jobs', job.id)?.status, 'failed');
+  }
+});

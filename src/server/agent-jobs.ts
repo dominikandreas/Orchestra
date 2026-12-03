@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { Type } from 'typebox';
 import { z } from 'zod';
-import { all, get, put, audit, event, admin, transaction, waitForStoreCondition, GLOBAL_WORKSPACE_PROJECT_ID, type Row } from './store.js';
+import { all, get, put, audit, event, admin, canProject, canOperate, transaction, waitForStoreCondition, GLOBAL_WORKSPACE_PROJECT_ID, type Row } from './store.js';
 import { summarizePipeline } from './protocol.js';
 import { usable } from './providers.js';
 import { jobActionRequiresAdmin, reactivateJobPipeline } from './job-action-policy.js';
@@ -88,9 +88,26 @@ export function resumeAgentJob(scope: AgentScope, rawArgs: unknown, guardFn: () 
   const updated = transaction(() => {
     const fresh = get('jobs', j.id);
     if (!fresh) throw Error('Job not found');
-    const freshActor = guardFn();
+    const guardedActor = guardFn();
+    const freshActor = get('users', guardedActor.id);
+    const device = get('devices', scope.deviceId);
+    const author = get('users', fresh.authorId);
+    const freshRepo = get('repos', fresh.repoId);
+    if (!freshActor || freshActor.id !== scope.userId || freshActor.disabled || !device || device.userId !== freshActor.id ||
+        !fresh.projectId || !get('projects', fresh.projectId) || !canOperate(freshActor, fresh.projectId) ||
+        !author || author.disabled || !canProject(author, fresh.projectId)) throw Error('Project access denied');
+    if (scopedProjectIdOf(scope) && fresh.projectId !== scopedProjectIdOf(scope)) throw Error('Project resource access denied');
+    // Inputs resolved before the lock must still describe the same execution.
+    if (fresh.repoId !== j.repoId || fresh.projectId !== j.projectId || fresh.authorId !== j.authorId ||
+        fresh.connectionId !== j.connectionId || fresh.model !== j.model || fresh.thinkingLevel !== j.thinkingLevel ||
+        fresh.kind !== j.kind || fresh.path !== j.path || fresh.worktreePruned !== j.worktreePruned ||
+        !freshRepo || freshRepo.projectId !== fresh.projectId || freshRepo.connectionId !== repo.connectionId ||
+        freshRepo.model !== repo.model || freshRepo.thinkingLevel !== repo.thinkingLevel) throw Error('Job changed; retry the action');
+    if ((fresh.deploymentId || !['review', 'test'].includes(fresh.kind)) &&
+        (fresh.worktreePruned || (fresh.path && !existsSync(fresh.path)))) throw Error('Task workspace directory is missing or was pruned. Fork this task to recreate it.');
     if (!admin(freshActor) && jobActionRequiresAdmin(fresh, freshActor)) throw Error('Administrator access required for this job');
-    if (fresh.kind !== 'test' && (!usable(targetConnId, freshActor.id, fresh.projectId) || !usable(targetConnId, fresh.authorId, fresh.projectId))) throw Error('No connected model provider available to resume this job');
+    const freshConnection = targetConnId ? usable(targetConnId, freshActor.id, fresh.projectId) : undefined;
+    if (fresh.kind !== 'test' && (!freshConnection || !usable(targetConnId, fresh.authorId, fresh.projectId))) throw Error('No connected model provider available to resume this job');
     if (['running', 'queued'].includes(fresh.status)) throw Error('Job is already active');
     if (fresh.status === 'awaiting_approval') throw Error('Approve this job before it can run; resume cannot bypass approval');
     reactivateJobPipeline(fresh);
@@ -106,7 +123,7 @@ export function resumeAgentJob(scope: AgentScope, rawArgs: unknown, guardFn: () 
       restartPending: false,
       restartDepth: 0,
       connectionId: targetConnId,
-      provider: conn?.provider || j.provider,
+      provider: freshConnection?.provider || fresh.provider,
       model: targetModel,
       thinkingLevel: targetThinking,
       resumePrompt: resumeText || (j.sessionFile ? 'Continue the previous task. Inspect the current state before repeating actions.' : null)

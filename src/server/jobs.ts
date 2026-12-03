@@ -2,10 +2,10 @@ import { fork,type ChildProcess } from 'node:child_process';
 import { requireExternalAdmin } from './external.js';
 import { httpError } from './http-error.js';
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { mkdtemp,mkdir,rm,stat,lstat,realpath,readlink,cp,copyFile,readFile } from 'node:fs/promises';
+import { existsSync, constants, openSync, closeSync, fstatSync, lstatSync, readlinkSync, readSync, realpathSync } from 'node:fs';
+import { mkdtemp,mkdir,rm,stat,cp,copyFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join,dirname,basename,relative,isAbsolute } from 'node:path';
+import { join,dirname,basename,isAbsolute } from 'node:path';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { all,get,put,event,admin,canOperate,canProject,copyEvents,redact,dataDir,type Row } from './store.js';
 import { createWorktree,worktreeBranchName,git,locked,createChange,refreshChange,mergeChange,revision,syncRepository,emitBranchUpdated } from './git.js';
@@ -300,6 +300,34 @@ export async function structuredJobDiff(job:Row,options:DiffOptions={}){
   const page=visible.slice(offset,offset+limit);
   return {baseSha,headSha,files:page,untracked,...(pruned?{pruned:true}:{}),counts:{total:files.length,hidden:hiddenFiles,visible:files.length-hiddenFiles,matching:visible.length,returned:page.length},offset,limit,hasMore:offset+limit<visible.length};
 }
+// Pin every directory before inspecting the final component. Checking realpath and
+// subsequently reading by pathname lets a concurrent sandbox process replace a
+// checked parent or file with a symlink. Linux /proc is also used by workspace tools.
+export function readUntrackedDiffFile(root:string,path:string):{content:Buffer; tooLarge:boolean} {
+ const parts=path.split('/');
+ if(isAbsolute(path)||parts.some(p=>!p||p==='.'||p==='..'||p.includes('\\')||p.includes('\0')))throw Error('Invalid diff path');
+ let dir=openSync(realpathSync(root),constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);
+ try{
+  for(const part of parts.slice(0,-1)){
+   const next=openSync(`/proc/self/fd/${dir}/${part}`,constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);
+   closeSync(dir);dir=next;
+  }
+  const name=`/proc/self/fd/${dir}/${parts[parts.length-1]}`;
+  const info=lstatSync(name);
+  if(info.isSymbolicLink())return {content:Buffer.from(readlinkSync(name)),tooLarge:false};
+  if(!info.isFile())throw Error('File is not a regular file');
+  const fd=openSync(name,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+  try{
+   const current=fstatSync(fd);
+   if(!current.isFile()||current.nlink!==1)throw Error('File is not a regular non-hardlinked file');
+   if(current.size>MAX_DIFF_FILE_BYTES)return {content:Buffer.alloc(0),tooLarge:true};
+   const buffer=Buffer.alloc(MAX_DIFF_FILE_BYTES+1);let length=0,n:number;
+   while(length<buffer.length&&(n=readSync(fd,buffer,length,buffer.length-length,null))>0)length+=n;
+   if(length>MAX_DIFF_FILE_BYTES)return {content:Buffer.alloc(0),tooLarge:true};
+   return {content:buffer.subarray(0,length),tooLarge:false};
+  }finally{closeSync(fd);}
+ }finally{closeSync(dir);}
+}
 export async function structuredJobFileDiff(job:Row,path:string,options:Pick<DiffOptions,'includeHidden'>={}){
   const {baseSha,headSha,files}=await jobDiffManifest(job);
   const file=files.find(f=>f.path===path);if(!file)throw Error('File is not in this diff');
@@ -307,18 +335,8 @@ export async function structuredJobFileDiff(job:Row,path:string,options:Pick<Dif
   if(file.hidden&&!options.includeHidden)return {...result,hidden:true};
   if(file.binary)return {...result,hidden:false};
   if(file.status==='?'){
-   const full=join(job.path,path);
-   const root=await realpath(job.path), parent=await realpath(dirname(full));
-   const rel=relative(root,parent);
-   if(rel==='..'||rel.startsWith('../')||isAbsolute(rel))throw Error('File is outside the job workspace');
-   const st=await lstat(full);
-   if(st.isSymbolicLink()){
-    const patch=formatNewFileDiff(path,await readlink(full));
-    return {...result,patch,hunks:parseDiffHunks(patch),hidden:false};
-   }
-   if(!st.isFile())throw Error('File is not a regular file');
-   if(st.size>MAX_DIFF_FILE_BYTES)return {...result,tooLarge:true,hidden:false};
-   const buf=await readFile(full);
+   const {content:buf,tooLarge}=readUntrackedDiffFile(job.path,path);
+   if(tooLarge)return {...result,tooLarge:true,hidden:false};
    if(buf.includes(0))return {...result,file:{...file,binary:true},hidden:false};
    const patch=formatNewFileDiff(path,buf.toString('utf8'));
    return {...result,patch,hunks:parseDiffHunks(patch),hidden:false};

@@ -16,7 +16,7 @@ import {
 import { coalesceEvents, makeEtag, openSseStream, sendNotModifiedIfMatch, summarizeCheck, summarizeJobDetail } from '../protocol.js';
 import { usable } from '../providers.js';
 import { jobActionRequiresAdmin, reactivateJobPipeline } from '../job-action-policy.js';
-import { admin, all, allEvents, audit, canProject, del, event, eventBus, events, get, maxEventSeq, put, redact, transaction } from '../store.js';
+import { admin, all, allEvents, audit, canProject, del, event, eventBus, events, get, maxEventSeq, put, redact, storeRevision, transaction } from '../store.js';
 import { attachmentSchema, id, imageSchema, kind, optId, optMode, optThinking, str, thinking, type AppContext } from './context.js';
 
 export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
@@ -125,6 +125,24 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
       }
       return true;
     };
+    // Compare only records belonging to this authorized job. The process-local
+    // event bus does not receive worker writes; a global data_version signal
+    // alone would disclose activity in unrelated projects to stream consumers.
+    const metadataSnapshot = () => JSON.stringify([
+      get('jobs', j.id),
+      all('checks').filter(check => check.jobId === j.id).sort((a, b) => String(a.id).localeCompare(String(b.id)))
+    ]);
+    let lastMetadata = metadataSnapshot();
+    const poll = () => {
+      if (!isAuthorized() || !drainEvents()) return false;
+      const next = metadataSnapshot();
+      if (next !== lastMetadata) {
+        lastMetadata = next;
+        if (!isAuthorized()) return false;
+        sse.send({ revision: storeRevision(), kind: 'jobs', id: j.id }, 'job_update');
+      }
+      return true;
+    };
     const onNewEvent = () => { drainEvents(); };
     const onChange = (ev: any) => {
       if (!isAuthorized()) { sse.close(); return; }
@@ -133,6 +151,7 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
           sse.close();
           return;
         }
+        lastMetadata = metadataSnapshot();
         sse.send({ revision: ev.revision, kind: ev.kind, id: ev.id }, 'job_update', ev.revision);
       }
     };
@@ -143,7 +162,7 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
         eventBus.off(channel, onNewEvent);
         eventBus.off('change', onChange);
       },
-      () => isAuthorized() && drainEvents(),
+      poll,
       1000
     );
     const pastRaw = allEvents(j.id, after);

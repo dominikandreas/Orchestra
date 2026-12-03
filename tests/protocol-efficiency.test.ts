@@ -836,9 +836,23 @@ test('repository source projection fails closed for ambiguous URL forms without 
  const { safeRepository } = await import('../src/server/repository-projection.js');
  const hidden = '[Redacted repository source]';
  for (const source of ['https://token@example.test/repo', 'ssh://git:password@example.test/repo', 'https://example.test/repo#secret', 'https://example.test/repo?secret', 'https://%zz@host/repo', 'custom://token@host/repo', 'name@host:repo?secret']) {
-  assert.equal(safeRepository({ source }).source, hidden, source);
+  assert.equal(safeRepository({ id: 'repo', created: '', updated: '', source }).source, hidden, source);
  }
  for (const source of ['/tmp/repo', 'https://example.test/repo', 'ssh://git@example.test/repo', 'git@example.test:org/repo']) {
-  assert.equal(safeRepository({ source }).source, source, source);
+  assert.equal(safeRepository({ id: 'repo', created: '', updated: '', source }).source, source, source);
  }
+});
+
+test('job SSE observes cross-process job and check record changes', async () => {
+ const job = store.put('jobs', { projectId: projectA.id, repoId: repoA.id, status: 'queued', kind: 'review' });
+ const writeExternal = (kind: string, value: any) => execFileSync(process.execPath, ['-e', `const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(process.argv[1]);const row=JSON.parse(process.argv[3]);db.prepare('INSERT OR REPLACE INTO records(kind,id,data) VALUES(?,?,?)').run(process.argv[2],row.id,JSON.stringify(row));db.close()`, join(store.dataDir, 'relay.sqlite'), kind, JSON.stringify(value)]);
+ let updates = 0;
+ const events = await readSseUntil(`/api/jobs/${job.id}/events`, operatorA.token,
+  evs => evs.filter(e => e.event === 'job_update').length >= 2, 7000,
+  ev => {
+   if (ev.event === 'ready') writeExternal('jobs', { ...job, status: 'running' });
+   if (ev.event === 'job_update' && ++updates === 1) writeExternal('checks', { id: 'external-check-' + job.id, jobId: job.id, status: 'running' });
+  });
+ assert.equal(events.filter(e => e.event === 'job_update').length, 2);
+ assert.ok(events.filter(e => e.event === 'job_update').every(e => e.data.id === job.id));
 });

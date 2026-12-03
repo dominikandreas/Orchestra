@@ -873,3 +873,16 @@ test('general SSE observes external visible job updates without reporting unrela
  assert.ok(invalidations.some(e => e.data.ids.includes(visible.id)));
  assert.ok(invalidations.every(e => !e.data.ids.includes(hidden.id)));
 });
+
+test('general SSE observes external workflow and resource drafts only in visible projects', async () => {
+ const rows = ['resources', 'workflows'].map(kind => ({ kind, visible: { id: `visible-${kind}-${Date.now()}`, projectId: projectA.id }, hidden: { id: `hidden-${kind}-${Date.now()}`, projectId: projectB.id } }));
+ const writeExternal = () => execFileSync(process.execPath, ['-e', `const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(process.argv[1]);for(const x of JSON.parse(process.argv[2]))for(const row of [x.visible,x.hidden])db.prepare('INSERT INTO records(kind,id,data) VALUES(?,?,?)').run(x.kind,row.id,JSON.stringify(row));db.close()`, join(store.dataDir, 'relay.sqlite'), JSON.stringify(rows)]);
+ const events = await readSseUntil('/api/stream', operatorA.token,
+  evs => rows.every(x => evs.some(e => e.event === 'invalidate' && e.data?.ids?.includes(x.visible.id))), 7000,
+  ev => { if (ev.event === 'ready') writeExternal(); });
+ const invalidations = events.filter(e => e.event === 'invalidate');
+ for (const x of rows) {
+  assert.ok(invalidations.some(e => e.data.kinds.includes(x.kind) && e.data.ids.includes(x.visible.id)));
+  assert.ok(invalidations.every(e => !e.data.ids.includes(x.hidden.id)));
+ }
+});

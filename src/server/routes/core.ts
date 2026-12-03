@@ -129,13 +129,14 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
     const dirtyKinds = new Set<string>();
     const dirtyIds = new Set<string>();
     let latestRev = storeRevision();
-    // Worker processes do not publish on this process's event bus. Track only
-    // jobs visible to this user, rather than broadcasting SQLite data_version,
-    // which would reveal activity in unrelated projects.
-    const visibleJobs = () => new Map(all('jobs')
-      .filter((job) => isChangeVisibleToUser({ ...job, kind: 'jobs' }, u.id))
-      .map((job) => [job.id, { row: job, value: JSON.stringify(job) }]));
-    let jobSnapshot = visibleJobs();
+    // These worker-written records are polled with per-user visibility, never
+    // via a global database version that would reveal unrelated activity.
+    // This is a best-effort snapshot, not an ordered cross-process change feed.
+    const polledKinds = ['jobs', 'resources', 'workflows'] as const;
+    const visibleRecords = () => new Map(polledKinds.flatMap((kind) => all(kind)
+      .filter((row) => isChangeVisibleToUser({ ...row, kind }, u.id))
+      .map((row) => [`${kind}:${row.id}`, { kind, row, value: JSON.stringify(row) }] as const)));
+    let recordSnapshot = visibleRecords();
     let flushTimer: ReturnType<typeof setTimeout> | undefined;
     const flush = () => {
       flushTimer = undefined;
@@ -172,16 +173,16 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
         const current = get('users', u.id);
         const dev = get('devices', deviceId);
         if (!current || current.disabled || !dev || dev.userId !== current.id) return false;
-        const next = visibleJobs();
-        for (const [id, entry] of next) {
-          if (jobSnapshot.get(id)?.value !== entry.value) onChange({ ...entry.row, kind: 'jobs', revision: storeRevision() });
+        const next = visibleRecords();
+        for (const [key, entry] of next) {
+          if (recordSnapshot.get(key)?.value !== entry.value) onChange({ ...entry.row, kind: entry.kind, revision: storeRevision() });
         }
-        for (const [id, entry] of jobSnapshot) {
-          if (!next.has(id) && isChangeVisibleToUser({ ...entry.row, kind: 'jobs' }, u.id)) {
-            onChange({ ...entry.row, kind: 'jobs', revision: storeRevision() });
+        for (const [key, entry] of recordSnapshot) {
+          if (!next.has(key) && isChangeVisibleToUser({ ...entry.row, kind: entry.kind }, u.id)) {
+            onChange({ ...entry.row, kind: entry.kind, revision: storeRevision() });
           }
         }
-        jobSnapshot = next;
+        recordSnapshot = next;
         return true;
       },
       1000

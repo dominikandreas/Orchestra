@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { readFileSync, existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import httpProxy from 'http-proxy';
-import { all, get, put, del, token, hash, type Row } from './store.js';
+import { all, get, put, del, token, hash, transaction, type Row } from './store.js';
 import { command, createWorktree, revision, locked, branches, git, onBranchUpdated } from './git.js';
 
 export const IMAGE_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._/:@-]+$/;
@@ -528,15 +528,26 @@ export const authorizePreview = authorizeDeployment;
 
 function claimGrant(deploymentId: string | undefined, rawToken: string, isSecure = false): string[] | null {
   if (!rawToken) return null;
-  const g = all('previewGrants').find(g =>
-    (!deploymentId || g.deploymentId === deploymentId || g.previewId === deploymentId) &&
-    g.hash === hash(rawToken) &&
-    g.expires > Date.now() &&
-    !g.claimed
-  );
-  if (!g) return null;
-  const secret = token();
-  put('previewGrants', { ...g, hash: hash(secret), claimed: true, expires: Date.now() + 8 * 3600000 });
+  // The token lookup, authorization check, and consumption must share one
+  // SQLite write transaction. Otherwise two server processes can both read an
+  // unclaimed grant before either updates it and each issue a valid session.
+  const secret = transaction(() => {
+    const g = all('previewGrants').find(g =>
+      (!deploymentId || g.deploymentId === deploymentId || g.previewId === deploymentId) &&
+      g.hash === hash(rawToken) &&
+      g.expires > Date.now() &&
+      !g.claimed
+    );
+    if (!g) return null;
+    const id = g.deploymentId || g.previewId;
+    const p = id && get('deployments', id);
+    const u = get('users', g.userId);
+    if (!p || p.status !== 'running' || !isAuthorizedForDeploymentUser(u, p)) return null;
+    const sessionSecret = token();
+    put('previewGrants', { ...g, hash: hash(sessionSecret), claimed: true, expires: Date.now() + 8 * 3600000 });
+    return sessionSecret;
+  });
+  if (!secret) return null;
   const sec = isSecure ? '; Secure' : '';
   if (deploymentId) {
     return [

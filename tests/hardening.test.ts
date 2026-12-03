@@ -88,6 +88,18 @@ test('owner invitations and device revocation require an owner and token respons
   assert.equal(s.get('devices', device.id), undefined);
 });
 
+test('device deletion uses current target and actor roles after account changes', async () => {
+  const administrator = s.redeemInvite(s.issueInvite(undefined, 'admin').token, 'Device admin');
+  const target = s.redeemInvite(s.issueInvite(undefined, 'operator').token, 'Device target');
+  const targetDevice = s.all('devices').find(d => d.userId === target.user.id)!;
+  assert.equal((await req('PATCH', `/api/users/${target.user.id}`, ownerToken, { role: 'owner' })).statusCode, 200);
+  assert.equal((await req('DELETE', `/api/devices/${targetDevice.id}`, administrator.token)).statusCode, 403);
+  assert.ok(s.get('devices', targetDevice.id));
+  assert.equal((await req('PATCH', `/api/users/${administrator.user.id}`, ownerToken, { role: 'operator' })).statusCode, 200);
+  assert.equal((await req('PATCH', `/api/users/${target.user.id}`, administrator.token, { disabled: true })).statusCode, 403);
+  assert.notEqual(s.get('users', target.user.id)?.disabled, true);
+});
+
 test('existing-account invites cannot acquire a later owner role', async () => {
   const adminUser = s.redeemInvite(s.issueInvite(undefined, 'admin').token, 'Invite admin');
   const target = s.redeemInvite(s.issueInvite(undefined, 'operator').token, 'Promoted user');

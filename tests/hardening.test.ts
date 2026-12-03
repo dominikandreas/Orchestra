@@ -714,3 +714,15 @@ test('job resume rejects a disabled execution author even for an administrator',
   assert.equal(response.statusCode, 400, response.body);
   assert.equal(s.get('jobs', job.id)?.status, 'failed');
 });
+
+test('job resume rejects an execution author who lost project access', async () => {
+  const author = s.put('users', { role: 'operator', projects: [] });
+  const conn = s.put('connections', { ownerId: author.id, provider: 'openai', status: 'connected', shared: true, projects: [project.id] });
+  const job = s.put('jobs', { projectId: project.id, repoId: repo.id, authorId: author.id, kind: 'review', status: 'failed', connectionId: conn.id });
+  const pipeline = s.put('changePipelines', { projectId: project.id, currentJobId: job.id, status: 'paused', evidence: [] });
+  s.put('jobs', { id: job.id, pipelineId: pipeline.id });
+  const response = await req('POST', `/api/jobs/${job.id}/action`, ownerToken, { action: 'resume' });
+  assert.equal(response.statusCode, 400, response.body);
+  assert.equal(s.get('jobs', job.id)?.status, 'failed');
+  assert.equal(s.get('changePipelines', pipeline.id)?.status, 'paused');
+});

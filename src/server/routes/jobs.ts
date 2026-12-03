@@ -16,7 +16,7 @@ import {
 import { coalesceEvents, makeEtag, openSseStream, sendNotModifiedIfMatch, summarizeCheck, summarizeJobDetail } from '../protocol.js';
 import { usable } from '../providers.js';
 import { jobActionRequiresAdmin, reactivateJobPipeline } from '../job-action-policy.js';
-import { admin, all, allEvents, audit, canProject, del, event, eventBus, events, get, maxEventSeq, put, redact, storeRevision, transaction } from '../store.js';
+import { admin, all, allEvents, audit, canOperate, canProject, del, event, eventBus, events, get, maxEventSeq, put, redact, storeRevision, transaction } from '../store.js';
 import { attachmentSchema, id, imageSchema, kind, optId, optMode, optThinking, str, thinking, type AppContext } from './context.js';
 
 export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
@@ -246,8 +246,28 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
     const fresh = get('jobs', j.id);
     if (!fresh || ['running', 'queued'].includes(fresh.status)) throw Object.assign(Error('Job is already active'), { statusCode: 400 });
     const freshActor = get('users', actor.id);
-    if (!freshActor || freshActor.disabled || (jobActionRequiresAdmin(fresh, freshActor) && !admin(freshActor))) throw Object.assign(Error('Administrator access required for this job'), { statusCode: 403 });
-    if (!usable(targetConnId!, freshActor.id, fresh.projectId) || !usable(targetConnId!, fresh.authorId, fresh.projectId)) throw Object.assign(Error('No connected model provider available to resume this job'), { statusCode: 400 });
+    const freshDevice = get('devices', req.device.id);
+    const freshAuthor = get('users', fresh.authorId);
+    const freshRepo = get('repos', fresh.repoId);
+    if (!freshActor || freshActor.disabled || !freshDevice || freshDevice.userId !== freshActor.id ||
+        !fresh.projectId || !get('projects', fresh.projectId) || !canOperate(freshActor, fresh.projectId)) {
+      throw Object.assign(Error('Project access denied'), { statusCode: 403 });
+    }
+    if (jobActionRequiresAdmin(fresh, freshActor) && !admin(freshActor)) throw Object.assign(Error('Administrator access required for this job'), { statusCode: 403 });
+    const freshConnection = usable(targetConnId!, freshActor.id, fresh.projectId);
+    if (!freshAuthor || freshAuthor.disabled || !canProject(freshAuthor, fresh.projectId) ||
+        !freshConnection || !usable(targetConnId!, fresh.authorId, fresh.projectId)) throw Object.assign(Error('No connected model provider available to resume this job'), { statusCode: 400 });
+    // Do not queue using settings or a worktree checked before the write lock.
+    if (fresh.repoId !== j.repoId || fresh.projectId !== j.projectId || fresh.authorId !== j.authorId ||
+        fresh.connectionId !== j.connectionId || fresh.model !== j.model || fresh.thinkingLevel !== j.thinkingLevel ||
+        fresh.path !== j.path || fresh.worktreePruned !== j.worktreePruned || fresh.kind !== j.kind ||
+        !freshRepo || freshRepo.projectId !== fresh.projectId || freshRepo.connectionId !== repo.connectionId ||
+        freshRepo.model !== repo.model || freshRepo.thinkingLevel !== repo.thinkingLevel) {
+      throw Object.assign(Error('Job changed; retry the action'), { statusCode: 409 });
+    }
+    if (!isReadOnlyJob(fresh) && (fresh.worktreePruned || (fresh.path && !existsSync(fresh.path)))) {
+      throw Object.assign(Error('Task workspace directory is missing or was pruned. Fork this task to recreate it.'), { statusCode: 400 });
+    }
     if (fresh.status === 'awaiting_approval' && b.action !== 'approve') throw Object.assign(Error('Approve this job before it can edit files'), { statusCode: 400 });
     if (b.action === 'approve' && fresh.status !== 'awaiting_approval') throw Object.assign(Error('Job is not waiting for approval'), { statusCode: 400 });
     reactivateJobPipeline(fresh);
@@ -266,7 +286,7 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
       restartPending: false,
       restartDepth: 0,
       connectionId: targetConnId,
-      provider: conn?.provider || j.provider,
+      provider: freshConnection.provider || fresh.provider,
       model: targetModel,
       thinkingLevel: targetThinking,
       resumePrompt: b.action === 'approve' && !resumeText ? null : resumeText || (j.sessionFile ? 'Continue the previous task. Inspect the current state before repeating actions.' : null),

@@ -19,7 +19,7 @@ import { registerProjectRoutes } from './routes/projects.js';
 import { registerProviderRoutes } from './routes/providers.js';
 import { registerRepoRoutes } from './routes/repos.js';
 import { registerSelfRoutes } from './routes/self.js';
-import { findDeviceByHash, get, hash } from './store.js';
+import { findDeviceByHash, get, hash, redact } from './store.js';
 import { registerWorkspaceRoutes } from './workspace.js';
 
 const gzipAsync = promisify(gzip);
@@ -38,9 +38,14 @@ export async function createApp() {
   migratePreviewsToDeployments();
 
   app.setErrorHandler((err: any, _req, reply) => {
-    reply.code(err.statusCode || 400).send({
-      error: err instanceof z.ZodError ? err.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ') : err.message
-    });
+    if (err instanceof z.ZodError) {
+      return reply.code(400).send({ error: redact(err.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')) });
+    }
+    const status = Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode < 600 ? err.statusCode : 500;
+    // Only intentionally exposed client errors may be returned; unexpected failures
+    // can contain command output, filesystem paths, credentials, or other internals.
+    const message = status < 500 && typeof err.message === 'string' ? redact(err.message) : 'Internal server error';
+    return reply.code(status).send({ error: message });
   });
 
   app.addHook('onSend', async (req, reply, payload) => {

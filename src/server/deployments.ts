@@ -759,41 +759,35 @@ function isOrchestraDashboardPath(pathname: string): boolean {
   return false;
 }
 
-function getRefererPath(referer?: string): string {
-  if (!referer) return '';
+function getRefererPath(req: http.IncomingMessage): string {
   try {
-    const u = new URL(referer, 'http://localhost');
-    return u.pathname;
-  } catch {
-    return '';
-  }
+    const referer = new URL(req.headers.referer || '');
+    if (!validRequestOrigin(req, referer.origin, false)) return '';
+    return referer.pathname;
+  } catch { return ''; }
 }
 
-// Track recently proxied paths for deployments so that nested resource requests
-// (e.g., JS module imports inside an already proxied script like /src/main.ts)
-// are accurately mapped back to the originating deployment container even when
-// their Referer header does not contain /deployment/:id/.
-const recentDeploymentPaths = new Map<string, { deploymentId: string; timestamp: number }>();
-
-function trackDeploymentPath(path: string, deploymentId: string) {
-  const clean = path.split('?')[0];
-  if (!clean || clean === '/' || isOrchestraDashboardPath(clean)) return;
-  recentDeploymentPaths.set(clean, { deploymentId, timestamp: Date.now() });
-  if (recentDeploymentPaths.size > 2000) {
-    const cutoff = Date.now() - 30 * 60000;
-    for (const [k, v] of recentDeploymentPaths.entries()) {
-      if (v.timestamp < cutoff) recentDeploymentPaths.delete(k);
-    }
-  }
+// Browsers send Origin on WebSocket upgrades. Never use a client-supplied Host
+// as the authority for remote installations: it is not an authentication signal.
+export function validDeploymentWebSocketOrigin(req: http.IncomingMessage, isolated: boolean): boolean {
+  const origin = req.headers.origin;
+  if (!origin || Array.isArray(origin)) return false;
+  return validRequestOrigin(req, origin, isolated);
 }
 
-function resolveDeploymentForPath(refPath: string): string | undefined {
-  if (!refPath) return undefined;
-  const entry = recentDeploymentPaths.get(refPath);
-  if (entry && entry.timestamp > Date.now() - 30 * 60000) {
-    return entry.deploymentId;
-  }
-  return undefined;
+function validRequestOrigin(req: http.IncomingMessage, origin: string, isolated: boolean): boolean {
+  const configured = isolated ? getPreviewOriginUrl() : (process.env.RELAY_BASE_URL || process.env.ORCHESTRA_BASE_URL);
+  try {
+    const parsed = new URL(origin);
+    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.origin !== origin) return false;
+    if (configured) return parsed.origin === new URL(configured).origin;
+    // Without a configured public origin, accept only literal loopback hosts.
+    const host = req.headers.host || '';
+    if (!/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/i.test(host)) return false;
+    const scheme = process.env.RELAY_TLS_CERT ? 'https:' : 'http:';
+    const expected = new URL(`${scheme}//${host}`);
+    return parsed.origin === expected.origin;
+  } catch { return false; }
 }
 
 export function registerDeploymentIngress(app: any) {
@@ -878,7 +872,6 @@ export function registerDeploymentIngress(app: any) {
       if (targetPath.startsWith('?')) targetPath = '/' + targetPath;
       if (!targetPath) targetPath = '/';
       rawReq.url = targetPath;
-      trackDeploymentPath(targetPath, deploymentId);
       proxy.web(rawReq, rawRes, p.port, {
         isSecure,
         forwardedPrefix: `${prefix}/${deploymentId}`
@@ -887,19 +880,16 @@ export function registerDeploymentIngress(app: any) {
     }
 
     if (!url.startsWith('/api/')) {
-      const referer = rawReq.headers.referer || '';
-      const refPath = getRefererPath(referer);
-      const refMatch = referer.match(/\/(?:deployment|preview)\/([^/?#]+)/);
+      const refPath = getRefererPath(rawReq);
+      const refMatch = refPath.match(/\/(?:deployment|preview)\/([^/?#]+)/);
       const cookies = parseCookies(rawReq.headers.cookie);
 
       // Determine deployment ID:
       // 1. Direct referer containing /deployment/:id or /preview/:id
-      // 2. Chained referer tracked from a previously proxied file (e.g. /src/main.ts importing /src/math/se3.ts)
-      // 3. Active deployment cookie (relay_active_deployment / relay_active_preview)
+      // 2. Active deployment cookie (relay_active_deployment / relay_active_preview).
+      // Do not infer identity from a process-global path cache: unrelated users
+      // and deployments commonly request the same asset paths.
       let deploymentId = refMatch ? refMatch[1] : undefined;
-      if (!deploymentId && refPath) {
-        deploymentId = resolveDeploymentForPath(refPath);
-      }
       if (!deploymentId) {
         deploymentId = cookies['relay_active_deployment'] || cookies['relay_active_preview'];
       }
@@ -922,8 +912,6 @@ export function registerDeploymentIngress(app: any) {
           const p = authorizeDeployment(rawReq, deploymentId);
           if (p) {
             reply.hijack();
-            trackDeploymentPath(url, p.id);
-            if (refPath) trackDeploymentPath(refPath, p.id);
             proxy.web(rawReq, rawRes, p.port, { isSecure });
             return;
           }
@@ -939,6 +927,7 @@ export function registerDeploymentIngress(app: any) {
         socket.destroy();
         return;
       }
+      if (!validDeploymentWebSocketOrigin(req, false)) { socket.destroy(); return; }
       let deploymentId: string | undefined;
       const match = req.url?.match(/^\/(?:deployment|preview)\/([^/?#]+)(?:[/?#]|$)/);
       if (match) {
@@ -946,13 +935,8 @@ export function registerDeploymentIngress(app: any) {
         const prefix = req.url!.startsWith('/deployment') ? '/deployment' : '/preview';
         req.url = req.url!.slice(`${prefix}/${deploymentId}`.length) || '/';
       } else {
-        const referer = req.headers.referer || '';
-        const refPath = getRefererPath(referer);
-        const refMatch = referer.match(/\/(?:deployment|preview)\/([^/?#]+)/);
+        const refMatch = getRefererPath(req).match(/\/(?:deployment|preview)\/([^/?#]+)/);
         if (refMatch) deploymentId = refMatch[1];
-        if (!deploymentId && refPath) {
-          deploymentId = resolveDeploymentForPath(refPath);
-        }
         if (!deploymentId) {
           const cookies = parseCookies(req.headers.cookie);
           deploymentId = cookies['relay_active_deployment'] || cookies['relay_active_preview'];
@@ -1008,6 +992,7 @@ export function serveDeployments(host: string) {
     : http.createServer(handler);
 
   server.on('upgrade', (req, socket, head) => {
+    if (!validDeploymentWebSocketOrigin(req, true)) { socket.destroy(); return; }
     const p = authorizeDeploymentRequest(req);
     if (!p) {
       socket.destroy();

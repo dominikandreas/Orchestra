@@ -70,3 +70,20 @@ test('redeem rate limit keys trusted forwarded client addresses separately', asy
     assert.notEqual((await attempt('198.51.100.2')).statusCode, 429);
   } finally { await app.close(); }
 });
+
+test('deployment WebSocket origins require the configured origin or literal loopback', async () => {
+  const { validDeploymentWebSocketOrigin } = await import('../src/server/deployments.js');
+  const req = (origin: string | undefined, host = 'localhost:4310') => ({ headers: { origin, host } } as any);
+  assert.equal(validDeploymentWebSocketOrigin(req('http://localhost:4310'), false), true);
+  assert.equal(validDeploymentWebSocketOrigin(req('http://evil.example', 'evil.example'), false), false);
+  assert.equal(validDeploymentWebSocketOrigin(req(undefined), false), false);
+  process.env.RELAY_BASE_URL = 'https://dashboard.example';
+  process.env.RELAY_PREVIEW_URL = 'https://preview.example';
+  try {
+    assert.equal(validDeploymentWebSocketOrigin(req('https://dashboard.example'), false), true);
+    assert.equal(validDeploymentWebSocketOrigin(req('https://evil.example', 'dashboard.example'), false), false);
+    assert.equal(validDeploymentWebSocketOrigin(req('https://dashboard.example'), true), false);
+    assert.equal(validDeploymentWebSocketOrigin(req('https://preview.example'), true), true);
+    assert.equal(validDeploymentWebSocketOrigin(req('null'), true), false);
+  } finally { delete process.env.RELAY_BASE_URL; delete process.env.RELAY_PREVIEW_URL; }
+});

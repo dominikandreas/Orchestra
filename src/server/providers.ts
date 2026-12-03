@@ -551,11 +551,11 @@ export async function runtime(id?:string){
 }
 export function usable(connectionId:string,userId:string,projectId:string){
  const c=get('connections',connectionId);
- if(!c||c.status!=='connected')return undefined;
- if(c.provider==='agy'){const u=get('users',userId);if(!u||u.disabled||!admin(u))return undefined;}
+ const u=get('users',userId);
+ if(!c||c.status!=='connected'||!u||u.disabled)return undefined;
+ if(c.provider==='agy'&&!admin(u))return undefined;
  if(projectId===GLOBAL_WORKSPACE_PROJECT_ID){
-  const u=get('users',userId);
-  if(!u||u.disabled||!admin(u))return undefined;
+  if(!admin(u))return undefined;
   return (c.ownerId===userId||c.shared)?c:undefined;
  }
  return (c.ownerId===userId||(c.shared&&(c.projects||[]).includes(projectId)))?c:undefined;

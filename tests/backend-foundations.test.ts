@@ -210,6 +210,19 @@ test('agy connections are unavailable to non-admin and disabled users', async ()
 });
 
 
+test('network connections require an active existing user for owned and shared access', async () => {
+ const { usable } = await import('../src/server/providers.js');
+ const owner = store.put('users', { role: 'operator' });
+ const sharedUser = store.put('users', { role: 'operator' });
+ const connection = store.put('connections', { provider: 'openai', ownerId: owner.id, status: 'connected', shared: true, projects: ['p'] });
+ assert.equal(usable(connection.id, owner.id, 'p')?.id, connection.id);
+ assert.equal(usable(connection.id, sharedUser.id, 'p')?.id, connection.id);
+ store.put('users', { id: owner.id, disabled: true });
+ store.del('users', sharedUser.id);
+ assert.equal(usable(connection.id, owner.id, 'p'), undefined);
+ assert.equal(usable(connection.id, sharedUser.id, 'p'), undefined);
+});
+
 test('transactions reject async callbacks and roll back promise-returning callbacks at both depths', async () => {
  let called = false;
  assert.throws(() => store.transaction(async () => { called = true; }), /Transaction callback must be synchronous/);

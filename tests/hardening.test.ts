@@ -705,3 +705,12 @@ test('HTTP job resume atomically reactivates its paused pipeline', async () => {
   assert.equal(updated.reason, null);
   assert.deepEqual(updated.evidence, []);
 });
+
+test('job resume rejects a disabled execution author even for an administrator', async () => {
+  const author = s.put('users', { role: 'operator', disabled: true, projects: [project.id] });
+  const conn = s.put('connections', { ownerId: author.id, provider: 'openai', status: 'connected', shared: true, projects: [project.id] });
+  const job = s.put('jobs', { projectId: project.id, repoId: repo.id, authorId: author.id, kind: 'review', status: 'failed', connectionId: conn.id });
+  const response = await req('POST', `/api/jobs/${job.id}/action`, ownerToken, { action: 'resume' });
+  assert.equal(response.statusCode, 400, response.body);
+  assert.equal(s.get('jobs', job.id)?.status, 'failed');
+});

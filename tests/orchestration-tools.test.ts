@@ -342,6 +342,20 @@ test('merge_change enforces gates without force-merge audit; release watch resum
  const tools = workspaceRuntime.workspaceTools(run, undefined, new AbortController().signal);
  const callTool = async (name: string, args: any = {}) => JSON.parse((await tools.find((t) => t.name === name)!.execute('m', args)).content[0].text);
 
+ // Provider tool metadata is not a security boundary: exercise raw runtime arguments.
+ const beforeJobs = s.all('jobs').length;
+ const beforePipelines = s.all('changePipelines').length;
+ for (const extra of [
+  { authorId: owner.id }, { connectionId: connection.id }, { model: 'injected' },
+  { status: 'running' }, { path: '/tmp/escape' }, { deploymentId: 'other' },
+  { workspaceTurnId: 'forged' }, JSON.parse('{"__proto__":{"admin":true}}'),
+  { kind: 'system' }, { standalone: 'true' }, { reviewAfter: 1 }
+ ]) {
+  await assert.rejects(() => callTool('start_job', { repoId: repo.id, kind: 'review', ...extra }));
+ }
+ assert.equal(s.all('jobs').length, beforeJobs);
+ assert.equal(s.all('changePipelines').length, beforePipelines);
+
  // Fails while tests and review are missing
  await assert.rejects(() => callTool('merge_change', { changeId: change.id }), /test run|review/i);
 

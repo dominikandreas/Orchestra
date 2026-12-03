@@ -367,7 +367,8 @@ export function openSseStream(
  reply: FastifyReply,
  heartbeatMs: number,
  onCleanup: () => void,
- onHeartbeat?: () => boolean | void
+ onHeartbeat?: () => boolean | void,
+ authorizationCheckMs?: number
 ): SseConnection {
  reply.hijack();
  reply.raw.writeHead(200, {
@@ -382,6 +383,7 @@ export function openSseStream(
   if (closed) return;
   closed = true;
   clearInterval(timer);
+  if (authorizationTimer) clearInterval(authorizationTimer);
   try {
    onCleanup();
   } catch {}
@@ -403,13 +405,25 @@ export function openSseStream(
  };
 
  const timer = setInterval(() => {
-  if (onHeartbeat && onHeartbeat() === false) {
+  try {
+   if (onHeartbeat && onHeartbeat() === false) { cleanup(); return; }
+  } catch {
    cleanup();
    return;
   }
   writeRaw(': heartbeat\n\n');
  }, heartbeatMs);
  timer.unref?.();
+ // Change notifications are process-local. Periodically re-check access even when
+ // another process revokes a device and this connection receives no events.
+ const authorizationTimer = authorizationCheckMs && onHeartbeat ? setInterval(() => {
+  try {
+   if (onHeartbeat() === false) cleanup();
+  } catch {
+   cleanup(); // A failed authorization check must not keep the stream open.
+  }
+ }, authorizationCheckMs) : undefined;
+ authorizationTimer?.unref?.();
 
  reply.raw.on('close', cleanup);
  reply.raw.on('error', cleanup);

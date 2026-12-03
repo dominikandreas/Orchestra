@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
+import { execFileSync } from 'node:child_process';
 
 const root = await mkdtemp(join(tmpdir(), 'orchestra-protocol-'));
 process.env.RELAY_DATA_DIR = join(root, 'data');
@@ -742,4 +743,37 @@ test('orphan change notifications fail closed', async () => {
  const { isChangeVisibleToUser } = await import('../src/server/protocol.js');
  assert.equal(isChangeVisibleToUser({ kind: 'jobs', id: 'missing-orphan' }, operatorA.user.id), undefined);
  assert.equal(isChangeVisibleToUser({ kind: 'projects' }, operatorA.user.id), undefined);
+});
+
+test('idle streams close after authorization changes from another process', async () => {
+ {
+  const job = store.put('jobs', { projectId: projectA.id, repoId: repoA.id, status: 'queued', kind: 'review' });
+  for (const [url, revoke] of [
+   ['/api/stream', 'device'],
+   [`/api/jobs/${job.id}/events`, 'user']
+  ] as const) {
+   const identity = store.redeemInvite(store.issueInvite(undefined, 'operator', [projectA.id]).token, 'Cross-connection');
+   const device = store.all('devices').find((d) => d.userId === identity.user.id)!;
+   const abort = new AbortController();
+   const timeout = setTimeout(() => abort.abort(), 5000);
+   try {
+    const response = await fetch(baseUrl + url, { headers: { authorization: `Bearer ${identity.token}` }, signal: abort.signal });
+    assert.equal(response.status, 200);
+    const reader = response.body!.getReader();
+    assert.equal((await reader.read()).done, false); // ready sent before external commit
+    if (revoke === 'device') {
+     execFileSync(process.execPath, ['-e', `const {DatabaseSync}=require('node:sqlite'); const db=new DatabaseSync(process.argv[1]); db.prepare('DELETE FROM records WHERE kind=? AND id=?').run('devices',process.argv[2]); db.close()`, join(store.dataDir, 'relay.sqlite'), device.id]);
+    } else {
+     const disabled = { ...identity.user, disabled: true };
+     execFileSync(process.execPath, ['-e', `const {DatabaseSync}=require('node:sqlite'); const db=new DatabaseSync(process.argv[1]); db.prepare('UPDATE records SET data=? WHERE kind=? AND id=?').run(process.argv[2],'users',process.argv[3]); db.close()`, join(store.dataDir, 'relay.sqlite'), JSON.stringify(disabled), identity.user.id]);
+    }
+    let result = await reader.read();
+    while (!result.done) result = await reader.read();
+    assert.equal(result.done, true);
+   } finally {
+    clearTimeout(timeout);
+    abort.abort();
+   }
+  }
+ }
 });

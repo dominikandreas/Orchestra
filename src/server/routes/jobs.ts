@@ -140,15 +140,18 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
         eventBus.off(channel, onNewEvent);
         eventBus.off('change', onChange);
       },
-      isAuthorized
+      isAuthorized,
+      1000
     );
     const pastRaw = allEvents(j.id, after);
     const pastList = coalesce ? coalesceEvents(pastRaw, { stripNoise: summary, dropFinalDuplicates: summary }).events : pastRaw;
     for (const e of pastList) {
+      if (!isAuthorized()) { sse.close(); return; }
       if (e.seq > after) after = e.seq;
       if (!summary || !['usage', 'status', 'session', 'final_text'].includes(e.type)) sse.send(e, undefined, e.seq);
     }
     if (pastRaw.length) after = Math.max(after, pastRaw.at(-1)!.seq);
+    if (!isAuthorized()) { sse.close(); return; }
     sse.send({ after }, 'ready');
     eventBus.on(channel, onNewEvent);
     eventBus.on('change', onChange);

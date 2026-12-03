@@ -164,7 +164,8 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
         const current = get('users', u.id);
         const dev = get('devices', deviceId);
         return Boolean(current && !current.disabled && dev && dev.userId === current.id);
-      }
+      },
+      1000
     );
     eventBus.on('change', onChange);
     sse.send({ revision: latestRev }, 'ready', latestRev);

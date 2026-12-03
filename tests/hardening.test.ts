@@ -670,3 +670,38 @@ test('check and deployment log endpoints redact stored secrets', async () => {
   assert.ok(!detail.body.includes(secret));
   assert.match(detail.json().checks[0].log, /\[REDACTED\]/);
 });
+
+test('job configuration and actions protect execution identity and snapshot host tools', async () => {
+  const cases = [
+    { authorId: owner.id },
+    { authorId: operator.id, tools: ['host_terminal'] },
+    { authorId: 'missing-user' }
+  ];
+  for (const extra of cases) {
+    const job = s.put('jobs', { projectId: project.id, repoId: repo.id, kind: 'implement', status: 'failed', title: 'protected', ...extra });
+    for (const [method, suffix, payload] of [
+      ['PATCH', '', { title: 'changed' }],
+      ['POST', '/action', { action: 'resume', text: 'do this' }],
+      ['POST', '/action', { action: 'steer', text: 'do this' }]
+    ] as const) {
+      const response = await req(method, `/api/jobs/${job.id}${suffix}`, operatorToken, payload);
+      assert.equal(response.statusCode, 403);
+    }
+    assert.equal(s.get('jobs', job.id)?.title, 'protected');
+    assert.equal(s.get('jobs', job.id)?.status, 'failed');
+  }
+});
+
+test('HTTP job resume atomically reactivates its paused pipeline', async () => {
+  const conn = s.put('connections', { ownerId: owner.id, provider: 'openai', status: 'connected' });
+  const job = s.put('jobs', { projectId: project.id, repoId: repo.id, authorId: owner.id, kind: 'review', status: 'failed', connectionId: conn.id });
+  const pipeline = s.put('changePipelines', { projectId: project.id, currentJobId: job.id, status: 'paused', reason: 'failed', finished: 'earlier', evidence: [{ jobId: job.id, status: 'failed' }] });
+  s.put('jobs', { id: job.id, pipelineId: pipeline.id });
+  const response = await req('POST', `/api/jobs/${job.id}/action`, ownerToken, { action: 'resume' });
+  assert.equal(response.statusCode, 200, response.body);
+  assert.equal(s.get('jobs', job.id)?.status, 'queued');
+  const updated = s.get('changePipelines', pipeline.id)!;
+  assert.equal(updated.status, 'running');
+  assert.equal(updated.reason, null);
+  assert.deepEqual(updated.evidence, []);
+});

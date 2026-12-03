@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { all, get, put, audit, event, admin, transaction, waitForStoreCondition, GLOBAL_WORKSPACE_PROJECT_ID, type Row } from './store.js';
 import { summarizePipeline } from './protocol.js';
 import { usable } from './providers.js';
+import { jobActionRequiresAdmin, reactivateJobPipeline } from './job-action-policy.js';
 import { PIPELINE_STAGES, THINKING_LEVELS } from '../shared/constants.js';
 import { resumeChangePipeline } from './change-pipeline.js';
 import {
@@ -66,9 +67,7 @@ export function resumeAgentJob(scope: AgentScope, rawArgs: unknown, guardFn: () 
   const actor = guardFn();
   const args = resumeJobSchema.parse(rawArgs || {});
   const j = getScopedRecord('jobs', args.jobId, scope, 'Job not found');
-  const author = get('users', j.authorId);
-  const agent = j.agentId ? get('agents', j.agentId) : undefined;
-  if (!admin(actor) && (j.deploymentId || j.kind === 'system' || agent?.kind === 'system' || agent?.tools?.includes('host_terminal') || (author && admin(author) && author.id !== actor.id))) {
+  if (!admin(actor) && jobActionRequiresAdmin(j, actor)) {
     throw Error('Administrator access required for this job');
   }
   if ((j.deploymentId || !['review', 'test'].includes(j.kind)) && (j.worktreePruned || (j.path && !existsSync(j.path)))) throw Error('Task workspace directory is missing or was pruned. Fork this task to recreate it.');
@@ -87,25 +86,14 @@ export function resumeAgentJob(scope: AgentScope, rawArgs: unknown, guardFn: () 
   guardFn();
   const resumeText = args.prompt?.trim() || '';
   const updated = transaction(() => {
-    const fresh = get('jobs', j.id) || j;
+    const fresh = get('jobs', j.id);
+    if (!fresh) throw Error('Job not found');
+    const freshActor = guardFn();
+    if (!admin(freshActor) && jobActionRequiresAdmin(fresh, freshActor)) throw Error('Administrator access required for this job');
+    if (fresh.kind !== 'test' && (!usable(targetConnId, freshActor.id, fresh.projectId) || !usable(targetConnId, fresh.authorId, fresh.projectId))) throw Error('No connected model provider available to resume this job');
     if (['running', 'queued'].includes(fresh.status)) throw Error('Job is already active');
     if (fresh.status === 'awaiting_approval') throw Error('Approve this job before it can run; resume cannot bypass approval');
-    if (fresh.pipelineId) {
-      const pipeline = get('changePipelines', fresh.pipelineId);
-      if (pipeline && pipeline.currentJobId === fresh.id && ['paused', 'blocked'].includes(pipeline.status)) {
-        const prunedEvidence = Array.isArray(pipeline.evidence)
-          ? pipeline.evidence.filter((ev: any, idx: number) =>
-              !(idx === pipeline.evidence.length - 1 && ev?.jobId === fresh.id && ev?.status !== 'completed'))
-          : pipeline.evidence;
-        put('changePipelines', {
-          id: pipeline.id,
-          status: 'running',
-          reason: null,
-          finished: null,
-          evidence: prunedEvidence
-        });
-      }
-    }
+    reactivateJobPipeline(fresh);
     if (resumeText) {
       event(j.id, 'user', { text: resumeText, mode: 'resume' });
     }

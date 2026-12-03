@@ -15,7 +15,8 @@ import {
 } from '../jobs.js';
 import { coalesceEvents, makeEtag, openSseStream, sendNotModifiedIfMatch, summarizeCheck, summarizeJobDetail } from '../protocol.js';
 import { usable } from '../providers.js';
-import { admin, all, allEvents, audit, canProject, del, event, eventBus, events, get, maxEventSeq, put, redact } from '../store.js';
+import { jobActionRequiresAdmin, reactivateJobPipeline } from '../job-action-policy.js';
+import { admin, all, allEvents, audit, canProject, del, event, eventBus, events, get, maxEventSeq, put, redact, transaction } from '../store.js';
 import { attachmentSchema, id, imageSchema, kind, optId, optMode, optThinking, str, thinking, type AppContext } from './context.js';
 
 export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
@@ -159,6 +160,7 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
 
   app.patch('/api/jobs/:id', async (req: any) => {
     const j = ctx.entity(req, 'jobs', req.params.id, true);
+    if (jobActionRequiresAdmin(j, ctx.user(req))) ctx.needAdmin(req);
     const b = ctx.body(req, z.object({ title: z.string().trim().min(1).max(200).optional(), archived: z.boolean().optional(), connectionId: z.string().optional(), model: z.string().optional(), thinkingLevel: thinking.optional() }));
     const targetConnId = b.connectionId !== undefined ? b.connectionId : j.connectionId;
     const conn = targetConnId ? usable(targetConnId, ctx.user(req).id, j.projectId) : undefined;
@@ -189,9 +191,7 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
   app.post('/api/jobs/:id/action', (req: any) => {
     const j = ctx.entity(req, 'jobs', req.params.id, true);
     const actor = ctx.user(req);
-    const author = get('users', j.authorId);
-    const agent = j.agentId ? get('agents', j.agentId) : undefined;
-    if (j.deploymentId || j.kind === 'system' || agent?.kind === 'system' || agent?.tools?.includes('host_terminal') || (author && admin(author) && author.id !== actor.id)) ctx.needAdmin(req);
+    if (jobActionRequiresAdmin(j, actor)) ctx.needAdmin(req);
     const b = ctx.body(
       req,
       z.object({
@@ -221,6 +221,15 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
     const targetThinking = b.thinkingLevel !== undefined ? b.thinkingLevel : j.thinkingLevel || repo.thinkingLevel || 'off';
     const conn = targetConnId ? usable(targetConnId, ctx.user(req).id, j.projectId) : undefined;
     if (!conn || !usable(targetConnId!, j.authorId, j.projectId)) throw Object.assign(Error('No connected model provider available to resume this job'), { statusCode: 400 });
+    return transaction(() => {
+    const fresh = get('jobs', j.id);
+    if (!fresh || ['running', 'queued'].includes(fresh.status)) throw Object.assign(Error('Job is already active'), { statusCode: 400 });
+    const freshActor = get('users', actor.id);
+    if (!freshActor || freshActor.disabled || (jobActionRequiresAdmin(fresh, freshActor) && !admin(freshActor))) throw Object.assign(Error('Administrator access required for this job'), { statusCode: 403 });
+    if (!usable(targetConnId!, freshActor.id, fresh.projectId) || !usable(targetConnId!, fresh.authorId, fresh.projectId)) throw Object.assign(Error('No connected model provider available to resume this job'), { statusCode: 400 });
+    if (fresh.status === 'awaiting_approval' && b.action !== 'approve') throw Object.assign(Error('Approve this job before it can edit files'), { statusCode: 400 });
+    if (b.action === 'approve' && fresh.status !== 'awaiting_approval') throw Object.assign(Error('Job is not waiting for approval'), { statusCode: 400 });
+    reactivateJobPipeline(fresh);
     if (b.text?.trim() || b.images?.length || b.attachments?.length) {
       event(j.id, 'user', { text: b.text, images: b.images, attachments: b.attachments, mode: 'resume' });
     }
@@ -242,6 +251,7 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
       resumePrompt: b.action === 'approve' && !resumeText ? null : resumeText || (j.sessionFile ? 'Continue the previous task. Inspect the current state before repeating actions.' : null),
       images: b.images || j.images,
       attachments: b.attachments || j.attachments
+    });
     });
   });
 

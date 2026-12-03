@@ -8,7 +8,7 @@ import { commitId, gitOutput } from './git-process.js';
 
 export type ProjectMetadata={name:string;description:string;knowledge:string;files?:Record<string,string>};
 function knowledgePath(path:string){
- if(typeof path!=='string'||!path||path.length>240||path.includes('\\')||path.startsWith('/')||path.split('/').some(s=>!s||s==='.'||s==='..'||s.toLowerCase()==='.git')||/[\x00-\x1f\x7f]/.test(path))throw Error('Invalid knowledge path');
+ if(typeof path!=='string'||!path||path.length>240||path.includes('\\')||path.startsWith('/')||path.split('/').some(s=>!s||s==='.'||s==='..'||s.toLowerCase()==='.git')||/[\x00-\x1f\x7f]/.test(path))throw Object.assign(Error('Invalid knowledge path'), { statusCode: 400 });
  return path;
 }
 export const MAX_PROJECT_METADATA_BYTES=256*1024;
@@ -106,12 +106,12 @@ export async function projectKnowledge(project:{id:string;name?:string;descripti
 }
 export async function saveProjectKnowledge(project:{id:string;name?:string;description?:string},path:string,content:string,author?:{id?:string;name?:string}|string,expectedRevision?:string,authorize?:()=>void){
  knowledgePath(path);if(typeof content!=='string')throw Error('Invalid knowledge content');
- if(typeof expectedRevision!=='string'||!expectedRevision.trim())throw Error('Project knowledge revision is required');
+ if(typeof expectedRevision!=='string'||!expectedRevision.trim())throw Object.assign(Error('Project knowledge revision is required'), { statusCode: 400 });
  return locked(`project-knowledge:${project.id}`,async()=>{
   authorize?.();
   const current=await ensureProjectKnowledge(project);
   authorize?.();
-  if(current.revision!==expectedRevision)throw Error('Project knowledge changed. Reload before saving.');
+  if(current.revision!==expectedRevision)throw Object.assign(Error('Project knowledge changed. Reload before saving.'), { statusCode: 400 });
   const files=Object.fromEntries(Object.entries(current.metadata.files??{'knowledge.md':current.metadata.knowledge}));
   Object.defineProperty(files,path,{value:content,enumerable:true,configurable:true,writable:true});
   const saved=await updateProjectMetadata(project.id,{files,...(path==='knowledge.md'?{knowledge:content}:{})},current.revision,typeof author==='string'?{name:author}:author,authorize);

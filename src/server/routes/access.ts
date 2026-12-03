@@ -24,7 +24,7 @@ export function registerAccessRoutes(app: FastifyInstance, ctx: AppContext): voi
       const target = get('users', b.userId);
       if (!target) throw httpError(404, 'User not found');
       if (target.role === 'owner' && ctx.user(req).role !== 'owner') throw httpError(403, 'Only an owner can manage owners');
-      if (target.disabled) throw Error('Cannot issue an invite for a disabled user');
+      if (target.disabled) throw Object.assign(Error('Cannot issue an invite for a disabled user'), { statusCode: 400 });
       inv = issueInvite(b.userId, target.role, target.projects || []);
     } else {
       for (const p of b.projects) {
@@ -68,7 +68,7 @@ export function registerAccessRoutes(app: FastifyInstance, ctx: AppContext): voi
       (b.disabled || (b.role && b.role !== 'owner')) &&
       all('users').filter((u) => u.role === 'owner' && !u.disabled).length === 1
     ) {
-      throw Error('Keep at least one active owner');
+      throw Object.assign(Error('Keep at least one active owner'), { statusCode: 400 });
     }
     if (b.projects !== undefined) {
       for (const p of b.projects) {

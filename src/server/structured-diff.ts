@@ -62,7 +62,7 @@ export function parseDiffHunks(patch:string):DiffHunk[]{
 /** Exact manifest path required. Hidden content needs a separate explicit opt-in. */
 export async function structuredFileDiff(repo:Row,target:string,source:string,path:string,options:Pick<DiffOptions,'includeHidden'>={}) {
  const {files,...refs}=await manifest(repo,target,source);
- const file=files.find(f=>f.path===path);if(!file)throw Error('File is not in this diff');
+ const file=files.find(f=>f.path===path);if(!file)throw Object.assign(Error('File is not in this diff'), { statusCode: 400 });
  const result={...refs,file,hunks:[] as DiffHunk[],patch:'',tooLarge:false};
  if(file.hidden&&!options.includeHidden)return {...result,hidden:true};
  if(file.binary)return {...result,hidden:false};

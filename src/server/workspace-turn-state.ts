@@ -130,7 +130,7 @@ export function createSession(
     agentId !== 'orchestra' &&
     (!agent || (isGlobal ? Boolean(agent.projectId) : agent.projectId && agent.projectId !== projectId))
   ) {
-    throw Error(isGlobal ? 'Global workspace only supports workspace-wide agents' : 'Identity outside project');
+    throw Object.assign(Error(isGlobal ? 'Global workspace only supports workspace-wide agents' : 'Identity outside project'), { statusCode: 400 });
   }
   const mode = input.mode || parent?.mode || 'host';
   if (!['host', 'sandbox'].includes(mode)) throw Error('Invalid execution mode');

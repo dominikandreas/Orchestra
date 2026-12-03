@@ -80,9 +80,9 @@ export function registerRepoRoutes(app: FastifyInstance, ctx: AppContext): void 
         requireReview: z.boolean().optional()
       })
     );
-    if (b.base && !(await branches(r)).includes(b.base)) throw Error('Base branch does not exist');
+    if (b.base && !(await branches(r)).includes(b.base)) throw Object.assign(Error('Base branch does not exist'), { statusCode: 400 });
     if (b.connectionId !== undefined && b.connectionId !== '' && !usable(b.connectionId, ctx.user(req).id, r.projectId)) {
-      throw Error('Selected connection is unavailable');
+      throw Object.assign(Error('Selected connection is unavailable'), { statusCode: 400 });
     }
     const { source: sourceInput, ...rest } = b;
     let nextSource: string | undefined;

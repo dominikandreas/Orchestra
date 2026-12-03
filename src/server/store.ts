@@ -439,9 +439,9 @@ export function issueInvite(userId?: string, role = 'viewer', projects: string[]
 export function redeemInvite(secret: string, name: string) {
  return transaction(() => {
   const invite = all('invites').find((i) => i.hash === hash(secret) && i.expires > Date.now());
-  if (!invite) throw Error('This invite has expired or was already used.');
+  if (!invite) throw Object.assign(Error('This invite has expired or was already used.'), { statusCode: 400 });
   const user = invite.userId ? get('users', invite.userId) : put('users', { name, role: invite.role, projects: invite.projects });
-  if (!user || user.disabled) throw Error('Account unavailable');
+  if (!user || user.disabled) throw Object.assign(Error('Account unavailable'), { statusCode: 400 });
   const raw = token();
   put('devices', { userId: user.id, name: 'Browser', hash: hash(raw) });
   del('invites', invite.id);

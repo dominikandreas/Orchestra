@@ -106,12 +106,12 @@ export function startChangePipeline(changeId: string, input: unknown, user: Row,
   const settings = settingsSchema.parse(input ?? {});
   return transaction(() => {
     const { change, repo } = access(changeId, user);
-    if (change.status !== 'open') throw Error('Change request is closed');
-    if (change.conflict === true) throw Error('Resolve the actual merge conflict before starting a pipeline');
+    if (change.status !== 'open') throw Object.assign(Error('Change request is closed'), { statusCode: 400 });
+    if (change.conflict === true) throw Object.assign(Error('Resolve the actual merge conflict before starting a pipeline'), { statusCode: 400 });
     const old = getChangePipeline(changeId);
-    if (old && !restartable.includes(old.status)) throw Error('A pipeline already exists; stop it before restarting');
+    if (old && !restartable.includes(old.status)) throw Object.assign(Error('A pipeline already exists; stop it before restarting'), { statusCode: 400 });
     if (old?.currentJobId && activeStatuses.includes(get('jobs', old.currentJobId)?.status))
-      throw Error('The previous pipeline task is still active');
+      throw Object.assign(Error('The previous pipeline task is still active'), { statusCode: 400 });
     return put('changePipelines', {
       id: changeId, changeId, repoId: repo.id, projectId: repo.projectId,
       authorId: user.id, runId: randomUUID(), settings,
@@ -341,7 +341,7 @@ export function resumeChangePipeline(changeId: string, input: unknown, user: Row
     const { change } = access(changeId, user);
     const p = getChangePipeline(changeId);
     if (!p) throw httpError(404, 'Pipeline not found');
-    if (change.status !== 'open') throw Error('Change request is closed');
+    if (change.status !== 'open') throw Object.assign(Error('Change request is closed'), { statusCode: 400 });
     if (!['paused', 'blocked', 'finished', 'ready'].includes(p.status)) throw Error('Only a paused, blocked, finished or ready pipeline can be resumed');
     if (p.currentJobId && activeStatuses.includes(get('jobs', p.currentJobId)?.status)) throw Error('The current pipeline task is still active');
     const currentMaxStages = p.settings?.maxStages || 16;

@@ -123,7 +123,7 @@ export function registerChangeRoutes(app: FastifyInstance, ctx: AppContext): voi
 
   app.post('/api/changes/:id/close', async (req: any) => {
     const c = ctx.entity(req, 'changes', req.params.id, true);
-    if (c.status !== 'open') throw Error('Only open change requests can be closed');
+    if (c.status !== 'open') throw Object.assign(Error('Only open change requests can be closed'), { statusCode: 400 });
     const updated = put('changes', { id: c.id, status: 'closed', closedBy: ctx.user(req).id, closedAt: new Date().toISOString() });
     audit(ctx.user(req).id, 'change.close', c.id);
     return updated;
@@ -131,7 +131,7 @@ export function registerChangeRoutes(app: FastifyInstance, ctx: AppContext): voi
 
   app.post('/api/changes/:id/reopen', async (req: any) => {
     const c = ctx.entity(req, 'changes', req.params.id, true);
-    if (c.status !== 'closed') throw Error('Only closed change requests can be reopened');
+    if (c.status !== 'closed') throw Object.assign(Error('Only closed change requests can be reopened'), { statusCode: 400 });
     const updated = put('changes', { id: c.id, status: 'open', reopenedBy: ctx.user(req).id, reopenedAt: new Date().toISOString() });
     audit(ctx.user(req).id, 'change.reopen', c.id);
     return updated;
@@ -164,22 +164,22 @@ export function registerChangeRoutes(app: FastifyInstance, ctx: AppContext): voi
         attachments: z.array(attachmentSchema).max(10).optional()
       })
     );
-    if (b.path && b.file && b.path !== b.file) throw Error('Comment paths do not match');
+    if (b.path && b.file && b.path !== b.file) throw Object.assign(Error('Comment paths do not match'), { statusCode: 400 });
     const file = b.path || b.file;
-    if (Boolean(file) !== Boolean(b.line)) throw Error('Inline comments require both a file and line');
-    if ((b.side || b.sourceSha || b.targetSha) && !file) throw Error('Revision anchors require an inline comment');
+    if (Boolean(file) !== Boolean(b.line)) throw Object.assign(Error('Inline comments require both a file and line'), { statusCode: 400 });
+    if ((b.side || b.sourceSha || b.targetSha) && !file) throw Object.assign(Error('Revision anchors require an inline comment'), { statusCode: 400 });
     if (file) {
       const repo = get('repos', c.repoId);
       if (!repo) throw httpError(404, 'Repository not found');
       const sourceSha = await revision(repo, c.source);
       const targetSha = await revision(repo, c.target);
       if (sourceSha !== c.sourceSha || targetSha !== c.targetSha || (b.sourceSha && b.sourceSha !== sourceSha) || (b.targetSha && b.targetSha !== targetSha)) {
-        throw Error('Change revisions changed. Refresh before commenting.');
+        throw Object.assign(Error('Change revisions changed. Refresh before commenting.'), { statusCode: 400 });
       }
       const diff = await structuredChangeFileDiff(c, file, { includeHidden: true });
       const side = b.side || 'new';
       if (!diff.hunks.some((h) => h.lines.some((l) => (side === 'old' ? l.oldLine : l.newLine) === b.line))) {
-        throw Error('Comment line is not present on this side of the diff');
+        throw Object.assign(Error('Comment line is not present on this side of the diff'), { statusCode: 400 });
       }
     }
     const comment = put('comments', {
@@ -197,7 +197,7 @@ export function registerChangeRoutes(app: FastifyInstance, ctx: AppContext): voi
 
   app.post('/api/changes/:id/review', async (req: any) => {
     const c = ctx.entity(req, 'changes', req.params.id, true);
-    if (c.status !== 'open') throw Error('Only open change requests can be reviewed');
+    if (c.status !== 'open') throw Object.assign(Error('Only open change requests can be reviewed'), { statusCode: 400 });
     const b = ctx.body(req, z.object({ body: str, verdict: z.enum(['approved', 'changes_requested', 'commented']) }));
     const review = put('reviews', { ...b, changeId: c.id, authorId: ctx.user(req).id, sourceSha: c.sourceSha, targetSha: c.targetSha, ai: false });
     await maybeAutoMerge(c.id);

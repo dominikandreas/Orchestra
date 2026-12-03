@@ -17,7 +17,7 @@ async function syncExtensionFile(resourceId: string, content: string): Promise<s
     reportDiagnostics: true
   });
   if (parsed.diagnostics?.some((d) => d.category === ts.DiagnosticCategory.Error)) {
-    throw Error('Extension has TypeScript syntax errors. Fix the draft before activation.');
+    throw Object.assign(Error('Extension has TypeScript syntax errors. Fix the draft before activation.'), { statusCode: 400 });
   }
   await mkdir(join(dataDir, 'extensions'), { recursive: true });
   const filePath = join(dataDir, 'extensions', `${resourceId}.ts`);
@@ -86,7 +86,7 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
     const p = ctx.entity(req, 'projects', (req.params as any).id, true);
     const reposInProject = all('repos').filter((r) => r.projectId === p.id);
     if (reposInProject.length > 0) {
-      throw Error(`Cannot delete project "${p.name}". It contains ${reposInProject.length} repository/repositories. Please remove or delete them first.`);
+      throw Object.assign(Error(`Cannot delete project "${p.name}". It contains ${reposInProject.length} repository/repositories. Please remove or delete them first.`), { statusCode: 400 });
     }
     assertNoActiveExecution({ projectId: p.id });
     await deleteProjectCascade(p);

@@ -106,9 +106,9 @@ export async function prepareDeploymentStart(
   branchOrOpts?: string | DeploymentOptions,
   existingId?: string
 ) {
-  if (!repo.previewCommand) throw Error('Set a deployment/preview command in repository settings first.');
+  if (!repo.previewCommand) throw Object.assign(Error('Set a deployment/preview command in repository settings first.'), { statusCode: 400 });
   const image = repo.image || 'node:24-bookworm';
-  if (!IMAGE_REGEX.test(image)) throw Error('Invalid container image in repository settings.');
+  if (!IMAGE_REGEX.test(image)) throw Object.assign(Error('Invalid container image in repository settings.'), { statusCode: 400 });
   const containerPort = Number(repo.port) || 5173;
 
   let branch: string | undefined;
@@ -136,7 +136,7 @@ export async function prepareDeploymentStart(
       }
     }
   }
-  if (!targetSha) throw Error(`Branch "${targetBranch}" not found in repository`);
+  if (!targetSha) throw Object.assign(Error(`Branch "${targetBranch}" not found in repository`), { statusCode: 400 });
 
   const now = Date.now();
   const p = put('deployments', {
@@ -225,9 +225,9 @@ export async function updateDeployment(deploymentId: string, newSha?: string) {
 
   put('deployments', { id: d.id, status: 'starting', error: null });
   try {
-    if (!repo.previewCommand) throw Error('Set a deployment/preview command in repository settings first.');
+    if (!repo.previewCommand) throw Object.assign(Error('Set a deployment/preview command in repository settings first.'), { statusCode: 400 });
     const image = repo.image || 'node:24-bookworm';
-    if (!IMAGE_REGEX.test(image)) throw Error('Invalid container image in repository settings.');
+    if (!IMAGE_REGEX.test(image)) throw Object.assign(Error('Invalid container image in repository settings.'), { statusCode: 400 });
     const containerPort = Number(repo.port) || 5173;
 
     let wtPath = d.path;

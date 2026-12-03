@@ -209,7 +209,7 @@ export async function publishJobBranch(repo:Row,job:Row,branch:string,sha:string
  }
 }
 export async function submitChangeForJob(job:Row,repo:Row,user:Row){
-  if(job.status==='running')throw Error('Cannot submit while task is actively running. Wait for the model to finish or steer/stop it.');
+  if(job.status==='running')throw Object.assign(Error('Cannot submit while task is actively running. Wait for the model to finish or steer/stop it.'), { statusCode: 400 });
   if(!job.path||!existsSync(job.path)||!existsSync(join(job.path,'.git')))throw Error(job.worktreePruned?'Task workspace was pruned by storage retention. Fork this task to recreate a workspace.':'No workspace exists for this task.');
   let change=job.changeId?get('changes',job.changeId):undefined;
   let resultChange:Row;

@@ -160,7 +160,7 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
     const targetConnId = b.connectionId !== undefined ? b.connectionId : j.connectionId;
     const conn = targetConnId ? usable(targetConnId, ctx.user(req).id, j.projectId) : undefined;
     if (b.connectionId !== undefined && b.connectionId !== '' && !conn) {
-      throw Error('Selected connection is unavailable');
+      throw Object.assign(Error('Selected connection is unavailable'), { statusCode: 400 });
     }
     const updated = put('jobs', {
       id: j.id,
@@ -206,18 +206,18 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
       if (b.action === 'cancel') audit(ctx.user(req).id, 'job.cancel', j.id);
       return { ok: true };
     }
-    if (['running', 'queued'].includes(j.status)) throw Error('Job is already active');
-    if (j.status === 'awaiting_approval' && b.action !== 'approve') throw Error('Approve this job before it can edit files');
-    if (b.action === 'approve' && j.status !== 'awaiting_approval') throw Error('Job is not waiting for approval');
+    if (['running', 'queued'].includes(j.status)) throw Object.assign(Error('Job is already active'), { statusCode: 400 });
+    if (j.status === 'awaiting_approval' && b.action !== 'approve') throw Object.assign(Error('Approve this job before it can edit files'), { statusCode: 400 });
+    if (b.action === 'approve' && j.status !== 'awaiting_approval') throw Object.assign(Error('Job is not waiting for approval'), { statusCode: 400 });
     if (!isReadOnlyJob(j) && (j.worktreePruned || (j.path && !existsSync(j.path)))) {
-      throw Error('Task workspace directory is missing or was pruned. Fork this task to recreate it.');
+      throw Object.assign(Error('Task workspace directory is missing or was pruned. Fork this task to recreate it.'), { statusCode: 400 });
     }
     const repo = get('repos', j.repoId)!;
     const targetConnId = b.connectionId !== undefined ? b.connectionId : j.connectionId || repo.connectionId;
     const targetModel = b.model !== undefined ? b.model : j.model || repo.model;
     const targetThinking = b.thinkingLevel !== undefined ? b.thinkingLevel : j.thinkingLevel || repo.thinkingLevel || 'off';
     const conn = targetConnId ? usable(targetConnId, ctx.user(req).id, j.projectId) : undefined;
-    if (!conn || !usable(targetConnId!, j.authorId, j.projectId)) throw Error('No connected model provider available to resume this job');
+    if (!conn || !usable(targetConnId!, j.authorId, j.projectId)) throw Object.assign(Error('No connected model provider available to resume this job'), { statusCode: 400 });
     if (b.text?.trim() || b.images?.length || b.attachments?.length) {
       event(j.id, 'user', { text: b.text, images: b.images, attachments: b.attachments, mode: 'resume' });
     }

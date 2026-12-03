@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, writeFileSync, renameSync, unlinkSync, realpathSync, lstatSync, readdirSync, openSync, closeSync, fstatSync, readSync, constants } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync, renameSync, rmSync, unlinkSync, realpathSync, lstatSync, readdirSync, openSync, closeSync, fstatSync, readSync, constants } from 'node:fs';
 import { join, resolve, relative, dirname, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { all, get, put, del, transaction, hash, redact, audit, dataDir, admin, canProject, canOperate, GLOBAL_WORKSPACE_PROJECT_ID, type Row } from './store.js';
@@ -108,6 +108,22 @@ export function deleteScope(projectId:string,scopeId:string){
  del('workspaceScopes',scope.id);
  return {ok:true,id:scope.id};
 }
+/** Publish a complete clone atomically. Other processes may initialize the same
+ * checkout concurrently; a losing clone must never replace a populated checkout. */
+export async function initializeWorkspaceCheckout(checkout:string, source:string){
+ mkdirSync(dirname(checkout),{recursive:true,mode:0o700});
+ const temp=checkout+'.initializing-'+randomUUID();
+ try{
+  await gitOutput(undefined,['clone','--no-hardlinks','--',source,temp]);
+  try { renameSync(temp,checkout); }
+  catch (e:unknown) {
+   const code=(e as NodeJS.ErrnoException).code;
+   // POSIX rename refuses to replace a non-empty directory. Only accept that
+   // specific collision when the winner really is a complete Git checkout.
+   if (!['EEXIST','ENOTEMPTY'].includes(code || '') || !lstatSync(checkout).isDirectory() || !lstatSync(join(checkout,'.git')).isDirectory()) throw e;
+  }
+ } finally { rmSync(temp,{recursive:true,force:true}); }
+}
 export async function resolveScope(projectId:string,scopeId?:string){
  if(!scopeId)return undefined;
  const rawScope=get('workspaceScopes',scopeId);
@@ -118,11 +134,8 @@ export async function resolveScope(projectId:string,scopeId?:string){
  await locked(`workspace-clone:${repo.id}`,async()=>{
   if(existsSync(checkout))return;
   if(repo.status!=='ready'||!repo.path)throw Error('Repository is unavailable');
-  mkdirSync(dirname(checkout),{recursive:true,mode:0o700});
   // Independent clone: legacy jobs/refs cannot collide with this checkout's writers.
-  const temp=checkout+'.initializing-'+randomUUID();
-  await gitOutput(undefined,['clone','--no-hardlinks','--',repo.path,temp]);
-  renameSync(temp,checkout);
+  await initializeWorkspaceCheckout(checkout,repo.path);
  });
  const root=realpathSync(checkout),cwd=realpathSync(resolve(root,scope.directory));
  const relParts=relative(root,cwd).split(sep).filter(Boolean);

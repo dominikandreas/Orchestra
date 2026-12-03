@@ -1,4 +1,4 @@
-import { McpClient, StdioTransport, StreamableHttpTransport, toLlmContent, type Tool } from '@earendil-works/pi-mcp';
+import { McpClient, McpTimeoutError, StdioTransport, StreamableHttpTransport, toLlmContent, type Tool } from '@earendil-works/pi-mcp';
 import { Type } from 'typebox';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -121,6 +121,27 @@ export async function syncMcpServerTools(server: Row): Promise<Tool[]> {
   }
 }
 
+// A timeout is not proof that the server stopped executing. Quarantine this
+// connection so the agent cannot blindly retry an operation with unknown outcome.
+export function createMcpToolCaller(client: McpClient, timeoutMs = 120000) {
+  let uncertain = false;
+  return async (name: string, args: Record<string, unknown>) => {
+    if (uncertain) throw Error('MCP session disabled after a timed-out tool call; outcome is unknown. Verify the operation before retrying.');
+    try {
+      return await client.callTool(name, args, { timeoutMs });
+    } catch (err) {
+      if (err instanceof McpTimeoutError) {
+        uncertain = true;
+        // SDK sends notifications/cancelled, but remote cancellation is advisory.
+        void client.close().catch(() => {});
+        throw Error('MCP tool timed out; its outcome is unknown and it may still complete. Verify before retrying.');
+      }
+      if (uncertain) throw Error('MCP session closed after another tool timed out; this operation may also have an unknown outcome. Verify before retrying.');
+      throw err;
+    }
+  };
+}
+
 export interface ActiveMcpSession {
   tools: any[];
   close: () => Promise<void>;
@@ -151,6 +172,7 @@ export async function connectMcpServers(
       await bounded(connected.connect(transport));
       const serverTools = await bounded(connected.listTools());
       activeClients.push(connected);
+      const callTool = createMcpToolCaller(connected);
       for (const t of serverTools) {
         // Namespace tool name if conflicting
         let toolName = t.name;
@@ -175,7 +197,7 @@ export async function connectMcpServers(
           execute: async (_callId: string, args: any) => {
             try {
               authorize?.(server);
-              const res = await bounded(connected.callTool(t.name, args || {}), 120000);
+              const res = await callTool(t.name, args || {});
               authorize?.(server);
               const content = toLlmContent(res);
               return {

@@ -333,3 +333,35 @@ rl.on('line', (line) => {
     await session.close();
   }
 });
+
+test('MCP tool timeout requests cancellation and quarantines the session despite late side effects', async () => {
+  const { McpClient } = await import('@earendil-works/pi-mcp');
+  const { createMcpToolCaller } = await import('../src/server/mcp.js');
+  let onMessage: (message: any) => void = () => {};
+  let cancellations = 0, calls = 0, effects = 0, closed = 0;
+  const transport: any = {
+    onMessage: (fn: any) => { onMessage = fn; return () => {}; },
+    onError: () => () => {}, onClose: () => () => {},
+    start: async () => {}, close: async () => { closed++; },
+    send: async (message: any) => {
+      if (message.method === 'initialize') queueMicrotask(() => onMessage({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: '2024-11-05', capabilities: {}, serverInfo: { name: 'test', version: '1' } } }));
+      if (message.method === 'notifications/cancelled') cancellations++;
+      if (message.method === 'tools/call') {
+        calls++;
+        if (message.params.name === 'fast') queueMicrotask(() => onMessage({ jsonrpc: '2.0', id: message.id, result: { content: [{ type: 'text', text: 'ok' }] } }));
+        else setTimeout(() => { effects++; }, 60); // Remote ignores cancellation.
+      }
+    }
+  };
+  const client = new McpClient({ name: 'test', version: '1' });
+  await client.connect(transport);
+  const call = createMcpToolCaller(client, 15);
+  assert.equal((await call('fast', {})).content[0].type, 'text');
+  await assert.rejects(call('slow', {}), /outcome is unknown/);
+  await assert.rejects(call('slow', {}), /session disabled/);
+  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.equal(cancellations, 1);
+  assert.equal(calls, 2);
+  assert.equal(effects, 1);
+  assert.equal(closed, 1);
+});

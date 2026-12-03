@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { admin, all, audit, del, get, GLOBAL_WORKSPACE_PROJECT_ID, issueInvite, put } from '../store.js';
+import { admin, all, audit, del, get, GLOBAL_WORKSPACE_PROJECT_ID, issueInvite, put, transaction } from '../store.js';
 import { httpError } from '../http-error.js';
 import { id, type AppContext } from './context.js';
 
@@ -17,23 +17,32 @@ export function registerAccessRoutes(app: FastifyInstance, ctx: AppContext): voi
   app.post('/api/invites', (req, reply) => {
     reply.header('Cache-Control', 'no-store');
     const b = ctx.body(req, z.object({ userId: id.optional(), role: z.enum(['admin', 'operator', 'viewer']).default('viewer'), projects: z.array(id).default([]) }));
-    if (!b.userId || b.userId !== ctx.user(req).id) ctx.needAdmin(req);
     const base = ctx.base(req);
-    let inv;
-    if (b.userId) {
-      const target = get('users', b.userId);
-      if (!target) throw httpError(404, 'User not found');
-      if (target.role === 'owner' && ctx.user(req).role !== 'owner') throw httpError(403, 'Only an owner can manage owners');
-      if (target.disabled) throw Object.assign(Error('Cannot issue an invite for a disabled user'), { statusCode: 400 });
-      inv = issueInvite(b.userId, target.role, target.projects || []);
-    } else {
-      for (const p of b.projects) {
-        if (p === GLOBAL_WORKSPACE_PROJECT_ID) throw httpError(400, 'Project not found'); if (!get('projects', p)) throw httpError(404, 'Project not found');
+    // The actor, device and target role must be checked under the same write
+    // lock as issuance, so another process cannot promote the target between
+    // the owner check and creation of the credential.
+    return transaction(() => {
+      const actor = get('users', ctx.user(req).id);
+      const device = get('devices', (req as any).device.id);
+      if (!actor || actor.disabled || !device || device.userId !== actor.id) throw httpError(403, 'Account unavailable');
+      if ((!b.userId || b.userId !== actor.id) && !admin(actor)) throw httpError(403, 'Administrator access required');
+      let inv;
+      if (b.userId) {
+        const target = get('users', b.userId);
+        if (!target) throw httpError(404, 'User not found');
+        if (target.role === 'owner' && actor.role !== 'owner') throw httpError(403, 'Only an owner can manage owners');
+        if (target.disabled) throw Object.assign(Error('Cannot issue an invite for a disabled user'), { statusCode: 400 });
+        inv = issueInvite(b.userId, target.role, target.projects || []);
+      } else {
+        for (const p of b.projects) {
+          if (p === GLOBAL_WORKSPACE_PROJECT_ID) throw httpError(400, 'Project not found');
+          if (!get('projects', p)) throw httpError(404, 'Project not found');
+        }
+        inv = issueInvite(undefined, b.role, b.projects);
       }
-      inv = issueInvite(undefined, b.role, b.projects);
-    }
-    audit(ctx.user(req).id, 'invite.create', inv.id);
-    return { url: `${base}/onboarding#${inv.token}`, id: inv.id };
+      audit(actor.id, 'invite.create', inv.id);
+      return { url: `${base}/onboarding#${inv.token}`, id: inv.id };
+    });
   });
 
   app.delete('/api/invites/:id', (req: any) => {

@@ -88,6 +88,24 @@ test('owner invitations and device revocation require an owner and token respons
   assert.equal(s.get('devices', device.id), undefined);
 });
 
+test('existing-account invites cannot acquire a later owner role', async () => {
+  const adminUser = s.redeemInvite(s.issueInvite(undefined, 'admin').token, 'Invite admin');
+  const target = s.redeemInvite(s.issueInvite(undefined, 'operator').token, 'Promoted user');
+  const issued = await req('POST', '/api/invites', adminUser.token, { userId: target.user.id });
+  assert.equal(issued.statusCode, 200, issued.body);
+  const token = new URL(issued.json().url).hash.slice(1);
+  const promoted = await req('PATCH', `/api/users/${target.user.id}`, ownerToken, { role: 'owner' });
+  assert.equal(promoted.statusCode, 200, promoted.body);
+  const count = s.all('devices').filter(d => d.userId === target.user.id).length;
+  const redemption = await req('POST', '/api/redeem', undefined, { token, name: 'Unexpected owner' });
+  assert.equal(redemption.statusCode, 400, redemption.body);
+  assert.equal(s.all('devices').filter(d => d.userId === target.user.id).length, count);
+  const replacement = await req('POST', '/api/invites', ownerToken, { userId: target.user.id });
+  assert.equal(replacement.statusCode, 200, replacement.body);
+  const freshToken = new URL(replacement.json().url).hash.slice(1);
+  assert.equal((await req('POST', '/api/redeem', undefined, { token: freshToken, name: 'Owner device' })).statusCode, 200);
+});
+
 test('POST /api/deployments/cleanup & /api/previews/cleanup enforce admin/operator authorization', async () => {
   const depProj = s.put('deployments', { projectId: project.id, repoId: repo.id, status: 'stopped', branch: 'main' });
   const depOther = s.put('deployments', { projectId: otherProject.id, repoId: repo.id, status: 'stopped', branch: 'main' });

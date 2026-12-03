@@ -39,11 +39,18 @@ test('Docker preserves worktree Git layout and keeps metadata read-only', { skip
   const repo = await gitMod.importRepository(source, 'Test', 'project');
   const path = await gitMod.createWorktree(repo, 'fixture', 'main');
   const sha = await gitMod.git(path, 'rev-parse', 'HEAD');
+  // Simulate a legacy repository with a credential already stored in the bare config.
+  const commonDir = await gitMod.git(path, 'rev-parse', '--path-format=absolute', '--git-common-dir');
+  await gitMod.command('git', ['config', '--file', join(commonDir, 'config'), 'remote.origin.url', 'https://legacy-user:legacy-secret@example.invalid/repo']);
   await dockerMod.startSandbox(name, path, 'node:24-bookworm', true);
   let out = '';
   const result = await dockerMod.dockerExec(name, 'git rev-parse HEAD && git status --porcelain', (b) => { out += b; });
   assert.equal(result.exitCode, 0);
   assert.equal(out.trim(), sha);
+  let config = '';
+  const configResult = await dockerMod.dockerExec(name, 'cat /orchestra-git/config && git config --local --list', (b) => { config += b; });
+  assert.equal(configResult.exitCode, 0);
+  assert.doesNotMatch(config, /legacy-user|legacy-secret|example\.invalid/);
   assert.notEqual((await dockerMod.dockerExec(name, 'touch "$GIT_DIR/forbidden"', () => {})).exitCode, 0);
  } finally {
   await dockerMod.stopSandbox(name);

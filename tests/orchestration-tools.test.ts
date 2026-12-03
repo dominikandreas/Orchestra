@@ -319,6 +319,10 @@ test('docker startSandbox mounts per-scope npm-cache only for writable sandboxes
   await docker.startSandbox('test-ro', wt, 'node:24-bookworm', true, { cacheKey: 'repo-123' });
   const lines = (await readFile(dockerLog, 'utf8')).trim().split('\n');
   assert.equal(lines.length, 2);
+  for (const line of lines) {
+   assert.ok(line.includes('type=bind,source=/dev/null,target=/orchestra-git/config,readonly'));
+   assert.ok(line.indexOf('target=/orchestra-git,readonly') < line.indexOf('target=/orchestra-git/config,readonly'));
+  }
   assert.match(lines[0], /target=\/npm-cache/);
   assert.match(lines[0], /npm_config_cache=\/npm-cache/);
   assert.match(lines[0], /npm_config_prefer_offline=true/);

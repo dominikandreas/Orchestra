@@ -497,3 +497,26 @@ delivery + ordered replay, no host `.git` mount in the runtime source.
 
 Remaining in this continuation: `npm run build`, full
 `ORCHESTRA_TEST_CONCURRENCY=2 npm test`, commit, fresh independent review.
+
+## Final validation of the owner/IPC/signal/SSE/sandbox/preview continuation
+
+Run on this revision after a clean `npm ci`:
+
+* `npm run build` passed (Vite large-chunk warning only).
+* `ORCHESTRA_TEST_CONCURRENCY=2 npm test`: 439 tests, 433 passed, 0 failed,
+  6 skipped.
+* `npm run test:browser` and `npm run test:docker` exit 0 with an explicit SKIP
+  in this container (no Chrome binary, no Docker daemon). They have **not**
+  been executed here; the real-browser two-deployment isolation run
+  (`CHROME_BIN=... npm run test:browser`) and the real-Docker `.git` mask run
+  (`npm run test:docker`, image `orchestra-sandbox:node24-chrome`) must be run on
+  the host before the preview and sandbox boundaries are treated as verified.
+
+Threat-model note: direct SQLite writers outside the owner lock/IPC (another
+process with filesystem access to the data directory, old binaries) are outside
+the threat model; the lock and read-only worker role only constrain Orchestra's
+own processes. Revocation contract: after the owner commits and acknowledges a
+device/user/role change, matching streams are closed and nothing further is
+enqueued; bytes already buffered by Node, a proxy or the network may still arrive.
+Without a preview base domain, previews fall back to the noninteractive CSP
+sandbox. Git inside the sandbox is intentionally unavailable.

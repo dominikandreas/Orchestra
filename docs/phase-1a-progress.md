@@ -520,3 +520,9 @@ device/user/role change, matching streams are closed and nothing further is
 enqueued; bytes already buffered by Node, a proxy or the network may still arrive.
 Without a preview base domain, previews fall back to the noninteractive CSP
 sandbox. Git inside the sandbox is intentionally unavailable.
+
+## Address stage: CLI-revocation test flake
+
+The candidate-merge failure in `tests/protocol-efficiency.test.ts` ('actual CLI revocation closes both streams before subsequent local delivery') was a test timing bug, not a product defect: the test armed an 8s abort timer, then ran the CLI with `execFileSync`, which blocks the test process's event loop for the full tsx start-up (about 9s under `ORCHESTRA_TEST_CONCURRENCY` load). The timer fired as soon as the loop resumed and aborted the open streams. The test now uses a long guard timer while the child runs and re-arms a 10s bound only for the post-commit delivery assertions. The assertions are unchanged. The test passed 3/3 in isolation after the change; the failure was load-dependent and did not reproduce in one full-suite run before the fix. No production code changed.
+
+Unchanged limits: the real-browser preview test (`npm run test:browser`) and real-Docker `.git` mask test (`npm run test:docker`) still have to run on the host. Direct SQLite writers outside the owner lock/IPC are outside the threat model. Bytes already buffered at revocation may still arrive.

@@ -804,7 +804,7 @@ test('actual CLI revocation closes both streams before subsequent local delivery
  const device = store.all('devices').find(d => d.userId === identity.user.id)!;
  const job = store.put('jobs', { projectId: projectA.id, repoId: repoA.id, status: 'queued', kind: 'review' });
  const abort = new AbortController();
- const timeout = setTimeout(() => abort.abort(), 8000);
+ let timeout = setTimeout(() => abort.abort(), 60000);
  try {
   const responses = await Promise.all(['/api/stream', `/api/jobs/${job.id}/events`].map(url =>
    fetch(baseUrl + url, { headers: { authorization: `Bearer ${identity.token}` }, signal: abort.signal })));
@@ -818,6 +818,10 @@ test('actual CLI revocation closes both streams before subsequent local delivery
   // not the unresolved cross-process check-to-send race or immediate idle close.
   const output = execFileSync(process.execPath, ['--import', 'tsx', 'src/server/cli.ts', 'revoke', device.id], { encoding: 'utf8' });
   assert.match(output, /Device revoked/);
+  // The synchronous child blocks this event loop for as long as tsx startup takes
+  // (seconds under suite load); only post-commit delivery is time-bounded.
+  clearTimeout(timeout);
+  timeout = setTimeout(() => abort.abort(), 10000);
   store.put('jobs', { id: job.id, prompt: 'after-cli-revoke-secret' });
   store.event(job.id, 'notice', 'after-cli-revoke-secret');
   for (const reader of readers) {

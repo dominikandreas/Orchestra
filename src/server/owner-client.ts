@@ -26,6 +26,8 @@ export class OwnerRequestError extends Error {
   }
 }
 
+// Defined here (store-free) so the CLI can locate the token without importing the store.
+export const CLI_TOKEN_FILE = 'owner-cli.token';
 export const MAX_IPC_LINE = 4 * 1024 * 1024;
 const SOCKET_PATH_LIMIT = 100; // sun_path is 104-108 bytes depending on platform
 

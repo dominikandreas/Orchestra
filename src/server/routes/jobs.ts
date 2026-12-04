@@ -166,7 +166,6 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
       () => {
         eventBus.off(channel, onNewEvent);
         offAuthority();
-        eventBus.off('change', onChange);
       },
       poll,
       1000
@@ -182,7 +181,6 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
     if (!isAuthorized()) { sse.close(); return; }
     sse.send({ after }, 'ready');
     eventBus.on(channel, onNewEvent);
-    eventBus.on('change', onChange);
   });
 
   app.patch('/api/jobs/:id', async (req: any) => {

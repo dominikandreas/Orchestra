@@ -166,18 +166,16 @@ async function startSandboxLocked(name: string, workspace: string, image: string
  //
  // /workspace/.git is ALWAYS covered by an empty read-only mount whose type
  // matches the host entry (docker cannot bind a dir over a file or vice versa):
- //   directory -> read-only tmpfs; file -> read-only bind of /dev/null;
- //   missing   -> we create an empty directory (under the lock) and use tmpfs;
+ //   directory or missing -> read-only tmpfs (docker creates the mountpoint
+ //     inside the container; nothing is created on the host);
+ //   file -> read-only bind of /dev/null;
  //   symlink / other -> rejected (a mount through a symlink cannot be guaranteed).
- // The existing host .git entry is never modified or replaced.
+ // The existing host worktree is never modified: no .git entry is created,
+ // replaced, or removed here.
  if (realpathSync(workspace) !== workspace) throw Error('Sandbox path changed while starting');
  const gitPath = join(workspace, '.git');
- let metadata = lstatOrNull(gitPath);
- if (!metadata) {
-  try { mkdirSync(gitPath, { mode: 0o755 }); } catch { throw Error('Unsupported sandbox Git metadata'); }
-  metadata = lstatSync(gitPath);
- }
- if (metadata.isSymbolicLink() || (!metadata.isFile() && !metadata.isDirectory())) throw Error('Unsupported sandbox Git metadata');
+ const metadata = lstatOrNull(gitPath);
+ if (metadata && (metadata.isSymbolicLink() || (!metadata.isFile() && !metadata.isDirectory()))) throw Error('Unsupported sandbox Git metadata');
  const { uid, gid } = sandboxUserIds();
  const args = [
   'run', '-d', '--name', name, '--label', 'relay.managed=true',
@@ -185,7 +183,7 @@ async function startSandboxLocked(name: string, workspace: string, image: string
   '--pids-limit=256', '--memory=2g', '--cpus=2',
   '--user', `${uid}:${gid}`,
   '--mount', `type=bind,source=${workspace},target=/workspace${readOnly ? ',readonly' : ''}`,
-  ...(metadata.isDirectory()
+  ...(!metadata || metadata.isDirectory()
    ? ['--tmpfs', '/workspace/.git:ro,noexec,nosuid,nodev']
    : ['--mount', 'type=bind,source=/dev/null,target=/workspace/.git,readonly']),
   '--workdir', '/workspace',
@@ -213,8 +211,12 @@ async function startSandboxLocked(name: string, workspace: string, image: string
  }
  args.push(image, 'sleep', 'infinity');
  // Last host-side re-check immediately before docker resolves the mount point.
+ // A missing entry must still be missing; a present entry must be the same
+ // file/directory (same ino/dev/kind). Anything else fails closed.
  const recheck = lstatOrNull(gitPath);
- if (!recheck || recheck.ino !== metadata.ino || recheck.dev !== metadata.dev || recheck.isFile() !== metadata.isFile()) {
+ if (!metadata) {
+  if (recheck) throw Error('Sandbox Git metadata changed while starting');
+ } else if (!recheck || recheck.ino !== metadata.ino || recheck.dev !== metadata.dev || recheck.isFile() !== metadata.isFile() || recheck.isDirectory() !== metadata.isDirectory()) {
   throw Error('Sandbox Git metadata changed while starting');
  }
  await command('docker', args, undefined, 180000);

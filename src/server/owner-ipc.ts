@@ -23,9 +23,9 @@ import { all, canOperate, del, event, get, issueInvite, put, transaction } from 
 import { proposeAction } from './admin-control.js';
 import { saveConnectionDraft } from './external.js';
 import { revokeJobCapability, verifyJobCapability } from './owner-caps.js';
-import { MAX_IPC_LINE } from './owner-client.js';
+import { MAX_IPC_LINE, CLI_TOKEN_FILE } from './owner-client.js';
 
-export const CLI_TOKEN_FILE = 'owner-cli.token';
+export { CLI_TOKEN_FILE };
 
 function safeEqual(a: string, b: string): boolean {
   const ab = Buffer.from(a, 'utf8');

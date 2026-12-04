@@ -387,10 +387,11 @@ test('startSandbox always masks /workspace/.git (dir, file, missing) and rejects
     assert.equal(verifies.length, 6);
     assert.ok(!(await logLines(log)).some((l) => l.startsWith('exec ')), 'sandbox startup must not exec inside the container');
 
-    // Host metadata is unchanged; missing .git became an empty dir created by the lock holder.
+    // Host metadata is unchanged; a missing .git stays missing (docker creates
+    // the tmpfs mountpoint inside the container; nothing is created on the host).
     assert.equal(await readFile(join(dirRepo, '.git', 'config'), 'utf8'), 'https://user:token@example.com/x.git');
     assert.equal(await readFile(join(fileRepo, '.git'), 'utf8'), 'gitdir: /somewhere/bare/worktrees/w1\n');
-    assert.ok((await lstat(join(bareRepo, '.git'))).isDirectory());
+    await assert.rejects(lstat(join(bareRepo, '.git')), /ENOENT/);
 
     // Symlinked .git (valid or dangling) fails closed before docker is invoked.
     const before = (await logLines(log)).length;

@@ -20,7 +20,6 @@ import {
   canProject,
   changesSince,
   collectSecrets,
-  eventBus,
   get,
   onCommittedChange,
   redact,
@@ -182,7 +181,6 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
       () => {
         if (flushTimer) clearTimeout(flushTimer);
         offAuthority();
-        eventBus.off('change', onChange);
       },
       () => {
         const current = get('users', u.id);
@@ -192,7 +190,20 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
         // A null result means the cursor is expired (owner restart or retention
         // window passed): fall through to the full authorized snapshot below.
         const missed = changesSince(storeEpoch, latestRev);
-        if (missed) for (const entry of missed) onChange(entry);
+        if (missed) {
+          for (const entry of missed) onChange(entry);
+          // Entries hidden from this user do not advance the cursor in onChange; move
+          // it past everything inspected so it cannot fall out of the retained window.
+          if (missed.length) latestRev = Math.max(latestRev, missed[missed.length - 1].revision);
+        } else {
+          // Expired cursor: take a full authorized resync. An invalidate without
+          // kinds makes every client refetch all state (which is visibility-scoped
+          // server-side); nothing is replayed from an unknown window.
+          latestRev = storeRevision();
+          dirtyChanges.clear();
+          if (flushTimer) { clearTimeout(flushTimer); flushTimer = undefined; }
+          sse.send({ revision: latestRev, kinds: [], resync: true }, 'invalidate', latestRev);
+        }
         const next = visibleRecords();
         for (const [key, entry] of next) {
           if (recordSnapshot.get(key)?.value !== entry.value) onChange({ ...entry.row, kind: entry.kind, revision: storeRevision() });
@@ -207,7 +218,6 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
       },
       1000
     );
-    eventBus.on('change', onChange);
     sse.send({ revision: latestRev }, 'ready', latestRev);
   });
 

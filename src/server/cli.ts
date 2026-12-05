@@ -20,7 +20,7 @@ import { CLI_TOKEN_FILE, OwnerRequestError, ownerCall, ownerSocketPath } from '.
 import { describeOwner, tryAcquireOwnerLock } from './owner-lock.js';
 
 const [action, arg] = process.argv.slice(2);
-const base = process.env.RELAY_BASE_URL || 'http://localhost:4310';
+const base = process.env.ORCHESTRA_BASE_URL || process.env.RELAY_BASE_URL || 'http://localhost:4310';
 
 type OwnerResult<T> = { reachable: true; value: T } | { reachable: false };
 

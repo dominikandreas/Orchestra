@@ -36,7 +36,7 @@ resumeInterruptedWorkspaceTurns();
 const stopSelfAutomation = startSelfAutomation();
 const stopMaintenance = startMaintenanceScheduler();
 
-const url = process.env.RELAY_BASE_URL || `${process.env.RELAY_TLS_CERT ? 'https' : 'http'}://localhost:${port}`;
+const url = process.env.ORCHESTRA_BASE_URL || process.env.RELAY_BASE_URL || `${process.env.RELAY_TLS_CERT ? 'https' : 'http'}://localhost:${port}`;
 console.log(`Orchestra is running at ${url}`);
 if (!all('users').length) {
   const path = join(dataDir, 'bootstrap-url');

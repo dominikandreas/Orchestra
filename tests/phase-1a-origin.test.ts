@@ -37,6 +37,48 @@ test('proxy trust uses only configured proxy addresses', async () => {
   } finally { await app.close(); }
 });
 
+test('documented ORCHESTRA_ aliases are honored with documented precedence', () => {
+  const base = createAppContext().base;
+  // ORCHESTRA_BASE_URL alone is sufficient for remote installations (review fix).
+  process.env.ORCHESTRA_BASE_URL = 'https://orchestra.example';
+  try {
+    assert.equal(base({headers:{host:'evil.example'}}), 'https://orchestra.example');
+    assert.equal(base({headers:{host:'localhost:4310'}}), 'https://orchestra.example');
+    // ORCHESTRA_* takes precedence over the legacy RELAY_* alias (README contract).
+    process.env.RELAY_BASE_URL = 'https://relay.example';
+    assert.equal(base({headers:{host:'evil.example'}}), 'https://orchestra.example');
+  } finally { delete process.env.ORCHESTRA_BASE_URL; delete process.env.RELAY_BASE_URL; }
+  // Without either alias the loopback-only Host policy still applies.
+  assert.throws(() => base({headers:{host:'evil.example'}}));
+});
+
+test('trust proxy honors ORCHESTRA_TRUST_PROXY with ORCHESTRA precedence', async () => {
+  process.env.ORCHESTRA_TRUST_PROXY = '127.0.0.1';
+  const app = await createApp();
+  delete process.env.ORCHESTRA_TRUST_PROXY;
+  app.get('/alias-ip-test', req => ({ip: req.ip}));
+  try {
+    const headers = {'x-forwarded-for': '198.51.100.9'};
+    assert.equal((await app.inject({url:'/alias-ip-test', remoteAddress:'127.0.0.1', headers})).json().ip, '198.51.100.9');
+  } finally { await app.close(); }
+  // Unset: forwarded headers from a non-configured peer are not trusted.
+  const app2 = await createApp();
+  app2.get('/alias-ip-test', req => ({ip: req.ip}));
+  try {
+    assert.equal((await app2.inject({url:'/alias-ip-test', remoteAddress:'127.0.0.1', headers:{'x-forwarded-for':'198.51.100.9'}})).json().ip, '127.0.0.1');
+  } finally { await app2.close(); }
+  // ORCHESTRA_TRUST_PROXY takes precedence over RELAY_TRUST_PROXY.
+  process.env.ORCHESTRA_TRUST_PROXY = '192.0.2.7';
+  process.env.RELAY_TRUST_PROXY = '127.0.0.1';
+  const app3 = await createApp();
+  delete process.env.ORCHESTRA_TRUST_PROXY; delete process.env.RELAY_TRUST_PROXY;
+  app3.get('/alias-ip-test', req => ({ip: req.ip}));
+  try {
+    // 127.0.0.1 is not in the ORCHESTRA list, so its forwarded header is ignored.
+    assert.equal((await app3.inject({url:'/alias-ip-test', remoteAddress:'127.0.0.1', headers:{'x-forwarded-for':'198.51.100.9'}})).json().ip, '127.0.0.1');
+  } finally { await app3.close(); }
+});
+
 test('embedded remote credentials are rejected before creating records or updating Git', async () => {
   const count = store.all('repos').length;
   for (const source of ['https://user:password@example.com/repo', 'https://token@example.com/repo', 'ssh://git:password@example.com/repo', 'https://example.com/repo?token=secret']) {

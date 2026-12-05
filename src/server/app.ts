@@ -31,7 +31,8 @@ export async function createApp() {
     bodyLimit: 1024 * 1024,
     // Trust only explicitly configured proxy addresses/CIDRs, never arbitrary
     // forwarded headers. The proxy must overwrite client-supplied headers.
-    trustProxy: (process.env.RELAY_TRUST_PROXY || '').split(',').map(s => s.trim()).filter(Boolean),
+    // Documented contract: ORCHESTRA_* takes precedence, legacy RELAY_* is the fallback.
+    trustProxy: (process.env.ORCHESTRA_TRUST_PROXY || process.env.RELAY_TRUST_PROXY || '').split(',').map(s => s.trim()).filter(Boolean),
     ...(process.env.RELAY_TLS_CERT
       ? { https: { cert: readFileSync(process.env.RELAY_TLS_CERT), key: readFileSync(process.env.RELAY_TLS_KEY!) } }
       : {})

@@ -438,7 +438,7 @@ export function deploymentLink(p: Row, userId: string, baseUrlOrHost: string | (
     // Per-deployment origin: <label>.<base>. No dashboard-origin link is ever generated.
     let label: string;
     try { label = deploymentLabel(p.id); } catch { throw Object.assign(Error('Invalid deployment ID'), { statusCode: 400 }); }
-    const dashboard = process.env.RELAY_BASE_URL || process.env.ORCHESTRA_BASE_URL;
+    const dashboard = process.env.ORCHESTRA_BASE_URL || process.env.RELAY_BASE_URL;
     if (dashboard) {
       let dashboardOrigin: string | undefined;
       try { dashboardOrigin = new URL(dashboard).origin; } catch {}
@@ -853,7 +853,7 @@ export function validDeploymentWebSocketOrigin(req: http.IncomingMessage, isolat
 }
 
 function validRequestOrigin(req: http.IncomingMessage, origin: string, isolated: boolean): boolean {
-  const configured = isolated ? getPreviewOriginUrl() : (process.env.RELAY_BASE_URL || process.env.ORCHESTRA_BASE_URL);
+  const configured = isolated ? getPreviewOriginUrl() : (process.env.ORCHESTRA_BASE_URL || process.env.RELAY_BASE_URL);
   try {
     const parsed = new URL(origin);
     if (!['http:', 'https:'].includes(parsed.protocol) || parsed.origin !== origin) return false;

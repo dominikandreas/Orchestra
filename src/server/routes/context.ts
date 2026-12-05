@@ -138,7 +138,9 @@ export function createAppContext(): AppContext {
     if (!canOperate(actor, projectId)) throw httpError(403, 'Project access denied');
   };
   const base = (req: any) => {
-    if (process.env.RELAY_BASE_URL) return process.env.RELAY_BASE_URL.replace(/\/$/, '');
+    // Documented contract: ORCHESTRA_BASE_URL takes precedence, RELAY_BASE_URL is the legacy fallback.
+    const configured = process.env.ORCHESTRA_BASE_URL || process.env.RELAY_BASE_URL;
+    if (configured) return configured.replace(/\/$/, '');
     // Host is client controlled. Without a configured public origin, generate links
     // only for literal loopback hosts; external installations must configure one.
     const host = req.headers.host;

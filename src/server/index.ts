@@ -1,3 +1,4 @@
+import { ownerLock } from './owner-boot.js';
 import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { shutdownAdminActions } from './admin-control.js';
@@ -7,12 +8,22 @@ import { startQueue, shutdownJobs } from './jobs.js';
 import { startMaintenanceScheduler, waitForMaintenance } from './maintenance.js';
 import { serveDeployments } from './deployments.js';
 import { startSelfAutomation } from './self-automation.js';
+import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { recoverStartupState } from './startup.js';
+import { ownerSocketPath } from './owner-client.js';
+import { ensureCliToken, startOwnerIpc } from './owner-ipc.js';
+import { revokeAllJobCapabilities } from './owner-caps.js';
 import { all, dataDir, issueInvite } from './store.js';
 import { resumeInterruptedWorkspaceTurns, shutdownWorkspace } from './workspace-runtime.js';
 
 const host = process.env.RELAY_HOST || '0.0.0.0';
 const port = Number(process.env.PORT || 4310);
+
+// The single-owner lock is acquired in owner-boot.ts (first import, before the
+// store opens the database); a second server has already exited by this point.
+const ownerSocket = ownerSocketPath(dataDir);
+const ownerIpc = await startOwnerIpc(ownerSocket, ensureCliToken(dataDir));
 
 await recoverStartupState();
 
@@ -25,7 +36,7 @@ resumeInterruptedWorkspaceTurns();
 const stopSelfAutomation = startSelfAutomation();
 const stopMaintenance = startMaintenanceScheduler();
 
-const url = process.env.RELAY_BASE_URL || `${process.env.RELAY_TLS_CERT ? 'https' : 'http'}://localhost:${port}`;
+const url = process.env.ORCHESTRA_BASE_URL || process.env.RELAY_BASE_URL || `${process.env.RELAY_TLS_CERT ? 'https' : 'http'}://localhost:${port}`;
 console.log(`Orchestra is running at ${url}`);
 if (!all('users').length) {
   const path = join(dataDir, 'bootstrap-url');
@@ -51,6 +62,9 @@ const shutdown = async () => {
   ]);
   previewServer.close();
   await app.close();
+  await ownerIpc.stop().catch(() => {});
+  revokeAllJobCapabilities();
+  ownerLock.release();
   process.exit(0);
 };
 process.on('SIGTERM', shutdown);

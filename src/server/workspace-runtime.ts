@@ -83,6 +83,7 @@ import {
   compactSession
 } from './workspace-transcripts.js';
 import { decideWorkspaceApproval, workspaceTools } from './workspace-tools.js';
+import { defaultSandboxImage } from './sandbox-image.js';
 
 export { allEvents } from './store.js';
 export {
@@ -474,10 +475,10 @@ async function runTurn(turn: Row, state: ActiveTurnState) {
         '--mount',
         `type=bind,source=${mapping.cwd},target=/workspace`
       ];
-      if (existsSync(join(mapping.cwd, '.git'))) {
-        args.push('--mount', `type=bind,source=${join(mapping.cwd, '.git')},target=/workspace/.git,readonly`);
-      }
-      args.push('--workdir', '/workspace', '--env', 'HOME=/tmp', 'node:24-bookworm', 'sleep', 'infinity');
+      // Never bind-mount host .git metadata into the sandbox: startSandbox() masks
+      // /workspace/.git with an empty read-only overlay (accepted trade-off —
+      // Git inside the sandbox does not work; host side performs Git operations).
+      args.push('--workdir', '/workspace', '--env', 'HOME=/tmp', defaultSandboxImage(), 'sleep', 'infinity');
       await executeProcess('docker', args, dataDir, signal, 30000);
     }
     guard(turn);

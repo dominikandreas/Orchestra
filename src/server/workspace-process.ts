@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { put, del, dataDir, type Row } from './store.js';
+import { defaultSandboxImage } from './sandbox-image.js';
 
 export type ProcessFailureKind = 'aborted' | 'timeout' | 'output_limit' | 'spawn_error' | 'tracking_error';
 
@@ -239,8 +240,8 @@ export async function sandboxAvailability(options?: { refresh?: boolean }) {
     let result: { available: boolean; reason: string };
     try {
       await executeProcess('docker', ['info', '--format', '{{.ServerVersion}}'], dataDir, c.signal, 5000);
-      await executeProcess('docker', ['image', 'inspect', 'node:24-bookworm'], dataDir, c.signal, 5000);
-      result = { available: true, reason: 'Docker available; network-disabled node:24-bookworm sandbox' };
+      await executeProcess('docker', ['image', 'inspect', defaultSandboxImage()], dataDir, c.signal, 5000);
+      result = { available: true, reason: `Docker available; network-disabled ${defaultSandboxImage()} sandbox` };
     } catch (e) {
       result = { available: false, reason: `Sandbox unavailable (no host fallback): ${String(e)}` };
     }

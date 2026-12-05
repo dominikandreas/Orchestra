@@ -1,3 +1,4 @@
+import { attachmentSchema, imageSchema } from './routes/context.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
@@ -76,20 +77,6 @@ const id = z.string().min(1).max(160);
 const text = z.string().trim().min(1).max(20000);
 const thinkingLevelSchema = z.enum(THINKING_LEVELS);
 
-const imageSchema = z.object({
-  type: z.literal('image'),
-  data: z.string().min(1).max(15 * 1024 * 1024),
-  mimeType: z.string().min(1).max(120),
-  name: z.string().max(255).optional(),
-  url: z.string().max(2048).optional()
-});
-
-const attachmentSchema = z.object({
-  name: z.string().min(1).max(255),
-  size: z.number().nonnegative().optional(),
-  type: z.string().max(120).optional(),
-  data: z.string().max(512 * 1024)
-});
 
 function maxTimestamp(...values: Array<string | undefined | null>): string {
   let latest = '';
@@ -830,7 +817,7 @@ export function registerWorkspaceRoutes(
     const parsedAction = actionSchema.parse(b.action);
     if (parsedAction.kind === 'extension_enable' || parsedAction.kind === 'extension_disable') {
       const p = get('adminPlugins', parsedAction.pluginId);
-      if (!p || p.digest !== parsedAction.digest) throw Error('Extension not found or digest mismatch');
+      if (!p || p.digest !== parsedAction.digest) throw Object.assign(Error('Extension not found or digest mismatch'), { statusCode: 400 });
     }
     const act = proposeAction(userId, b.reason, parsedAction, {
       workspaceSessionId: b.workspaceSessionId,

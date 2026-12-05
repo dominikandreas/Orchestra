@@ -1,6 +1,6 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, writeFile, readFile, rm, realpath } from 'node:fs/promises';
+import { mkdir, writeFile, readFile, rm, realpath, symlink } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createTempRoot, cleanupTempRoot } from './helpers/temp-dir.js';
@@ -299,6 +299,8 @@ test('selectQueuedJobsToStart permits parallel read-only jobs on same repo while
  const pickedWithActiveMut = jobs.selectQueuedJobsToStart([mut1], [mut2, rev1, rev2, test2, resA, resB], 4);
  assert.deepEqual(pickedWithActiveMut.map((j) => j.id), ['rev2', 't2', 'resA']);
 
+ assert.deepEqual(jobs.selectQueuedJobsToStart([rev1], [rev1, rev2, rev2], 4).map(j => j.id), ['rev2']);
+
  // No active jobs: multiple read-only jobs on same repo dispatch together alongside one mutating job
  const pickedFresh = jobs.selectQueuedJobsToStart([], [resA, resB, rev2, mut2, mut1], 4);
  assert.deepEqual(pickedFresh.map((j) => j.id), ['m1', 'rev2', 'resA', 'resB']);
@@ -308,20 +310,45 @@ test('docker startSandbox mounts per-scope npm-cache only for writable sandboxes
  const binDir = join(root, 'mock-bin');
  const dockerLog = join(root, 'docker-args.log');
  await mkdir(binDir, { recursive: true });
- await writeFile(join(binDir, 'docker'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${dockerLog}'\nexit 0\n`, { mode: 0o700 });
+ await writeFile(join(binDir, 'docker'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${dockerLog}'\nif [ "$1" = "inspect" ]; then printf '[{"Type":"tmpfs","Source":"tmpfs","Destination":"/workspace/.git","Mode":"ro","RW":false}]'; fi\nexit 0\n`, { mode: 0o700 });
  const oldPath = process.env.PATH;
  process.env.PATH = `${binDir}:${oldPath}`;
  const wt = await g.createWorktree(repo, 'docker-cache-wt', 'main');
  try {
   await docker.startSandbox('test-rw', wt, 'node:24-bookworm', false, { cacheKey: 'repo-123' });
   await docker.startSandbox('test-ro', wt, 'node:24-bookworm', true, { cacheKey: 'repo-123' });
-  const lines = (await readFile(dockerLog, 'utf8')).trim().split('\n');
+  const allLines = () => readFile(dockerLog, 'utf8').then((t) => t.trim().split('\n'));
+  const runLines = async () => (await allLines()).filter((l) => l.startsWith('run '));
+  const lines = await runLines();
   assert.equal(lines.length, 2);
+  // Each start is followed by a host-side proof against the container's actual mount
+  // table; no command is executed inside the container itself.
+  assert.equal((await allLines()).filter((l) => l.startsWith('inspect --format {{json .Mounts}} test-')).length, 2);
+  assert.ok(!(await allLines()).some((l) => l.startsWith('exec ')), 'sandbox startup must not exec inside the container');
+  for (const line of lines) {
+   assert.ok(line.includes('type=bind,source=/dev/null,target=/workspace/.git,readonly'));
+   assert.ok(!line.includes('/orchestra-git'));
+   assert.ok(!line.includes(`source=${wt}/.git`));
+  }
   assert.match(lines[0], /target=\/npm-cache/);
   assert.match(lines[0], /npm_config_cache=\/npm-cache/);
   assert.match(lines[0], /npm_config_prefer_offline=true/);
   assert.ok(existsSync(join(s.dataDir, 'npm-cache', 'repo-123')));
   assert.ok(!lines[1].includes('/npm-cache'), 'Read-only sandbox must not mount writable npm cache');
+  const plain = join(root, 'sandbox-direct-repo');
+  await mkdir(join(plain, '.git'), { recursive: true });
+  await writeFile(join(plain, '.git', 'credentials'), 'secret');
+  await docker.startSandbox('test-direct', plain, 'node:24-bookworm', true);
+  const directLine = (await runLines())[2];
+  assert.ok(directLine.includes('--tmpfs /workspace/.git:ro,noexec,nosuid,nodev'));
+  assert.ok(!directLine.includes(`source=${plain}/.git`));
+  assert.ok(!directLine.includes('/orchestra-git'));
+  const hostile = join(root, 'sandbox-hostile');
+  await mkdir(hostile, { recursive: true });
+  await symlink(join(plain, '.git'), join(hostile, '.git'));
+  await assert.rejects(docker.startSandbox('test-hostile', hostile, 'node:24-bookworm'), /Unsupported sandbox Git metadata/);
+  assert.equal((await runLines()).length, 3);
+
  } finally {
   process.env.PATH = oldPath;
  }
@@ -339,6 +366,20 @@ test('merge_change enforces gates without force-merge audit; release watch resum
  const run = s.put('workspaceTurns', { sessionId: thread.id, projectId: s.GLOBAL_WORKSPACE_PROJECT_ID, authorId: owner.id, deviceId: ownerDevice.id, connectionId: connection.id, model: 'fixture', allowEdits: false, allowCommands: false, status: 'running' });
  const tools = workspaceRuntime.workspaceTools(run, undefined, new AbortController().signal);
  const callTool = async (name: string, args: any = {}) => JSON.parse((await tools.find((t) => t.name === name)!.execute('m', args)).content[0].text);
+
+ // Provider tool metadata is not a security boundary: exercise raw runtime arguments.
+ const beforeJobs = s.all('jobs').length;
+ const beforePipelines = s.all('changePipelines').length;
+ for (const extra of [
+  { authorId: owner.id }, { connectionId: connection.id }, { model: 'injected' },
+  { status: 'running' }, { path: '/tmp/escape' }, { deploymentId: 'other' },
+  { workspaceTurnId: 'forged' }, JSON.parse('{"__proto__":{"admin":true}}'),
+  { kind: 'system' }, { standalone: 'true' }, { reviewAfter: 1 }
+ ]) {
+  await assert.rejects(() => callTool('start_job', { repoId: repo.id, kind: 'review', ...extra }));
+ }
+ assert.equal(s.all('jobs').length, beforeJobs);
+ assert.equal(s.all('changePipelines').length, beforePipelines);
 
  // Fails while tests and review are missing
  await assert.rejects(() => callTool('merge_change', { changeId: change.id }), /test run|review/i);

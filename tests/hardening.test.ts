@@ -65,6 +65,74 @@ const req = (method: string, url: string, token?: string, payload?: unknown) =>
     ...(payload !== undefined ? { payload: payload as any } : {})
   });
 
+test('owner invitations and device revocation require an owner and token responses are not cacheable', async () => {
+  const adminUser = s.redeemInvite(s.issueInvite(undefined, 'admin').token, 'Admin');
+  const otherOwner = s.redeemInvite(s.issueInvite(undefined, 'owner').token, 'Other owner');
+  const device = s.all('devices').find((d) => d.userId === otherOwner.user.id)!;
+  const before = s.all('invites').length;
+  const deniedInvite = await req('POST', '/api/invites', adminUser.token, { userId: otherOwner.user.id });
+  assert.equal(deniedInvite.statusCode, 403);
+  assert.equal(deniedInvite.headers['cache-control'], 'no-store');
+  assert.equal(s.all('invites').length, before);
+  assert.equal((await req('DELETE', `/api/devices/${device.id}`, adminUser.token)).statusCode, 403);
+  assert.ok(s.get('devices', device.id));
+
+  const issued = await req('POST', '/api/invites', ownerToken, { userId: otherOwner.user.id });
+  assert.equal(issued.statusCode, 200, issued.body);
+  assert.equal(issued.headers['cache-control'], 'no-store');
+  const token = new URL(issued.json().url).hash.slice(1);
+  const redeemed = await req('POST', '/api/redeem', undefined, { token, name: 'Owner device' });
+  assert.equal(redeemed.statusCode, 200, redeemed.body);
+  assert.equal(redeemed.headers['cache-control'], 'no-store');
+  assert.equal((await req('DELETE', `/api/devices/${device.id}`, ownerToken)).statusCode, 200);
+  assert.equal(s.get('devices', device.id), undefined);
+});
+
+test('device deletion uses current target and actor roles after account changes', async () => {
+  const administrator = s.redeemInvite(s.issueInvite(undefined, 'admin').token, 'Device admin');
+  const target = s.redeemInvite(s.issueInvite(undefined, 'operator').token, 'Device target');
+  const targetDevice = s.all('devices').find(d => d.userId === target.user.id)!;
+  assert.equal((await req('PATCH', `/api/users/${target.user.id}`, ownerToken, { role: 'owner' })).statusCode, 200);
+  assert.equal((await req('DELETE', `/api/devices/${targetDevice.id}`, administrator.token)).statusCode, 403);
+  assert.ok(s.get('devices', targetDevice.id));
+  assert.equal((await req('PATCH', `/api/users/${administrator.user.id}`, ownerToken, { role: 'operator' })).statusCode, 200);
+  assert.equal((await req('PATCH', `/api/users/${target.user.id}`, administrator.token, { disabled: true })).statusCode, 403);
+  assert.notEqual(s.get('users', target.user.id)?.disabled, true);
+});
+
+test('existing-account invites cannot acquire a later owner role', async () => {
+  const adminUser = s.redeemInvite(s.issueInvite(undefined, 'admin').token, 'Invite admin');
+  const target = s.redeemInvite(s.issueInvite(undefined, 'operator').token, 'Promoted user');
+  const issued = await req('POST', '/api/invites', adminUser.token, { userId: target.user.id });
+  assert.equal(issued.statusCode, 200, issued.body);
+  const token = new URL(issued.json().url).hash.slice(1);
+  const promoted = await req('PATCH', `/api/users/${target.user.id}`, ownerToken, { role: 'owner' });
+  assert.equal(promoted.statusCode, 200, promoted.body);
+  const count = s.all('devices').filter(d => d.userId === target.user.id).length;
+  const redemption = await req('POST', '/api/redeem', undefined, { token, name: 'Unexpected owner' });
+  assert.equal(redemption.statusCode, 400, redemption.body);
+  assert.equal(s.all('devices').filter(d => d.userId === target.user.id).length, count);
+  const replacement = await req('POST', '/api/invites', ownerToken, { userId: target.user.id });
+  assert.equal(replacement.statusCode, 200, replacement.body);
+  const freshToken = new URL(replacement.json().url).hash.slice(1);
+  assert.equal((await req('POST', '/api/redeem', undefined, { token: freshToken, name: 'Owner device' })).statusCode, 200);
+});
+
+test('account changes permanently invalidate pending existing-account invites', async () => {
+  const target = s.redeemInvite(s.issueInvite(undefined, 'operator').token, 'Invite lifecycle');
+  const roleInvite = await req('POST', '/api/invites', ownerToken, { userId: target.user.id });
+  const roleToken = new URL(roleInvite.json().url).hash.slice(1);
+  assert.equal((await req('PATCH', `/api/users/${target.user.id}`, ownerToken, { role: 'admin' })).statusCode, 200);
+  assert.equal((await req('PATCH', `/api/users/${target.user.id}`, ownerToken, { role: 'operator' })).statusCode, 200);
+  assert.equal((await req('POST', '/api/redeem', undefined, { token: roleToken, name: 'stale' })).statusCode, 400);
+  const disabledInvite = await req('POST', '/api/invites', ownerToken, { userId: target.user.id });
+  const disabledToken = new URL(disabledInvite.json().url).hash.slice(1);
+  assert.equal((await req('PATCH', `/api/users/${target.user.id}`, ownerToken, { disabled: true })).statusCode, 200);
+  assert.equal((await req('PATCH', `/api/users/${target.user.id}`, ownerToken, { disabled: false })).statusCode, 200);
+  assert.equal((await req('POST', '/api/redeem', undefined, { token: disabledToken, name: 'stale' })).statusCode, 400);
+  assert.equal(s.all('devices').filter(d => d.userId === target.user.id).length, 1);
+});
+
 test('POST /api/deployments/cleanup & /api/previews/cleanup enforce admin/operator authorization', async () => {
   const depProj = s.put('deployments', { projectId: project.id, repoId: repo.id, status: 'stopped', branch: 'main' });
   const depOther = s.put('deployments', { projectId: otherProject.id, repoId: repo.id, status: 'stopped', branch: 'main' });
@@ -617,4 +685,132 @@ export default function(pi) {
     s.put('repos', { id: repo.id, requireReview: prevRequireReview });
     s.del('changes', chg.id);
   }
+});
+
+test('operators cannot steer or resume privileged jobs and unavailable connections are rejected', async () => {
+ const job = s.put('jobs', { projectId: project.id, repoId: repo.id, authorId: owner.id, kind: 'implement', status: 'failed', title: 'privileged', connectionId: 'missing' });
+ for (const action of ['steer', 'resume']) {
+  const res = await app.inject({ method: 'POST', url: `/api/jobs/${job.id}/action`, headers: { authorization: `Bearer ${operatorToken}` }, payload: { action, text: 'do this' } });
+  assert.equal(res.statusCode, 403);
+ }
+ const ownerRes = await app.inject({ method: 'POST', url: `/api/jobs/${job.id}/action`, headers: { authorization: `Bearer ${ownerToken}` }, payload: { action: 'resume', connectionId: 'missing' } });
+ assert.ok(ownerRes.statusCode >= 400);
+ assert.equal(s.get('jobs', job.id)?.status, 'failed');
+});
+
+test('check and deployment log endpoints redact stored secrets', async () => {
+  const secret = 'regression-secret-check-and-deployment';
+  s.put('connections', { provider: 'openai', secret: s.encrypt({ key: secret }) });
+  const job = s.put('jobs', { projectId: project.id, repoId: repo.id, authorId: owner.id, status: 'completed' });
+  const check = s.put('checks', { jobId: job.id, status: 'failed', log: `before ${secret} after` });
+  const deployment = s.put('deployments', { projectId: project.id, repoId: repo.id, status: 'failed', error: `failed ${secret}` });
+  for (const url of [`/api/checks/${check.id}/log`, `/api/deployments/${deployment.id}/logs`]) {
+    const result = await req('GET', url, viewerToken);
+    assert.equal(result.statusCode, 200);
+    assert.ok(!result.body.includes(secret));
+    assert.match(result.json().log, /\[REDACTED\]/);
+  }
+  const detail = await req('GET', `/api/jobs/${job.id}`, viewerToken);
+  assert.equal(detail.statusCode, 200);
+  assert.ok(!detail.body.includes(secret));
+  assert.match(detail.json().checks[0].log, /\[REDACTED\]/);
+});
+
+test('job configuration and actions protect execution identity and snapshot host tools', async () => {
+  const cases = [
+    { authorId: owner.id },
+    { authorId: operator.id, tools: ['host_terminal'] },
+    { authorId: 'missing-user' }
+  ];
+  for (const extra of cases) {
+    const job = s.put('jobs', { projectId: project.id, repoId: repo.id, kind: 'implement', status: 'failed', title: 'protected', ...extra });
+    for (const [method, suffix, payload] of [
+      ['PATCH', '', { title: 'changed' }],
+      ['POST', '/action', { action: 'resume', text: 'do this' }],
+      ['POST', '/action', { action: 'steer', text: 'do this' }]
+    ] as const) {
+      const response = await req(method, `/api/jobs/${job.id}${suffix}`, operatorToken, payload);
+      assert.equal(response.statusCode, 403);
+    }
+    assert.equal(s.get('jobs', job.id)?.title, 'protected');
+    assert.equal(s.get('jobs', job.id)?.status, 'failed');
+  }
+});
+
+test('HTTP job resume atomically reactivates its paused pipeline', async () => {
+  const conn = s.put('connections', { ownerId: owner.id, provider: 'openai', status: 'connected' });
+  const job = s.put('jobs', { projectId: project.id, repoId: repo.id, authorId: owner.id, kind: 'review', status: 'failed', connectionId: conn.id });
+  const pipeline = s.put('changePipelines', { projectId: project.id, currentJobId: job.id, status: 'paused', reason: 'failed', finished: 'earlier', evidence: [{ jobId: job.id, status: 'failed' }] });
+  s.put('jobs', { id: job.id, pipelineId: pipeline.id });
+  const response = await req('POST', `/api/jobs/${job.id}/action`, ownerToken, { action: 'resume' });
+  assert.equal(response.statusCode, 200, response.body);
+  assert.equal(s.get('jobs', job.id)?.status, 'queued');
+  const updated = s.get('changePipelines', pipeline.id)!;
+  assert.equal(updated.status, 'running');
+  assert.equal(updated.reason, null);
+  assert.deepEqual(updated.evidence, []);
+});
+
+test('job resume rejects a disabled execution author even for an administrator', async () => {
+  const author = s.put('users', { role: 'operator', disabled: true, projects: [project.id] });
+  const conn = s.put('connections', { ownerId: author.id, provider: 'openai', status: 'connected', shared: true, projects: [project.id] });
+  const job = s.put('jobs', { projectId: project.id, repoId: repo.id, authorId: author.id, kind: 'review', status: 'failed', connectionId: conn.id });
+  const response = await req('POST', `/api/jobs/${job.id}/action`, ownerToken, { action: 'resume' });
+  assert.equal(response.statusCode, 400, response.body);
+  assert.equal(s.get('jobs', job.id)?.status, 'failed');
+});
+
+test('job resume rejects an execution author who lost project access', async () => {
+  const author = s.put('users', { role: 'operator', projects: [] });
+  const conn = s.put('connections', { ownerId: author.id, provider: 'openai', status: 'connected', shared: true, projects: [project.id] });
+  const job = s.put('jobs', { projectId: project.id, repoId: repo.id, authorId: author.id, kind: 'review', status: 'failed', connectionId: conn.id });
+  const pipeline = s.put('changePipelines', { projectId: project.id, currentJobId: job.id, status: 'paused', evidence: [] });
+  s.put('jobs', { id: job.id, pipelineId: pipeline.id });
+  const response = await req('POST', `/api/jobs/${job.id}/action`, ownerToken, { action: 'resume' });
+  assert.equal(response.statusCode, 400, response.body);
+  assert.equal(s.get('jobs', job.id)?.status, 'failed');
+  assert.equal(s.get('changePipelines', pipeline.id)?.status, 'paused');
+});
+
+
+test('direct entity routes fail closed for absent or deleted project scope', async () => {
+  const orphan = s.put('jobs', { title: 'orphan secret', status: 'failed', authorId: owner.id });
+  const deletedProject = s.put('projects', { name: 'Deleted scope' });
+  const scoped = s.put('jobs', { projectId: deletedProject.id, title: 'deleted project secret', status: 'failed', authorId: owner.id });
+  s.put('users', { id: operator.id, projects: [project.id, deletedProject.id] });
+  s.del('projects', deletedProject.id);
+  const global = s.put('resources', { name: 'Global', kind: 'prompt', content: 'admin only' });
+  try {
+    for (const token of [operatorToken, ownerToken]) {
+      assert.equal((await req('GET', `/api/jobs/${orphan.id}`, token)).statusCode, 403);
+      assert.equal((await req('GET', `/api/jobs/${scoped.id}`, token)).statusCode, 403);
+      const state = await req('GET', '/api/state?view=summary', token);
+      assert.equal(state.statusCode, 200, state.body);
+      assert.ok(!state.json().jobs.some((job: any) => job.id === scoped.id));
+      assert.ok(!state.json().jobs.some((job: any) => job.id === orphan.id));
+    }
+    assert.equal(s.canProject(s.get('users', operator.id)!, deletedProject.id), false);
+    assert.equal(s.canProject(owner, deletedProject.id), false);
+    assert.equal(s.canProject(owner, s.GLOBAL_WORKSPACE_PROJECT_ID), true);
+    assert.equal((await req('GET', `/api/resources/${global.id}`, operatorToken)).statusCode, 403);
+    assert.equal((await req('GET', `/api/resources/${global.id}`, ownerToken)).statusCode, 200);
+  } finally {
+    s.put('users', { id: operator.id, projects: [project.id] });
+    s.del('jobs', orphan.id);
+    s.del('jobs', scoped.id);
+    s.del('resources', global.id);
+  }
+});
+
+test('job configuration requires the selected connection to be usable by its execution author', async () => {
+  const author = s.redeemInvite(s.issueInvite(undefined, 'operator', [project.id]).token, 'Job author');
+  const connection = s.put('connections', { ownerId: operator.id, provider: 'openai', status: 'connected' });
+  const job = s.put('jobs', { projectId: project.id, repoId: repo.id, authorId: author.user.id, kind: 'review', status: 'failed' });
+  const denied = await req('PATCH', `/api/jobs/${job.id}`, operatorToken, { connectionId: connection.id });
+  assert.equal(denied.statusCode, 400, denied.body);
+  assert.notEqual(s.get('jobs', job.id)?.connectionId, connection.id);
+  const ownConnection = s.put('connections', { ownerId: author.user.id, provider: 'openai', status: 'connected' });
+  const allowed = await req('PATCH', `/api/jobs/${job.id}`, author.token, { connectionId: ownConnection.id });
+  assert.equal(allowed.statusCode, 200, allowed.body);
+  assert.equal(s.get('jobs', job.id)?.connectionId, ownConnection.id);
 });

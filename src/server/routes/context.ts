@@ -21,17 +21,20 @@ export const optThinking = thinking.or(z.literal('')).nullable().optional();
 
 export const imageSchema = z.object({
   type: z.literal('image'),
-  data: z.string(),
-  mimeType: z.string(),
-  name: z.string().optional(),
-  url: z.string().optional()
+  data: z.string().min(1).max(15 * 1024 * 1024),
+  mimeType: z.enum(['image/png', 'image/jpeg', 'image/gif', 'image/webp']),
+  name: z.string().max(255).optional(),
+  url: z.string().max(2048).optional()
 });
 
 export const attachmentSchema = z.object({
-  name: z.string(),
-  size: z.number().optional(),
-  type: z.string().optional(),
-  data: z.string()
+  name: z.string().min(1).max(255),
+  size: z.number().int().nonnegative().max(512 * 1024).optional(),
+  // Missing browser MIME types are treated as plain text, never as arbitrary content.
+  type: z.enum(['', 'text/plain', 'text/markdown', 'text/csv', 'text/html', 'text/xml',
+    'application/json', 'application/xml', 'application/yaml', 'text/yaml', 'image/svg+xml'])
+    .optional().transform(value => value || 'text/plain'),
+  data: z.string().max(512 * 1024).refine(value => Buffer.byteLength(value, 'utf8') <= 512 * 1024, 'Attachment exceeds byte limit')
 });
 
 /** Validate that a string parses as an http: or https: URL. */
@@ -119,9 +122,12 @@ export function createAppContext(): AppContext {
     const r = get(type, key);
     if (!r) throw httpError(404, 'Not found');
     const projectId = type === 'projects' ? r.id : r.projectId;
+    // Only resources may intentionally be global. An orphaned job, change,
+    // repository or workflow must not become readable merely by losing scope.
+    // A membership entry is not proof that the project still exists.
     const allowed = !projectId
-      ? (write ? admin(user(req)) : true)
-      : (write ? canOperate(user(req), projectId) : canProject(user(req), projectId));
+      ? type === 'resources' && admin(user(req))
+      : !!get('projects', projectId) && (write ? canOperate(user(req), projectId) : canProject(user(req), projectId));
     if (!allowed) throw httpError(403, 'Project access denied');
     return r;
   };
@@ -131,8 +137,20 @@ export function createAppContext(): AppContext {
     if (!get('projects', projectId)) throw httpError(404, 'Project not found');
     if (!canOperate(actor, projectId)) throw httpError(403, 'Project access denied');
   };
-  const base = (req: any) =>
-    process.env.RELAY_BASE_URL || `${process.env.RELAY_TLS_CERT ? 'https' : 'http'}://${req.headers.host}`;
+  const base = (req: any) => {
+    // Documented contract: ORCHESTRA_BASE_URL takes precedence, RELAY_BASE_URL is the legacy fallback.
+    const configured = process.env.ORCHESTRA_BASE_URL || process.env.RELAY_BASE_URL;
+    if (configured) return configured.replace(/\/$/, '');
+    // Host is client controlled. Without a configured public origin, generate links
+    // only for literal loopback hosts; external installations must configure one.
+    const host = req.headers.host;
+    if (typeof host !== 'string' || !/^(?:localhost|127\.0\.0\.1|\[::1\])(?::(?:[1-9]\d{0,4}))?$/i.test(host)) {
+      throw httpError(400, 'Configure ORCHESTRA_BASE_URL to generate external links');
+    }
+    const port = host.match(/:(\d+)$/)?.[1];
+    if (port && Number(port) > 65535) throw httpError(400, 'Invalid Host header');
+    return `${process.env.RELAY_TLS_CERT ? 'https' : 'http'}://${host}`;
+  };
   const body = <T extends z.ZodTypeAny>(req: any, schema: T): z.infer<T> => schema.parse(req.body);
 
   return {

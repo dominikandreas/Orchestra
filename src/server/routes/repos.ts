@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { httpError } from '../http-error.js';
 import { z } from 'zod';
 import { deleteRepoCascade } from '../cleanup.js';
 import {
@@ -17,6 +18,7 @@ import {
   updateRepositorySource
 } from '../git.js';
 import { usable } from '../providers.js';
+import { safeRepository } from '../repository-projection.js';
 import { all, audit, put } from '../store.js';
 import { assertNoActiveExecution, id, mode, str, thinking, type AppContext } from './context.js';
 
@@ -31,13 +33,13 @@ export function registerRepoRoutes(app: FastifyInstance, ctx: AppContext): void 
     }
     const repo = await importRepository(source, b.name, b.projectId, b.base);
     audit(ctx.user(req).id, b.createLocal ? 'repository.create' : 'repository.import', repo.id);
-    return repo;
+    return safeRepository(repo);
   });
 
   app.delete('/api/repos/:id', async (req) => {
     ctx.needAdmin(req);
     const r = ctx.entity(req, 'repos', (req.params as any).id, true);
-    if (r.self) throw Error('Cannot delete Orchestra self-repository');
+    if (r.self) throw httpError(400, 'Cannot delete Orchestra self-repository');
     assertNoActiveExecution({ repoId: r.id });
     await deleteRepoCascade(r);
     audit(ctx.user(req).id, 'repository.delete', r.id);
@@ -80,9 +82,9 @@ export function registerRepoRoutes(app: FastifyInstance, ctx: AppContext): void 
         requireReview: z.boolean().optional()
       })
     );
-    if (b.base && !(await branches(r)).includes(b.base)) throw Error('Base branch does not exist');
+    if (b.base && !(await branches(r)).includes(b.base)) throw Object.assign(Error('Base branch does not exist'), { statusCode: 400 });
     if (b.connectionId !== undefined && b.connectionId !== '' && !usable(b.connectionId, ctx.user(req).id, r.projectId)) {
-      throw Error('Selected connection is unavailable');
+      throw Object.assign(Error('Selected connection is unavailable'), { statusCode: 400 });
     }
     const { source: sourceInput, ...rest } = b;
     let nextSource: string | undefined;
@@ -93,7 +95,7 @@ export function registerRepoRoutes(app: FastifyInstance, ctx: AppContext): void 
     if (Object.keys(rest).length > 0 || nextSource === undefined) {
       audit(ctx.user(req).id, 'repository.configure', r.id);
     }
-    return put('repos', { id: r.id, ...rest, ...(nextSource !== undefined ? { source: nextSource } : {}) });
+    return safeRepository(put('repos', { id: r.id, ...rest, ...(nextSource !== undefined ? { source: nextSource } : {}) }));
   });
 
   app.post('/api/repos/:id/sync', async (req: any) => {

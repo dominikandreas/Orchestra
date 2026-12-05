@@ -130,7 +130,7 @@ export function createSession(
     agentId !== 'orchestra' &&
     (!agent || (isGlobal ? Boolean(agent.projectId) : agent.projectId && agent.projectId !== projectId))
   ) {
-    throw Error(isGlobal ? 'Global workspace only supports workspace-wide agents' : 'Identity outside project');
+    throw Object.assign(Error(isGlobal ? 'Global workspace only supports workspace-wide agents' : 'Identity outside project'), { statusCode: 400 });
   }
   const mode = input.mode || parent?.mode || 'host';
   if (!['host', 'sandbox'].includes(mode)) throw Error('Invalid execution mode');
@@ -185,7 +185,9 @@ export function guardTurnAccess(turn: Row, allowedStatuses: readonly string[] = 
     if (!scope || scope.projectId !== s.projectId) throw Error('Subproject mapping was deleted; permission expired');
     if (scope.revision !== turn.scopeRevision) throw Error('Subproject mapping changed; permission expired');
   }
-  if (!usable(turn.connectionId, turn.authorId, turn.projectId)) throw Error('Provider access revoked');
+  const connection = usable(turn.connectionId, turn.authorId, turn.projectId);
+  if (!connection) throw Error('Provider access revoked');
+  if (connection.provider === 'agy' && (!admin(user) || s.mode !== 'host' || s.permissionMode !== 'yolo')) throw Error('Agy requires an administrator in host YOLO mode');
   return { session: s, user };
 }
 
@@ -221,7 +223,7 @@ export function startTurn(
   if (closing) throw Error('Service is restarting; retry in a moment');
   const s = get('workspaceSessions', sessionId);
   if (!s) throw Error('Session not found');
-  access(userId, deviceId, s.projectId, true);
+  const user = access(userId, deviceId, s.projectId, true);
   const rawMessage = typeof input.message === 'string' ? input.message : '';
   const images = Array.isArray(input.images) && input.images.length ? input.images : undefined;
   const attachments = Array.isArray(input.attachments) && input.attachments.length ? input.attachments : undefined;
@@ -232,6 +234,7 @@ export function startTurn(
   if (!usable(input.connectionId, userId, s.projectId)) {
     throw Error('Choose a connected provider available to this project');
   }
+  if (get('connections', input.connectionId)?.provider === 'agy' && (!admin(user) || s.mode !== 'host' || s.permissionMode !== 'yolo')) throw Object.assign(Error('Agy requires an administrator in host YOLO mode'), { statusCode: 403 });
   if (mutatingSessions.has(s.id)) {
     throw Object.assign(Error('Session transcript is currently being modified; retry shortly'), { statusCode: 409 });
   }
@@ -243,7 +246,7 @@ export function startTurn(
   }
   if (s.scopeId) {
     const scope = get('workspaceScopes', s.scopeId);
-    if (!scope || scope.projectId !== s.projectId) throw Error('Subproject mapping was deleted; create a new session');
+    if (!scope || scope.projectId !== s.projectId) throw Object.assign(Error('Subproject mapping was deleted; create a new session'), { statusCode: 400 });
     if (scope.revision !== s.scopeRevision) throw Error('Subproject mapping changed; create a new session');
   }
   setWatchKindActive('workspace', true);

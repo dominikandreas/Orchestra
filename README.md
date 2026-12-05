@@ -103,3 +103,24 @@ After merge, optional post-merge automation synchronizes sources and prepares a 
 **Identities → Pi Extensions & Packages** (admin-only) manages packages through Pi's `DefaultPackageManager` and supports custom TypeScript extension drafts. Installation, updates, removal, and enabling/disabling extensions require approval. Extensions are pinned to the draft content digest at approval; package requests show the exact source (use a version or commit pin for reproducible installs). Installing or enabling a Pi plugin authorizes trusted host code, including install scripts and later extension execution with the service user's permissions.
 
 Privileged actions—including host shell commands, repository autonomy or merge changes, Pi extension/package requests, external deployments, and release activation/rollback—are presented with their exact command, working directory, timeout, and reason under **Settings → Approvals** (and in the workspace approvals dock for admins). Only an active administrator can approve; execution is recorded once with output and status.
+
+When accessing Orchestra remotely, set `ORCHESTRA_BASE_URL` to the trusted public
+HTTP(S) origin. Without it, invitation and preview links are generated only for
+literal loopback Host headers. Behind a reverse proxy, set `ORCHESTRA_TRUST_PROXY`
+to a comma-separated list of trusted proxy IP addresses or CIDR ranges. Do not
+trust untrusted clients; the proxy must overwrite incoming forwarding headers.
+Repository remote URLs must not contain embedded HTTP credentials, passwords,
+query strings, or fragments; use a Git credential helper or SSH keys instead.
+Existing repository records and Git configs are not automatically scrubbed.
+
+Sandboxed jobs cannot access repository Git metadata or run Git commands against
+the mounted checkout. Git operations that require metadata must be performed by
+Orchestra on the host. This restriction may break project scripts that invoke Git.
+
+Deployment preview responses are currently rendered with a restrictive CSP sandbox
+because deployments share a preview origin. Scripts, forms, external stylesheets,
+network resources and most interactive applications will not work. This applies to
+both isolated and explicitly enabled same-origin previews; it is a temporary
+security mitigation, not per-deployment origin isolation. Previously registered
+service workers on a preview origin may persist; administrators should retire or
+clear any previously used preview origin before relying on this mitigation.

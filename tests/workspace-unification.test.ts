@@ -1284,9 +1284,13 @@ export default function (pi) {
   });
   invalidateExtensionProvidersCache();
   try {
+    const deniedSession = (await api('POST', `/api/workspace/projects/${projectA.id}/sessions`, adminToken, { mode: 'host', permissionMode: 'manual', connectionId: agyConn.id, model: 'gemini-4-hydrogen' })).json();
+    const denied = await api('POST', `/api/workspace/sessions/${deniedSession.id}/messages`, adminToken, { message: 'Denied', connectionId: agyConn.id, model: 'gemini-4-hydrogen' });
+    assert.equal(denied.statusCode, 403, denied.body);
     const sess = (
       await api('POST', `/api/workspace/projects/${projectA.id}/sessions`, adminToken, {
         mode: 'host',
+        permissionMode: 'yolo',
         connectionId: agyConn.id,
         model: 'gemini-4-hydrogen'
       })

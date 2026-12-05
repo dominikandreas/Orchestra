@@ -107,7 +107,7 @@ test('createAgyToolBridge exposes admin workspace tools over MCP JSON-RPC 2.0, v
   });
   const session = createSession(adminUser.id, adminDevice.id, s.GLOBAL_WORKSPACE_PROJECT_ID, {
     mode: 'host',
-    permissionMode: 'manual',
+    permissionMode: 'yolo',
     connectionId: 'conn-agy',
     model: 'gemini-3.8-flash-low',
   });
@@ -311,7 +311,7 @@ test('createAgyToolBridge preserves toolGuidance ahead of oversized systemPrompt
   }
 });
 
-test('workspaceTools agy bridge for operator strictly excludes admin tools', async () => {
+test('workspaceTools rejects agy for operators', async () => {
   const opDevice = s.put('devices', { userId: operatorUser.id });
   const opConn = s.put('connections', { name: 'Op Agy', provider: 'agy', ownerId: operatorUser.id, status: 'connected' });
   const thread = projectConversationSession(operatorUser.id, opDevice.id, project.id);
@@ -326,18 +326,8 @@ test('workspaceTools agy bridge for operator strictly excludes admin tools', asy
     allowCommands: false,
     status: 'running',
   });
-  const tools = workspaceTools(run, undefined, new AbortController().signal);
-  const bridge = await createAgyToolBridge({ tools });
-  try {
-    assert.ok(bridge.toolNames.includes('project_state'));
-    assert.ok(bridge.toolNames.includes('start_job'));
-    for (const forbidden of ['terminal', 'request_admin_action', 'prepare_release', 'request_rollback']) {
-      assert.equal(bridge.toolNames.includes(forbidden), false, `Forbidden tool leaked into project bridge: ${forbidden}`);
-    }
-  } finally {
-    s.put('workspaceTurns', { id: run.id, status: 'completed' });
-    await bridge.close();
-  }
+  assert.throws(() => workspaceTools(run, undefined, new AbortController().signal), /Provider access revoked/);
+  s.put('workspaceTurns', { id: run.id, status: 'completed' });
 });
 
 test('worker job-worker AGENTS.md rule template and Agy bridge expose worker MCP tools', async () => {
@@ -457,7 +447,7 @@ export default function (pi) {
   try {
     const session = createSession(adminUser.id, adminDevice.id, s.GLOBAL_WORKSPACE_PROJECT_ID, {
       mode: 'host',
-      permissionMode: 'manual',
+      permissionMode: 'yolo',
     });
     const turn = startTurn(adminUser.id, adminDevice.id, session.id, {
       message: 'Check workspace admin MCP bridge',
@@ -485,4 +475,30 @@ export default function (pi) {
     s.del('connections', agyConn.id);
     invalidateExtensionProvidersCache();
   }
+});
+
+test('isolated worker rejects Agy before starting a sandbox or invoking its CLI', async () => {
+  const { fork } = await import('node:child_process');
+  const { resolve } = await import('node:path');
+  const bin = join(dataRoot, 'worker-policy-bin');
+  const log = join(dataRoot, 'worker-policy-docker.log');
+  await (await import('node:fs/promises')).mkdir(bin, { recursive: true });
+  await writeFile(join(bin, 'docker'), `#!/bin/sh\necho "$*" >> '${log}'\n`, { mode: 0o755 });
+  const conn = s.put('connections', { provider: 'agy', ownerId: adminUser.id, status: 'connected' });
+  const repo = s.put('repos', { projectId: project.id, image: 'node:24-bookworm' });
+  const job = s.put('jobs', { repoId: repo.id, authorId: adminUser.id, path: dataRoot, connectionId: conn.id, provider: 'agy', model: 'agy', kind: 'implement' });
+  const messages: any[] = [];
+  const child = fork(resolve('src/server/worker.ts'), [job.id], {
+    execArgv: ['--import', 'tsx'],
+    env: { ...process.env, RELAY_DATA_DIR: dataRoot, PATH: `${bin}:${process.env.PATH}` },
+    stdio: ['ignore', 'ignore', 'pipe', 'ipc']
+  });
+  let stderr = '';
+  child.stderr!.on('data', chunk => { stderr += chunk; });
+  child.on('message', message => messages.push(message));
+  const code = await new Promise<number | null>((ok, fail) => { child.on('error', fail); child.on('exit', ok); });
+  assert.notEqual(code, 0, stderr);
+  assert.ok(messages.some(m => m.type === 'failure' && /CLI providers are unavailable for isolated jobs/.test(m.data)), JSON.stringify(messages));
+  const dockerCalls = existsSync(log) ? await readFile(log, 'utf8') : '';
+  assert.doesNotMatch(dockerCalls, /^run /m);
 });

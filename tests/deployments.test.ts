@@ -145,6 +145,7 @@ test('deploymentLink and previewLink fail closed by default, support isolated RE
   });
 
   await withEnv({
+    RELAY_BASE_URL:'https://orchestra.example.com',
     RELAY_PREVIEW_URL:undefined,
     ORCHESTRA_PREVIEW_URL:undefined,
     RELAY_ALLOW_SAME_ORIGIN_PREVIEW:undefined,
@@ -163,6 +164,7 @@ test('deploymentLink and previewLink fail closed by default, support isolated RE
   });
 
   await withEnv({
+    RELAY_BASE_URL:'https://orchestra.example.com',
     RELAY_PREVIEW_URL:'https://orchestra.example.com',
     RELAY_ALLOW_SAME_ORIGIN_PREVIEW:undefined
   },async()=>{
@@ -170,6 +172,7 @@ test('deploymentLink and previewLink fail closed by default, support isolated RE
   });
 
   await withEnv({
+    RELAY_BASE_URL:'https://orchestra.example.com',
     RELAY_PREVIEW_URL:'https://preview.example.com',
     RELAY_ALLOW_SAME_ORIGIN_PREVIEW:undefined
   },async()=>{
@@ -187,6 +190,7 @@ test('deploymentLink and previewLink fail closed by default, support isolated RE
   });
 
   await withEnv({
+    RELAY_BASE_URL:'https://orchestra.example.com',
     RELAY_PREVIEW_URL:undefined,
     RELAY_ALLOW_SAME_ORIGIN_PREVIEW:'1'
   },async()=>{
@@ -767,4 +771,34 @@ test('PATCH /api/deployments/:id accepts customName: null to clear label', async
   assert.equal(res.statusCode, 200);
   assert.equal(res.json().customName, null);
   assert.equal(store.get('deployments', dep.id)?.customName, null);
+});
+
+test('root-relative imports use the active grant, not another deployment’s recent path', async () => {
+  const other = http.createServer((_req, res) => res.end('other deployment'));
+  await new Promise<void>(resolve => other.listen(0, '127.0.0.1', resolve));
+  try {
+    const a = store.put('deployments', {repoId:repo.id, projectId:project.id, userId:user.id, status:'running', port:mockPort});
+    const b = store.put('deployments', {repoId:repo.id, projectId:project.id, userId:user.id, status:'running', port:(other.address() as any).port});
+    await withEnv({RELAY_ALLOW_SAME_ORIGIN_PREVIEW:'1'}, async () => {
+      const claim = async (d:any) => {
+        const token = deploymentLink(d,user.id,'http://localhost:4310').split('#')[1];
+        const response = await app.inject({method:'POST',url:`/deployment/${d.id}/claim`,payload:token});
+        assert.equal(response.statusCode,200);
+        return (response.headers['set-cookie'] as string[]).map(c=>c.split(';')[0]);
+      };
+      const cookiesA = await claim(a), cookiesB = await claim(b);
+      const grantA = cookiesA.find(c=>c.startsWith(`relay_deployment_${a.id}=`));
+      const grantB = cookiesB.find(c=>c.startsWith(`relay_deployment_${b.id}=`));
+      assert.ok(grantA && grantB);
+      const both = `${grantA}; ${grantB}`;
+      const seed = await app.inject({url:`/deployment/${b.id}/src/shared.js`,headers:{cookie:both}});
+      assert.equal(seed.body,'other deployment');
+      assert.match(String(seed.headers['content-security-policy']), /^sandbox; default-src 'none'/);
+      assert.equal(seed.headers['x-content-type-options'], 'nosniff');
+      const response = await app.inject({url:'/src/nested.js',headers:{cookie:`${both}; relay_active_deployment=${a.id}`,referer:'http://localhost:4310/src/shared.js'}});
+      assert.equal(response.body,'echo: /src/nested.js');
+      const foreign = await app.inject({url:'/src/foreign.js',headers:{cookie:`${both}; relay_active_deployment=${a.id}`,referer:`https://evil.example/deployment/${b.id}/`}});
+      assert.equal(foreign.body,'echo: /src/foreign.js');
+    });
+  } finally { await new Promise<void>(resolve => other.close(() => resolve())); }
 });

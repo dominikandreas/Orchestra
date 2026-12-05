@@ -19,7 +19,7 @@ import { registerProjectRoutes } from './routes/projects.js';
 import { registerProviderRoutes } from './routes/providers.js';
 import { registerRepoRoutes } from './routes/repos.js';
 import { registerSelfRoutes } from './routes/self.js';
-import { findDeviceByHash, get, hash } from './store.js';
+import { findDeviceByHash, get, hash, redact } from './store.js';
 import { registerWorkspaceRoutes } from './workspace.js';
 
 const gzipAsync = promisify(gzip);
@@ -29,6 +29,10 @@ export async function createApp() {
     logger: false,
     forceCloseConnections: true,
     bodyLimit: 1024 * 1024,
+    // Trust only explicitly configured proxy addresses/CIDRs, never arbitrary
+    // forwarded headers. The proxy must overwrite client-supplied headers.
+    // Documented contract: ORCHESTRA_* takes precedence, legacy RELAY_* is the fallback.
+    trustProxy: (process.env.ORCHESTRA_TRUST_PROXY || process.env.RELAY_TRUST_PROXY || '').split(',').map(s => s.trim()).filter(Boolean),
     ...(process.env.RELAY_TLS_CERT
       ? { https: { cert: readFileSync(process.env.RELAY_TLS_CERT), key: readFileSync(process.env.RELAY_TLS_KEY!) } }
       : {})
@@ -38,9 +42,14 @@ export async function createApp() {
   migratePreviewsToDeployments();
 
   app.setErrorHandler((err: any, _req, reply) => {
-    reply.code(err.statusCode || 400).send({
-      error: err instanceof z.ZodError ? err.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ') : err.message
-    });
+    if (err instanceof z.ZodError) {
+      return reply.code(400).send({ error: redact(err.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')) });
+    }
+    const status = Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode < 600 ? err.statusCode : 500;
+    // Only intentionally exposed client errors may be returned; unexpected failures
+    // can contain command output, filesystem paths, credentials, or other internals.
+    const message = status < 500 && typeof err.message === 'string' ? redact(err.message) : 'Internal server error';
+    return reply.code(status).send({ error: message });
   });
 
   app.addHook('onSend', async (req, reply, payload) => {

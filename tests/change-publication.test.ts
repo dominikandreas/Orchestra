@@ -14,7 +14,8 @@ async function fixture(name:string){
  await git(path,'config','user.name','Test');await git(path,'config','user.email','test@localhost');
  await writeFile(join(path,'file.txt'),'initial\n');await git(path,'add','.');await git(path,'commit','-m','Initial');
  await git(path,'branch','change/meaningful-task');
- const repo=s.put('repos',{path,base:'main',projectId:'project'});
+ const project=s.put('projects',{name:`Publication ${name}`});
+ const repo=s.put('repos',{path,base:'main',projectId:project.id});
  const change=await createChange(repo,'change/meaningful-task','main','Meaningful task','user');
  return {repo,change};
 }

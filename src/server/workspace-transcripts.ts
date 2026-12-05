@@ -34,7 +34,7 @@ import {
   isAllowedWorkspaceModel,
   recordModelContextWindow,
   usable,
-  workspaceModelRuntime
+  workspaceModelRuntime, isCliProvider
 } from './providers.js';
 import { access } from './workspace-data.js';
 import { deleteWorkspaceSessionCascade } from './cleanup.js';
@@ -642,9 +642,11 @@ export async function compactSession(
       (requestedConnId ? usable(requestedConnId, userId, s.projectId) : undefined) ||
       all('connections').find((c) => usable(c.id, userId, s.projectId));
     if (!conn) throw Error('Choose a connected model provider available to this project');
+    if (conn.provider === 'agy') throw Error('CLI providers cannot be used for compaction');
 
     const mr = await workspaceModelRuntime(conn.id);
     access(userId, deviceId, s.projectId, true);
+    if (isCliProvider(mr, conn.provider)) throw Error('CLI providers cannot be used for compaction');
     const allowedModels = mr.getModels(conn.provider).filter((m) => isAllowedWorkspaceModel(conn, m));
     const requestedModelId = options.model || s.model || allowedModels[0]?.id;
     const candidate = requestedModelId ? mr.getModel(conn.provider, requestedModelId) : undefined;

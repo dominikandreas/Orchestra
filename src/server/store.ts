@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { resolve, join } from 'node:path';
+import { mkdirSync, readFileSync, writeFileSync, linkSync, unlinkSync } from 'node:fs';
+import { join } from 'node:path';
+import { resolveDataDir } from './data-dir.js';
 import { randomBytes, createHash, createCipheriv, createDecipheriv, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 
@@ -11,11 +12,42 @@ for (const [name, value] of Object.entries(process.env)) {
  }
 }
 
-export const dataDir = resolve(process.env.RELAY_DATA_DIR || process.env.ORCHESTRA_DATA_DIR || '.data');
+export const dataDir = resolveDataDir();
 mkdirSync(dataDir, { recursive: true, mode: 0o700 });
 
-export const db = new DatabaseSync(join(dataDir, 'relay.sqlite'));
-db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS records(kind TEXT NOT NULL,id TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(kind,id)); CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,job TEXT NOT NULL,type TEXT NOT NULL,data TEXT NOT NULL,created TEXT NOT NULL); CREATE INDEX IF NOT EXISTS events_job ON events(job,seq); CREATE INDEX IF NOT EXISTS events_job_type ON events(job,type); PRAGMA user_version=1;`);
+/**
+ * Isolated job workers open the database read-only. All of their domain
+ * mutations go through authenticated, job-scoped IPC to the single owner
+ * process (see owner-ipc.ts); a write attempted here fails closed.
+ */
+export const storeReadOnly = process.env.RELAY_STORE_ROLE === 'readonly';
+export class StoreReadOnlyError extends Error {
+  constructor(op: string) { super('Store is read-only in this process (' + op + '); route mutations through the owner IPC'); this.name = 'StoreReadOnlyError'; }
+}
+function assertWritable(op: string) { if (storeReadOnly) throw new StoreReadOnlyError(op); }
+
+export const db = new DatabaseSync(join(dataDir, 'relay.sqlite'), storeReadOnly ? { readOnly: true } : {});
+// Concurrent first opens can make journal_mode return SQLITE_BUSY immediately,
+// even with a busy handler. Retry only busy errors and only idempotent startup
+// statements; never retry arbitrary transactions or hide other SQLite errors.
+db.exec('PRAGMA busy_timeout=250');
+const startupDeadline = performance.now() + 5000;
+const startupWait = new Int32Array(new SharedArrayBuffer(4));
+try {
+ for (;;) {
+  if (storeReadOnly) break;
+  try {
+   db.exec(`PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS records(kind TEXT NOT NULL,id TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(kind,id)); CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,job TEXT NOT NULL,type TEXT NOT NULL,data TEXT NOT NULL,created TEXT NOT NULL); CREATE INDEX IF NOT EXISTS events_job ON events(job,seq); CREATE INDEX IF NOT EXISTS events_job_type ON events(job,type); PRAGMA user_version=1;`);
+   break;
+  } catch (err) {
+   const code = (err as { errcode?: number }).errcode;
+   if (typeof code !== 'number' || (code & 0xff) !== 5 || performance.now() >= startupDeadline) throw err;
+   Atomics.wait(startupWait, 0, 0, Math.min(25, Math.max(0, startupDeadline - performance.now())));
+  }
+ }
+} finally {
+ db.exec('PRAGMA busy_timeout=5000');
+}
 
 import { GLOBAL_WORKSPACE_PROJECT_ID } from '../shared/constants.js';
 export { GLOBAL_WORKSPACE_PROJECT_ID };
@@ -49,12 +81,20 @@ function cachedSearchStmt(sql: string) {
 }
 
 export function ensureMasterKey(filePath: string): Buffer {
+  if (storeReadOnly) { const k = readFileSync(filePath); if (k.length !== 32) throw Error('Invalid master key length'); return k; }
+ // Publish only a fully written key: creating the final pathname before writing
+ // lets another process read an empty or partially written key at startup.
+ const temporary = `${filePath}.${randomUUID()}.tmp`;
  try {
-  writeFileSync(filePath, randomBytes(32), { mode: 0o600, flag: 'wx' });
- } catch (err: any) {
-  if (err?.code !== 'EEXIST') throw err;
+  writeFileSync(temporary, randomBytes(32), { mode: 0o600, flag: 'wx' });
+  try { linkSync(temporary, filePath); }
+  catch (err: any) { if (err?.code !== 'EEXIST') throw err; }
+ } finally {
+  try { unlinkSync(temporary); } catch (err: any) { if (err?.code !== 'ENOENT') throw err; }
  }
- return readFileSync(filePath);
+ const key = readFileSync(filePath);
+ if (key.length !== 32) throw Error('Invalid master key length');
+ return key;
 }
 
 const key = ensureMasterKey(join(dataDir, 'master.key'));
@@ -110,6 +150,12 @@ interface DevicesCache {
 }
 
 let devicesCache: DevicesCache | null = null;
+let cacheDataVersion = -1;
+const dataVersionStmt = db.prepare('PRAGMA data_version');
+function refreshExternalCaches() {
+ const version = Number((dataVersionStmt.get() as any).data_version);
+ if (version !== cacheDataVersion) { invalidateAllCaches(); cacheDataVersion = version; }
+}
 let secretsCache: string[] | null = null;
 let redactPatternsCache: string[] | null = null;
 
@@ -128,6 +174,7 @@ function invalidateAllCaches() {
 }
 
 function getDevicesCache(): DevicesCache {
+ refreshExternalCaches();
  if (devicesCache) return devicesCache;
  const rows = (selectAllStmt.all('devices') as any[]).map((r) => JSON.parse(r.data) as Row);
  const byId = new Map<string, Row>();
@@ -141,7 +188,54 @@ function getDevicesCache(): DevicesCache {
 }
 
 let revision = 1;
-export function storeRevision() { return revision; }
+// data_version changes only for commits by other connections. Keep this marker
+// independent of the cache marker: device/secret reads may refresh their caches
+// before an HTTP request asks for a state validator.
+let revisionDataVersion = Number((dataVersionStmt.get() as any).data_version);
+
+/**
+ * Ordered change feed (owner process). Every committed, non-ephemeral change gets
+ * a strictly increasing sequence number (the store revision). A bounded ring
+ * keeps recent entries with the scope they had at commit time, so deletions and
+ * moves can still be visibility-filtered. A cursor from another epoch (owner
+ * restart) or older than the retained window is expired: consumers must take a
+ * full authorized snapshot instead of replaying.
+ */
+export const storeEpoch = randomUUID();
+export const CHANGE_LOG_LIMIT = Number(process.env.RELAY_CHANGE_LOG_LIMIT) > 0 ? Number(process.env.RELAY_CHANGE_LOG_LIMIT) : 5000;
+export interface ChangeEntry { revision: number; kind: string; id?: string; [scope: string]: any }
+const changeLog: ChangeEntry[] = [];
+let changeLogFloor = revision; // highest revision no longer (or never) retained
+function recordChange(entry: ChangeEntry) {
+  changeLog.push(entry);
+  while (changeLog.length > CHANGE_LOG_LIMIT) changeLogFloor = changeLog.shift()!.revision;
+}
+/** Unscoped marker for writes made outside the owner (unsupported writers). */
+function noteExternalChange() {
+  revision++;
+  recordChange({ revision, kind: '*' });
+}
+export function storeRevision() {
+  const version = Number((dataVersionStmt.get() as any).data_version);
+  if (version !== revisionDataVersion) { revisionDataVersion = version; noteExternalChange(); }
+  return revision;
+}
+/** Entries after the cursor, or null when it is expired or invalid (take a snapshot). */
+export function changesSince(epoch: string | undefined, cursor: number): ChangeEntry[] | null {
+  storeRevision();
+  if (epoch !== storeEpoch || !Number.isSafeInteger(cursor) || cursor < changeLogFloor || cursor > revision) return null;
+  return changeLog.filter((e) => e.revision > cursor);
+}
+
+// Streams re-validate their authorization synchronously on the commit path, before
+// any stream-visible notification is dispatched, so a committed revocation closes
+// matching streams and no further data is enqueued for them (bytes already
+// handed to the socket may still arrive).
+const authorityListeners = new Set<(change: ChangeEntry) => void>();
+export function onCommittedChange(fn: (change: ChangeEntry) => void): () => void {
+  authorityListeners.add(fn);
+  return () => { authorityListeners.delete(fn); };
+}
 
 interface PendingChange {
  kind: string;
@@ -152,13 +246,17 @@ interface PendingChange {
 let txDepth = 0;
 let savepointSeq = 0;
 const pendingChanges: PendingChange[] = [];
+// Job events must not escape an uncommitted transaction (including a rolled
+// back savepoint). Changes are dispatched first after commit so revocations
+// close local streams before any job event from the same commit is delivered.
+const pendingEvents: { channel: string; value: { seq: number; job: string; type: string; data: any; created: string } }[] = [];
 
 const EPHEMERAL_KINDS = new Set(['locks', 'triggers', 'workspaceLeases', 'workspaceProcesses', 'workspaceMigrations']);
 
 function dispatchChange(change: PendingChange) {
  if (!EPHEMERAL_KINDS.has(change.kind)) revision++;
  const row = change.row;
- eventBus.emit('change', {
+ const entry: ChangeEntry = {
   revision,
   kind: change.kind,
   id: change.id,
@@ -175,7 +273,10 @@ function dispatchChange(change: PendingChange) {
   ownerId: row?.ownerId,
   shared: row?.shared,
   projects: row?.projects
- });
+ };
+ if (!EPHEMERAL_KINDS.has(change.kind)) recordChange(entry);
+ for (const fn of [...authorityListeners]) { try { fn(entry); } catch {} }
+ eventBus.emit('change', entry);
 }
 
 function emitChange(kind: string, id: string, row?: Row) {
@@ -208,7 +309,9 @@ export function findDeviceByHash(tokenHash: string): Row | undefined {
 }
 
 export function put(kind: string, entry: Partial<Row> & { id?: string }): Row {
+ assertWritable('put');
  if (kind === 'projects' && entry.id === GLOBAL_WORKSPACE_PROJECT_ID) throw Error('Reserved project ID');
+ if (txDepth === 0) return transaction(() => put(kind, entry));
  const old = entry.id ? get(kind, entry.id) : undefined;
  const now = new Date().toISOString();
  const row = { id: randomUUID(), created: now, ...old, ...entry, updated: now } as Row;
@@ -219,7 +322,11 @@ export function put(kind: string, entry: Partial<Row> & { id?: string }): Row {
  return row;
 }
 
-export function del(kind: string, id: string) {
+export function del(kind: string, id: string): void {
+ assertWritable('del');
+ // Keep the scope used for deletion notifications consistent with the row
+ // actually deleted, including when another SQLite connection is writing.
+ if (txDepth === 0) return transaction(() => del(kind, id));
  const old = get(kind, id);
  deleteRecordStmt.run(kind, id);
  if (kind === 'devices') invalidateDevicesCache();
@@ -227,21 +334,38 @@ export function del(kind: string, id: string) {
  if (old) emitChange(kind, id, old);
 }
 
+// Transactions use a synchronous SQLite connection. Never let a callback return a
+// promise: committing before it settles would silently split the operation.
+function runTransactionCallback<T>(fn: () => T): T {
+ if (fn.constructor?.name === 'AsyncFunction') throw Error('Transaction callback must be synchronous');
+ const result = fn();
+ if (result !== null && (typeof result === 'object' || typeof result === 'function') && typeof (result as any).then === 'function') {
+  // Avoid an unhandled rejection from an accidentally returned native promise.
+  if (result instanceof Promise) void result.catch(() => {});
+  throw Error('Transaction callback must be synchronous');
+ }
+ return result;
+}
+
 export function transaction<T>(fn: () => T): T {
+ assertWritable('transaction');
  if (txDepth === 0) {
   db.exec('BEGIN IMMEDIATE');
   txDepth = 1;
   let active = true;
   try {
-   const result = fn();
+   const result = runTransactionCallback(fn);
    db.exec('COMMIT');
    active = false;
    txDepth = 0;
    const toEmit = pendingChanges.splice(0);
+   const eventsToEmit = pendingEvents.splice(0);
    for (const item of toEmit) dispatchChange(item);
+   for (const item of eventsToEmit) eventBus.emit(item.channel, item.value);
    return result;
   } catch (e) {
    pendingChanges.length = 0;
+   pendingEvents.length = 0;
    invalidateAllCaches();
    if (active) {
     txDepth = 0;
@@ -253,17 +377,19 @@ export function transaction<T>(fn: () => T): T {
 
  const sp = `sp_${++savepointSeq}`;
  const changeCheckpoint = pendingChanges.length;
+ const eventCheckpoint = pendingEvents.length;
  db.exec(`SAVEPOINT ${sp}`);
  txDepth++;
  let depthActive = true;
  try {
-  const result = fn();
+  const result = runTransactionCallback(fn);
   db.exec(`RELEASE SAVEPOINT ${sp}`);
   depthActive = false;
   txDepth--;
   return result;
  } catch (e) {
   pendingChanges.length = changeCheckpoint;
+  pendingEvents.length = eventCheckpoint;
   invalidateAllCaches();
   if (depthActive) txDepth--;
   try {
@@ -278,11 +404,14 @@ export const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 export const token = () => randomBytes(32).toString('base64url');
 
 export function event(job: string, type: string, data: any) {
+ assertWritable('event');
  const now = new Date().toISOString();
  const redacted = redact(data);
  const info = insertEventStmt.run(job, type, JSON.stringify(redacted), now);
  const seq = Number(info.lastInsertRowid);
- eventBus.emit(`event:${job}`, { seq, job, type, data: redacted, created: now });
+ const notification = { channel: `event:${job}`, value: { seq, job, type, data: redacted, created: now } };
+ if (txDepth > 0) pendingEvents.push(notification);
+ else eventBus.emit(notification.channel, notification.value);
 }
 
 export function events(job: string, after = 0) {
@@ -368,10 +497,12 @@ export function maxEventSeq(job: string): number {
 }
 
 export function copyEvents(fromJob: string, toJob: string) {
+ assertWritable('copyEvents');
  copyEventsStmt.run(toJob, fromJob);
 }
 
 export function deleteEventsForJob(jobId: string): number {
+ assertWritable('deleteEventsForJob');
  if (!jobId) return 0;
  const info = deleteEventsForJobStmt.run(jobId);
  return Number(info.changes || 0);
@@ -405,22 +536,37 @@ export function searchEvents(q: string, types: string[], limit = 2000, jobs?: st
 }
 
 export const admin = (u: Row) => ['owner', 'admin'].includes(u.role);
-export const canProject = (u: Row, id: string) => id === GLOBAL_WORKSPACE_PROJECT_ID ? admin(u) : admin(u) || (u.projects || []).includes(id);
+// A stale membership (or an administrator role) does not make a deleted scope
+// accessible. The global workspace is a deliberate virtual exception.
+export const canProject = (u: Row, id: string) => id === GLOBAL_WORKSPACE_PROJECT_ID
+ ? admin(u)
+ : typeof id === 'string' && !!get('projects', id) && (admin(u) || (u.projects || []).includes(id));
 export const canOperate = (u: Row, id: string) => canProject(u, id) && u.role !== 'viewer';
 export function audit(actor: string, action: string, target: string) { put('audit', { actor, action, target }); }
 
 export function issueInvite(userId?: string, role = 'viewer', projects: string[] = [], hours = 24) {
- const secret = token();
- const row = put('invites', { hash: hash(secret), userId, role, projects, expires: Date.now() + hours * 3600000 });
- return { id: row.id, token: secret };
+ return transaction(() => {
+  const target = userId ? get('users', userId) : undefined;
+  if (userId && (!target || target.disabled)) throw Object.assign(Error('Account unavailable'), { statusCode: 400 });
+  const secret = token();
+  const row = put('invites', { hash: hash(secret), userId, role: target ? target.role : role, projects, expires: Date.now() + hours * 3600000 });
+  return { id: row.id, token: secret };
+ });
 }
 
 export function redeemInvite(secret: string, name: string) {
  return transaction(() => {
   const invite = all('invites').find((i) => i.hash === hash(secret) && i.expires > Date.now());
-  if (!invite) throw Error('This invite has expired or was already used.');
+  if (!invite) throw Object.assign(Error('This invite has expired or was already used.'), { statusCode: 400 });
   const user = invite.userId ? get('users', invite.userId) : put('users', { name, role: invite.role, projects: invite.projects });
-  if (!user || user.disabled) throw Error('Account unavailable');
+  if (!user || user.disabled) throw Object.assign(Error('Account unavailable'), { statusCode: 400 });
+  // An invite for an existing account must not acquire privileges granted after
+  // issuance. In particular, an admin-issued invite must never become an
+  // owner credential when its target is subsequently promoted. The enclosing
+  // write transaction serializes this check with account changes.
+  if (invite.userId && invite.role !== user.role) {
+   throw Object.assign(Error('Account role changed; request a new invite'), { statusCode: 400 });
+  }
   const raw = token();
   put('devices', { userId: user.id, name: 'Browser', hash: hash(raw) });
   del('invites', invite.id);
@@ -465,13 +611,14 @@ function buildSecretsCache(): { secrets: string[]; patterns: string[] } {
   }
  }
  const secrets = [...new Set(raw)].sort((a, b) => b.length - a.length);
- const patterns = expandSecretVariants(secrets, false);
+ const patterns = expandSecretVariants(secrets, true);
  secretsCache = secrets;
  redactPatternsCache = patterns;
  return { secrets, patterns };
 }
 
 export function collectSecrets(): string[] {
+ refreshExternalCaches();
  return [...(secretsCache ?? buildSecretsCache().secrets)];
 }
 
@@ -484,17 +631,31 @@ export function redactText(input: string, secrets: string[]): string {
 }
 
 export function redact(value: any): any {
- let text = JSON.stringify(value);
- if (text === undefined) return value;
+ refreshExternalCaches();
  const patterns = redactPatternsCache ?? buildSecretsCache().patterns;
- for (const p of patterns) {
-  if (text.includes(p)) text = text.split(p).join('[REDACTED]');
- }
- try {
-  return JSON.parse(text);
- } catch {
-  return '[Redacted output]';
- }
+ const seen = new WeakMap<object, any>();
+ const mask = (text: string): string => {
+  for (const p of patterns) if (text.includes(p)) text = text.split(p).join('[REDACTED]');
+  return text;
+ };
+ const walk = (item: any): any => {
+  if (typeof item === 'string') return mask(item);
+  if (!item || typeof item !== 'object') return item;
+  if (seen.has(item)) return seen.get(item);
+  const result: any = Array.isArray(item) ? [] : {};
+  seen.set(item, result);
+  for (const [key, val] of Object.entries(item)) {
+   const masked = mask(key);
+   let target = masked;
+   // Distinct keys can collapse after masking. Preserve both values without
+   // restoring either secret, including when a literal suffixed key exists.
+   let suffix = 2;
+   while (Object.hasOwn(result, target)) target = `${masked} (${suffix++})`;
+   Object.defineProperty(result, target, { value: walk(val), enumerable: true, writable: true, configurable: true });
+  }
+  return result;
+ };
+ return walk(value);
 }
 
 // Persist across restarts and share across provider connections on this installation.

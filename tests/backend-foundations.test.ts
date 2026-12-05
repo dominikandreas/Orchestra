@@ -177,3 +177,114 @@ test('reentrant transaction uses SAVEPOINTs, defers change events until outermos
   store.eventBus.off('change',listener);
  }
 });
+
+test('device and redaction caches observe writes from another SQLite connection', async () => {
+ const { DatabaseSync } = await import('node:sqlite');
+ const device = store.put('devices', { hash: 'cross-process-hash', userId: 'cache-user' });
+ assert.ok(store.findDeviceByHash('cross-process-hash'));
+ const other = new DatabaseSync(join(store.dataDir, 'relay.sqlite'));
+ try {
+  other.prepare('DELETE FROM records WHERE kind=? AND id=?').run('devices', device.id);
+  assert.equal(store.findDeviceByHash('cross-process-hash'), undefined);
+ } finally { other.close(); }
+});
+
+test('redact walks nested strings without corrupting quotes or object shape', () => {
+ const secret = 'secret-with-"quotes"-and-\\-slashes';
+ const c = store.put('connections', { provider: 'test', secret: store.encrypt({key: secret}) });
+ try {
+  const value = { nested: [`prefix ${secret} suffix`, 42], ok: true };
+  assert.deepEqual(store.redact(value), { nested: ['prefix [REDACTED] suffix', 42], ok: true });
+ } finally { store.del('connections', c.id); }
+});
+
+test('redact masks secret-bearing object keys without losing collisions or mutating prototypes', () => {
+ const secret = 'secret-object-key-123';
+ const c = store.put('connections', { provider: 'test', secret: store.encrypt({key: secret}) });
+ try {
+  const value = JSON.parse(`{"${secret}":"first","[REDACTED]":"second","__proto__":{"${secret}":"third"}}`);
+  const safe = store.redact(value);
+  assert.equal(JSON.stringify(safe).includes(secret), false);
+  assert.equal(safe['[REDACTED]'], 'first');
+  assert.equal(safe['[REDACTED] (2)'], 'second');
+  assert.equal(Object.getPrototypeOf(safe), Object.prototype);
+  assert.equal(Object.hasOwn(safe, '__proto__'), true);
+  assert.equal(safe.__proto__['[REDACTED]'], 'third');
+ } finally { store.del('connections', c.id); }
+});
+
+test('agy connections are unavailable to non-admin and disabled users', async () => {
+ const { usable } = await import('../src/server/providers.js');
+ const operator = store.put('users', { role: 'operator' });
+ const owner = store.put('users', { role: 'owner' });
+ const connection = store.put('connections', { provider: 'agy', ownerId: operator.id, status: 'connected', shared: true, projects: ['p'] });
+ assert.equal(usable(connection.id, operator.id, 'p'), undefined);
+ assert.equal(usable(connection.id, owner.id, 'p')?.id, connection.id);
+ store.put('users', { id: owner.id, disabled: true });
+ assert.equal(usable(connection.id, owner.id, 'p'), undefined);
+});
+
+
+test('network connections require an active existing user for owned and shared access', async () => {
+ const { usable } = await import('../src/server/providers.js');
+ const owner = store.put('users', { role: 'operator' });
+ const sharedUser = store.put('users', { role: 'operator' });
+ const connection = store.put('connections', { provider: 'openai', ownerId: owner.id, status: 'connected', shared: true, projects: ['p'] });
+ assert.equal(usable(connection.id, owner.id, 'p')?.id, connection.id);
+ assert.equal(usable(connection.id, sharedUser.id, 'p')?.id, connection.id);
+ store.put('users', { id: owner.id, disabled: true });
+ store.del('users', sharedUser.id);
+ assert.equal(usable(connection.id, owner.id, 'p'), undefined);
+ assert.equal(usable(connection.id, sharedUser.id, 'p'), undefined);
+});
+
+test('transactions reject async callbacks and roll back promise-returning callbacks at both depths', async () => {
+ let called = false;
+ assert.throws(() => store.transaction(async () => { called = true; }), /Transaction callback must be synchronous/);
+ assert.equal(called, false);
+ const changes: any[] = [];
+ const listener = (ev: any) => changes.push(ev);
+ store.eventBus.on('change', listener);
+ try {
+  assert.throws(() => store.transaction(() => {
+   store.put('projects', { id: 'promise-rollback', name: 'rolled back' });
+   return Promise.resolve();
+  }), /Transaction callback must be synchronous/);
+  assert.equal(store.get('projects', 'promise-rollback'), undefined);
+  store.transaction(() => {
+   assert.throws(() => store.transaction(() => {
+    store.put('projects', { id: 'nested-promise-rollback', name: 'rolled back' });
+    return Promise.resolve();
+   }), /Transaction callback must be synchronous/);
+   store.put('projects', { id: 'after-promise-rollback', name: 'committed' });
+  });
+  assert.equal(store.get('projects', 'nested-promise-rollback'), undefined);
+  assert.ok(store.get('projects', 'after-promise-rollback'));
+  assert.deepEqual(changes.map(e => e.id), ['after-promise-rollback']);
+ } finally { store.eventBus.off('change', listener); }
+});
+
+test('workspace model selection rejects CLI API aliases even with an HTTP base URL', async () => {
+ const {isAllowedWorkspaceModel}=await import('../src/server/providers.js');
+ const network={provider:'custom'};
+ assert.equal(isAllowedWorkspaceModel(network,{baseUrl:'https://example.test',api:'openai-completions'}),true);
+ assert.equal(isAllowedWorkspaceModel(network,{baseUrl:'https://example.test',api:'agy-runner'}),false);
+ assert.equal(isAllowedWorkspaceModel(network,{baseUrl:'cli:agy',api:'openai-completions'}),false);
+ assert.equal(isAllowedWorkspaceModel({provider:'agy',config:{}},{baseUrl:'https://example.test',api:'agy-runner'}),false);
+ assert.equal(isAllowedWorkspaceModel({provider:'agy'},{baseUrl:'https://example.test',api:'agy-runner'}),false);
+ assert.equal(isAllowedWorkspaceModel({provider:'agy'},{baseUrl:'cli:other',api:'agy-runner'}),false);
+ assert.equal(isAllowedWorkspaceModel({provider:'agy'},{baseUrl:'cli:agy',api:'openai-completions'}),false);
+ assert.equal(isAllowedWorkspaceModel({provider:'agy'},{baseUrl:'cli:agy',api:'agy-runner'}),true);
+});
+
+test('isolated worker CLI classification checks individual resolved models as well as provider enumeration', async () => {
+ const { isCliModel, isCliProvider } = await import('../src/server/providers.js');
+ const network = { api: 'openai-completions', baseUrl: 'https://example.test' };
+ // A dynamic runtime need not enumerate the same object returned by getModel.
+ const runtime = { getProvider: () => network, getModels: () => [network], getModel: () => ({ api: 'agy-runner', baseUrl: 'https://example.test' }) } as any;
+ assert.equal(isCliProvider(runtime, 'example'), false);
+ assert.equal(isCliModel(runtime.getModel()), true);
+ assert.equal(isCliModel({ api: 'openai-completions', baseUrl: 'cli:custom' }), true);
+ assert.equal(isCliModel(network), false);
+ assert.equal(isCliProvider({ ...runtime, getModels: () => [{ api: 'agy-runner' }] }, 'example'), true);
+});

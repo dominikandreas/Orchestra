@@ -367,7 +367,8 @@ export function openSseStream(
  reply: FastifyReply,
  heartbeatMs: number,
  onCleanup: () => void,
- onHeartbeat?: () => boolean | void
+ onHeartbeat?: () => boolean | void,
+ authorizationCheckMs?: number
 ): SseConnection {
  reply.hijack();
  reply.raw.writeHead(200, {
@@ -382,6 +383,7 @@ export function openSseStream(
   if (closed) return;
   closed = true;
   clearInterval(timer);
+  if (authorizationTimer) clearInterval(authorizationTimer);
   try {
    onCleanup();
   } catch {}
@@ -403,13 +405,25 @@ export function openSseStream(
  };
 
  const timer = setInterval(() => {
-  if (onHeartbeat && onHeartbeat() === false) {
+  try {
+   if (onHeartbeat && onHeartbeat() === false) { cleanup(); return; }
+  } catch {
    cleanup();
    return;
   }
   writeRaw(': heartbeat\n\n');
  }, heartbeatMs);
  timer.unref?.();
+ // Change notifications are process-local. Periodically re-check access even when
+ // another process revokes a device and this connection receives no events.
+ const authorizationTimer = authorizationCheckMs && onHeartbeat ? setInterval(() => {
+  try {
+   if (onHeartbeat() === false) cleanup();
+  } catch {
+   cleanup(); // A failed authorization check must not keep the stream open.
+  }
+ }, authorizationCheckMs) : undefined;
+ authorizationTimer?.unref?.();
 
  reply.raw.on('close', cleanup);
  reply.raw.on('error', cleanup);
@@ -488,16 +502,20 @@ function resolveScopedProjectId(ev: any): string | undefined {
 export function isChangeVisibleToUser(ev: any, userId: string): Row | undefined {
  const u = get('users', userId);
  if (!u || u.disabled) return undefined;
+ // A stale membership (or administrator role) does not make an orphaned
+ // project scope valid. The reserved workspace is intentionally virtual.
+ const hasProjectAccess = (id: string) =>
+  (id === GLOBAL_WORKSPACE_PROJECT_ID || !!get('projects', id)) && canProject(u, id);
  if (ADMIN_ONLY_KINDS.has(ev.kind)) {
   if (!admin(u)) return undefined;
   return u;
  }
  if (WORKSPACE_SCOPED_KINDS.has(ev.kind)) {
-  if (!ev.projectId || !canProject(u, ev.projectId)) return undefined;
+  if (!ev.projectId || !hasProjectAccess(ev.projectId)) return undefined;
   return u;
  }
  if (ev.kind === 'workspaceMigrations') {
-  if (!ev.id || !canProject(u, ev.id)) return undefined;
+  if (!ev.id || !hasProjectAccess(ev.id)) return undefined;
   return u;
  }
  if (ev.kind === 'connections') {
@@ -507,21 +525,23 @@ export function isChangeVisibleToUser(ev: any, userId: string): Row | undefined 
   const shared = c ? c.shared : ev.shared;
   const projects = c ? c.projects : ev.projects;
   if (ownerId === u.id) return u;
-  if (shared && Array.isArray(projects) && projects.some((p: string) => canProject(u, p))) return u;
+  if (shared && Array.isArray(projects) && projects.some((p: string) => hasProjectAccess(p))) return u;
   return undefined;
  }
  if (ev.kind === 'reviews' || ev.kind === 'checks') {
   const projectId = resolveScopedProjectId(ev);
-  if (!projectId || !canProject(u, projectId)) return undefined;
+  if (!projectId || !hasProjectAccess(projectId)) return undefined;
   return u;
  }
- if (ev.projectId && !canProject(u, ev.projectId)) {
+ if (ev.kind !== 'projects' && !ev.projectId) return undefined;
+ if (ev.kind === 'projects' && !ev.id) return undefined;
+ if (ev.projectId && !hasProjectAccess(ev.projectId)) {
   return undefined;
  }
  if (ev.projectId === GLOBAL_WORKSPACE_PROJECT_ID && !admin(u)) {
   return undefined;
  }
- if (ev.kind === 'projects' && ev.id && !canProject(u, ev.id)) {
+ if (ev.kind === 'projects' && ev.id && !hasProjectAccess(ev.id)) {
   return undefined;
  }
  return u;

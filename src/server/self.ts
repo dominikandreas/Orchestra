@@ -9,6 +9,7 @@ import { summarizeRelease } from './protocol.js';
 import { importRepository, git, createWorktree, command, locked } from './git.js';
 import { commitId } from './git-process.js';
 import { startSandbox, dockerExec, stopSandbox } from './docker.js';
+import { defaultSandboxImage } from './sandbox-image.js';
 
 const FINGERPRINT_TARGETS = ['src', 'scripts', 'dist', 'package.json', 'package-lock.json', join('node_modules', '.package-lock.json')];
 const startupSha = git(resolve('.'), 'rev-parse', 'HEAD').catch(() => undefined);
@@ -99,7 +100,7 @@ async function build(d: Row, repo: Row) {
   try {
     const path = await locked(repo.id, () => createWorktree(repo, `release-${d.id}`, d.sha, undefined, { detached: true }));
     put('releases', { id: d.id, path });
-    await startSandbox(name, path, 'node:24-bookworm', false, { cacheKey: 'self-release' });
+    await startSandbox(name, path, defaultSandboxImage(), false, { cacheKey: 'self-release' });
     const r = await dockerExec(name, 'npm ci && npm run build && ORCHESTRA_TEST_CONCURRENCY=2 npm test', (b) => { log = (log + b.toString()).slice(-100000); put('releases', { id: d.id, log }); }, undefined, 1800);
     if (r.exitCode !== 0) throw Error('Release checks failed. The current version is still running.');
     const health = await dockerExec(name, `RELAY_DATA_DIR=/tmp/orchestra-release-health node --import tsx --input-type=module -e 'const {createApp}=await import("./src/server/app.ts");const app=await createApp();await app.listen({host:"127.0.0.1",port:0});const response=await fetch(app.server.address()&&"http://127.0.0.1:"+app.server.address().port+"/api/health");if(!response.ok)throw Error("Release health check failed");await app.close();'`, (b) => { log = (log + b.toString()).slice(-100000); put('releases', { id: d.id, log }); }, undefined, 120);

@@ -80,7 +80,7 @@ export function draftPlugin(userId: string, input: { name: string; content: stri
   const origin = normalizeOrigin(originInput);
   const b = z.object({ name: text.max(100), content: text.max(200000) }).parse(input);
   const parsed = ts.transpileModule(b.content, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }, reportDiagnostics: true });
-  if (parsed.diagnostics?.some(d => d.category === ts.DiagnosticCategory.Error)) throw Error('Fix TypeScript syntax errors before saving this extension');
+  if (parsed.diagnostics?.some(d => d.category === ts.DiagnosticCategory.Error)) throw Object.assign(Error('Fix TypeScript syntax errors before saving this extension'), { statusCode: 400 });
   return put('adminPlugins', {
     ...b,
     authorId: userId,
@@ -101,7 +101,7 @@ export async function decideAction(id: string, decision: 'approve' | 'reject', u
   requireAdministrator(userId);
   const row = transaction(() => {
     const a = get('adminActions', id);
-    if (!a || a.status !== 'awaiting_approval') throw Error('This action is not awaiting approval');
+    if (!a || a.status !== 'awaiting_approval') throw Object.assign(Error('This action is not awaiting approval'), { statusCode: 400 });
     if (decision === 'approve') {
       const author = a.authorId ? get('users', a.authorId) : undefined;
       if (!author || author.disabled || !admin(author)) throw Error('Proposing administrator access is revoked or inactive');

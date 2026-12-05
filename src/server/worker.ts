@@ -4,27 +4,51 @@ import { saveConnectionDraft,requireExternalAdmin } from './external.js';
 import { join,resolve } from 'node:path';
 import { Type } from 'typebox';
 import { mkdir } from 'node:fs/promises';
-import { get,all,put,dataDir,event,canOperate,waitForStoreCondition } from './store.js';
-import { protectExtensionProviderRegistrations,runtime } from './providers.js';
+import { get,all,put,dataDir,event,canOperate,admin,waitForStoreCondition } from './store.js';
+import { protectExtensionProviderRegistrations,runtime,usable,isCliProvider,isCliModel } from './providers.js';
 import { attachAgyBridge,createAgyToolBridge,type AgyToolSpec,type AgyTurnBridge } from './agy-bridge.js';
 import { loadRuleTemplate } from './assistant-rules.js';
 import { startSandbox,stopSandbox,dockerExec } from './docker.js';
 import { proposeAction } from './admin-control.js';
+import { workerCall } from './owner-client.js';
+// Worker mutations are routed through the owner IPC when this process was spawned
+// as a job worker (ORCHESTRA_JOB_ID set with a per-job capability token). Direct
+// store writes are read-only-blocked there; the owner validates job scope.
+const workerJobId = process.env.ORCHESTRA_JOB_ID || '';
+const workerUsesOwnerIpc = Boolean(workerJobId && process.env.ORCHESTRA_JOB_TOKEN && process.env.ORCHESTRA_OWNER_SOCKET);
 import { connectMcpServers,selectMcpServers,type ActiveMcpSession } from './mcp.js';
 import { PIPELINE_DECISIONS,adaptiveStagePrompt } from './pipeline-stages.js';
 import { formatPromptsAndSkills } from './agent-context.js';
 const id=process.argv[2],job=get('jobs',id)!,repo=get('repos',job.repoId)!;
 if(job?.path){try{process.chdir(job.path);}catch{}}
 let session:any;let mcpSession:ActiveMcpSession|undefined;let agyBridge:AgyTurnBridge|undefined;const container=`relay-job-${id}`;
-process.on('disconnect',()=>{void stopSandbox(container).finally(()=>process.exit(0))});
+let finishing=false;
+process.on('disconnect',()=>{if(!finishing)void stopSandbox(container).finally(()=>process.exit(0))});
 process.on('SIGTERM',()=>{void Promise.resolve(session?.abort()).catch(()=>{}).finally(()=>stopSandbox(container)).finally(()=>process.exit(0));});
 const send=(type:string,data:any)=>process.send?.({type,data});
 process.on('message',async(m:any)=>{try{if(m.type==='cancel'){await session?.abort();await stopSandbox(container);process.exit(0);}else if(m.type==='update_settings'){if(m.thinkingLevel&&session?.setThinkingLevel)session.setThinkingLevel(m.thinkingLevel);}else if(m.type==='steer')await session?.steer(m.text,m.images);else if(m.type==='followup')await session?.followUp(m.text,m.images);}catch(e){send('notice',String(e))}});
 try {
- await startSandbox(container,job.path,repo.image,['review','test'].includes(job.kind)||!!job.deploymentId,{cacheKey:repo.self?'self':repo.id});send('notice','Isolated workspace ready');
+ // Jobs have no host/YOLO turn grant. A CLI model would execute on the host,
+ // regardless of the Docker shell tool, so never start one from this worker.
+ const checkConnection=()=>{
+  const author=get('users',job.authorId);
+  const connection=usable(job.connectionId,job.authorId,repo.projectId);
+  if(!author||author.disabled||!canOperate(author,repo.projectId)||!connection||connection.provider!==job.provider)
+   throw Error('Job owner or provider access was revoked');
+  if(connection.provider==='agy')throw Error('CLI providers are unavailable for isolated jobs');
+  return connection;
+ };
+ checkConnection();
  const mr=await runtime(job.connectionId);
+ checkConnection();
+ if(isCliProvider(mr,job.provider))throw Error('CLI providers are unavailable for isolated jobs');
  let model=mr.getModel(job.provider,job.model);
  if(!model)throw Error('Selected model is not available. Choose a model in repository settings.');
+ // A runtime may resolve a model not present in its enumeration. Check the
+ // exact selection too, before creating any sandbox or agent session.
+ if(isCliModel(model))throw Error('CLI providers are unavailable for isolated jobs');
+ await startSandbox(container,job.path,repo.image,['review','test'].includes(job.kind)||!!job.deploymentId,{cacheKey:repo.self?'self':repo.id});send('notice','Isolated workspace ready');
+ checkConnection();
  const resources=(job.deploymentId||job.kind==='test')?[]:all('resources').filter(x=>(!x.projectId||x.projectId===repo.projectId)&&x.active);
  const {promptSection,skillSection,indexedSkills}=formatPromptsAndSkills(resources,{hasSkillTool:!job.deploymentId&&job.kind!=='test',includeSkillsInlineMaxChars:1200,totalSkillBudgetChars:3600});
  const resourceBlock=[promptSection,skillSection].filter(Boolean).join('\n\n');
@@ -32,6 +56,7 @@ try {
  const agentTools:string[]=job.tools||agent?.tools||['workspace','propose_resource','propose_workflow'];
  const enableWorkspace=agentTools.includes('workspace');
  const enableHostTerminal=job.kind==='system'||agent?.kind==='system'||agentTools.includes('host_terminal');
+ if(enableHostTerminal){const author=get('users',job.authorId);if(!author||author.disabled||!admin(author))throw Error('System jobs require an active administrator');}
  const activeMcpServerIds:string[]|undefined=job.mcpServers||agent?.mcpServers;
  const selectedMcpServers=job.deploymentId?[]:selectMcpServers(all('mcpServers'),repo.projectId,activeMcpServerIds);
  mcpSession=await connectMcpServers(selectedMcpServers,server=>{
@@ -53,13 +78,13 @@ try {
  if(agentTools.includes('propose_resource')){
   additionalTools.push({
    name:'propose_resource',label:'Propose resource',description:'Save a versioned draft prompt, skill, or Pi TypeScript extension for this project. Activation is controlled by the dashboard.',parameters:Type.Object({name:Type.String(),kind:Type.Union([Type.Literal('prompt'),Type.Literal('skill'),Type.Literal('extension')]),content:Type.String()}),
-   execute:async(_id:string,args:any)=>{const r=put('resources',{...args,projectId:repo.projectId,authorId:job.authorId,active:false,version:all('resources').filter(r=>r.projectId===repo.projectId&&r.name===args.name).length+1,jobId:id});return {content:[{type:'text',text:`Draft ${r.id} saved. An authorized user must activate it.`}],details:{id:r.id}};}
+   execute:async (_id:string,args:any)=>{const r=(workerUsesOwnerIpc?await workerCall('putResource',{name:args?.name,kind:args?.kind,content:args?.content}):put('resources',{...args,projectId:repo.projectId,authorId:job.authorId,active:false,version:all('resources').filter(r=>r.projectId===repo.projectId&&r.name===args.name).length+1,jobId:id})) as any;return {content:[{type:'text',text:`Draft ${r.id} saved. An authorized user must activate it.`}],details:{id:r.id}};}
   });
  }
  if(agentTools.includes('propose_workflow')){
   additionalTools.push({
    name:'propose_workflow',label:'Propose workflow',description:'Save a disabled workflow draft. A user must enable it in the dashboard.',parameters:Type.Object({name:Type.String(),prompt:Type.String(),kind:Type.Union(['implement','review','address','conflict','test','coverage','improve','adapt','system'].map(x=>Type.Literal(x))),trigger:Type.Union(['schedule','change_created','change_updated','comment','conflict','test_failed'].map(x=>Type.Literal(x))),intervalMinutes:Type.Optional(Type.Number({minimum:5}))}),
-   execute:async(_id:string,args:any)=>{const r=put('workflows',{...args,projectId:repo.projectId,repoId:repo.id,authorId:job.authorId,enabled:false,autonomy:'prepare',intervalMinutes:args.intervalMinutes||60,nextRun:Date.now()+(args.intervalMinutes||60)*60000,jobId:id,...(job.workspaceSessionId?{workspaceSessionId:job.workspaceSessionId}:{}),...(job.workspaceTurnId?{workspaceTurnId:job.workspaceTurnId}:{}),...(job.projectThreadId?{projectThreadId:job.projectThreadId}:{}),...(job.parentProjectThreadId?{parentProjectThreadId:job.parentProjectThreadId}:{}),...(job.parentThreadId?{parentThreadId:job.parentThreadId}:{}),...(job.parentRunId?{parentRunId:job.parentRunId}:{}),...(job.projectRunId?{projectRunId:job.projectRunId}:{})});return {content:[{type:'text',text:`Workflow draft ${r.id} saved for review.`}],details:{id:r.id}};}
+   execute:async (_id:string,args:any)=>{const wfArgs:any={name:args?.name,prompt:args?.prompt,kind:args?.kind,trigger:args?.trigger,intervalMinutes:args?.intervalMinutes};for(const k of ['workspaceSessionId','workspaceTurnId','projectThreadId','parentProjectThreadId','parentThreadId','parentRunId','projectRunId','projectThreadId'] as const){if((job as any)[k]!==undefined)wfArgs[k]=(job as any)[k];}const r=(workerUsesOwnerIpc?await workerCall('putWorkflow',wfArgs):put('workflows',{...args,projectId:repo.projectId,repoId:repo.id,authorId:job.authorId,enabled:false,autonomy:'prepare',intervalMinutes:args.intervalMinutes||60,nextRun:Date.now()+(args.intervalMinutes||60)*60000,jobId:id,...(job.workspaceSessionId?{workspaceSessionId:job.workspaceSessionId}:{}),...(job.workspaceTurnId?{workspaceTurnId:job.workspaceTurnId}:{}),...(job.projectThreadId?{projectThreadId:job.projectThreadId}:{}),...(job.parentProjectThreadId?{parentProjectThreadId:job.parentProjectThreadId}:{}),...(job.parentThreadId?{parentThreadId:job.parentThreadId}:{}),...(job.parentRunId?{parentRunId:job.parentRunId}:{}),...(job.projectRunId?{projectRunId:job.projectRunId}:{})})) as any;return {content:[{type:'text',text:`Workflow draft ${r.id} saved for review.`}],details:{id:r.id}};}
   });
  }
  if(enableHostTerminal){
@@ -70,10 +95,8 @@ try {
     const user=get('users',job.authorId);if(!user||user.disabled)throw Error('Job author unavailable');
     const cwd=args.cwd||job.path||resolve('.');
     const timeout=Math.min(Math.max(1,Number(args.timeout)||120),1800);
-    const action=proposeAction(job.authorId,args.reason,{kind:'host',command:args.command,cwd,timeout});
-    put('adminActions',{id:action.id,jobId:job.id});
+    const action=(workerUsesOwnerIpc?await workerCall('proposeHostAction',{command:args.command,reason:args.reason,cwd,timeout}):(()=>{const a=proposeAction(job.authorId,args.reason,{kind:'host',command:args.command,cwd,timeout});put('adminActions',{id:a.id,jobId:job.id});event(job.id,'action_proposed',{actionId:a.id,command:args.command,reason:args.reason});return a;})()) as any;
     send('notice',`Host command proposed (Action ${action.id}): "${args.command}". Awaiting administrator approval in Approvals dashboard...`);
-    event(job.id,'action_proposed',{actionId:action.id,command:args.command,reason:args.reason});
     const decisionResult=await waitForStoreCondition({
      kinds:['adminActions','jobs'],
      fallbackIntervalMs:500,
@@ -110,7 +133,7 @@ try {
    execute:async(_id:string,args:any)=>{const skill=indexedSkills.find(s=>s.id===args.nameOrId||s.name===args.nameOrId);if(!skill)throw Error(`Skill "${args.nameOrId}" not found`);return {content:[{type:'text',text:JSON.stringify({id:skill.id,name:skill.name,description:skill.description,content:skill.content})}],details:{id:skill.id}};}
   });
  }
- if(job.deploymentId){additionalTools.length=0;additionalTools.push({name:'propose_deployment_connection',label:'Propose deployment connection',description:'Save an unapproved, immutable host connection draft. This never executes the connection or authorizes operations.',parameters:Type.Object({content:Type.String(),notes:Type.String(),checkoutPaths:Type.Array(Type.String())}),execute:async(_id:string,args:any)=>{const user=get('users',job.authorId);if(!user)throw Error('Job owner unavailable');requireExternalAdmin(user);const c=saveConnectionDraft(job.deploymentId,args,user,id);return {content:[{type:'text',text:`Draft ${c.id} saved, digest ${c.digest}. Administrator review is required before any host execution.`}],details:{id:c.id,digest:c.digest}};}});}
+ if(job.deploymentId){additionalTools.length=0;additionalTools.push({name:'propose_deployment_connection',label:'Propose deployment connection',description:'Save an unapproved, immutable host connection draft. This never executes the connection or authorizes operations.',parameters:Type.Object({content:Type.String(),notes:Type.String(),checkoutPaths:Type.Array(Type.String())}),execute:async(_id:string,args:any)=>{const c=(workerUsesOwnerIpc?await workerCall('proposeConnectionDraft',{deploymentId:job.deploymentId,content:args?.content,notes:args?.notes,checkoutPaths:args?.checkoutPaths}):(()=>{const user=get('users',job.authorId);if(!user)throw Error('Job owner unavailable');requireExternalAdmin(user);return saveConnectionDraft(job.deploymentId,args,user,id);})()) as any;return {content:[{type:'text',text:`Draft ${c.id} saved, digest ${c.digest}. Administrator review is required before any host execution.`}],details:{id:c.id,digest:c.digest}};}});}
  const planningStage=['design','research'].includes(job.pipelineStage);
  const adaptiveStage=job.pipelineMode==='adaptive'&&job.pipelineId&&job.pipelineStage;
  let decision:any=null;let choosingNext=false;
@@ -209,4 +232,4 @@ try {
    await session.prompt(`Orchestra: the ${job.pipelineStage} stage has finished. ${adaptiveStagePrompt(job.pipelineStage)} Call choose_next_stage now; do not do further work.`);
    const l=session.messages.filter((m:any)=>m.role==='assistant').at(-1);if(l?.stopReason==='error'||l?.stopReason==='aborted')break;
   }
-}catch(e){send('failure',String(e));process.exitCode=1;}finally{await agyBridge?.close().catch(()=>{});await mcpSession?.close().catch(()=>{});session?.dispose();await stopSandbox(container);process.disconnect?.();}
+}catch(e){send('failure',String(e));process.exitCode=1;}finally{await agyBridge?.close().catch(()=>{});await mcpSession?.close().catch(()=>{});session?.dispose();await stopSandbox(container);finishing=true;process.disconnect?.();}

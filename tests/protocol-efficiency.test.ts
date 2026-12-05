@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
+import { execFileSync } from 'node:child_process';
 
 const root = await mkdtemp(join(tmpdir(), 'orchestra-protocol-'));
 process.env.RELAY_DATA_DIR = join(root, 'data');
@@ -736,4 +737,283 @@ test('coalesceEvents supports coalesceTestOutput and shared canCoalesceEventPair
  // By default coalesceEvents keeps delta objects separate, while canCoalesceEventPair defaults to merging them
  assert.equal(withTestOut.events.length, 3);
  assert.deepEqual(canCoalesceEventPair('text', rows[2].data, 'text', rows[3].data), { turnId: 't1', agentName: 'A', text: 'hi there' });
+});
+
+test('orphan change notifications fail closed', async () => {
+ const { isChangeVisibleToUser } = await import('../src/server/protocol.js');
+ assert.equal(isChangeVisibleToUser({ kind: 'jobs', id: 'missing-orphan' }, operatorA.user.id), undefined);
+ assert.equal(isChangeVisibleToUser({ kind: 'projects' }, operatorA.user.id), undefined);
+});
+
+test('change visibility rejects deleted project scopes even for stale members and owners', async () => {
+ const { isChangeVisibleToUser } = await import('../src/server/protocol.js');
+ const project = store.put('projects', { name: 'Deleted notification scope' });
+ const member = store.put('users', { name: 'Stale member', role: 'operator', projects: [project.id] });
+ const check = store.put('checks', { projectId: project.id });
+ const events = [
+  { kind: 'jobs', id: 'deleted-project-job', projectId: project.id },
+  { kind: 'projects', id: project.id },
+  { kind: 'checks', id: check.id },
+  { kind: 'workspaceMigrations', id: project.id },
+  { kind: 'connections', id: 'removed-connection', shared: true, projects: [project.id] }
+ ];
+ for (const event of events) assert.ok(isChangeVisibleToUser(event, member.id));
+ store.del('projects', project.id);
+ for (const event of events) {
+  assert.equal(isChangeVisibleToUser(event, member.id), undefined, event.kind);
+  // Connections are deliberately administrator-visible regardless of project.
+  if (event.kind !== 'connections') assert.equal(isChangeVisibleToUser(event, owner.id), undefined, event.kind);
+ }
+});
+
+test('idle streams close after authorization changes from another process', async () => {
+ {
+  const job = store.put('jobs', { projectId: projectA.id, repoId: repoA.id, status: 'queued', kind: 'review' });
+  for (const [url, revoke] of [
+   ['/api/stream', 'device'],
+   [`/api/jobs/${job.id}/events`, 'user']
+  ] as const) {
+   const identity = store.redeemInvite(store.issueInvite(undefined, 'operator', [projectA.id]).token, 'Cross-connection');
+   const device = store.all('devices').find((d) => d.userId === identity.user.id)!;
+   const abort = new AbortController();
+   const timeout = setTimeout(() => abort.abort(), 5000);
+   try {
+    const response = await fetch(baseUrl + url, { headers: { authorization: `Bearer ${identity.token}` }, signal: abort.signal });
+    assert.equal(response.status, 200);
+    const reader = response.body!.getReader();
+    assert.equal((await reader.read()).done, false); // ready sent before external commit
+    if (revoke === 'device') {
+     execFileSync(process.execPath, ['-e', `const {DatabaseSync}=require('node:sqlite'); const db=new DatabaseSync(process.argv[1]); db.prepare('DELETE FROM records WHERE kind=? AND id=?').run('devices',process.argv[2]); db.close()`, join(store.dataDir, 'relay.sqlite'), device.id]);
+    } else {
+     const disabled = { ...identity.user, disabled: true };
+     execFileSync(process.execPath, ['-e', `const {DatabaseSync}=require('node:sqlite'); const db=new DatabaseSync(process.argv[1]); db.prepare('UPDATE records SET data=? WHERE kind=? AND id=?').run(process.argv[2],'users',process.argv[3]); db.close()`, join(store.dataDir, 'relay.sqlite'), JSON.stringify(disabled), identity.user.id]);
+    }
+    let result = await reader.read();
+    while (!result.done) result = await reader.read();
+    assert.equal(result.done, true);
+   } finally {
+    clearTimeout(timeout);
+    abort.abort();
+   }
+  }
+ }
+});
+
+test('actual CLI revocation closes both streams before subsequent local delivery', async () => {
+ const identity = store.redeemInvite(store.issueInvite(undefined, 'operator', [projectA.id]).token, 'CLI revoke');
+ const device = store.all('devices').find(d => d.userId === identity.user.id)!;
+ const job = store.put('jobs', { projectId: projectA.id, repoId: repoA.id, status: 'queued', kind: 'review' });
+ const abort = new AbortController();
+ let timeout = setTimeout(() => abort.abort(), 60000);
+ try {
+  const responses = await Promise.all(['/api/stream', `/api/jobs/${job.id}/events`].map(url =>
+   fetch(baseUrl + url, { headers: { authorization: `Bearer ${identity.token}` }, signal: abort.signal })));
+  const readers = responses.map(response => {
+   assert.equal(response.status, 200);
+   return response.body!.getReader();
+  });
+  for (const reader of readers) assert.equal((await reader.read()).done, false);
+  // Synchronously wait for the real CLI commit: the server cannot run timers or
+  // deliver events while the child runs. This tests a post-commit local event,
+  // not the unresolved cross-process check-to-send race or immediate idle close.
+  const output = execFileSync(process.execPath, ['--import', 'tsx', 'src/server/cli.ts', 'revoke', device.id], { encoding: 'utf8' });
+  assert.match(output, /Device revoked/);
+  // The synchronous child blocks this event loop for as long as tsx startup takes
+  // (seconds under suite load); only post-commit delivery is time-bounded.
+  clearTimeout(timeout);
+  timeout = setTimeout(() => abort.abort(), 10000);
+  store.put('jobs', { id: job.id, prompt: 'after-cli-revoke-secret' });
+  store.event(job.id, 'notice', 'after-cli-revoke-secret');
+  for (const reader of readers) {
+   let contents = '';
+   for (;;) {
+    const part = await reader.read();
+    if (part.done) break;
+    contents += new TextDecoder().decode(part.value);
+   }
+   assert.doesNotMatch(contents, /after-cli-revoke-secret|job_update|invalidate/);
+  }
+ } finally {
+  clearTimeout(timeout);
+  abort.abort();
+ }
+});
+
+test('state validators observe commits from another SQLite connection even after cache refresh', async () => {
+ const { DatabaseSync } = await import('node:sqlite');
+ const first = await req('GET', '/api/state?view=summary');
+ assert.equal(first.statusCode, 200);
+ const etag = first.headers.etag as string;
+ const db = new DatabaseSync(join(process.env.RELAY_DATA_DIR!, 'relay.sqlite'));
+ try {
+  const row = { ...projectA, name: 'External project update' };
+  db.prepare('UPDATE records SET data=? WHERE kind=? AND id=?').run(JSON.stringify(row), 'projects', projectA.id);
+  // Refreshing another data_version consumer must not swallow the revision update.
+  store.findDeviceByHash('not-a-device');
+  const next = await req('GET', '/api/state?view=summary', inviteAdmin.token, { 'if-none-match': etag });
+  assert.equal(next.statusCode, 200);
+  assert.notEqual(next.headers.etag, etag);
+  assert.equal(next.json().projects.find((p: any) => p.id === projectA.id).name, row.name);
+ } finally {
+  db.prepare('UPDATE records SET data=? WHERE kind=? AND id=?').run(JSON.stringify(projectA), 'projects', projectA.id);
+  db.close();
+ }
+});
+
+test('job SSE drains external events in sequence before local events and while idle', async () => {
+ const job = store.put('jobs', { projectId: projectA.id, repoId: repoA.id, status: 'queued', kind: 'review' });
+ const stream = openSseUntil(`/api/jobs/${job.id}/events`, inviteAdmin.token,
+  evs => evs.filter(e => e.event === 'message' && e.data?.type === 'notice').length >= 3, 6000);
+ await stream.ready;
+ const insertExternal = (text: string) => execFileSync(process.execPath, ['-e', `const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(process.argv[1]);db.prepare('INSERT INTO events(job,type,data,created) VALUES(?,?,?,?)').run(process.argv[2],'notice',JSON.stringify(process.argv[3]),new Date().toISOString());db.close()`, join(store.dataDir, 'relay.sqlite'), job.id, text]);
+ insertExternal('external-first');
+ store.event(job.id, 'notice', 'local-second');
+ insertExternal('external-idle');
+ const events = await stream.done;
+ const notices = events.filter(e => e.event === 'message' && e.data?.type === 'notice').map(e => e.data);
+ assert.deepEqual(notices.map(e => e.data), ['external-first', 'local-second', 'external-idle']);
+ assert.ok(notices[0].seq < notices[1].seq && notices[1].seq < notices[2].seq);
+});
+
+test('legacy credential-bearing repository sources are not exposed by state or configuration', async () => {
+ const secret = 'legacy-secret-90123';
+ const repo = store.put('repos', { projectId: projectA.id, name: 'legacy', source: `https://user:${secret}@example.test/repo?token=${secret}` });
+ try {
+  for (const suffix of ['', '?view=summary']) {
+   const response = await req('GET', `/api/state${suffix}`, operatorA.token);
+   assert.equal(response.statusCode, 200);
+   assert.equal(response.json().repos.find((r: any) => r.id === repo.id).source, '[Redacted repository source]');
+   assert.ok(!response.body.includes(secret));
+  }
+  const response = await req('PATCH', `/api/repos/${repo.id}`, inviteAdmin.token, {}, { name: 'renamed' });
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.json().source, '[Redacted repository source]');
+  assert.ok(!response.body.includes(secret));
+  assert.ok(store.get('repos', repo.id)!.source.includes(secret), 'projection must not mutate persisted source');
+ } finally { store.del('repos', repo.id); }
+});
+
+test('repository source projection fails closed for ambiguous URL forms without changing safe locations', async () => {
+ const { safeRepository } = await import('../src/server/repository-projection.js');
+ const hidden = '[Redacted repository source]';
+ for (const source of ['https://token@example.test/repo', 'ssh://git:password@example.test/repo', 'https://example.test/repo#secret', 'https://example.test/repo?secret', 'https://%zz@host/repo', 'custom://token@host/repo', 'name@host:repo?secret']) {
+  assert.equal(safeRepository({ id: 'repo', created: '', updated: '', source }).source, hidden, source);
+ }
+ for (const source of ['/tmp/repo', 'https://example.test/repo', 'ssh://git@example.test/repo', 'git@example.test:org/repo']) {
+  assert.equal(safeRepository({ id: 'repo', created: '', updated: '', source }).source, source, source);
+ }
+});
+
+test('job SSE observes cross-process job and check record changes', async () => {
+ const job = store.put('jobs', { projectId: projectA.id, repoId: repoA.id, status: 'queued', kind: 'review' });
+ const writeExternal = (kind: string, value: any) => execFileSync(process.execPath, ['-e', `const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(process.argv[1]);const row=JSON.parse(process.argv[3]);db.prepare('INSERT OR REPLACE INTO records(kind,id,data) VALUES(?,?,?)').run(process.argv[2],row.id,JSON.stringify(row));db.close()`, join(store.dataDir, 'relay.sqlite'), kind, JSON.stringify(value)]);
+ let updates = 0;
+ const events = await readSseUntil(`/api/jobs/${job.id}/events`, operatorA.token,
+  evs => evs.filter(e => e.event === 'job_update').length >= 2, 7000,
+  ev => {
+   if (ev.event === 'ready') writeExternal('jobs', { ...job, status: 'running' });
+   if (ev.event === 'job_update' && ++updates === 1) writeExternal('checks', { id: 'external-check-' + job.id, jobId: job.id, status: 'running' });
+  });
+ assert.equal(events.filter(e => e.event === 'job_update').length, 2);
+ assert.ok(events.filter(e => e.event === 'job_update').every(e => e.data.id === job.id));
+});
+
+test('general SSE observes external visible job updates without reporting unrelated jobs', async () => {
+ const visible = store.put('jobs', { projectId: projectA.id, repoId: repoA.id, status: 'queued', kind: 'review' });
+ const hidden = store.put('jobs', { projectId: projectB.id, status: 'queued', kind: 'review' });
+ const writeExternal = (row: any) => execFileSync(process.execPath, ['-e', `const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(process.argv[1]);const row=JSON.parse(process.argv[2]);db.prepare('UPDATE records SET data=? WHERE kind=? AND id=?').run(JSON.stringify(row),'jobs',row.id);db.close()`, join(store.dataDir, 'relay.sqlite'), JSON.stringify(row)]);
+ const events = await readSseUntil('/api/stream', operatorA.token,
+  evs => evs.some(e => e.event === 'invalidate' && e.data?.ids?.includes(visible.id)), 7000,
+  ev => {
+   if (ev.event === 'ready') {
+    writeExternal({ ...hidden, status: 'running' });
+    writeExternal({ ...visible, status: 'running' });
+   }
+  });
+ const invalidations = events.filter(e => e.event === 'invalidate');
+ assert.ok(invalidations.some(e => e.data.ids.includes(visible.id)));
+ assert.ok(invalidations.every(e => !e.data.ids.includes(hidden.id)));
+});
+
+test('general SSE observes external workflow and resource drafts only in visible projects', async () => {
+ const rows = ['resources', 'workflows'].map(kind => ({ kind, visible: { id: `visible-${kind}-${Date.now()}`, projectId: projectA.id }, hidden: { id: `hidden-${kind}-${Date.now()}`, projectId: projectB.id } }));
+ const writeExternal = () => execFileSync(process.execPath, ['-e', `const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(process.argv[1]);for(const x of JSON.parse(process.argv[2]))for(const row of [x.visible,x.hidden])db.prepare('INSERT INTO records(kind,id,data) VALUES(?,?,?)').run(x.kind,row.id,JSON.stringify(row));db.close()`, join(store.dataDir, 'relay.sqlite'), JSON.stringify(rows)]);
+ const events = await readSseUntil('/api/stream', operatorA.token,
+  evs => rows.every(x => evs.some(e => e.event === 'invalidate' && e.data?.ids?.includes(x.visible.id))), 7000,
+  ev => { if (ev.event === 'ready') writeExternal(); });
+ const invalidations = events.filter(e => e.event === 'invalidate');
+ for (const x of rows) {
+  assert.ok(invalidations.some(e => e.data.kinds.includes(x.kind) && e.data.ids.includes(x.visible.id)));
+  assert.ok(invalidations.every(e => !e.data.ids.includes(x.hidden.id)));
+ }
+});
+
+test('batched invalidations recheck an entity moved out of the viewer project', async () => {
+ const stream = openSseUntil('/api/stream', operatorA.token,
+  evs => evs.some(e => e.event === 'invalidate' && e.data.ids.includes(projectA.id)));
+ let job: any;
+ try {
+  await stream.ready;
+  // All changes are synchronous, before the 60ms invalidation flush.
+  job = store.put('jobs', { projectId: projectA.id, title: 'Moving job', status: 'queued' });
+  store.put('jobs', { id: job.id, projectId: projectB.id });
+  store.put('projects', { id: projectA.id, name: 'Visible sentinel' });
+  const events = await stream.done;
+  assert.ok(!events.some(e => e.event === 'invalidate' && e.data.ids.includes(job.id)));
+ } finally {
+  stream.abort();
+  if (job) store.del('jobs', job.id);
+ }
+});
+
+test('batched invalidations recheck project membership at delivery', async () => {
+ const viewer = store.redeemInvite(store.issueInvite(undefined, 'operator', [projectA.id, projectB.id]).token, 'Batch viewer');
+ const stream = openSseUntil('/api/stream', viewer.token,
+  evs => evs.some(e => e.event === 'invalidate' && e.data.ids.includes(projectB.id)));
+ let job: any;
+ try {
+  await stream.ready;
+  job = store.put('jobs', { projectId: projectA.id, title: 'Private job', status: 'queued' });
+  store.put('users', { id: viewer.user.id, projects: [projectB.id] });
+  store.put('projects', { id: projectB.id, name: 'Visible batch sentinel' });
+  const events = await stream.done;
+  assert.ok(!events.some(e => e.event === 'invalidate' && e.data.ids.includes(job.id)));
+ } finally {
+  stream.abort();
+  if (job) store.del('jobs', job.id);
+  for (const device of store.all('devices').filter(d => d.userId === viewer.user.id)) store.del('devices', device.id);
+  store.del('users', viewer.user.id);
+ }
+});
+
+test('general SSE polls cross-process store writes to checks and admin actions with visibility', async () => {
+ const job = store.put('jobs', { projectId: projectA.id, repoId: repoA.id, status: 'queued', kind: 'review' });
+ const suffix = `${Date.now()}-${job.id}`;
+ const checkId = `child-check-${suffix}`;
+ const actionId = `child-action-${suffix}`;
+ const operator = openSseUntil('/api/stream', operatorA.token,
+  evs => evs.some(e => e.event === 'invalidate' && e.data.ids.includes(checkId)), 8000);
+ const administrator = openSseUntil('/api/stream', inviteAdmin.token,
+  evs => evs.some(e => e.event === 'invalidate' && e.data.ids.includes(actionId)), 8000);
+ try {
+  await Promise.all([operator.ready, administrator.ready]);
+  // Use the real store API in a different Node process rather than injecting
+  // SQL, so transaction and process-local event dispatch match worker writes.
+  execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
+   import { put, db } from './src/server/store.ts';
+   put('adminActions', { id: process.argv[1], status: 'awaiting_approval' });
+   put('checks', { id: process.argv[2], jobId: process.argv[3], status: 'running' });
+   db.close();
+  `, actionId, checkId, job.id], { cwd: process.cwd(), env: process.env });
+  const [operatorEvents, adminEvents] = await Promise.all([operator.done, administrator.done]);
+  assert.ok(operatorEvents.some(e => e.event === 'invalidate' && e.data.ids.includes(checkId)));
+  assert.ok(operatorEvents.every(e => !e.data?.ids?.includes(actionId)));
+  assert.ok(adminEvents.some(e => e.event === 'invalidate' && e.data.ids.includes(actionId)));
+ } finally {
+  operator.abort();
+  administrator.abort();
+  store.del('checks', checkId);
+  store.del('adminActions', actionId);
+  store.del('jobs', job.id);
+ }
 });

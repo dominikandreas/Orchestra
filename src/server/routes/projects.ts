@@ -17,7 +17,7 @@ async function syncExtensionFile(resourceId: string, content: string): Promise<s
     reportDiagnostics: true
   });
   if (parsed.diagnostics?.some((d) => d.category === ts.DiagnosticCategory.Error)) {
-    throw Error('Extension has TypeScript syntax errors. Fix the draft before activation.');
+    throw Object.assign(Error('Extension has TypeScript syntax errors. Fix the draft before activation.'), { statusCode: 400 });
   }
   await mkdir(join(dataDir, 'extensions'), { recursive: true });
   const filePath = join(dataDir, 'extensions', `${resourceId}.ts`);
@@ -86,7 +86,7 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
     const p = ctx.entity(req, 'projects', (req.params as any).id, true);
     const reposInProject = all('repos').filter((r) => r.projectId === p.id);
     if (reposInProject.length > 0) {
-      throw Error(`Cannot delete project "${p.name}". It contains ${reposInProject.length} repository/repositories. Please remove or delete them first.`);
+      throw Object.assign(Error(`Cannot delete project "${p.name}". It contains ${reposInProject.length} repository/repositories. Please remove or delete them first.`), { statusCode: 400 });
     }
     assertNoActiveExecution({ projectId: p.id });
     await deleteProjectCascade(p);
@@ -108,10 +108,11 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
         thinkingLevel: optThinking,
         autonomy: optMode,
         kind: kind.default('implement'),
-        tools: z.array(z.string()).optional(),
+        tools: z.array(z.enum(['workspace', 'propose_resource', 'propose_workflow', 'host_terminal'])).optional(),
         mcpServers: z.array(z.string()).optional()
       })
     );
+    if (b.kind === 'system' || b.tools?.includes('host_terminal')) ctx.needAdmin(req);
     const projectId = b.projectId || undefined;
     if (projectId) ctx.entity(req, 'projects', projectId, true);
     else ctx.needAdmin(req);
@@ -150,10 +151,11 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
         thinkingLevel: optThinking,
         autonomy: optMode,
         kind: kind.optional(),
-        tools: z.array(z.string()).optional(),
+        tools: z.array(z.enum(['workspace', 'propose_resource', 'propose_workflow', 'host_terminal'])).optional(),
         mcpServers: z.array(z.string()).optional()
       })
     );
+    if ((b.kind ?? a.kind) === 'system' || (b.tools ?? a.tools)?.includes('host_terminal')) ctx.needAdmin(req);
     if (b.projectId !== undefined) {
       if (b.projectId) ctx.entity(req, 'projects', b.projectId, true);
       else ctx.needAdmin(req);
@@ -203,8 +205,8 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
     const projectId = b.projectId || undefined;
     if (projectId) ctx.entity(req, 'projects', projectId, true);
     else ctx.needAdmin(req);
-    if (b.type === 'sse' && !b.url) throw Error('SSE MCP servers require an HTTP(S) URL');
-    if (b.type === 'stdio' && !b.command) throw Error('Stdio MCP servers require a command');
+    if (b.type === 'sse' && !b.url) throw httpError(400, 'SSE MCP servers require an HTTP(S) URL');
+    if (b.type === 'stdio' && !b.command) throw httpError(400, 'Stdio MCP servers require a command');
     const server = put('mcpServers', {
       name: b.name,
       description: b.description,
@@ -255,8 +257,8 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
     const nextType = patch.type !== undefined ? patch.type : s.type;
     const nextCommand = 'command' in patch ? patch.command : s.command;
     const nextUrl = 'url' in patch ? patch.url : s.url;
-    if (nextType === 'sse' && !nextUrl) throw Error('SSE MCP servers require an HTTP(S) URL');
-    if (nextType === 'stdio' && !nextCommand) throw Error('Stdio MCP servers require a command');
+    if (nextType === 'sse' && !nextUrl) throw httpError(400, 'SSE MCP servers require an HTTP(S) URL');
+    if (nextType === 'stdio' && !nextCommand) throw httpError(400, 'Stdio MCP servers require a command');
     const updated = put('mcpServers', patch);
     audit(ctx.user(req).id, 'mcp_server.update', s.id);
     if (updated.enabled) void syncMcpServerTools(updated).catch(() => {});

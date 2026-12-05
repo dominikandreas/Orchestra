@@ -551,10 +551,11 @@ export async function runtime(id?:string){
 }
 export function usable(connectionId:string,userId:string,projectId:string){
  const c=get('connections',connectionId);
- if(!c||c.status!=='connected')return undefined;
+ const u=get('users',userId);
+ if(!c||c.status!=='connected'||!u||u.disabled)return undefined;
+ if(c.provider==='agy'&&!admin(u))return undefined;
  if(projectId===GLOBAL_WORKSPACE_PROJECT_ID){
-  const u=get('users',userId);
-  if(!u||u.disabled||!admin(u))return undefined;
+  if(!admin(u))return undefined;
   return (c.ownerId===userId||c.shared)?c:undefined;
  }
  return (c.ownerId===userId||(c.shared&&(c.projects||[]).includes(projectId)))?c:undefined;
@@ -582,6 +583,10 @@ export async function hasHostConfiguredAuth(r: ModelRuntime, providerId: string)
  }
 }
 
+export function isCliModel(model: any): boolean {
+ return (typeof model?.baseUrl === "string" && model.baseUrl.startsWith("cli:")) || model?.api === "agy-runner";
+}
+
 export function isCliProvider(r: ModelRuntime, providerId: string): boolean {
  const provider = r.getProvider(providerId) as any;
  if (
@@ -590,20 +595,19 @@ export function isCliProvider(r: ModelRuntime, providerId: string): boolean {
  ) {
   return true;
  }
- return r.getModels(providerId).some(
-  (m: any) =>
-   (typeof m?.baseUrl === "string" && m.baseUrl.startsWith("cli:")) ||
-   m?.api === "agy-runner"
- );
+ return r.getModels(providerId).some(isCliModel);
 }
 
 export function isAllowedWorkspaceModel(connection: Record<string, any>, model: any): boolean {
  if (!model) return false;
- if (typeof model.baseUrl === 'string' && /^https?:\/\//.test(model.baseUrl)) return true;
- if (connection.provider === 'agy' && !connection.config && (model.baseUrl === 'cli:agy' || model.api === 'agy-runner')) {
-  return true;
+ // Check the transport before accepting an HTTP base URL: an executable API
+ // implementation can ignore that URL. Only the dedicated Agy connection is
+ // permitted to select its CLI transport, and only through its isolated runtime.
+ if (model.api === 'agy-runner' || (typeof model.baseUrl === 'string' && model.baseUrl.startsWith('cli:'))) {
+  return connection.provider === 'agy' && !connection.config &&
+   model.baseUrl === 'cli:agy' && model.api === 'agy-runner';
  }
- return false;
+ return typeof model.baseUrl === 'string' && /^https?:\/\//.test(model.baseUrl);
 }
 
 /**
@@ -625,7 +629,7 @@ export async function workspaceModelRuntime(id:string){
   const r=await ModelRuntime.create({credentials,modelsPath:null,refreshOnCreate:false});
   const extensionProviders=await getExtensionProviders();
   for(const reg of extensionProviders){
-   if(reg.name==='agy'&&(reg.config?.baseUrl==='cli:agy'||reg.config?.api==='agy-runner')){
+   if(reg.name==='agy'&&reg.config?.baseUrl==='cli:agy'&&reg.config?.api==='agy-runner'){
     try{
      const config=bindAgyBridgeConfig(reg.name,reg.config,()=>getAgyBridge(r));
      r.registerProvider(reg.name,config);

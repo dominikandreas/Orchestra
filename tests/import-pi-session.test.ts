@@ -38,10 +38,13 @@ test('importPiSession imports Pi JSONL into workspaceSessions, workspaceTurns, a
         content: [
           { type: 'thinking', thinking: 'Checking services...' },
           { type: 'toolCall', id: 'tool1', name: 'bash', arguments: { command: 'uptime' } },
+          { type: 'toolCall', id: 'tool2', name: 'read', arguments: { path: '/etc/hosts' } },
           { type: 'text', text: 'System looks healthy.' }
         ]
       }
     }),
+    JSON.stringify({ type: 'message', id: 'tr1', parentId: 'a1', timestamp: '2026-11-22T10:00:06.000Z', message: { role: 'toolResult', toolCallId: 'tool1', toolName: 'bash', content: [{ type: 'text', text: 'up 5 days' }], isError: false, timestamp: 1795341606000, durationMs: 42 } }),
+    JSON.stringify({ type: 'message', id: 'tr2', parentId: 'a1', timestamp: '2026-11-22T10:00:07.000Z', message: { role: 'toolResult', toolCallId: 'tool2', toolName: 'read', content: [{ type: 'text', text: 'permission denied' }], isError: true, timestamp: 1795341607000 } }),
     JSON.stringify({ type: 'compaction', id: 'c1', timestamp: '2026-11-22T10:01:00.000Z', summary: 'Compacted earlier history', tokensBefore: 4200, firstKeptEntryId: 'u1' })
   ].join('\n') + '\n';
   await writeFile(srcFile1, jsonl1);
@@ -74,8 +77,26 @@ test('importPiSession imports Pi JSONL into workspaceSessions, workspaceTurns, a
   const evs = store.allEvents(wsSess.id);
   assert.ok(evs.some((e) => e.type === 'user' && e.data?.text === 'Inspect system status'));
   assert.ok(evs.some((e) => e.type === 'thinking' && e.data?.text === 'Checking services...'));
-  assert.ok(evs.some((e) => e.type === 'tool' && e.data?.name === 'bash'));
+  const toolEv = evs.find((e) => e.type === 'tool');
+  assert.ok(toolEv);
+  assert.equal(toolEv.data?.name, 'bash');
+  assert.equal(toolEv.data?.toolCallId, 'tool1', 'tool events must carry toolCallId (the live event shape), not id');
+  assert.equal(toolEv.data?.id, undefined);
+  const trEv = evs.find((e) => e.type === 'tool_result');
+  assert.ok(trEv, 'toolResult messages must be imported as tool_result events');
+  assert.equal(trEv.data?.toolCallId, 'tool1');
+  assert.equal(trEv.data?.name, 'bash');
+  assert.equal(trEv.data?.result, 'up 5 days');
+  assert.equal(trEv.data?.isError, false);
+  assert.equal(trEv.data?.durationMs, 42);
+  assert.equal(trEv.data?.turnId, turns[0].id);
   assert.ok(evs.some((e) => e.type === 'result' && e.data?.text === 'System looks healthy.'));
+  assert.ok(evs.findIndex((e) => e.type === 'tool') < evs.findIndex((e) => e.type === 'tool_result'), 'tool_result must follow its tool call');
+  const trErr = evs.find((e) => e.type === 'tool_result' && e.data?.toolCallId === 'tool2');
+  assert.ok(trErr, 'failed tool results must be imported too');
+  assert.equal(trErr.data?.isError, true);
+  assert.equal(trErr.data?.result, 'permission denied');
+  assert.equal(trErr.data?.durationMs, 0, 'legacy results without durationMs default to 0');
   assert.ok(evs.some((e) => e.type === 'compaction' && e.data?.summary === 'Compacted earlier history'));
 
   // Also test explicit --project target with move mode

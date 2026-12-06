@@ -6,7 +6,7 @@ export const TERMINAL_JOB_STATUSES = new Set(['completed', 'failed', 'cancelled'
 export const PIPELINE_SETTLED_STATUSES = new Set(['ready', 'finished', 'paused', 'blocked', 'stopped']);
 export const SUBAGENT_ACTIVE_STATUSES = new Set(['queued', 'running']);
 export const ACTION_SETTLED_STATUSES = new Set(['completed', 'rejected', 'failed', 'interrupted']);
-export const RELEASE_SETTLED_STATUSES = new Set(['ready', 'failed', 'active']);
+export const RELEASE_SETTLED_STATUSES = new Set(['ready', 'failed', 'active', 'superseded']);
 
 export const RESULT_PREVIEW_LIMIT = 1500;
 

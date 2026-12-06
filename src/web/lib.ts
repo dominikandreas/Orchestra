@@ -7,6 +7,20 @@ export function realProjectId(project?:string|null):string{
 }
 
 export const token=()=>{try{return localStorage.getItem('relay.device');}catch{return null;}};
+
+/**
+ * Clears the stored device token ONLY when the server explicitly rejected it with
+ * HTTP 401. Network errors, 5xx responses, and other failures keep the token so a
+ * transient backend outage does not silently sign the user out.
+ */
+export function clearStoredTokenIfUnauthorized(err:unknown):boolean{
+ const status=(err as {status?:unknown}|null|undefined)?.status;
+ if(status!==401)return false;
+ try{
+  localStorage.removeItem('relay.device');
+  return true;
+ }catch{return false;}
+}
 const etagCache=new Map<string,{etag:string;data:any}>();
 let etagToken='';
 export function clearApiCache(){etagCache.clear();}
@@ -25,7 +39,7 @@ export async function api(path:string,method='GET',data?:any){
  const b=await r.json().catch(()=>({}));
  if(!r.ok){
   if(r.status===401)etagCache.clear();
-  throw Error(b.error||`Request failed (${r.status})`);
+  throw Object.assign(Error(b.error||`Request failed (${r.status})`),{status:r.status});
  }
  if(upper==='GET'){
   const etag=r.headers.get('etag');

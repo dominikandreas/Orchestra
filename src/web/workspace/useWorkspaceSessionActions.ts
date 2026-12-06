@@ -274,7 +274,10 @@ export function useWorkspaceSessionActions({
     void action(async () => {
       await patchSessionMeta(session.id, { permissionMode: nextMode });
       if (nextMode === 'yolo') {
-        const nextCommands = Boolean(session.scopeId) || (session.mode === 'host' && isAdmin);
+        // Derive command permission through the single canonical gate so switching
+        // to YOLO never grants command execution the user has not already opted
+        // into (commands toggle, edits, scope/host-mode and admin rules).
+        const nextCommands = computeAllowCommands(true, commands, session.mode, session.scopeId, isAdmin);
         setEdits(true);
         setCommands(nextCommands);
         writeStoredPermissions(project, { allowEdits: true, allowCommands: nextCommands });

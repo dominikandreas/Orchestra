@@ -13,7 +13,8 @@ import './style.css';
 import './workspace/workspace.css';
 import './self-workflow.css';
 import {parseRoute,buildUrl} from './routes';
-import {api,token,label,cx,activeStatuses,attentionStatuses,subscribeSse,emitInvalidate,realProjectId,GLOBAL_WORKSPACE_PROJECT_ID,type Item} from './lib';
+import {api,token,label,cx,activeStatuses,attentionStatuses,subscribeSse,emitInvalidate,realProjectId,clearStoredTokenIfUnauthorized,GLOBAL_WORKSPACE_PROJECT_ID,type Item} from './lib';
+import {ErrorBoundary} from './error-boundary';
 import {WorkspaceContext,Dot,Spinner} from './ui';
 import {ChatWorkspace} from './chat-workspace';
 
@@ -139,7 +140,7 @@ export function App(){
   if(token()){
    api('/me')
     .then(x=>{setMe(x.user);void refresh();})
-    .catch(()=>{try{localStorage.removeItem('relay.device');}catch{}})
+    .catch((err)=>{clearStoredTokenIfUnauthorized(err);})
     .finally(()=>setLoading(false));
   }else{
    setLoading(false);
@@ -794,4 +795,4 @@ export function App(){
 }
 
 const rootEl=typeof document!=='undefined'?document.getElementById('root'):null;
-if(rootEl)createRoot(rootEl).render(<App/>);
+if(rootEl)createRoot(rootEl).render(<ErrorBoundary><App/></ErrorBoundary>);

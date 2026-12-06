@@ -1,5 +1,7 @@
 import {requestOptions} from './request';
 export type Item=Record<string,any>;
+// Shared wire DTOs (types only; zero runtime weight in the web bundle).
+export type { ApiRow, ApiJob, ApiChange, ApiRepo, ApiDeployment, ApiSession, ApiTurn, ApiApproval, ApiMcpServer, ApiProject, ApiWorkflow, ApiAgent, ApiUser, ApiDevice, ApiPipelineDecision } from '../shared/api-types';
 import { GLOBAL_WORKSPACE_PROJECT_ID, THINKING_LEVELS, type ThinkingLevel } from '../shared/constants';
 export { GLOBAL_WORKSPACE_PROJECT_ID, THINKING_LEVELS, type ThinkingLevel };
 export function realProjectId(project?:string|null):string{

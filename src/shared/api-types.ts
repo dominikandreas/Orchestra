@@ -1,0 +1,192 @@
+/**
+ * Shared wire DTO types (Phase 3, M2) — TYPES ONLY.
+ *
+ * Single source of truth for the JSON shapes that cross the server/web boundary.
+ * Both sides import with `import type` (server via the `.js` suffix convention from
+ * `src/shared/constants.ts`; web extensionless via Bundler resolution), so this module
+ * adds zero runtime weight to the web bundle.
+ *
+ * Deliberately loose: server records are stored as JSON blobs (`Row = { id, created,
+ * updated, [key: string]: any }` in src/server/store.ts) and many fields are
+ * conditionally present. The core identity/timestamp fields are required; domain
+ * fields are optional; the index signature preserves the existing `Row`-assignability
+ * so adoption is non-breaking. Tighten per-DTO as routes gain explicit serializers.
+ *
+ * Security note: user/device DTOs here are REDACTED wire shapes (no password hashes,
+ * no device token hashes). Never widen these to include secret material — server-side
+ * redaction in src/server/redact.ts stays the enforcement point.
+ */
+import type { PipelineStage, ThinkingLevel } from './constants.js';
+
+export interface ApiRow {
+  id: string;
+  created: string;
+  updated: string;
+  [key: string]: unknown;
+}
+
+export interface ApiJob extends ApiRow {
+  repoId?: string;
+  changeId?: string;
+  workflowId?: string;
+  kind?: string;
+  status?: string;
+  stage?: string;
+  title?: string;
+  prompt?: string;
+  autonomy?: 'prepare' | 'approve' | 'auto' | string;
+  connectionId?: string;
+  model?: string;
+  thinkingLevel?: ThinkingLevel;
+  authorId?: string;
+  parentId?: string;
+  reviewAfter?: boolean;
+  sourceSha?: string;
+  targetSha?: string;
+  sourceBranch?: string;
+  targetBranch?: string;
+  deploymentId?: string;
+  path?: string;
+  worktreePruned?: boolean;
+  error?: string;
+  [key: string]: unknown;
+}
+
+export interface ApiChange extends ApiRow {
+  repoId?: string;
+  title?: string;
+  description?: string;
+  source?: string;
+  target?: string;
+  status?: string;
+  authorId?: string;
+  originWorkflowId?: string;
+  [key: string]: unknown;
+}
+
+export interface ApiRepo extends ApiRow {
+  name?: string;
+  projectId?: string;
+  path?: string;
+  base?: string;
+  self?: boolean;
+  connectionId?: string;
+  model?: string;
+  thinkingLevel?: ThinkingLevel;
+  authorId?: string;
+  [key: string]: unknown;
+}
+
+export interface ApiDeployment extends ApiRow {
+  repoId?: string;
+  changeId?: string;
+  jobId?: string;
+  status?: string;
+  url?: string;
+  error?: string;
+  lastUsed?: number;
+  [key: string]: unknown;
+}
+
+export interface ApiSession extends ApiRow {
+  projectId?: string;
+  repoId?: string;
+  changeId?: string;
+  parentSessionId?: string;
+  kind?: string;
+  title?: string;
+  authorId?: string;
+  connectionId?: string;
+  model?: string;
+  thinkingLevel?: ThinkingLevel;
+  status?: string;
+  [key: string]: unknown;
+}
+
+export interface ApiTurn extends ApiRow {
+  sessionId?: string;
+  projectId?: string;
+  allowEdits?: boolean;
+  status?: string;
+  authorId?: string;
+  [key: string]: unknown;
+}
+
+export interface ApiApproval extends ApiRow {
+  turnId?: string;
+  projectId?: string;
+  authorId?: string;
+  deviceId?: string;
+  status?: 'pending' | 'approved' | 'denied' | 'expired' | string;
+  expires?: number;
+  [key: string]: unknown;
+}
+
+export interface ApiMcpServer extends ApiRow {
+  name?: string;
+  projectId?: string;
+  repoId?: string;
+  authorId?: string;
+  command?: string;
+  args?: string[];
+  url?: string;
+  enabled?: boolean;
+  [key: string]: unknown;
+}
+
+export interface ApiProject extends ApiRow {
+  name?: string;
+  description?: string;
+  authorId?: string;
+  [key: string]: unknown;
+}
+
+export interface ApiWorkflow extends ApiRow {
+  name?: string;
+  prompt?: string;
+  kind?: string;
+  trigger?: string;
+  enabled?: boolean;
+  autonomy?: string;
+  intervalMinutes?: number;
+  nextRun?: number;
+  projectId?: string;
+  repoId?: string;
+  authorId?: string;
+  jobId?: string;
+  error?: string;
+  [key: string]: unknown;
+}
+
+export interface ApiAgent extends ApiRow {
+  name?: string;
+  projectId?: string;
+  repoId?: string;
+  authorId?: string;
+  model?: string;
+  prompt?: string;
+  enabled?: boolean;
+  [key: string]: unknown;
+}
+
+/** REDACTED user wire shape — never carries credential material. */
+export interface ApiUser {
+  id: string;
+  name?: string;
+  role?: string;
+  projects?: string[];
+  created?: string;
+  updated?: string;
+}
+
+/** REDACTED device wire shape — never carries token hashes. */
+export interface ApiDevice {
+  id: string;
+  userId?: string;
+  name?: string;
+  created?: string;
+  updated?: string;
+}
+
+/** Change pipeline stage decisions surfaced to the API/UI. */
+export type ApiPipelineDecision = PipelineStage | 'done' | 'stop';

@@ -1285,14 +1285,5 @@ export function serveDeployments(host: string) {
   return server;
 }
 
-export function migratePreviewsToDeployments() {
-  for (const p of all('previews')) {
-    const repo = get('repos', p.repoId);
-    put('deployments', {
-      ...p,
-      branch: p.branch || repo?.base || 'main',
-      sha: p.sha || undefined
-    });
-    del('previews', p.id);
-  }
-}
+// Migrated to the data-migration registry; re-exported for existing callers.
+export { migratePreviewsToDeployments } from './data-migrations.js';

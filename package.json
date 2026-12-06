@@ -50,5 +50,8 @@
   "overrides": {
     "undici": "8.12.3",
     "katex": "$katex"
+  },
+  "engines": {
+    "node": ">=22.22.2"
   }
 }

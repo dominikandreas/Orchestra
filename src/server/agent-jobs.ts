@@ -6,6 +6,7 @@ import { summarizePipeline } from './protocol.js';
 import { usable } from './providers.js';
 import { jobActionRequiresAdmin, reactivateJobPipeline } from './job-action-policy.js';
 import { PIPELINE_STAGES, THINKING_LEVELS } from '../shared/constants.js';
+import { zodToTypeBox } from '../shared/tool-schema.js';
 import { resumeChangePipeline } from './change-pipeline.js';
 import {
   ACTIVE_JOB_STATUSES,
@@ -57,7 +58,7 @@ export {
 
 
 
-const resumeJobSchema = z.object({
+export const resumeJobSchema = z.object({
   jobId: z.string().min(1),
   prompt: z.string().max(20000).optional(),
   thinkingLevel: z.enum(THINKING_LEVELS).optional()
@@ -132,7 +133,7 @@ export function resumeAgentJob(scope: AgentScope, rawArgs: unknown, guardFn: () 
   return summarizeJobBriefForAgent(updated, { scopeKind: scope.kind, includeActions: canUseAdminTargets(scope) });
 }
 
-const resumePipelineSchema = z.object({
+export const resumePipelineSchema = z.object({
   changeId: z.string().min(1),
   stage: z.enum(PIPELINE_STAGES).optional(),
   prompt: z.string().trim().max(4000).optional()
@@ -317,21 +318,13 @@ export function createAgentJobTools(
     wrapTool(
       'resume_job',
       'Resume an interrupted, failed, blocked, cancelled, idle, or completed job, optionally with a follow-up prompt. Cannot bypass human approval on awaiting_approval jobs.',
-      Type.Object({
-        jobId: Type.String(),
-        prompt: Type.Optional(Type.String()),
-        thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map(v => Type.Literal(v))))
-      }),
+      zodToTypeBox(resumeJobSchema),
       a => resumeAgentJob(scope, a, guardFn)
     ),
     wrapTool(
       'resume_pipeline',
       'Resume a paused, blocked, finished, or ready change pipeline at a chosen stage (defaults to its current stage).',
-      Type.Object({
-        changeId: Type.String(),
-        stage: Type.Optional(Type.Union(PIPELINE_STAGES.map(v => Type.Literal(v)))),
-        prompt: Type.Optional(Type.String())
-      }),
+      zodToTypeBox(resumePipelineSchema),
       a => resumeAgentPipeline(scope, a, guardFn)
     )
   ];

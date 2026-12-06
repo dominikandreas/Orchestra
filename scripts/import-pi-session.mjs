@@ -110,10 +110,13 @@ export function parseSessionJsonl(filePath) {
         currentTurn = {
           userTimestamp: entry.timestamp || sessionMeta?.timestamp || new Date().toISOString(),
           userText: userText.trim(),
-          assistantEntries: []
+          assistantEntries: [],
+          toolResultEntries: []
         };
       } else if (msg.role === 'assistant' && currentTurn) {
         currentTurn.assistantEntries.push(entry);
+      } else if (msg.role === 'toolResult' && currentTurn) {
+        currentTurn.toolResultEntries.push(entry);
       }
     }
   }
@@ -474,13 +477,40 @@ export async function importPiSession(sourcePath, options = {}) {
             'tool',
             JSON.stringify({
               turnId,
-              id: tc.id,
+              toolCallId: tc.id,
               name: tc.name,
               args: tc.args,
               agentId: 'orchestra',
               agentName: 'Orchestra'
             }),
             tc.timestamp || firstA
+          );
+        }
+
+        for (const tr of turn.toolResultEntries || []) {
+          const trMsg = tr.message || {};
+          if (!trMsg.toolCallId) continue;
+          const trContent = Array.isArray(trMsg.content) ? trMsg.content : [];
+          const resultText = trContent
+            .filter((c) => c && c.type === 'text' && typeof c.text === 'string')
+            .map((c) => c.text)
+            .join('\n');
+          const trTs =
+            tr.timestamp ||
+            (typeof trMsg.timestamp === 'number' ? new Date(trMsg.timestamp).toISOString() : trMsg.timestamp) ||
+            lastA;
+          db.prepare('INSERT INTO events(job, type, data, created) VALUES(?, ?, ?, ?)').run(
+            sessionId,
+            'tool_result',
+            JSON.stringify({
+              turnId,
+              toolCallId: trMsg.toolCallId,
+              name: trMsg.toolName,
+              result: resultText,
+              isError: Boolean(trMsg.isError),
+              durationMs: typeof trMsg.durationMs === 'number' ? trMsg.durationMs : 0
+            }),
+            trTs
           );
         }
 

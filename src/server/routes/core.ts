@@ -139,6 +139,12 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
     const visibleRecords = () => new Map(polledKinds.flatMap((kind) => all(kind)
       .filter((row) => isChangeVisibleToUser({ ...row, kind }, u.id))
       .map((row) => [`${kind}:${row.id}`, { kind, row, value: JSON.stringify(row) }] as const)));
+    // Fast-path marker for the heartbeat snapshot diff: storeRevision advances
+    // on every committed non-ephemeral change (and on external commits via
+    // data_version), so an unchanged revision means the diff below would be
+    // identical work. Read before the initial snapshot so a commit landing
+    // mid-setup can only cause an extra diff, never a skipped one.
+    let lastSnapshotRevision = storeRevision();
     let recordSnapshot = visibleRecords();
     let flushTimer: ReturnType<typeof setTimeout> | undefined;
     const flush = () => {
@@ -186,6 +192,13 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
         const current = get('users', u.id);
         const dev = get('devices', deviceId);
         if (!current || current.disabled || !dev || dev.userId !== current.id) return false;
+        // Fast path: all polled kinds are non-ephemeral, so an unchanged store
+        // revision since the last full diff means nothing visible to this user
+        // can have changed. Pending invalidate batches still flush on their own
+        // timer; a moved revision falls through to the replay + diff below.
+        const rev = storeRevision();
+        if (rev === lastSnapshotRevision) return true;
+        lastSnapshotRevision = rev;
         // Ordered replay of anything committed since the last delivered revision.
         // A null result means the cursor is expired (owner restart or retention
         // window passed): fall through to the full authorized snapshot below.

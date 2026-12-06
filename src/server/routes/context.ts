@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { tlsCertPath } from '../env.js';
 import { httpError } from '../http-error.js';
 import {
   admin,
@@ -149,7 +150,7 @@ export function createAppContext(): AppContext {
     }
     const port = host.match(/:(\d+)$/)?.[1];
     if (port && Number(port) > 65535) throw httpError(400, 'Invalid Host header');
-    return `${process.env.RELAY_TLS_CERT ? 'https' : 'http'}://${host}`;
+    return `${tlsCertPath() ? 'https' : 'http'}://${host}`;
   };
   const body = <T extends z.ZodTypeAny>(req: any, schema: T): z.infer<T> => schema.parse(req.body);
 

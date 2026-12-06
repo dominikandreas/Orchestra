@@ -9,7 +9,7 @@ const WORKSPACE_CODE_BLOCK_CLASSES: CodeBlockClassNames = {
 };
 
 /** Workspace-styled hardened Markdown view using `.ws-md` and `.ws-code-block` classes. */
-export function WorkspaceMarkdown({
+export const WorkspaceMarkdown = React.memo(function WorkspaceMarkdown({
   children,
   className = ''
 }: {
@@ -28,4 +28,4 @@ export function WorkspaceMarkdown({
       {children}
     </SafeMarkdown>
   );
-}
+});

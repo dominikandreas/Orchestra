@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { tlsCertPath, tlsKeyPath } from './env.js';
 import https from 'node:https';
 import { randomBytes } from 'node:crypto';
 import { readFileSync, existsSync } from 'node:fs';
@@ -58,12 +59,12 @@ function touchDeploymentLastUsed(p: Row, now = Date.now()) {
 }
 
 function getPreviewOriginUrl(): string | undefined {
-  const raw = (process.env.RELAY_PREVIEW_URL || process.env.ORCHESTRA_PREVIEW_URL || '').trim();
+  const raw = (process.env.ORCHESTRA_PREVIEW_URL || process.env.RELAY_PREVIEW_URL || '').trim();
   return raw ? raw.replace(/\/+$/, '') : undefined;
 }
 
 function isSameOriginPreviewAllowed(): boolean {
-  const val = process.env.RELAY_ALLOW_SAME_ORIGIN_PREVIEW ?? process.env.ORCHESTRA_ALLOW_SAME_ORIGIN_PREVIEW;
+  const val = process.env.ORCHESTRA_ALLOW_SAME_ORIGIN_PREVIEW ?? process.env.RELAY_ALLOW_SAME_ORIGIN_PREVIEW;
   return val === '1' || val === 'true';
 }
 
@@ -232,7 +233,6 @@ export async function startDeployment(
     prepared.containerPort
   );
 }
-export const startPreview = startDeployment;
 
 export async function updateDeployment(deploymentId: string, newSha?: string) {
   const d = get('deployments', deploymentId);
@@ -318,7 +318,6 @@ export async function stopDeployment(id: string) {
   clearDeploymentLastUsed(id);
   return put('deployments', { id, status: 'stopped' });
 }
-export const stopPreview = stopDeployment;
 
 export async function prepareDeploymentRestart(id: string) {
   const p = get('deployments', id);
@@ -456,7 +455,7 @@ export function deploymentLink(p: Row, userId: string, baseUrlOrHost: string | (
   const rootRaw = typeof baseUrlOrHost === 'function' ? baseUrlOrHost() : baseUrlOrHost;
   const root = rootRaw.startsWith('http://') || rootRaw.startsWith('https://')
     ? rootRaw
-    : `${process.env.RELAY_TLS_CERT ? 'https' : 'http'}://${rootRaw}`;
+    : `${tlsCertPath() ? 'https' : 'http'}://${rootRaw}`;
   const sameOriginAllowed = isSameOriginPreviewAllowed();
 
   if (previewUrl) {
@@ -567,7 +566,6 @@ function authorizeDeploymentRequest(req: http.IncomingMessage, deploymentId?: st
 export function authorizeDeployment(req: http.IncomingMessage, deploymentId: string): Row | null {
   return authorizeDeploymentRequest(req, deploymentId);
 }
-export const authorizePreview = authorizeDeployment;
 
 function claimGrant(deploymentId: string | undefined, rawToken: string, isSecure = false): string[] | null {
   if (!rawToken) return null;
@@ -861,7 +859,7 @@ function validRequestOrigin(req: http.IncomingMessage, origin: string, isolated:
     // Without a configured public origin, accept only literal loopback hosts.
     const host = req.headers.host || '';
     if (!/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/i.test(host)) return false;
-    const scheme = process.env.RELAY_TLS_CERT ? 'https:' : 'http:';
+    const scheme = tlsCertPath() ? 'https:' : 'http:';
     const expected = new URL(`${scheme}//${host}`);
     return parsed.origin === expected.origin;
   } catch { return false; }
@@ -877,7 +875,7 @@ export function registerDeploymentIngress(app: any) {
     const rawReq: http.IncomingMessage = req.raw;
     const rawRes: http.ServerResponse = reply.raw;
     const url = req.url || rawReq.url || '/';
-    const isSecure = Boolean(process.env.RELAY_TLS_CERT || req.headers['x-forwarded-proto'] === 'https');
+    const isSecure = Boolean(tlsCertPath() || req.headers['x-forwarded-proto'] === 'https');
 
     const match = url.match(/^\/(?:deployment|preview)\/([^/?#]+)(?:([/?#].*)|$)/);
     if (match) {
@@ -1041,7 +1039,7 @@ export function registerDeploymentIngress(app: any) {
         socket.destroy();
         return;
       }
-      const isSecure = Boolean(process.env.RELAY_TLS_CERT || req.headers['x-forwarded-proto'] === 'https');
+      const isSecure = Boolean(tlsCertPath() || req.headers['x-forwarded-proto'] === 'https');
       proxy.ws(req, socket, head, p.port, { isSecure });
     });
   }
@@ -1050,7 +1048,6 @@ export function registerDeploymentIngress(app: any) {
     proxy.close();
   });
 }
-export const registerPreviewIngress = registerDeploymentIngress;
 
 // ---------------------------------------------------------------------------
 // Per-deployment origins (ORCHESTRA_PREVIEW_BASE_DOMAIN / ORCHESTRA_PREVIEW_BASE_URL)
@@ -1226,7 +1223,7 @@ export function serveDeployments(host: string) {
       return;
     }
     res.setHeader('Referrer-Policy', 'no-referrer');
-    const isSecure = Boolean(process.env.RELAY_TLS_CERT || req.headers['x-forwarded-proto'] === 'https');
+    const isSecure = Boolean(tlsCertPath() || req.headers['x-forwarded-proto'] === 'https');
     const reqPath = (req.url || '/').split('?')[0];
 
     if (reqPath === '/open') {
@@ -1246,8 +1243,9 @@ export function serveDeployments(host: string) {
     proxy.web(req, res, p.port, { isSecure });
   };
 
-  const server = process.env.RELAY_TLS_CERT
-    ? https.createServer({ cert: readFileSync(process.env.RELAY_TLS_CERT), key: readFileSync(process.env.RELAY_TLS_KEY!) }, handler)
+  const tlsCert = tlsCertPath();
+  const server = tlsCert
+    ? https.createServer({ cert: readFileSync(tlsCert), key: readFileSync(tlsKeyPath()!) }, handler)
     : http.createServer(handler);
 
   server.on('upgrade', (req, socket, head) => {
@@ -1260,11 +1258,11 @@ export function serveDeployments(host: string) {
       socket.destroy();
       return;
     }
-    const isSecure = Boolean(process.env.RELAY_TLS_CERT || req.headers['x-forwarded-proto'] === 'https');
+    const isSecure = Boolean(tlsCertPath() || req.headers['x-forwarded-proto'] === 'https');
     proxy.ws(req, socket, head, p.port, { isSecure });
   });
 
-  server.listen(Number(process.env.RELAY_PREVIEW_PORT || 4311), host);
+  server.listen(Number(process.env.ORCHESTRA_PREVIEW_PORT || process.env.RELAY_PREVIEW_PORT || 4311), host);
 
   const timer = setInterval(() => {
     for (const p of all('deployments')) {
@@ -1286,7 +1284,6 @@ export function serveDeployments(host: string) {
 
   return server;
 }
-export const servePreviews = serveDeployments;
 
 export function migratePreviewsToDeployments() {
   for (const p of all('previews')) {

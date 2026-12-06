@@ -1,4 +1,5 @@
 import Fastify from 'fastify';
+import { tlsCertPath, tlsKeyPath } from './env.js';
 import fastifyStatic from '@fastify/static';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -6,7 +7,7 @@ import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
 import { z } from 'zod';
 import { registerChangePipelineRoutes } from './change-pipeline.js';
-import { migratePreviewsToDeployments, registerDeploymentIngress } from './deployments.js';
+import { registerDeploymentIngress } from './deployments.js';
 import { registerPlannedChangeRoutes } from './planned-change.js';
 import { registerProjectConversationRoutes } from './project-conversation.js';
 import { registerAccessRoutes } from './routes/access.js';
@@ -33,13 +34,12 @@ export async function createApp() {
     // forwarded headers. The proxy must overwrite client-supplied headers.
     // Documented contract: ORCHESTRA_* takes precedence, legacy RELAY_* is the fallback.
     trustProxy: (process.env.ORCHESTRA_TRUST_PROXY || process.env.RELAY_TRUST_PROXY || '').split(',').map(s => s.trim()).filter(Boolean),
-    ...(process.env.RELAY_TLS_CERT
-      ? { https: { cert: readFileSync(process.env.RELAY_TLS_CERT), key: readFileSync(process.env.RELAY_TLS_KEY!) } }
+    ...(tlsCertPath()
+      ? { https: { cert: readFileSync(tlsCertPath()!), key: readFileSync(tlsKeyPath()!) } }
       : {})
   });
 
   registerDeploymentIngress(app);
-  migratePreviewsToDeployments();
 
   app.setErrorHandler((err: any, _req, reply) => {
     if (err instanceof z.ZodError) {

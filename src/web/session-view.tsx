@@ -108,7 +108,7 @@ export function SwitchModelModal({item,onClose,onSaved}:{item:Item,onClose:()=>v
  );
 }
 
-export function ThinkingBlock({
+function ThinkingBlockBase({
  text,
  isLive=false,
  defaultOpen
@@ -171,7 +171,7 @@ export function ThinkingBlock({
  );
 }
 
-export function DiffBlock({diff}:{diff?:string}){
+function DiffBlockBase({diff}:{diff?:string}){
  if(!diff||!diff.trim())return <div className="diff-empty">No diff changes between these revisions.</div>;
  const lines=diff.split('\n');
  return (
@@ -188,7 +188,7 @@ export function DiffBlock({diff}:{diff?:string}){
  );
 }
 
-function SessionToolItem({tool,isRunning}:{tool:any,isRunning:boolean}){
+function SessionToolItemBase({tool,isRunning}:{tool:any,isRunning:boolean}){
  if(isSubagent(tool.name,tool.args)){
   return (
    <SubagentCard
@@ -235,7 +235,7 @@ function SessionToolItem({tool,isRunning}:{tool:any,isRunning:boolean}){
  );
 }
 
-function SessionToolList({tools,isRunning}:{tools:any[],isRunning:boolean}){
+function SessionToolListBase({tools,isRunning}:{tools:any[],isRunning:boolean}){
  const items=tools.map((tool,idx)=>(
   <SessionToolItem key={tool.toolCallId||idx} tool={tool} isRunning={isRunning}/>
  ));
@@ -259,6 +259,14 @@ function SessionToolList({tools,isRunning}:{tools:any[],isRunning:boolean}){
   </details>
  );
 }
+
+// Memoized wrappers: these render inside hot lists that re-render on every SSE
+// state update; props are primitives/strings, so shallow compare skips unchanged
+// subtrees. Internal state (ThinkingBlock open/scroll) is unaffected by memo.
+export const ThinkingBlock = React.memo(ThinkingBlockBase);
+export const DiffBlock = React.memo(DiffBlockBase);
+const SessionToolItem = React.memo(SessionToolItemBase);
+const SessionToolList = React.memo(SessionToolListBase);
 
 export function SessionView({id}:{id:string}){
  const {state,go,notify,refresh,run,canEdit,isAdmin}=useWorkspace();

@@ -19,7 +19,8 @@ function canRestartHost(): boolean {
   if (process.execArgv.includes('--test') || Boolean(process.env.NODE_TEST_CONTEXT)) return false;
   const temp = tmpdir();
   if (resolve(dataDir).startsWith(resolve(temp))) return false;
-  if (process.env.RELAY_DATA_DIR && resolve(process.env.RELAY_DATA_DIR).startsWith(resolve(temp))) return false;
+  const dataDirEnv = process.env.ORCHESTRA_DATA_DIR || process.env.RELAY_DATA_DIR;
+  if (dataDirEnv && resolve(dataDirEnv).startsWith(resolve(temp))) return false;
   return true;
 }
 

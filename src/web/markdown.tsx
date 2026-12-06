@@ -128,7 +128,7 @@ function SafeCodeBlock({
 }
 
 /** Hardened Markdown renderer shared by standard and workspace views. */
-export function SafeMarkdown({
+function SafeMarkdownBase({
   children,
   className = '',
   rootClass,
@@ -206,7 +206,7 @@ const STANDARD_CODE_BLOCK_CLASSES: CodeBlockClassNames = {
 };
 
 /** Standard hardened Markdown view using `.md` and `.code-block` classes. */
-export function Markdown({ children, className = '' }: { children?: string | null; className?: string }) {
+function MarkdownBase({ children, className = '' }: { children?: string | null; className?: string }) {
   return (
     <SafeMarkdown
       className={className}
@@ -219,3 +219,10 @@ export function Markdown({ children, className = '' }: { children?: string | nul
     </SafeMarkdown>
   );
 }
+
+// Memoized wrappers: props are strings plus module-level constant class-name
+// objects, so React.memo's shallow compare skips re-rendering the (expensive)
+// Markdown/KaTeX/highlight tree when a parent re-renders with identical content
+// (e.g. on unrelated SSE state updates).
+export const SafeMarkdown = React.memo(SafeMarkdownBase);
+export const Markdown = React.memo(MarkdownBase);

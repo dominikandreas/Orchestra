@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { all, get, allEvents, GLOBAL_WORKSPACE_PROJECT_ID, type Row } from './store.js';
+import { all, get, allEvents, storeRevision, eventsRevision, GLOBAL_WORKSPACE_PROJECT_ID, type Row } from './store.js';
 import { summarizePipeline, summarizeRelease } from './protocol.js';
 import { compactActionRow, sortActiveFirstNewest, summarizeJobForAgent as summarizeJobContextForAgent } from './agent-context.js';
 import {
@@ -307,17 +307,59 @@ export type EvaluationResult = {
   releases: Record<string, any>[];
 };
 
-export function evaluateTargets(
-  targets: WatchTargets,
-  options: {
-    scopeProjectId?: string;
-    scopeKind: 'project' | 'workspace';
-    allowAdminTargets?: boolean;
-    baselineJobIds?: string[];
-    includeChildren?: boolean;
-    waitMode?: 'all' | 'any';
-    waitOnApproval?: boolean;
+type EvaluateTargetsOptions = {
+  scopeProjectId?: string;
+  scopeKind: 'project' | 'workspace';
+  allowAdminTargets?: boolean;
+  baselineJobIds?: string[];
+  includeChildren?: boolean;
+  waitMode?: 'all' | 'any';
+  waitOnApproval?: boolean;
+};
+
+// Deterministic serialization: object keys sorted, arrays keep order, so the
+// same logical inputs always produce the same cache key.
+function stableStringify(value: unknown): string {
+  if (value === undefined) return 'null';
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
+  const entries = Object.keys(value as Record<string, unknown>).sort()
+    .map((k) => `${JSON.stringify(k)}:${stableStringify((value as Record<string, unknown>)[k])}`);
+  return `{${entries.join(',')}}`;
+}
+
+// Memoization for the polling hot path (waitForAgentWork re-evaluates every
+// second; processWatches re-evaluates per pass). The evaluation is a pure
+// function of the record store plus the events table: storeRevision() advances
+// on every committed non-ephemeral record change (and on external commits via
+// data_version), and eventsRevision() covers allEvents() reads that do not
+// bump the record revision. Callers treat results as read-only (they spread or
+// map them), so a shared cached object is safe. Bounded LRU: evicting the
+// oldest entry keeps memory flat when keys churn.
+const EVALUATION_CACHE_LIMIT = 32;
+const evaluationCache = new Map<string, EvaluationResult>();
+
+export function evaluateTargets(targets: WatchTargets, options: EvaluateTargetsOptions): EvaluationResult {
+  const key = `${storeRevision()}:${eventsRevision()}|${stableStringify(targets)}|${stableStringify(options)}`;
+  const cached = evaluationCache.get(key);
+  if (cached) {
+    // Refresh recency.
+    evaluationCache.delete(key);
+    evaluationCache.set(key, cached);
+    return cached;
   }
+  const result = computeEvaluation(targets, options);
+  if (evaluationCache.size >= EVALUATION_CACHE_LIMIT) {
+    const oldest = evaluationCache.keys().next().value;
+    if (oldest !== undefined) evaluationCache.delete(oldest);
+  }
+  evaluationCache.set(key, result);
+  return result;
+}
+
+function computeEvaluation(
+  targets: WatchTargets,
+  options: EvaluateTargetsOptions
 ): EvaluationResult {
   const includeChildren = options.includeChildren !== false;
   const waitMode = options.waitMode || 'all';

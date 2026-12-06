@@ -74,7 +74,7 @@ interface TranscriptTimelineProps {
   onUseStarterPrompt: (prompt: string) => void;
 }
 
-function ToolIcon({ name }: { name: string }) {
+function ToolIconBase({ name }: { name: string }) {
   const lower = name.toLowerCase();
   if (lower.includes('read_file')) return <FileText size={13} aria-hidden="true" />;
   if (lower.includes('write_file') || lower.includes('edit_file')) {
@@ -102,7 +102,7 @@ function ToolIcon({ name }: { name: string }) {
   return <Wrench size={13} aria-hidden="true" />;
 }
 
-function CopyMiniButton({ text, label = 'Copy' }: { text: string; label?: string }) {
+function CopyMiniButtonBase({ text, label = 'Copy' }: { text: string; label?: string }) {
   const [copied, setCopied] = useState(false);
 
   const onCopy = async () => {
@@ -121,7 +121,7 @@ function CopyMiniButton({ text, label = 'Copy' }: { text: string; label?: string
   );
 }
 
-function ToolCallRow({ call }: { call: PairedToolCall }) {
+function ToolCallRowBase({ call }: { call: PairedToolCall }) {
   const statusLabel =
     call.status === 'running'
       ? `Tool started: ${call.name}`
@@ -186,7 +186,7 @@ function ToolCallRow({ call }: { call: PairedToolCall }) {
   );
 }
 
-function ThinkingCard({ text, isLive }: { text: string; isLive: boolean }) {
+function ThinkingCardBase({ text, isLive }: { text: string; isLive: boolean }) {
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const atBottomRef = useRef(true);
@@ -239,7 +239,7 @@ function ThinkingCard({ text, isLive }: { text: string; isLive: boolean }) {
   );
 }
 
-function ToolGroupCard({ calls }: { calls: PairedToolCall[] }) {
+function ToolGroupCardBase({ calls }: { calls: PairedToolCall[] }) {
   const hasRunning = calls.some((c) => c.status === 'running');
   const hasFailed = calls.some((c) => c.status === 'failed');
   const [expanded, setExpanded] = useState(() => hasRunning || hasFailed || calls.length <= 4);
@@ -289,7 +289,7 @@ function ToolGroupCard({ calls }: { calls: PairedToolCall[] }) {
   );
 }
 
-function CompactionDivider({
+function CompactionDividerBase({
   tokensBefore,
   estimatedTokensAfter,
   summary
@@ -325,6 +325,16 @@ type TimelineSlot =
   | { kind: 'item'; item: TranscriptItem; index: number; createdMs: number; order: number }
   | { kind: 'action'; action: Item; createdMs: number; order: number }
   | { kind: 'compaction'; compaction: WorkspaceCompaction; key: string; createdMs: number; order: number };
+
+// Memoized row/card components for the transcript list: props are primitives or
+// arrays owned by the caller's memoized state, so shallow compare avoids
+// re-rendering large trees when the timeline re-renders for unrelated reasons.
+const ToolIcon = React.memo(ToolIconBase);
+const CopyMiniButton = React.memo(CopyMiniButtonBase);
+const ToolCallRow = React.memo(ToolCallRowBase);
+const ThinkingCard = React.memo(ThinkingCardBase);
+const ToolGroupCard = React.memo(ToolGroupCardBase);
+const CompactionDivider = React.memo(CompactionDividerBase);
 
 export function TranscriptTimeline({
   session,

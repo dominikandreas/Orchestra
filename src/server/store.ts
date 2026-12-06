@@ -159,6 +159,27 @@ function refreshExternalCaches() {
 let secretsCache: string[] | null = null;
 let redactPatternsCache: string[] | null = null;
 
+// Deserialized row cache for all(kind). data_version only changes for commits
+// by other connections; local writes go through put/del, which drop the
+// affected kind's entry here, so the cache stays exact within this process.
+// Returned rows are shallow copies so callers can sort or mutate top-level
+// fields without corrupting the cache.
+const recordsCache = new Map<string, Row[]>();
+let recordsCacheDataVersion = -1;
+
+function recordsCacheEntries(kind: string): Row[] {
+ const version = Number((dataVersionStmt.get() as any).data_version);
+ if (version !== recordsCacheDataVersion) {
+  recordsCache.clear();
+  recordsCacheDataVersion = version;
+ }
+ const cached = recordsCache.get(kind);
+ if (cached) return cached;
+ const rows = (selectAllStmt.all(kind) as any[]).map((r) => deserializeRow(kind, r.data));
+ recordsCache.set(kind, rows);
+ return rows;
+}
+
 function invalidateSecretsCache() {
  secretsCache = null;
  redactPatternsCache = null;
@@ -171,6 +192,7 @@ function invalidateDevicesCache() {
 function invalidateAllCaches() {
  invalidateDevicesCache();
  invalidateSecretsCache();
+ recordsCache.clear();
 }
 
 function getDevicesCache(): DevicesCache {
@@ -202,7 +224,7 @@ let revisionDataVersion = Number((dataVersionStmt.get() as any).data_version);
  * full authorized snapshot instead of replaying.
  */
 export const storeEpoch = randomUUID();
-export const CHANGE_LOG_LIMIT = Number(process.env.RELAY_CHANGE_LOG_LIMIT) > 0 ? Number(process.env.RELAY_CHANGE_LOG_LIMIT) : 5000;
+export const CHANGE_LOG_LIMIT = Number(process.env.ORCHESTRA_CHANGE_LOG_LIMIT || process.env.RELAY_CHANGE_LOG_LIMIT) > 0 ? Number(process.env.ORCHESTRA_CHANGE_LOG_LIMIT || process.env.RELAY_CHANGE_LOG_LIMIT) : 5000;
 export interface ChangeEntry { revision: number; kind: string; id?: string; [scope: string]: any }
 const changeLog: ChangeEntry[] = [];
 let changeLogFloor = revision; // highest revision no longer (or never) retained
@@ -220,6 +242,19 @@ export function storeRevision() {
   if (version !== revisionDataVersion) { revisionDataVersion = version; noteExternalChange(); }
   return revision;
 }
+
+// Watermark for events-table writes. Event inserts do not advance the record
+// revision, so consumers that memoize on storeRevision() must also key on this
+// (e.g. evaluateTargets, whose subagent summaries read allEvents). Only the
+// owner process writes events (workers fail closed via assertWritable), and
+// commits by other connections bump data_version, which storeRevision() picks
+// up; a local counter is therefore exact.
+let eventsWatermark = 0;
+export function eventsRevision(): number { return eventsWatermark; }
+/** Bump the events watermark after a write that bypasses event()/copyEvents()/deleteEventsForJob()
+ *  (raw SQL in maintenance compaction / transcript trimming / fork copy), so revision-keyed
+ *  memo caches see the change. */
+export function noteEventsChange(): void { eventsWatermark++; }
 /** Entries after the cursor, or null when it is expired or invalid (take a snapshot). */
 export function changesSince(epoch: string | undefined, cursor: number): ChangeEntry[] | null {
   storeRevision();
@@ -289,7 +324,7 @@ function emitChange(kind: string, id: string, row?: Row) {
 
 export function all(kind: string): Row[] {
  if (kind === 'devices') return getDevicesCache().rows.map((r) => ({ ...r }));
- return (selectAllStmt.all(kind) as any[]).map((r) => deserializeRow(kind, r.data));
+ return recordsCacheEntries(kind).map((r) => ({ ...r }));
 }
 
 export function get(kind: string, id: string): Row | undefined {
@@ -316,6 +351,7 @@ export function put(kind: string, entry: Partial<Row> & { id?: string }): Row {
  const now = new Date().toISOString();
  const row = { id: randomUUID(), created: now, ...old, ...entry, updated: now } as Row;
  upsertRecordStmt.run(kind, row.id, serializeRow(kind, row));
+ recordsCache.delete(kind);
  if (kind === 'devices') invalidateDevicesCache();
  if (kind === 'connections' || kind === 'mcpServers') invalidateSecretsCache();
  emitChange(kind, row.id, row);
@@ -329,6 +365,7 @@ export function del(kind: string, id: string): void {
  if (txDepth === 0) return transaction(() => del(kind, id));
  const old = get(kind, id);
  deleteRecordStmt.run(kind, id);
+ recordsCache.delete(kind);
  if (kind === 'devices') invalidateDevicesCache();
  if (kind === 'connections' || kind === 'mcpServers') invalidateSecretsCache();
  if (old) emitChange(kind, id, old);
@@ -409,6 +446,7 @@ export function event(job: string, type: string, data: any) {
  const redacted = redact(data);
  const info = insertEventStmt.run(job, type, JSON.stringify(redacted), now);
  const seq = Number(info.lastInsertRowid);
+ eventsWatermark = Math.max(eventsWatermark, seq);
  const notification = { channel: `event:${job}`, value: { seq, job, type, data: redacted, created: now } };
  if (txDepth > 0) pendingEvents.push(notification);
  else eventBus.emit(notification.channel, notification.value);
@@ -499,12 +537,14 @@ export function maxEventSeq(job: string): number {
 export function copyEvents(fromJob: string, toJob: string) {
  assertWritable('copyEvents');
  copyEventsStmt.run(toJob, fromJob);
+ eventsWatermark++;
 }
 
 export function deleteEventsForJob(jobId: string): number {
  assertWritable('deleteEventsForJob');
  if (!jobId) return 0;
  const info = deleteEventsForJobStmt.run(jobId);
+ eventsWatermark++;
  return Number(info.changes || 0);
 }
 

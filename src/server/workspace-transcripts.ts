@@ -20,6 +20,7 @@ import {
   db,
   transaction,
   event,
+  noteEventsChange,
   allEvents,
   eventsByType,
   redact,
@@ -398,6 +399,7 @@ export function editTurn(userId: string, deviceId: string, sessionId: string, tu
           updateEv.run(JSON.stringify(redact({ ...parsed, text: trimmed })), row.seq);
         }
       }
+      if (userEvents.length > 0) noteEventsChange();
       const updated = put('workspaceTurns', { id: turnId, message: trimmed });
       audit(userId, 'workspace.turn.edit', turnId);
       return summarizeTurn(updated);
@@ -455,6 +457,7 @@ export function deleteTurn(userId: string, deviceId: string, sessionId: string, 
 
     return transaction(() => {
       db.prepare("DELETE FROM events WHERE job = ? AND json_extract(data, '$.turnId') = ?").run(sessionId, turnId);
+      noteEventsChange();
       for (const appRow of all('workspaceApprovals').filter((a) => a.turnId === turnId)) {
         del('workspaceApprovals', appRow.id);
       }
@@ -603,6 +606,7 @@ export async function forkSession(
           }
         }
 
+        noteEventsChange();
         audit(userId, 'workspace.session.fork', forked.id);
         return sessionPublic(get('workspaceSessions', forked.id)!);
       });

@@ -13,11 +13,12 @@ import { readFileSync } from 'node:fs';
 import { recoverStartupState } from './startup.js';
 import { ownerSocketPath } from './owner-client.js';
 import { ensureCliToken, startOwnerIpc } from './owner-ipc.js';
+import { tlsCertPath } from './env.js';
 import { revokeAllJobCapabilities } from './owner-caps.js';
 import { all, dataDir, issueInvite } from './store.js';
 import { resumeInterruptedWorkspaceTurns, shutdownWorkspace } from './workspace-runtime.js';
 
-const host = process.env.RELAY_HOST || '0.0.0.0';
+const host = process.env.ORCHESTRA_HOST || process.env.RELAY_HOST || '0.0.0.0';
 const port = Number(process.env.PORT || 4310);
 
 // The single-owner lock is acquired in owner-boot.ts (first import, before the
@@ -36,7 +37,7 @@ resumeInterruptedWorkspaceTurns();
 const stopSelfAutomation = startSelfAutomation();
 const stopMaintenance = startMaintenanceScheduler();
 
-const url = process.env.ORCHESTRA_BASE_URL || process.env.RELAY_BASE_URL || `${process.env.RELAY_TLS_CERT ? 'https' : 'http'}://localhost:${port}`;
+const url = process.env.ORCHESTRA_BASE_URL || process.env.RELAY_BASE_URL || `${tlsCertPath() ? 'https' : 'http'}://localhost:${port}`;
 console.log(`Orchestra is running at ${url}`);
 if (!all('users').length) {
   const path = join(dataDir, 'bootstrap-url');

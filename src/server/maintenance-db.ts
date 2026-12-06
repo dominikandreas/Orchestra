@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { all, dataDir, db, del, deleteEventsForJob, get, put, transaction, type Row } from './store.js';
+import { all, dataDir, db, del, deleteEventsForJob, get, noteEventsChange, put, transaction, type Row } from './store.js';
 import { canCoalesceEventPair } from './protocol.js';
 import { deleteJobCascade } from './cleanup.js';
 import { DEFAULT_CHECK_LOG_TAIL } from './agent-context.js';
@@ -427,6 +427,7 @@ export function compactEventsPass(
           insertStmt.run(r.seq, r.job, r.type, JSON.stringify(r.data), r.created);
         }
       });
+      noteEventsChange();
     }
     counts.eventRowsCoalesced += Math.max(0, deletedCount);
     counts.eventRowsDeleted += Math.max(0, deletedCount);

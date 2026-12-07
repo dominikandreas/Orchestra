@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, readFileSync, writeFileSync, linkSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { resolveDataDir } from './data-dir.js';
+import { runSchemaMigrations } from './migrations.js';
 import { randomBytes, createHash, createCipheriv, createDecipheriv, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 
@@ -37,7 +38,8 @@ try {
  for (;;) {
   if (storeReadOnly) break;
   try {
-   db.exec(`PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS records(kind TEXT NOT NULL,id TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(kind,id)); CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,job TEXT NOT NULL,type TEXT NOT NULL,data TEXT NOT NULL,created TEXT NOT NULL); CREATE INDEX IF NOT EXISTS events_job ON events(job,seq); CREATE INDEX IF NOT EXISTS events_job_type ON events(job,type); PRAGMA user_version=1;`);
+   db.exec('PRAGMA journal_mode=WAL');
+   runSchemaMigrations(db, { readOnly: storeReadOnly });
    break;
   } catch (err) {
    const code = (err as { errcode?: number }).errcode;

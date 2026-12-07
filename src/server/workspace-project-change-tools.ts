@@ -16,8 +16,9 @@ import {
   THINKING_LEVELS,
   type ProjectToolRuntime
 } from './workspace-project-tool-helpers.js';
+import { zodToTypeBox } from '../shared/tool-schema.js';
 
-const startJobSchema = z.strictObject({
+export const startJobSchema = z.strictObject({
   repoId: z.string().optional(), changeId: z.string().optional(), self: z.boolean().optional(),
   agentId: z.string().optional(), title: z.string().optional(), prompt: z.string().optional(),
   kind: z.enum(['implement', 'review', 'address', 'conflict', 'test', 'coverage', 'improve', 'adapt']),
@@ -166,20 +167,9 @@ export function createProjectChangeTools(rt: ProjectToolRuntime) {
     wrapTool(
       'start_job',
       'Delegate implementation, independent review, addressing fixes, conflict resolution, or testing to an isolated subagent job (recommended over direct edits). Defaults repoId to the mapped/only project repository. Use reviewAfter=true on implementation jobs when not using plan_change.',
-      Type.Object({
-        repoId: Type.Optional(Type.String()),
-        changeId: Type.Optional(Type.String()),
-        self: Type.Optional(Type.Boolean()),
-        agentId: Type.Optional(Type.String()),
-        title: Type.Optional(Type.String()),
-        prompt: Type.Optional(Type.String()),
-        kind: Type.Union(['implement', 'review', 'address', 'conflict', 'test', 'coverage', 'improve', 'adapt'].map((v) => Type.Literal(v))),
-        initialStage: Type.Optional(Type.Union(PIPELINE_STAGES.map((v) => Type.Literal(v)))),
-        standalone: Type.Optional(Type.Boolean()),
-        reviewAfter: Type.Optional(Type.Boolean()),
-        autonomy: Type.Optional(Type.Union(['approve', 'prepare', 'auto'].map((v) => Type.Literal(v)))),
-        thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v))))
-      }),
+      // Single source of truth: model-facing projection derived from startJobSchema
+      // (byte-identical to the previous hand-written Type.Object; see tests/tool-schema.test.ts).
+      zodToTypeBox(startJobSchema),
       async (args) => {
         const a = startJobSchema.parse(args);
         const { user } = guardFn();

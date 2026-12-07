@@ -8,8 +8,6 @@ import { startQueue, shutdownJobs } from './jobs.js';
 import { startMaintenanceScheduler, waitForMaintenance } from './maintenance.js';
 import { serveDeployments } from './deployments.js';
 import { startSelfAutomation } from './self-automation.js';
-import { randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { recoverStartupState } from './startup.js';
 import { ownerSocketPath } from './owner-client.js';
 import { ensureCliToken, startOwnerIpc } from './owner-ipc.js';

@@ -806,7 +806,6 @@ test('ChatWorkspace cross-links onOpenProject, pre-selects initialScopeId, and S
 
 test('Markdown and WorkspaceMarkdown share hardened core while preserving respective class names', async () => {
   const env = createJsdomEnv({ url: 'http://localhost/project' });
-  const { dom } = env;
   const { createRoot } = await import('react-dom/client');
   const { Markdown } = await import('../src/web/markdown.js');
   const { WorkspaceMarkdown } = await import('../src/web/workspace/WorkspaceMarkdown.js');

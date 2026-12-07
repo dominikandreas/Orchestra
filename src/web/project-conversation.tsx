@@ -1,4 +1,4 @@
-import React,{useEffect,useMemo,useState,useRef} from 'react';
+import React,{useEffect,useMemo,useState} from 'react';
 import {Sparkles,Terminal,Check,AlertCircle,Brain,Loader2,ChevronRight,Search,X,ExternalLink} from 'lucide-react';
 
 function eventText(data:any):string{return typeof data==='string'?data:(typeof data?.text==='string'?data.text:'');}

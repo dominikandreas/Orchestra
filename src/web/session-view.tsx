@@ -2,7 +2,7 @@ import React,{useState,useEffect,useCallback,useRef} from 'react';
 import {
  ArrowLeft,ArrowRight,GitBranch,GitFork,GitPullRequest,Sparkles,Bot,
  Check,AlertCircle,Square,Play,Rocket,Archive,Pencil,Terminal,
- FileCode2,CheckCheck,SlidersHorizontal,Brain,Clock,Layers,ChevronDown,Loader2,Copy
+ FileCode2,CheckCheck,SlidersHorizontal,Brain,Layers,ChevronDown,Loader2,Copy
 } from 'lucide-react';
 import {api,ago,short,kindLabel,thinkingLevels,thinkingLabel,modelsFor,cx,subscribeSse,type Item} from './lib';
 import {Status,Dot,Tabs,Modal,Field,Spinner,Empty,ErrorNote,useWorkspace} from './ui';

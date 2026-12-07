@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
-import { Plus, MessageSquare, GitFork, Bot, ArrowRight, Search, Sparkles } from 'lucide-react';
+import React from 'react';
+import { useState } from 'react';
+import { Plus, GitFork, Bot, ArrowRight, Search, Sparkles } from 'lucide-react';
 import {
-  ago, short, kindLabel, cx, activeStatuses, attentionStatuses, realProjectId, thinkingLabel, type Item
+  ago, kindLabel, activeStatuses, attentionStatuses, realProjectId, thinkingLabel, type Item
 } from '../lib';
 import { Status, Dot, Empty, PageHeader, Segmented, useWorkspace } from '../ui';
 

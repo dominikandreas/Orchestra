@@ -11,7 +11,7 @@
  * `zodToTypeBox` derives the model-facing projection from a single Zod schema. It covers
  * exactly the closed kind set used by the existing tool schemas (verified against
  * zod 4.6.7 internals): string, number, boolean, any, literal, enum, union, array,
- * optional, object, record. Unsupported constructs THROW at module call time (fail fast,
+ * optional, default, object, record. Unsupported constructs THROW at module call time (fail fast,
  * never silently degrade the projection).
  *
  * Raw `z.toJSONSchema()` is deliberately NOT used: zod 4.6.7 diverges from TypeBox 1.x
@@ -76,13 +76,18 @@ export function zodToTypeBox(schema: z.ZodType): TSchema {
       return Type.Array(zodToTypeBox(def.element as z.ZodType));
     case 'optional':
       return Type.Optional(zodToTypeBox(def.innerType as z.ZodType));
+    case 'default':
+      // `.default(x)` is parse-time only: the legacy hand-written projections it replaces
+      // never emitted a `default` keyword, so the inner type is projected as-is. Inside an
+      // object the field is optional-at-parse-time, so the object case wraps it as Type.Optional.
+      return zodToTypeBox(def.innerType as z.ZodType);
     case 'object': {
       const shape = def.shape as Record<string, z.ZodType>;
       const properties: Record<string, TSchema> = {};
       for (const [key, value] of Object.entries(shape)) {
         const valueDef = (value as unknown as { _zod?: { def?: ZodDef } })._zod?.def;
         properties[key] =
-          valueDef?.type === 'optional'
+          valueDef?.type === 'optional' || valueDef?.type === 'default'
             ? Type.Optional(zodToTypeBox(value))
             : zodToTypeBox(value);
       }

@@ -19,8 +19,7 @@ const {
   migratePreviewsToDeployments,
   notifyBranchUpdated,
   configureDeployment,
-  removeDeployment,
-  cleanupStoppedDeployments
+  removeDeployment
 }=await import('../src/server/deployments.js');
 
 let app:any,appPort:number,ownerToken:string,user:any,project:any,repo:any,sourcePath:string;

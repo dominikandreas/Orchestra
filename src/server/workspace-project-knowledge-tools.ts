@@ -18,6 +18,16 @@ import {
 } from './project-metadata.js';
 import { scoped } from './workspace-data.js';
 import { sortSkillsForLookup, type ProjectToolRuntime } from './workspace-project-tool-helpers.js';
+import { zodToTypeBox } from '../shared/tool-schema.js';
+
+// Single-source create_skill schema (Phase 3 M5b): projection and runtime parse share one zod schema.
+export const createSkillSchema = z.object({
+  name: z.string().trim().min(1).max(160),
+  content: z.string().min(1).max(200000),
+  description: z.string().max(1000).optional(),
+  projectId: z.string().optional(),
+  activate: z.boolean().optional()
+});
 
 export function createProjectKnowledgeTools(rt: ProjectToolRuntime) {
   const {
@@ -245,24 +255,10 @@ export function createProjectKnowledgeTools(rt: ProjectToolRuntime) {
     wrapTool(
       'create_skill',
       'Create or version a skill resource. Administrators may create project-scoped or global skills; non-admin operators may only create skills scoped to this project.',
-      Type.Object({
-        name: Type.String(),
-        content: Type.String(),
-        description: Type.Optional(Type.String()),
-        projectId: Type.Optional(Type.String()),
-        activate: Type.Optional(Type.Boolean())
-      }),
+      zodToTypeBox(createSkillSchema),
       (a) => {
         const { user } = guardFn();
-        const parsed = z
-          .object({
-            name: z.string().trim().min(1).max(160),
-            content: z.string().min(1).max(200000),
-            description: z.string().max(1000).optional(),
-            projectId: z.string().optional(),
-            activate: z.boolean().optional()
-          })
-          .parse(a || {});
+        const parsed = createSkillSchema.parse(a || {});
 
         let targetProjectId: string | undefined;
         if (isGlobal) {

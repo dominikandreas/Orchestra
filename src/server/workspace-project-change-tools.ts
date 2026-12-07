@@ -27,6 +27,17 @@ export const startJobSchema = z.strictObject({
   thinkingLevel: z.enum(THINKING_LEVELS).optional()
 });
 
+export const planChangeSchema = z.object({
+  repoId: z.string().optional(),
+  title: z.string().trim().min(1).max(200),
+  description: z.string().trim().max(10000).optional(),
+  target: z.string().trim().min(1).max(200).optional(),
+  startPipeline: z.boolean().default(true),
+  mode: z.enum(PIPELINE_MODES).default('adaptive'),
+  initialStage: z.enum(PIPELINE_STAGES).optional(),
+  thinkingLevel: z.enum(THINKING_LEVELS).optional()
+});
+
 export function createProjectChangeTools(rt: ProjectToolRuntime) {
   const {
     turn,
@@ -60,31 +71,12 @@ export function createProjectChangeTools(rt: ProjectToolRuntime) {
     wrapTool(
       'plan_change',
       'Create a named, reviewable change request before delegating implementation and start its multi-stage subagent workflow (default adaptive research -> implement -> review -> test -> address). Defaults repoId to the mapped/only project repository.',
-      Type.Object({
-        repoId: Type.Optional(Type.String()),
-        title: Type.String(),
-        description: Type.Optional(Type.String()),
-        target: Type.Optional(Type.String()),
-        startPipeline: Type.Optional(Type.Boolean()),
-        mode: Type.Optional(Type.Union(PIPELINE_MODES.map((v) => Type.Literal(v)))),
-        initialStage: Type.Optional(Type.Union(PIPELINE_STAGES.map((v) => Type.Literal(v)))),
-        thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v))))
-      }),
+      zodToTypeBox(planChangeSchema),
       async (a) => {
         const { user } = guardFn();
         const repo = resolveProjectRepo(a.repoId);
         assertNonSelfOrAdmin(repo, 'changes', user);
-        const payload = z
-          .object({
-            title: z.string().trim().min(1).max(200),
-            description: z.string().trim().max(10000).optional(),
-            target: z.string().trim().min(1).max(200).optional(),
-            startPipeline: z.boolean().default(true),
-            mode: z.enum(PIPELINE_MODES).default('adaptive'),
-            initialStage: z.enum(PIPELINE_STAGES).optional(),
-            thinkingLevel: z.enum(THINKING_LEVELS).optional()
-          })
-          .parse(a || {});
+        const payload = planChangeSchema.parse(a || {});
 
         if (payload.startPipeline && (!selection.connectionId || !usable(selection.connectionId, user.id, repo.projectId))) {
           throw Error('Selected model provider connection is unavailable for pipeline execution');

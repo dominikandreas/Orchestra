@@ -404,9 +404,7 @@ export function App(){
 
  const filterProject=realProjectId(project);
  const visibleJobs=state.jobs.filter((j:Item)=>(!filterProject||j.projectId===filterProject)&&!j.archived);
- const visibleWorkflows=state.workflows.filter((w:Item)=>!filterProject||w.projectId===filterProject);
  const visibleDeployments=(state.deployments||state.previews||[]).filter((d:Item)=>!filterProject||d.projectId===filterProject);
- const visibleAgents=(state.agents||[]).filter((a:Item)=>!filterProject||!a.projectId||a.projectId===filterProject);
 
  const ongoingSessions=visibleJobs.filter((j:Item)=>activeStatuses.includes(j.status)||attentionStatuses.includes(j.status));
  const allOngoingJobs=state.jobs.filter((j:Item)=>(activeStatuses.includes(j.status)||attentionStatuses.includes(j.status))&&!j.archived);

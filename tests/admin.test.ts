@@ -535,7 +535,7 @@ test('real Pi metadata-only workflow publishes and verifies without repository, 
   const seeded = await m.updateProjectMetadata(knowledgeProject.id, { files: { 'knowledge.md': 'Before', 'other.md': 'Preserve this' } }, initial.revision);
   const kinds = ['projects', 'repos', 'jobs', 'changes', 'changePipelines', 'releases', 'adminActions', 'selfAutomationRuns'];
   const before = Object.fromEntries(kinds.map((k) => [k, s.all(k)]));
-  const { session, turn, events } = await chat('knowledge-only fixture: publish agreed knowledge, not code', knowledgeProject.id);
+  const { turn, events } = await chat('knowledge-only fixture: publish agreed knowledge, not code', knowledgeProject.id);
   const readback = await m.projectKnowledge(knowledgeProject);
   const state = await m.readProjectMetadata(knowledgeProject.id);
   assert.notEqual(readback.revision, seeded.revision);

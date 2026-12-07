@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/server/index.ts",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --build tsconfig.json && vite build",
     "start": "tsx src/server/index.ts",
     "test": "d=$(node -e 'const os=require(\"os\"),fs=require(\"fs\"),path=require(\"path\");console.log(fs.mkdtempSync(path.join(os.tmpdir(),\"relay-suite-\")))'); trap 'rm -rf \"$d\"' EXIT; NODE_ENV=test RELAY_DATA_DIR=\"$d\" tsx --test --test-concurrency=${ORCHESTRA_TEST_CONCURRENCY:-4} tests/*.test.ts",
     "cli": "tsx src/server/cli.ts",

@@ -11,7 +11,7 @@ const store=await import('../src/server/store.js');
 const git=await import('../src/server/git.js');
 const {createApp}=await import('../src/server/app.js');
 
-let app:any,owner:any,operator:any,otherProject:any,project:any,repo:any,conn:any;
+let app:any,owner:any,otherProject:any,project:any,repo:any,conn:any;
 let ownerToken:string,operatorToken:string,viewerToken:string,otherToken:string;
 
 before(async()=>{
@@ -26,7 +26,6 @@ before(async()=>{
 
  const opInv=store.issueInvite(undefined,'operator',[project.id]);
  const opRedeem=store.redeemInvite(opInv.token,'Operator');
- operator=opRedeem.user;
  operatorToken=opRedeem.token;
 
  const viewInv=store.issueInvite(undefined,'viewer',[project.id]);

@@ -124,7 +124,6 @@ let ownerDevice: any;
 let operator: any;
 let operatorDevice: any;
 let viewer: any;
-let viewerDevice: any;
 let project: any;
 let foreignProject: any;
 let selfProject: any;
@@ -235,7 +234,7 @@ esac
   const viewInv = s.issueInvite(undefined, 'viewer', [project.id]);
   const rView = s.redeemInvite(viewInv.token, 'PA Viewer');
   viewer = rView.user;
-  viewerDevice = s.put('devices', { userId: viewer.id });
+  s.put('devices', { userId: viewer.id });
 
   const sourcePath = join(root, 'app-source');
   await mkdir(sourcePath, { recursive: true });

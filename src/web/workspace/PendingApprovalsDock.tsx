@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React from 'react';
+import { useState } from 'react';
 import { Check, ChevronRight, Loader2, ShieldAlert, X } from 'lucide-react';
 import { cx, type Item } from '../lib';
 import {

@@ -18,7 +18,7 @@ const { createApp } = await import('../src/server/app.js');
 const originalPath = process.env.PATH || '';
 let app: any;
 let owner: any, ownerDevice: any, ownerToken: string;
-let project: any, repo: any, scope: any, connection: any;
+let project: any, scope: any, connection: any;
 
 const mockAi = await startOpenAISseMock(({ sendText }) => {
   sendText('Turn completed cleanly.');
@@ -40,7 +40,7 @@ before(async () => {
   ownerDevice = s.put('devices', { userId: owner.id, name: 'Test Browser', hash: s.hash(ownerToken) });
   project = s.put('projects', { name: 'Hardening Project', description: 'Tests' });
 
-  ({ repo } = await createGitRepoFixture({ dir: join(root, 'repo-src'), projectId: project.id, name: 'Hardening Repo', userEmail: 'test@local', files: { 'README.md': '# Hardening\n' }, commitMessage: 'init', gitModule: g }));
+  await createGitRepoFixture({ dir: join(root, 'repo-src'), projectId: project.id, name: 'Hardening Repo', userEmail: 'test@local', files: { 'README.md': '# Hardening\n' }, commitMessage: 'init', gitModule: g });
   scope = d.mapRepositories(project.id)[0];
 
   connection = s.put('connections', {

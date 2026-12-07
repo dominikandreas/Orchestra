@@ -1,5 +1,5 @@
 import { all, get, put, event, redact, admin, GLOBAL_WORKSPACE_PROJECT_ID, type Row } from './store.js';
-import { summarizeAttachments, summarizeTurn } from './protocol.js';
+import { summarizeAttachments } from './protocol.js';
 import { summarizeImagesForAgent } from './agent-context.js';
 import { registerWatchHandler, setWatchKindActive } from './agent-jobs.js';
 import { usable } from './providers.js';

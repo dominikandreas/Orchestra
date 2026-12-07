@@ -12,7 +12,7 @@ import {
   Sparkles,
   X
 } from 'lucide-react';
-import { ago, api, cx, short, type Item } from './lib';
+import { ago, api, cx, short } from './lib';
 import { ErrorNote, Spinner, useWorkspace } from './ui';
 import { Markdown } from './markdown';
 import type { WorkspaceAgent, WorkspaceMemoryFile, WorkspaceScope } from './workspace/types';

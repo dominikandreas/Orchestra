@@ -1,10 +1,10 @@
 import React,{useState,useEffect,useCallback,useRef} from 'react';
 import {
- ArrowLeft,ArrowRight,GitBranch,GitMerge,GitPullRequest,Sparkles,
+ ArrowLeft,ArrowRight,GitBranch,GitMerge,Sparkles,
  Play,Code2,RefreshCw,Check,Shield,X,Trash2,Rocket,RotateCw,CheckCheck,AlertCircle
 } from 'lucide-react';
 import {api,ago,short,label,kindLabel,imagePayload,thinkingLevels,onInvalidate,type Item} from './lib';
-import {Status,Dot,Tabs,Modal,Field,Spinner,Empty,ErrorNote,Confirm,useWorkspace,useSubmit} from './ui';
+import {Status,Tabs,Modal,Field,Spinner,Empty,ErrorNote,Confirm,useWorkspace,useSubmit} from './ui';
 import {Markdown} from './markdown';
 import {useAttachmentState,AttachmentInput,MessageAttachments} from './attachments';
 import {VoiceButton} from './voice';

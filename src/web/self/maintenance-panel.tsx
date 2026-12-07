@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Database, HardDrive, RefreshCw, Trash2 } from 'lucide-react';
 import { api as defaultApi, ago, cx, onInvalidate, type Item } from '../lib';
 import { ErrorNote, Spinner, Switch, useWorkspace } from '../ui';

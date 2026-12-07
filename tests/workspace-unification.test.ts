@@ -1,9 +1,8 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile } from 'node:fs/promises';
+import { mkdir, writeFile, readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { spawn } from 'node:child_process';
 import { createTempRoot, cleanupTempRoot } from './helpers/temp-dir.js';
 import { startOpenAISseMock } from './helpers/openai-sse-mock.js';
 
@@ -22,7 +21,7 @@ const { invalidateExtensionProvidersCache } = await import('../src/server/provid
 let app: any;
 let adminUser: any, adminToken: string, adminDevice: any;
 let opUser: any, opToken: string, opDevice: any;
-let viewerUser: any, viewerToken: string;
+let viewerToken: string;
 let projectA: any, projectB: any, repoA: any, repoB: any, scopeA: any;
 let connection: any;
 const wireRequests: any[] = [];
@@ -147,7 +146,6 @@ before(async () => {
   opDevice = s.all('devices').find((dev) => dev.userId === opUser.id);
 
   const viewerInvite = s.redeemInvite(s.issueInvite(undefined, 'viewer', [projectA.id]).token, 'Alpha Viewer');
-  viewerUser = viewerInvite.user;
   viewerToken = viewerInvite.token;
 
   const srcA = join(root, 'repo-a-src');

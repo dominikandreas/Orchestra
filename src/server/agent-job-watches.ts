@@ -5,7 +5,6 @@ import { access as workspaceAccess } from './workspace-data.js';
 import {
   canUseAdminTargets,
   scopedProjectIdOf,
-  truncateText,
   type AgentScope,
   type WatchHandler
 } from './agent-job-lineage.js';
@@ -20,19 +19,33 @@ import {
 const MAX_WATCHES_PER_THREAD = 20;
 const MAX_WATCH_DEPTH = 20;
 
-const watchJobsSchema = z.object({
+// Single-source watch_jobs field blocks (Phase 3 M5b): the model-facing projection is
+// derived via zodToTypeBox(buildWatchJobsSchema(allowAdminTargets)) in agent-jobs.ts; the
+// runtime parse keeps the full shape (admin targets are gated downstream).
+const watchHeadFields = {
   action: z.enum(['watch', 'list', 'cancel']).default('watch'),
   watchId: z.string().min(1).optional(),
   jobIds: z.array(z.string().min(1)).max(100).optional(),
   pipelineIds: z.array(z.string().min(1)).max(50).optional(),
   workflowIds: z.array(z.string().min(1)).max(50).optional(),
-  subagentSessionIds: z.array(z.string().min(1)).max(50).optional(),
+  subagentSessionIds: z.array(z.string().min(1)).max(50).optional()
+};
+const watchAdminIdFields = {
   actionIds: z.array(z.string().min(1)).max(50).optional(),
-  releaseIds: z.array(z.string().min(1)).max(50).optional(),
+  releaseIds: z.array(z.string().min(1)).max(50).optional()
+};
+const watchTailFields = {
   includeChildren: z.boolean().default(true),
   mode: z.enum(['all', 'any']).default('all'),
   resumeMessage: z.string().trim().min(1).max(10000).optional()
-});
+};
+
+const watchJobsSchema = z.object({ ...watchHeadFields, ...watchAdminIdFields, ...watchTailFields });
+
+export const buildWatchJobsSchema = (allowAdminTargets: boolean) =>
+  allowAdminTargets
+    ? watchJobsSchema
+    : z.object({ ...watchHeadFields, ...watchTailFields });
 
 // Watch monitor state
 type WatchKind = 'workspace';

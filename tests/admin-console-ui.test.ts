@@ -43,7 +43,6 @@ function makeWorkspaceValue(overrides: Record<string, any> = {}) {
 
 test('ChatWorkspace renders global __global__ scope, inline & dock admin approvals, linkedJobs, and deploy restart banner', async () => {
   const env = createJsdomEnv({ url: 'http://localhost/chat/sess-1?project=__global__' });
-  const { dom } = env;
   const { createRoot } = await import('react-dom/client');
   const { ChatWorkspace } = await import('../src/web/chat-workspace.js');
 
@@ -1077,7 +1076,6 @@ test('Virtual __global__ project does not leak into non-workspace pages, modals,
 
 test('SettingsPage drops pendingApprovalsCount to 0 on resolve and TranscriptTimeline handles mixed missing/present timestamps cleanly', async () => {
   const env = createJsdomEnv({ url: 'http://localhost/settings?tab=approvals' });
-  const { dom } = env;
   const origFetch = globalThis.fetch;
 
   let actionStatus = 'awaiting_approval';

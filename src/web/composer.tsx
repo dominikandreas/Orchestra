@@ -1,12 +1,12 @@
 import React,{useState,useEffect,useRef} from 'react';
 import {Bot,Sparkles,Brain,Shield,GitBranch,ArrowUp,CornerDownLeft,Square,GitPullRequest,SlidersHorizontal,FolderGit2,Wrench} from 'lucide-react';
-import {api,autonomyModes,autonomyLabel,jobKinds,kindLabel,isPromptOptionalKind,thinkingLevels,thinkingLabel,modelsFor,imagePayload,cx,realProjectId,type Item} from './lib';
+import {api,autonomyModes,jobKinds,kindLabel,isPromptOptionalKind,thinkingLevels,thinkingLabel,modelsFor,imagePayload,cx,realProjectId,type Item} from './lib';
 import {Picker,Popover,Field,Spinner,ErrorNote,useWorkspace} from './ui';
 import {useAttachmentState,AttachmentInput} from './attachments';
 import {VoiceButton} from './voice';
 
 /** Flatten all available models across connected providers so the user can pick any model in 1 click, or fall back to repo default. */
-export function buildModelChoices(connections:Item[],catalog:Item[],repo?:Item){
+export function buildModelChoices(connections:Item[],catalog:Item[],_repo?:Item){
  const connected=connections.filter(c=>c.status==='connected');
  const list:{value:string,connectionId:string,model:string,label:string,hint:string,reasoning:boolean}[]=[];
  for(const conn of connected){

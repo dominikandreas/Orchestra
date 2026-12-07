@@ -1,11 +1,10 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
-  Plus, GitPullRequest, GitBranch, FolderGit2, Bot, Zap, Rocket,
-  Search, ArrowRight, Trash2, KeyRound, Shield, Check, CheckCircle2,
-  Layers, MessageSquare, X, RotateCw, Settings2, Sparkles, SlidersHorizontal
+  Plus, GitPullRequest, FolderGit2, Bot, Zap, Rocket,
+  Search, ArrowRight, Trash2, Check, Layers, MessageSquare, RotateCw, Settings2, Sparkles, SlidersHorizontal
 } from 'lucide-react';
 import {
-  api, ago, short, label, cx, autonomyModes, jobKinds, isPromptOptionalKind,
+  api, ago, short, cx, autonomyModes, jobKinds, isPromptOptionalKind,
   triggers, thinkingLevels, thinkingLabel, modelsFor, lifetimeOptions,
   realProjectId, repoSourceMeta, GLOBAL_WORKSPACE_PROJECT_ID, type Item
 } from '../lib';
@@ -384,7 +383,7 @@ export function WorkflowModal({workflow,onClose}:{workflow?:Item,onClose:()=>voi
  const [intervalMinutes,setIntervalMinutes]=useState(workflow?.intervalMinutes||60);
  const [thinkingLevel,setThinkingLevel]=useState(workflow?.thinkingLevel||'off');
  const [autonomy,setAutonomy]=useState(workflow?.autonomy||'prepare');
- const [enabled,setEnabled]=useState(workflow?.enabled??true);
+ const [enabled]=useState(workflow?.enabled??true);
  const {busy,error,submit}=useSubmit();
  const isPromptOptional=isPromptOptionalKind(kind);
 

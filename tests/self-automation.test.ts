@@ -39,7 +39,7 @@ test('newer managed tips supersede old runs; revoked administrators block execut
  assert.throws(()=>a.configureSelfAutomation(true,s.put('users',{role:'viewer'}).id),/administrator/);
 });
 test('restart after source sync reuses an existing release for the same attempt',async()=>{
- const f=await fixture();a.configureSelfAutomation(true,f.owner.id);const {sha}=await f.merge();let builds=0;await a.pollSelfAutomation({prepare:async(_sha,actor,origin)=>{builds++;return s.put('releases',{status:'ready',sha,...origin})}});const run=a.selfAutomationState().runs.find(r=>r.repoId===f.repo.id)!;s.put('selfDeploymentRuns',{id:run.id,status:'syncing',releaseId:null});await a.pollSelfAutomation({prepare:async()=>{throw Error('Duplicate build')}});assert.equal(builds,1);assert.equal(s.get('selfDeploymentRuns',run.id)?.releaseId,run.releaseId);
+ const f=await fixture();a.configureSelfAutomation(true,f.owner.id);const {sha}=await f.merge();let builds=0;await a.pollSelfAutomation({prepare:async(_sha,_actor,origin)=>{builds++;return s.put('releases',{status:'ready',sha,...origin})}});const run=a.selfAutomationState().runs.find(r=>r.repoId===f.repo.id)!;s.put('selfDeploymentRuns',{id:run.id,status:'syncing',releaseId:null});await a.pollSelfAutomation({prepare:async()=>{throw Error('Duplicate build')}});assert.equal(builds,1);assert.equal(s.get('selfDeploymentRuns',run.id)?.releaseId,run.releaseId);
 });
 
 test('installation symlink to the running checkout blocks synchronization',async()=>{
@@ -50,7 +50,7 @@ test('ignored directory collisions preserve local content',async()=>{
  const f=await fixture();const {sha}=await f.merge('incoming','cache');await mkdir(join(f.installation,'cache'));await writeFile(join(f.installation,'cache','keep'),'local');await assert.rejects(()=>a.synchronizeMergedSources(f.repo,sha,f.installation),/overlap/);assert.equal(await readFile(join(f.installation,'cache','keep'),'utf8'),'local');assert.equal(await g.git(f.mirror,'rev-parse','HEAD'),f.base);
 });
 test('older merged revisions are superseded and disabled automation still observes releases',async()=>{
- const f=await fixture();a.configureSelfAutomation(true,f.owner.id);const old=await f.merge('old');const latest=await f.merge('latest');await a.pollSelfAutomation({prepare:async(sha,actor,origin)=>s.put('releases',{sha,status:'ready',...origin})});
+ const f=await fixture();a.configureSelfAutomation(true,f.owner.id);const old=await f.merge('old');const latest=await f.merge('latest');await a.pollSelfAutomation({prepare:async(sha,_actor,origin)=>s.put('releases',{sha,status:'ready',...origin})});
  const runs=a.selfAutomationState().runs.filter(r=>r.repoId===f.repo.id);assert.equal(runs.find(r=>r.changeId===old.change.id)?.status,'superseded');const run=runs.find(r=>r.changeId===latest.change.id)!;a.configureSelfAutomation(false,f.owner.id);await a.pollSelfAutomation();assert.equal(s.get('selfDeploymentRuns',run.id)?.status,'awaiting_approval');assert.equal(await g.git(f.installation,'rev-parse','HEAD'),latest.sha);
 });
 

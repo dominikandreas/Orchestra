@@ -4,7 +4,7 @@ import { mkdir, writeFile, readFile, rm, realpath, symlink } from 'node:fs/promi
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createTempRoot, cleanupTempRoot } from './helpers/temp-dir.js';
-import { createGitRepoFixture, initGitSourceRepo } from './helpers/git-fixture.js';
+import { initGitSourceRepo } from './helpers/git-fixture.js';
 import { startOpenAISseMock } from './helpers/openai-sse-mock.js';
 
 const { root } = await createTempRoot('orchestra-orch-tools-');
@@ -22,7 +22,6 @@ let owner: any;
 let ownerDevice: any;
 let operator: any;
 let operatorDevice: any;
-let outsider: any;
 let project: any;
 let otherProject: any;
 let repo: any;
@@ -79,7 +78,7 @@ before(async () => {
  otherProject = s.put('projects', { name: 'Secret Project' });
  operator = s.put('users', { name: 'Operator', role: 'operator', projects: [project.id] });
  operatorDevice = s.put('devices', { userId: operator.id });
- outsider = s.put('users', { name: 'Outsider', role: 'operator', projects: [otherProject.id] });
+ s.put('users', { name: 'Outsider', role: 'operator', projects: [otherProject.id] });
 
  const src = join(root, 'repo-src');
  await mkdir(join(src, 'src', 'nested'), { recursive: true });

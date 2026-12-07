@@ -10,7 +10,7 @@ const {root:dir}=await createTempRoot('relay-chat-test-');
 const store=await import('../src/server/store.js');
 const git=await import('../src/server/git.js');
 const {createApp}=await import('../src/server/app.js');
-const {submitChangeForJob}=await import('../src/server/jobs.js');
+await import('../src/server/jobs.js');
 
 let app:any,owner:any,project:any,repo:any,ownerToken:string;
 

@@ -25,17 +25,39 @@ import {
   type AgentScope
 } from './agent-job-lineage.js';
 
-const checkJobsSchema = z.object({
-  scope: z.enum(['thread', 'run', 'project', 'all']).optional(),
-  jobIds: z.array(z.string().min(1)).max(100).optional(),
-  projectId: z.string().min(1).optional(),
+// Single-source check_jobs field blocks (Phase 3 M5b): the model-facing projection is
+// derived via zodToTypeBox(buildCheckJobsSchema(canCrossProject)) in agent-jobs.ts; the
+// runtime parse keeps the full shape (projectId/'all' scope are gated inside checkAgentJobs).
+const checkHeadFields = {
+  jobIds: z.array(z.string().min(1)).max(100).optional()
+};
+const checkProjectField = {
+  projectId: z.string().min(1).optional()
+};
+const checkTailFields = {
   status: z.enum(['all', 'active', 'done', 'attention', 'queued', 'running', 'awaiting_approval', 'completed', 'failed', 'blocked', 'interrupted', 'cancelled', 'idle']).default('all'),
   kind: z.string().min(1).optional(),
   includeChildren: z.boolean().default(true),
   includeWorkflows: z.boolean().default(true),
   includeSubagents: z.boolean().default(true),
   limit: z.number().int().min(1).max(200).optional()
+};
+
+const checkJobsSchema = z.object({
+  scope: z.enum(['thread', 'run', 'project', 'all']).optional(),
+  ...checkHeadFields,
+  ...checkProjectField,
+  ...checkTailFields
 });
+
+export const buildCheckJobsSchema = (canCrossProject: boolean) =>
+  canCrossProject
+    ? checkJobsSchema
+    : z.object({
+        scope: z.enum(['thread', 'run', 'project']).optional(),
+        ...checkHeadFields,
+        ...checkTailFields
+      });
 
 function compactWatchRow(w: Row): Record<string, any> {
   const { resumeMessage, ...rest } = w;
@@ -205,7 +227,7 @@ export function checkAgentJobs(scope: AgentScope, rawArgs: unknown) {
   };
 }
 
-const inspectJobSchema = z.object({
+export const inspectJobSchema = z.object({
   jobId: z.string().min(1),
   includeThinking: z.boolean().optional(),
   includeFullTools: z.boolean().optional(),

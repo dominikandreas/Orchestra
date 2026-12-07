@@ -17,44 +17,21 @@ import { ErrorNote, Spinner, useWorkspace } from './ui';
 import { Markdown } from './markdown';
 import type { WorkspaceAgent, WorkspaceMemoryFile, WorkspaceScope } from './workspace/types';
 import { formatBytes, parseMemoryMeta, utf8ByteLength } from './workspace/utils';
+import {
+  draftStorageKey,
+  MAX_MEMORY_BYTES,
+  validRelativePath,
+  type Drafts,
+  type HistoryEntry,
+  type KnowledgeFile,
+  type RevisionSnapshot,
+  type Selection
+} from './project-knowledge-drafts';
 
-export type KnowledgeFile = { path: string; content?: string };
-export type Draft = { content: string; saved: string; revision?: string };
-export type Drafts = Map<string, Draft>;
-type Selection = { kind: 'canonical'; path: string } | { kind: 'memory'; path: string } | null;
+// Public surface preserved at the original module path (Phase 3B M3d split).
+export type { KnowledgeFile, Draft, Drafts } from './project-knowledge-drafts';
+export { restoreKnowledgeDrafts, validRelativePath } from './project-knowledge-drafts';
 
-type HistoryEntry = { revision: string; created: string; message: string };
-type RevisionSnapshot = {
-  projectId: string;
-  revision: string;
-  metadata: { name: string; description: string; knowledge: string; files?: Record<string, string> };
-};
-
-const MAX_MEMORY_BYTES = 65536;
-const draftStorageKey = 'orchestra:project-knowledge-drafts';
-
-export function restoreKnowledgeDrafts(): Drafts {
-  try {
-    const entries = JSON.parse(sessionStorage.getItem(draftStorageKey) || '[]');
-    return new Map(
-      entries.filter(
-        (e: any) =>
-          Array.isArray(e) &&
-          typeof e[0] === 'string' &&
-          typeof e[1]?.content === 'string' &&
-          typeof e[1]?.saved === 'string'
-      )
-    );
-  } catch {
-    return new Map();
-  }
-}
-
-export const validRelativePath = (path: string) =>
-  Boolean(path) &&
-  !path.startsWith('/') &&
-  !path.includes('\\') &&
-  !path.split('/').some((p) => !p || p === '.' || p === '..');
 
 export function UnifiedKnowledgePanel({
   projectId,

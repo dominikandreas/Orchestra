@@ -1,8 +1,19 @@
 {
   "extends": "./tsconfig.base.json",
   "compilerOptions": {
-    "lib": ["ES2023", "DOM", "DOM.Iterable"],
-    "types": ["node"]
+    "lib": [
+      "ES2023",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "types": [
+      "node",
+      "bun"
+    ]
   },
-  "include": ["tests", "src", "scripts"]
+  "include": [
+    "tests",
+    "src",
+    "scripts"
+  ]
 }

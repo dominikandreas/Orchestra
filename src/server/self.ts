@@ -55,7 +55,7 @@ export async function registerSelf() {
   if (existing) return existing;
   const source = join(dataDir, 'self-source');
   await mkdir(source, { recursive: true });
-  for (const file of ['src', 'tests', 'scripts', 'package.json', 'bun.lock', 'tsconfig.json', 'tsconfig.base.json', 'tsconfig.node.json', 'tsconfig.test.json', 'tsconfig.web.json', 'eslint.config.mjs', 'vite.config.ts', 'index.html', '.gitignore', 'README.md']) {
+  for (const file of ['src', 'tests', 'scripts', 'package.json', 'bun.lock', 'tsconfig.json', 'tsconfig.base.json', 'tsconfig.node.json', 'tsconfig.test.json', 'tsconfig.web.json', 'eslint.config.mjs', 'index.html', '.gitignore', 'README.md']) {
     if (existsSync(resolve(file))) await cp(resolve(file), join(source, file), { recursive: true });
   }
   await command('git', ['init', '-b', 'main', source]);
@@ -65,7 +65,7 @@ export async function registerSelf() {
   await git(source, 'commit', '-m', 'Orchestra application baseline');
   const project = put('projects', { name: 'Orchestra', description: 'Improve this workspace through reviewed changes.' });
   const repo = await importRepository(source, 'orchestra-workspace', project.id);
-  return put('repos', { id: repo.id, self: true, testCommand: 'bun install --frozen-lockfile && bun run test && bun run build', previewCommand: 'bun install --frozen-lockfile && bun --bun ./node_modules/.bin/vite --host 0.0.0.0', port: 5173 });
+  return put('repos', { id: repo.id, self: true, testCommand: 'bun install --frozen-lockfile && bun run test && bun run build', previewCommand: 'bun install --frozen-lockfile && bun run preview -- --host 0.0.0.0', port: 5173 });
 }
 
 export async function prepareDeployment(changeId: string, actor: string) {

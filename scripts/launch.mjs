@@ -3,12 +3,7 @@ import { readFileSync, existsSync, writeFileSync, readdirSync, lstatSync, readli
 import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, execFileSync } from 'node:child_process';
-
-const _bunVer = String(process.versions?.bun || "").match(/^(\d+)\.(\d+)\.(\d+)/);
-if (!_bunVer || Number(_bunVer[1]) < 1 || (Number(_bunVer[1]) === 1 && (Number(_bunVer[2]) < 4 || (Number(_bunVer[2]) === 4 && Number(_bunVer[3]) < 5)))) {
-  console.error(`Orchestra requires Bun >= 1.4.5 (found ${process.versions?.bun ? "Bun " + process.versions.bun : process.execPath}).`);
-  process.exit(1);
-}
+import { isSupportedBunVersion, MIN_BUN_VERSION } from './check-bun.mjs';
 
 for (const [name, value] of Object.entries(process.env)) {
   if (name.startsWith('ORCHESTRA_') && value !== undefined) {
@@ -41,6 +36,8 @@ function writeSelection(payload) {
   renameSync(tmp, selection);
 }
 
+const usesBun = (dir) => existsSync(join(dir, 'bun.lock'));
+
 function releaseFingerprint(dir) {
   const hash = createHash('sha256');
   const walk = (relative) => {
@@ -57,7 +54,10 @@ function releaseFingerprint(dir) {
       hash.update(readFileSync(full));
     }
   };
-  for (const name of ['src', 'scripts', 'dist', 'package.json', 'bun.lock']) {
+  const lockfiles = usesBun(dir)
+    ? ['bun.lock']
+    : ['package-lock.json', join('node_modules', '.package-lock.json')];
+  for (const name of ['src', 'scripts', 'dist', 'package.json', ...lockfiles]) {
     if (existsSync(join(dir, name))) walk(name);
   }
   return hash.digest('hex');
@@ -78,18 +78,34 @@ function previousVerified() {
   }
 }
 
-const start = (path) =>
-  spawn(process.execPath, ['src/server/index.ts'], {
+function start(path) {
+  const bun = usesBun(path);
+  const runtime = bun === Boolean(process.versions.bun) ? process.execPath : bun ? 'bun' : 'node';
+  const args = bun ? ['src/server/index.ts'] : ['--import', 'tsx', 'src/server/index.ts'];
+  if (bun) {
+    try {
+      const version = process.versions.bun || execFileSync(runtime, ['--version'], { encoding: 'utf8', timeout: 5000 }).trim();
+      if (!isSupportedBunVersion(version)) throw new Error(`found Bun ${version}`);
+    } catch (error) {
+      console.error(`Orchestra requires Bun >= ${MIN_BUN_VERSION} for ${path}: ${error.message}`);
+      // Share the startup failure path so a verified Node release can still recover.
+      return null;
+    }
+  }
+  const child = spawn(runtime, args, {
     cwd: path,
     stdio: 'inherit',
     env: { ...process.env, ORCHESTRA_DATA_DIR: data, RELAY_DATA_DIR: data, ORCHESTRA_INSTALLATION: root }
   });
+  child.on('error', (error) => console.error(`Could not start Orchestra with ${runtime}: ${error.message}`));
+  return child;
+}
 
 let child = start(selected);
 let stopping = false;
 const shutdown = (signal) => {
   stopping = true;
-  child.kill(signal);
+  child?.kill(signal);
 };
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('SIGINT', () => shutdown('SIGINT'));
@@ -97,7 +113,7 @@ process.on('SIGINT', () => shutdown('SIGINT'));
 const launched = Date.now();
 const exitStatus = (code, signal) => (stopping ? (code ?? 0) : (code ?? (signal ? 1 : 0)));
 
-child.on('exit', (code, signal) => {
+function onStartupExit(code, signal) {
   const crashed = !stopping && (code !== 0 || signal !== null);
   if (crashed && saved?.previous && Date.now() - launched < 30000 && previousVerified()) {
     console.error('Release failed to start; restoring previous version.');
@@ -113,8 +129,11 @@ child.on('exit', (code, signal) => {
       fingerprintVersion: 2
     });
     child = start(saved.previous);
-    child.on('exit', (c, s) => process.exit(exitStatus(c, s)));
+    if (child) child.once('close', (c, s) => process.exit(exitStatus(c, s)));
+    else process.exit(1);
   } else {
     process.exit(exitStatus(code, signal));
   }
-});
+}
+if (child) child.once('close', onStartupExit);
+else onStartupExit(1, null);

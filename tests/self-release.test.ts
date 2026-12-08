@@ -267,6 +267,7 @@ test('scripts/launch.mjs rolls back on signal crash, uses fast fingerprint, writ
   await mkdir(join(launchRoot, 'src', 'server'), { recursive: true });
   await mkdir(launchData, { recursive: true });
   await cp(join(process.cwd(), 'scripts', 'launch.mjs'), join(launchRoot, 'scripts', 'launch.mjs'));
+  await cp(join(process.cwd(), 'scripts', 'check-bun.mjs'), join(launchRoot, 'scripts', 'check-bun.mjs'));
   await linkNodeModulesWithLock(launchRoot, '{"lockfileVersion":3,"root":true}\n');
   await writeFile(
     join(launchRoot, 'src', 'server', 'index.ts'),

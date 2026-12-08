@@ -49,7 +49,19 @@ export function SearchCommandModal({
  const findRepoName=(repoId:string)=>state.repos.find((r:Item)=>r.id===repoId)?.name||'';
  const findProjectName=(projectId:string)=>projectId===GLOBAL_WORKSPACE_PROJECT_ID?'Global Admin':state.projects.find((p:Item)=>p.id===projectId)?.name||'';
 
- const workspaceConversations=useMemo(()=>results?.workspaceSessions||[],[results]);
+ const workspaceConversations=useMemo(()=>{
+  if(results)return results.workspaceSessions||[];
+  return [...(state.workspaceSessions||[])]
+   .filter((ws:Item)=>!ws.archived)
+   .sort((a:Item,b:Item)=>{
+    const appDiff=(b.pendingApprovalCount||0)-(a.pendingApprovalCount||0);
+    if(appDiff!==0)return appDiff;
+    const pinDiff=Number(Boolean(b.pinned))-Number(Boolean(a.pinned));
+    if(pinDiff!==0)return pinDiff;
+    return String(b.lastActivity||b.updated||b.created||"").localeCompare(String(a.lastActivity||a.updated||a.created||""));
+   })
+   .slice(0,6);
+ },[results,state.workspaceSessions]);
  const quickSessions=useMemo(()=>results
   ?results.sessions
   :[...state.jobs].sort((a:Item,b:Item)=>(b.updated||b.created).localeCompare(a.updated||a.created)).slice(0,5),[results,state.jobs]);
@@ -83,7 +95,7 @@ export function SearchCommandModal({
    actions.push(()=>{
     onClose();
     if(onOpenWorkspaceSession)onOpenWorkspaceSession(ws.id,ws.projectId);
-    else go('chat',ws.id);
+    else go('chat',ws.id,ws.projectId?{project:ws.projectId}:{});
    });
   }
   for(const cmd of commands)actions.push(cmd.action);
@@ -151,7 +163,7 @@ export function SearchCommandModal({
    <div id="cmdk-listbox" role="listbox" aria-label="Search results and commands" className="palette-results" ref={listRef}>
     {workspaceConversations.length>0&&(
      <div className="palette-group" role="group" aria-labelledby="cmdk-grp-conversations">
-      <div id="cmdk-grp-conversations" className="palette-group-title">Matching Conversations</div>
+      <div id="cmdk-grp-conversations" className="palette-group-title">{results?'Matching Conversations':'Recent Conversations'}</div>
       {workspaceConversations.map((ws:Item)=>{
        const idx=cursor++;
        return (
@@ -176,7 +188,7 @@ export function SearchCommandModal({
           <div className="palette-row-title">
            <strong>{ws.title}</strong>
            <span className="muted-meta">
-            {ws.agentName}{findProjectName(ws.projectId)?` · ${findProjectName(ws.projectId)}`:''} · {ws.mode} · {ago(ws.updated||ws.created)}
+            {ws.agentName}{findProjectName(ws.projectId)?` · ${findProjectName(ws.projectId)}`:''} · {ws.mode} · {ago(ws.lastActivity||ws.updated||ws.created)}
            </span>
           </div>
           {ws.snippet&&<div className="palette-snippet">{ws.snippet}</div>}

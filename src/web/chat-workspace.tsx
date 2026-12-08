@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, ArrowDown, CheckCircle2, Loader2, Menu, RotateCw, X } from 'lucide-react';
 import { cx, GLOBAL_WORKSPACE_PROJECT_ID, onInvalidate } from './lib';
+import { consumePendingQuickPrompt, pickMostActiveProject } from './activity';
 import { useAttachmentState } from './attachments';
 import type {
   ChatWorkspaceProps,
@@ -41,8 +42,10 @@ export function ChatWorkspace({
   repos,
   connections,
   resources = [],
+  workspaceSessions = [],
   projectId,
   sessionId,
+  hideSidebar = false,
   initialAgentId,
   initialScopeId,
   canEdit,
@@ -58,7 +61,9 @@ export function ChatWorkspace({
 }: ChatWorkspaceProps) {
   const effectiveProjectId = projectId === GLOBAL_WORKSPACE_PROJECT_ID && !isAdmin ? 'all' : projectId;
   const project =
-    effectiveProjectId === 'all' ? projects[0]?.id || (isAdmin ? GLOBAL_WORKSPACE_PROJECT_ID : '') : effectiveProjectId;
+    effectiveProjectId === 'all'
+      ? pickMostActiveProject(projects, { workspaceSessions, repos }, isAdmin)
+      : effectiveProjectId;
   const isGlobalProject = project === GLOBAL_WORKSPACE_PROJECT_ID;
   const projectRecord = isGlobalProject
     ? { id: GLOBAL_WORKSPACE_PROJECT_ID, name: 'Global Admin Workspace' }
@@ -304,9 +309,12 @@ export function ChatWorkspace({
       setError('');
     }
 
+    const quickDraft = consumePendingQuickPrompt(sessionId);
     if (pendingOpeningDraft.current && pendingOpeningDraft.current.sessionId === sessionId) {
       setMessage(pendingOpeningDraft.current.text);
       pendingOpeningDraft.current = null;
+    } else if (quickDraft) {
+      setMessage(quickDraft);
     } else {
       setMessage('');
     }
@@ -520,15 +528,21 @@ export function ChatWorkspace({
     }
   };
 
-  const mobileStageObscured = isMobile && (navOpen || (inspectorOpen && Boolean(session)));
+  const mobileStageObscured = isMobile && ((!hideSidebar && navOpen) || (inspectorOpen && Boolean(session)));
   const mobileSidebarObscured = isMobile && inspectorOpen && Boolean(session);
 
   return (
     <section
-      className={cx('chat-workspace ws-workbench', inspectorOpen && session && 'ws-has-inspector')}
+      className={cx(
+        'chat-workspace ws-workbench',
+        hideSidebar && 'ws-no-sidebar',
+        inspectorOpen && session && 'ws-has-inspector'
+      )}
       aria-label="Persistent agent workspace"
       onKeyDown={handleWorkspaceKeyDown}
     >
+{!hideSidebar && (
+        <>
       <button
         ref={navButtonRef}
         type="button"
@@ -618,6 +632,8 @@ export function ChatWorkspace({
         }
         onOpenProject={!isGlobalProject ? onOpenProject : undefined}
       />
+        </>
+      )}
 
       <div
         ref={conversationRef}

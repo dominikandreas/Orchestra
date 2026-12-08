@@ -103,6 +103,73 @@ function latestEventTimestamps(sessionIds: string[]): Map<string, string> {
   return out;
 }
 
+export function enrichWorkspaceSessions(
+  rawSessions: Row[],
+  now = Date.now()
+): { sessions: Array<Record<string, any>>; latestEventTs: string } {
+  if (rawSessions.length === 0) {
+    return { sessions: [], latestEventTs: "" };
+  }
+  const sessionIds = new Set(rawSessions.map((s) => s.id));
+
+  const pendingBySession = new Map<string, number>();
+  for (const approval of all("workspaceApprovals")) {
+    if (
+      sessionIds.has(approval.sessionId) &&
+      approval.status === "pending" &&
+      (!approval.expires || approval.expires > now)
+    ) {
+      pendingBySession.set(approval.sessionId, (pendingBySession.get(approval.sessionId) || 0) + 1);
+    }
+  }
+
+  const latestTurnBySession = new Map<string, string>();
+  for (const turn of all("workspaceTurns")) {
+    if (!sessionIds.has(turn.sessionId)) continue;
+    const ts = maxTimestamp(turn.updated, turn.created);
+    const prev = latestTurnBySession.get(turn.sessionId);
+    if (ts && (!prev || ts > prev)) {
+      latestTurnBySession.set(turn.sessionId, ts);
+    }
+  }
+
+  const latestEventBySession = latestEventTimestamps(rawSessions.map((s) => s.id));
+  const sessions = rawSessions.map((s) => ({
+    ...sessionPublic(s),
+    pendingApprovalCount: pendingBySession.get(s.id) || 0,
+    lastActivity: maxTimestamp(
+      s.updated,
+      s.created,
+      latestTurnBySession.get(s.id),
+      latestEventBySession.get(s.id)
+    )
+  }));
+  const latestEventTs = maxTimestamp(...latestEventBySession.values());
+  return { sessions, latestEventTs };
+}
+
+export function summarizeWorkspaceSession(s: Record<string, any>) {
+  return {
+    id: s.id,
+    projectId: s.projectId,
+    ...(s.parentSessionId ? { parentSessionId: s.parentSessionId } : {}),
+    ...(s.forkedFromSessionId ? { forkedFromSessionId: s.forkedFromSessionId } : {}),
+    title: s.title,
+    ...(s.agentId ? { agentId: s.agentId } : {}),
+    agentName: s.agentName,
+    ...(s.scopeId ? { scopeId: s.scopeId } : {}),
+    mode: s.mode,
+    ...(s.permissionMode ? { permissionMode: s.permissionMode } : {}),
+    status: s.status,
+    pinned: Boolean(s.pinned),
+    archived: Boolean(s.archived),
+    pendingApprovalCount: s.pendingApprovalCount || 0,
+    lastActivity: s.lastActivity || s.updated || s.created || "",
+    created: s.created,
+    updated: s.updated
+  };
+}
+
 function pendingApprovalsForSession(sessionId: string, now = Date.now()): Row[] {
   return all('workspaceApprovals').filter(
     (a) => a.sessionId === sessionId && a.status === 'pending' && (!a.expires || a.expires > now)
@@ -243,39 +310,7 @@ export function registerWorkspaceRoutes(
     const projectSessions = all('workspaceSessions').filter((s) => s.projectId === project.id);
     const projectSessionIds = new Set(projectSessions.map((s) => s.id));
 
-    const now = Date.now();
-    const pendingBySession = new Map<string, number>();
-    for (const approval of all('workspaceApprovals')) {
-      if (
-        approval.projectId === project.id &&
-        approval.status === 'pending' &&
-        (!approval.expires || approval.expires > now)
-      ) {
-        pendingBySession.set(approval.sessionId, (pendingBySession.get(approval.sessionId) || 0) + 1);
-      }
-    }
-
-    const latestTurnBySession = new Map<string, string>();
-    for (const turn of all('workspaceTurns')) {
-      if (turn.projectId !== project.id) continue;
-      const ts = maxTimestamp(turn.updated, turn.created);
-      const prev = latestTurnBySession.get(turn.sessionId);
-      if (ts && (!prev || ts > prev)) {
-        latestTurnBySession.set(turn.sessionId, ts);
-      }
-    }
-
-    const latestEventBySession = latestEventTimestamps(projectSessions.map((s) => s.id));
-    const sessions = projectSessions.map((s) => ({
-      ...sessionPublic(s),
-      pendingApprovalCount: pendingBySession.get(s.id) || 0,
-      lastActivity: maxTimestamp(
-        s.updated,
-        s.created,
-        latestTurnBySession.get(s.id),
-        latestEventBySession.get(s.id)
-      )
-    }));
+    const { sessions, latestEventTs } = enrichWorkspaceSessions(projectSessions);
 
     const agents = all('agents')
       .filter((a) => (isGlobal ? !a.projectId : !a.projectId || a.projectId === project.id))
@@ -288,7 +323,6 @@ export function registerWorkspaceRoutes(
 
     const reqUser = get('users', userId);
     const isAdminActor = Boolean(reqUser && admin(reqUser));
-    const latestEventTs = maxTimestamp(...latestEventBySession.values());
     const etag = makeEtag(
       'ws-project',
       project.id,

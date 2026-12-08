@@ -331,6 +331,21 @@ test('ProjectWorkspace single project manages repo sources/sync, subprojects CRU
   try {
     await rerender();
 
+    // 0. Overview is Work-First: shows Recent conversations, Open Change Requests, and Knowledge & Memory summary CTA
+    assert.match(host.textContent!, /Recent conversations/);
+    assert.match(host.textContent!, /UI Work/);
+    assert.match(host.textContent!, /Open Change Requests/);
+    assert.match(host.textContent!, /Open Knowledge & Memory/);
+
+    // Switch to Knowledge & Memory tab for Repositories config, Subprojects CRUD, Canonical Knowledge & Memory
+    const knowledgeTab = [...host.querySelectorAll('[role="tab"]')].find((b) =>
+      b.textContent?.includes('Knowledge & Memory')
+    ) as HTMLButtonElement;
+    assert.ok(knowledgeTab, 'Expected Knowledge & Memory tab');
+    await act(async () => {
+      knowledgeTab.click();
+    });
+
     // 1. Repositories & Sources panel shows source pills, copyable source, Self-repository, Diverged warning, Sync & Configure
     assert.match(host.textContent!, /Remote Git/);
     assert.match(host.textContent!, /https:\/\/github\.com\/org\/backend\.git/);
@@ -1182,7 +1197,7 @@ test('ProjectWorkspace fixes nested main, empty settings route, raw Bearer blob 
     assert.equal(host.querySelectorAll('main').length, 0);
 
     const codeTab = [...host.querySelectorAll('[role="tab"]')].find((b) =>
-      b.textContent?.includes('Code explorer')
+      b.textContent?.trim().startsWith('Code')
     ) as HTMLButtonElement;
     await act(async () => {
       codeTab.click();
@@ -1289,6 +1304,78 @@ test('ProjectWorkspace fixes nested main, empty settings route, raw Bearer blob 
     URL.revokeObjectURL = origRevokeObjUrl;
     dom.window.open = origOpen;
     globalThis.ResizeObserver = origRO;
+    env.close();
+  }
+});
+
+test('ProjectWorkspace directory Chat button is not hijacked by parent card on keyboard Enter', async () => {
+  const env = createJsdomEnv({ url: 'http://localhost/project' });
+  const { dom } = env;
+  const { createRoot } = await import('react-dom/client');
+  const { WorkspaceContext } = await import('../src/web/ui.js');
+  const { ProjectWorkspace } = await import('../src/web/project-workspace.js');
+
+  const host = document.getElementById('root')!;
+  const root = createRoot(host);
+  const selectedProjects: string[] = [];
+  const openedWorkspaces: string[] = [];
+
+  try {
+    await act(async () => {
+      root.render(
+        React.createElement(
+          WorkspaceContext.Provider,
+          {
+            value: makeWorkspaceValue({
+              project: 'all',
+              setProject: (id: string) => selectedProjects.push(id),
+              state: {
+                projects: [{ id: 'p1', name: 'Core Platform', description: 'API and worker' }],
+                repos: [],
+                jobs: [],
+                changes: [],
+                workflows: [],
+                workspaceSessions: []
+              }
+            })
+          },
+          React.createElement(ProjectWorkspace, {
+            onOpenWorkspace: (projectId: string) => openedWorkspaces.push(projectId)
+          })
+        )
+      );
+    });
+
+    const card = host.querySelector('.pw-project-card') as HTMLElement;
+    assert.ok(card);
+    assert.equal(card.tagName.toLowerCase(), 'article');
+    assert.equal(card.getAttribute('role'), null, 'Card container should not nest interactive role="button"');
+
+    const chatBtn = [...card.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Chat')
+    ) as HTMLButtonElement;
+    assert.ok(chatBtn, 'Chat button should be rendered on project card');
+
+    let keyEvent!: KeyboardEvent;
+    await act(async () => {
+      chatBtn.focus();
+      keyEvent = new dom.window.KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true
+      });
+      chatBtn.dispatchEvent(keyEvent);
+    });
+    assert.equal(keyEvent.defaultPrevented, false, 'Parent card must not preventDefault Enter on Chat button');
+    assert.deepEqual(selectedProjects, [], 'Enter on Chat button must not call setProject');
+
+    await act(async () => {
+      chatBtn.click();
+    });
+    assert.deepEqual(openedWorkspaces, ['p1']);
+    assert.deepEqual(selectedProjects, [], 'Clicking Chat button must not bubble to setProject');
+  } finally {
+    await act(async () => root.unmount());
     env.close();
   }
 });

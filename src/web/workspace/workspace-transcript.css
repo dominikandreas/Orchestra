@@ -31,9 +31,9 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
   flex-wrap: wrap;
-  padding: 8px 18px;
+  padding: 10px 20px;
   background: var(--ws-header-bg);
   backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--line);
@@ -162,11 +162,11 @@
 
 .ws-transcript-inner {
   width: 100%;
-  max-width: 820px;
+  max-width: 780px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 20px;
 }
 
 .ws-jump-latest {
@@ -1222,20 +1222,20 @@
  * ========================================================================== */
 .ws-composer-dock {
   flex: none;
-  padding: 8px 20px 12px;
-  border-top: 1px solid var(--line);
+  padding: 10px 20px 14px;
+  border-top: 1px solid transparent;
   background: var(--ws-dock-bg);
   backdrop-filter: blur(10px);
 }
 
 .ws-composer {
-  max-width: 820px;
+  max-width: 780px;
   margin: 0 auto;
   border-radius: 14px;
   border: 1px solid var(--line-strong);
   background: var(--ws-surface);
-  box-shadow: var(--shadow-sm);
-  padding: 8px 11px;
+  box-shadow: var(--shadow-md);
+  padding: 10px 13px;
   display: flex;
   flex-direction: column;
   gap: 6px;

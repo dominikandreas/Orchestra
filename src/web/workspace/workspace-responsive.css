@@ -7,6 +7,9 @@
   .ws-workbench.ws-has-inspector {
     grid-template-columns: 268px minmax(0, 1fr);
   }
+  .ws-workbench.ws-no-sidebar.ws-has-inspector {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .ws-inspector-backdrop {
     display: block;
     position: absolute;

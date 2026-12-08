@@ -216,7 +216,7 @@ test('update_repo_settings validates inputs, enforces project scoping, defaults 
   assert.equal(stored?.image, 'oven/bun:1.4');
   assert.equal(stored?.port, 4173);
 
-  const configAudits = s.all('audits').filter((a) => a.action === 'repository.configure' && a.target === repo.id);
+  const configAudits = s.all('audit').filter((a) => a.action === 'repository.configure' && a.target === repo.id);
   assert.ok(configAudits.length >= 1);
 
   // Validation errors

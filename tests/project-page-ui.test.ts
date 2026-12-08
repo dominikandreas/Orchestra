@@ -331,6 +331,21 @@ test('ProjectWorkspace single project manages repo sources/sync, subprojects CRU
   try {
     await rerender();
 
+    // 0. Overview is Work-First: shows Recent conversations, Open Change Requests, and Knowledge & Memory summary CTA
+    assert.match(host.textContent!, /Recent conversations/);
+    assert.match(host.textContent!, /UI Work/);
+    assert.match(host.textContent!, /Open Change Requests/);
+    assert.match(host.textContent!, /Open Knowledge & Memory/);
+
+    // Switch to Knowledge & Memory tab for Repositories config, Subprojects CRUD, Canonical Knowledge & Memory
+    const knowledgeTab = [...host.querySelectorAll('[role="tab"]')].find((b) =>
+      b.textContent?.includes('Knowledge & Memory')
+    ) as HTMLButtonElement;
+    assert.ok(knowledgeTab, 'Expected Knowledge & Memory tab');
+    await act(async () => {
+      knowledgeTab.click();
+    });
+
     // 1. Repositories & Sources panel shows source pills, copyable source, Self-repository, Diverged warning, Sync & Configure
     assert.match(host.textContent!, /Remote Git/);
     assert.match(host.textContent!, /https:\/\/github\.com\/org\/backend\.git/);
@@ -1182,7 +1197,7 @@ test('ProjectWorkspace fixes nested main, empty settings route, raw Bearer blob 
     assert.equal(host.querySelectorAll('main').length, 0);
 
     const codeTab = [...host.querySelectorAll('[role="tab"]')].find((b) =>
-      b.textContent?.includes('Code explorer')
+      b.textContent?.trim().startsWith('Code')
     ) as HTMLButtonElement;
     await act(async () => {
       codeTab.click();

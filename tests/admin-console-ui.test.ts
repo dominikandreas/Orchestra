@@ -604,7 +604,7 @@ test('handleQuickStart enforces commands && edits before sending allowCommands: 
         })
       );
     });
-    const openingInput = host.querySelector('input[aria-label="Opening message"]') as HTMLInputElement;
+    const openingInput = host.querySelector('textarea[aria-label="Opening message"]') as HTMLTextAreaElement;
     await act(async () => { setControlValue(dom, openingInput, 'Check status only'); });
     const startForm = openingInput.closest('form')!;
     await act(async () => {
@@ -640,7 +640,7 @@ test('handleQuickStart enforces commands && edits before sending allowCommands: 
         })
       );
     });
-    const openingInput2 = host2.querySelector('input[aria-label="Opening message"]') as HTMLInputElement;
+    const openingInput2 = host2.querySelector('textarea[aria-label="Opening message"]') as HTMLTextAreaElement;
     await act(async () => { setControlValue(dom, openingInput2, 'Run host command'); });
     await act(async () => {
       openingInput2.closest('form')!.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
@@ -671,7 +671,7 @@ test('handleQuickStart enforces commands && edits before sending allowCommands: 
         })
       );
     });
-    const openingInput3 = host3.querySelector('input[aria-label="Opening message"]') as HTMLInputElement;
+    const openingInput3 = host3.querySelector('textarea[aria-label="Opening message"]') as HTMLTextAreaElement;
     await act(async () => { setControlValue(dom, openingInput3, 'Operator host attempt'); });
     await act(async () => {
       openingInput3.closest('form')!.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
@@ -1056,17 +1056,18 @@ test('Virtual __global__ project does not leak into non-workspace pages, modals,
     assert.match(host.textContent!, /Alpha Project/);
     assert.doesNotMatch(host.textContent!, /Project unavailable/);
 
-    // 5. App expanded sidebar includes __global__ option when on ?project=__global__
+    // 5. App unified sidebar shows Projects list (no select dropdown) and includes Global Admin entry for admins
     await act(async () => root.unmount());
     const hostApp = document.createElement('div');
     document.body.appendChild(hostApp);
     root = createRoot(hostApp);
     await act(async () => { root.render(React.createElement(App)); });
     await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
-    const projFilter = hostApp.querySelector('select[aria-label="Project filter"]') as HTMLSelectElement;
-    assert.ok(projFilter, 'Expected Project filter select in expanded sidebar');
-    assert.ok([...projFilter.options].some((o) => o.value === '__global__'), 'Sidebar Project filter must include __global__ for admins');
-    assert.equal(projFilter.value, '__global__');
+    assert.equal(hostApp.querySelector('select[aria-label="Project filter"]'), null, 'Sidebar must not use a project select dropdown');
+    const globalEntry = [...hostApp.querySelectorAll('aside.sidebar button')].find((b) =>
+      b.textContent?.includes('Global Admin')
+    );
+    assert.ok(globalEntry, 'Unified sidebar must include Global Admin entry for admins');
   } finally {
     globalThis.fetch = origFetch;
     await act(async () => root.unmount());

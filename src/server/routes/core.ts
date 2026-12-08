@@ -28,8 +28,10 @@ import {
   searchEvents,
   storeEpoch,
   storeRevision,
+  GLOBAL_WORKSPACE_PROJECT_ID,
   type Row
 } from '../store.js';
+import { enrichWorkspaceSessions, summarizeWorkspaceSession } from '../workspace.js';
 import { snippet, str, type AppContext } from './context.js';
 
 export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void {
@@ -69,11 +71,17 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
     const u = ctx.user(req);
     const summary = req.query?.view === 'summary';
     const includeProviders = summary ? req.query?.includeProviders === 'true' : true;
-    const etag = makeEtag('state', storeRevision(), u.id, u.role, u.projects || [], summary ? 'summary' : 'full', includeProviders ? 'p1' : 'p0');
+    const isAdmin = admin(u);
+    const visibleWorkspaceSessions = all('workspaceSessions').filter((s) =>
+      s.projectId === GLOBAL_WORKSPACE_PROJECT_ID
+        ? isAdmin
+        : Boolean(s.projectId && canProject(u, s.projectId))
+    );
+    const { sessions: enrichedWorkspaceSessions, latestEventTs } = enrichWorkspaceSessions(visibleWorkspaceSessions);
+    const etag = makeEtag('state', storeRevision(), latestEventTs, u.id, u.role, u.projects || [], summary ? 'summary' : 'full', includeProviders ? 'p1' : 'p0');
     if (sendNotModifiedIfMatch(req, reply, etag)) return;
     const visible = (x: Row) => Boolean(x.projectId && canProject(u, x.projectId));
     const r = includeProviders ? await runtime() : undefined;
-    const isAdmin = admin(u);
     const providers = r
       ? await Promise.all(
           r.getProviders().map(async (p) => ({
@@ -101,6 +109,11 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
       jobs: summary ? rawJobs.map(summarizeJob) : rawJobs,
       workflows: all('workflows').filter(visible),
       agents: all('agents').filter((a) => !a.projectId || canProject(u, a.projectId)),
+      workspaceSessions: redact(
+        enrichedWorkspaceSessions
+          .map(summarizeWorkspaceSession)
+          .sort((a, b) => String(b.lastActivity || '').localeCompare(String(a.lastActivity || '')) || a.id.localeCompare(b.id))
+      ),
       ...(admin(u)
         ? {
             adminPendingCount: all('adminActions').filter((a) => a.status === 'awaiting_approval').length,

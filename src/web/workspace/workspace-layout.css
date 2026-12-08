@@ -964,3 +964,127 @@
   font-variant-numeric: tabular-nums;
 }
 
+
+/* ---------- Calm Centered Prompt Studio (Launchpad Redesign) ---------- */
+.ws-studio-inner {
+  max-width: 780px;
+}
+
+.ws-studio-hero {
+  padding-top: 18px;
+  gap: 8px;
+}
+
+.ws-studio-composer {
+  display: flex;
+  flex-direction: column;
+  background: var(--ws-surface);
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  box-shadow: var(--shadow-md);
+  overflow: hidden;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.ws-studio-composer:focus-within {
+  border-color: var(--accent);
+  box-shadow: var(--shadow-md), var(--ws-ring);
+}
+
+.ws-studio-textarea {
+  width: 100%;
+  min-height: 76px;
+  max-height: 260px;
+  padding: 16px 18px 10px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 14.5px;
+  line-height: 1.55;
+  resize: none;
+  outline: none;
+}
+
+.ws-studio-textarea::placeholder {
+  color: var(--muted);
+}
+
+.ws-studio-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 16px 12px;
+  border-top: 1px solid var(--line);
+  background: var(--ws-surface-2);
+}
+
+.ws-studio-inline-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.ws-studio-pill-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.ws-studio-pill-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.ws-studio-pills {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.ws-studio-chip {
+  padding: 3px 9px 3px 4px;
+  border-radius: var(--radius-pill);
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 550;
+}
+
+.ws-studio-chip .ws-mini-avatar {
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-pill);
+  font-size: 9px;
+}
+
+.ws-studio-model-row {
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+.ws-studio-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--ws-surface);
+  flex-wrap: wrap;
+}
+
+.ws-studio-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--muted);
+}

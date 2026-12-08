@@ -94,6 +94,14 @@
   grid-template-columns: 268px minmax(0, 1fr) 376px;
 }
 
+.ws-workbench.ws-no-sidebar {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.ws-workbench.ws-no-sidebar.ws-has-inspector {
+  grid-template-columns: minmax(0, 1fr) 376px;
+}
+
 .ws-workbench :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;

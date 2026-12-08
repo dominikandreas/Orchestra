@@ -343,7 +343,9 @@ export type ChatWorkspaceProps = {
   repos: Item[];
   connections: Item[];
   resources?: Item[];
+  workspaceSessions?: Item[];
   projectId: string;
+  hideSidebar?: boolean;
   sessionId: string | null;
   initialAgentId?: string;
   initialScopeId?: string;

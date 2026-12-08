@@ -46,7 +46,7 @@ test('project switch rejects stale session response and does not expose old tran
   await act(async()=>{root.render(React.createElement(ChatWorkspace,props));});
   await act(async()=>{root.render(React.createElement(ChatWorkspace,{...props,projectId:'other',sessionId:null}));});
   await act(async()=>{resolveOld({session:{id:'old',projectId:'p',agentName:'Private agent'},events:[{seq:1,type:'text',data:{text:'Private output'}}],turns:[],next:1,hasMore:false});});
-  assert.ok(!host.textContent!.includes('Private output'));assert.match(host.textContent!,/Select or start a conversation/);
+  assert.ok(!host.textContent!.includes('Private output'));assert.match(host.textContent!,/Start a conversation/);
  }finally{await act(async()=>root.unmount());env.close();}
 });
 
@@ -385,8 +385,8 @@ test('launchpad quick-start creates conversation and dispatches optional opening
  try{
   await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'Studio'}],repos:[],connections:[],projectId:'p',sessionId:null,canEdit:true,isAdmin:true,onProject:()=>{},onSession:(id:string)=>navigated.push(id)})));
   await act(async()=>{[...host.querySelectorAll('.ws-identity-chip')].find(b=>b.textContent?.includes('Ada'))!.dispatchEvent(new dom.window.MouseEvent('click',{bubbles:true}));});
-  const opening=host.querySelector('[aria-label="Opening message"]') as HTMLInputElement;
-  await act(async()=>{Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype,'value')!.set!.call(opening,'Hello Ada');opening.dispatchEvent(new dom.window.Event('input',{bubbles:true}));});
+  const opening=host.querySelector('[aria-label="Opening message"]') as HTMLTextAreaElement;
+  await act(async()=>{Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype,'value')!.set!.call(opening,'Hello Ada');opening.dispatchEvent(new dom.window.Event('input',{bubbles:true}));});
   await act(async()=>{opening.form!.dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true}));});
   assert.deepEqual(navigated,['qs1']);
   assert.equal(posts[0].path,'/workspace/projects/p/sessions');
@@ -463,8 +463,8 @@ test('historical interrupted tool calls stop spinning and quick-start preserves 
  }
  try{
   await act(async()=>root.render(React.createElement(Harness)));
-  const opening=host.querySelector('[aria-label="Opening message"]') as HTMLInputElement;
-  await act(async()=>{Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype,'value')!.set!.call(opening,'Do not lose this prompt');opening.dispatchEvent(new dom.window.Event('input',{bubbles:true}));});
+  const opening=host.querySelector('[aria-label="Opening message"]') as HTMLTextAreaElement;
+  await act(async()=>{Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype,'value')!.set!.call(opening,'Do not lose this prompt');opening.dispatchEvent(new dom.window.Event('input',{bubbles:true}));});
   await act(async()=>{opening.form!.dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true}));});
   // Error banner surfaces AND composer retains the user's opening prompt
   assert.match(host.textContent!,/Provider rate limited/);
@@ -704,8 +704,8 @@ test('launchpad and sidebar select provider, model and thinking effort on start;
   });
 
   // Start & send forwards provider, model, and thinkingLevel to session creation & first message
-  const opening=host.querySelector('[aria-label="Opening message"]') as HTMLInputElement;
-  await act(async()=>{Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype,'value')!.set!.call(opening,'Review design');opening.dispatchEvent(new dom.window.Event('input',{bubbles:true}));});
+  const opening=host.querySelector('[aria-label="Opening message"]') as HTMLTextAreaElement;
+  await act(async()=>{Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype,'value')!.set!.call(opening,'Review design');opening.dispatchEvent(new dom.window.Event('input',{bubbles:true}));});
   await act(async()=>{opening.form!.dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true}));});
 
   assert.equal(posts[0].path,'/workspace/projects/p/sessions');

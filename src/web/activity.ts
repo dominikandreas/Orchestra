@@ -1,0 +1,194 @@
+import { GLOBAL_WORKSPACE_PROJECT_ID, type Item } from './lib';
+import { isValidThinkingLevel, readStoredModelPref } from './workspace/utils';
+
+const pendingQuickPrompts = new Map<string, string>();
+
+export function writePendingQuickPrompt(sessionId: string, text: string): void {
+  if (!sessionId || !text) return;
+  pendingQuickPrompts.set(sessionId, text);
+}
+
+export function consumePendingQuickPrompt(sessionId: string | null | undefined): string {
+  if (!sessionId) return '';
+  const text = pendingQuickPrompts.get(sessionId) || '';
+  if (text) pendingQuickPrompts.delete(sessionId);
+  return text;
+}
+
+function maxTs(...values: Array<string | undefined | null>): string {
+  let latest = '';
+  for (const v of values) {
+    if (typeof v === 'string' && v > latest) latest = v;
+  }
+  return latest;
+}
+
+export function itemBelongsToProject(item: Item, projectId: string, repos: Item[]): boolean {
+  if (item.projectId === projectId) return true;
+  if (!item.projectId && item.repoId) {
+    return repos.some((r) => r.id === item.repoId && r.projectId === projectId);
+  }
+  return false;
+}
+
+/**
+ * Compute a project's most recent real activity timestamp across its workspace sessions,
+ * task runs (jobs), and change requests, falling back to project updated/created.
+ */
+export function getProjectLastActivity(project: Item, state: Partial<Item>): string {
+  const pid = project?.id;
+  if (!pid) return '';
+  const repos: Item[] = Array.isArray(state.repos) ? state.repos : [];
+  let latest = '';
+
+  const wsSessions: Item[] = Array.isArray(state.workspaceSessions) ? state.workspaceSessions : [];
+  for (const s of wsSessions) {
+    if (s.projectId === pid) {
+      latest = maxTs(latest, s.lastActivity, s.updated, s.created);
+    }
+  }
+
+  const jobs: Item[] = Array.isArray(state.jobs) ? state.jobs : [];
+  for (const j of jobs) {
+    if (itemBelongsToProject(j, pid, repos)) {
+      latest = maxTs(latest, j.updated, j.created);
+    }
+  }
+
+  const changes: Item[] = Array.isArray(state.changes) ? state.changes : [];
+  for (const c of changes) {
+    if (itemBelongsToProject(c, pid, repos)) {
+      latest = maxTs(latest, c.updated, c.created);
+    }
+  }
+
+  return latest || maxTs(project.updated, project.created);
+}
+
+/** Sort projects descending by real activity (sessions, jobs, changes, then updated/created). */
+export function sortProjectsByActivity(projects: Item[], state: Partial<Item>): Item[] {
+  if (!Array.isArray(projects) || projects.length <= 1) return [...(projects || [])];
+  const decorated = projects.map((p, idx) => ({
+    project: p,
+    idx,
+    ts: getProjectLastActivity(p, state)
+  }));
+  decorated.sort((a, b) => {
+    if (a.ts !== b.ts) return b.ts.localeCompare(a.ts);
+    return a.idx - b.idx;
+  });
+  return decorated.map((d) => d.project);
+}
+
+/** Pick the most recently active project ID, falling back to Global Admin if admin has no projects. */
+export function pickMostActiveProject(projects: Item[], state: Partial<Item>, isAdmin: boolean): string {
+  const sorted = sortProjectsByActivity(projects, state);
+  if (sorted.length > 0 && sorted[0]?.id) return String(sorted[0].id);
+  return isAdmin ? GLOBAL_WORKSPACE_PROJECT_ID : '';
+}
+
+export function isChangeNeedingAttention(change: Item): boolean {
+  if (!change || change.status !== 'open') return false;
+  return Boolean(
+    change.conflict ||
+      change.conflicts ||
+      change.reviewStatus === 'changes_requested' ||
+      change.checksStatus === 'failed' ||
+      change.ciStatus === 'failed' ||
+      change.pipelineStatus === 'failed' ||
+      change.pipelineStatus === 'awaiting_approval' ||
+      change.needsAttention
+  );
+}
+
+export function sortWorkspaceSessions(list: Item[]): Item[] {
+  return [...(list || [])].sort((a, b) => {
+    const appDiff = (b.pendingApprovalCount || 0) - (a.pendingApprovalCount || 0);
+    if (appDiff !== 0) return appDiff;
+    const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
+    if (pinDiff !== 0) return pinDiff;
+    const aTime = String(a.lastActivity || a.updated || a.created || '');
+    const bTime = String(b.lastActivity || b.updated || b.created || '');
+    if (aTime !== bTime) return bTime.localeCompare(aTime);
+    return String(a.id || '').localeCompare(String(b.id || ''));
+  });
+}
+
+/**
+ * Create a new workspace conversation and immediately dispatch an opening prompt when
+ * a valid provider connection and model can be resolved for the target project.
+ */
+export async function quickStartConversation(opts: {
+  api: (path: string, method?: string, data?: any) => Promise<any>;
+  projectId: string;
+  prompt?: string;
+  scopeId?: string;
+  agentId?: string;
+  mode?: string;
+}): Promise<{ session: Item; dispatched: boolean }> {
+  const { api, projectId, prompt, scopeId, agentId, mode = 'host' } = opts;
+  const trimmed = (prompt || '').trim();
+  const stored = readStoredModelPref(projectId);
+  let connectionId = stored?.connectionId || '';
+  let model = stored?.model || '';
+  const thinkingLevel = isValidThinkingLevel(stored?.thinkingLevel) ? stored.thinkingLevel : undefined;
+
+  try {
+    const conns = (await api(`/workspace/projects/${encodeURIComponent(projectId)}/connections`)) as Item[];
+    if (Array.isArray(conns) && conns.length > 0) {
+      if (!connectionId || !conns.some((c) => c.id === connectionId)) {
+        connectionId = String(conns[0].id || '');
+      }
+      if (connectionId) {
+        const res = await api(
+          `/workspace/projects/${encodeURIComponent(projectId)}/connections/${encodeURIComponent(connectionId)}/models`
+        );
+        const models: Item[] = Array.isArray(res?.models) ? res.models : [];
+        if (models.length > 0 && (!model || !models.some((m) => m.id === model))) {
+          model = String(models[0].id || '');
+        } else if (models.length === 0) {
+          model = '';
+        }
+      }
+    } else {
+      connectionId = '';
+      model = '';
+    }
+  } catch {
+    // Fall back to creating session without pre-resolved model; draft will be preserved if prompt cannot dispatch.
+  }
+
+  const created = await api(`/workspace/projects/${encodeURIComponent(projectId)}/sessions`, 'POST', {
+    title: 'New conversation',
+    mode: projectId === GLOBAL_WORKSPACE_PROJECT_ID ? 'host' : mode,
+    ...(scopeId && projectId !== GLOBAL_WORKSPACE_PROJECT_ID ? { scopeId } : {}),
+    ...(agentId ? { agentId } : {}),
+    ...(connectionId ? { connectionId } : {}),
+    ...(model ? { model } : {}),
+    ...(thinkingLevel ? { thinkingLevel } : {})
+  });
+
+  if (!trimmed) {
+    return { session: created, dispatched: false };
+  }
+
+  if (connectionId && model) {
+    try {
+      await api(`/workspace/sessions/${encodeURIComponent(created.id)}/messages`, 'POST', {
+        message: trimmed,
+        connectionId,
+        model,
+        ...(thinkingLevel && thinkingLevel !== 'off' ? { thinkingLevel } : {}),
+        allowEdits: false,
+        allowCommands: false
+      });
+      return { session: created, dispatched: true };
+    } catch {
+      writePendingQuickPrompt(created.id, trimmed);
+      return { session: created, dispatched: false };
+    }
+  }
+
+  writePendingQuickPrompt(created.id, trimmed);
+  return { session: created, dispatched: false };
+}

@@ -100,7 +100,7 @@ async function build(d: Row, repo: Row) {
   try {
     const path = await locked(repo.id, () => createWorktree(repo, `release-${d.id}`, d.sha, undefined, { detached: true }));
     put('releases', { id: d.id, path });
-    await startSandbox(name, path, defaultSandboxImage(), false, { cacheKey: 'self-release' });
+    await startSandbox(name, path, defaultSandboxImage(), false, { cacheKey: 'self-release', releaseChecks: true });
     const r = await dockerExec(name, 'bun install --frozen-lockfile && bun run build && ORCHESTRA_TEST_CONCURRENCY=2 bun run test', (b) => { log = (log + b.toString()).slice(-100000); put('releases', { id: d.id, log }); }, undefined, 1800);
     if (r.exitCode !== 0) throw Error('Release checks failed. The current version is still running.');
     const health = await dockerExec(name, `RELAY_DATA_DIR=/tmp/orchestra-release-health ORCHESTRA_DATA_DIR=/tmp/orchestra-release-health bun -e 'const {createApp}=await import("./src/server/app.ts");const app=await createApp();await app.listen({host:"127.0.0.1",port:0});const response=await fetch(app.server.address()&&"http://127.0.0.1:"+app.server.address().port+"/api/health");if(!response.ok)throw Error("Release health check failed");await app.close();'`, (b) => { log = (log + b.toString()).slice(-100000); put('releases', { id: d.id, log }); }, undefined, 120);

@@ -7,6 +7,7 @@ import { command } from './git.js';
 
 export type SandboxOptions = {
  cacheKey?: string;
+ releaseChecks?: boolean;
 };
 
 export function sanitizeCacheKey(raw?: string): string {
@@ -374,7 +375,8 @@ async function startSandboxLocked(name: string, workspace: string, image: string
  const args = [
   'run', '-d', '--name', name, '--label', 'relay.managed=true',
   '--cap-drop=ALL', '--security-opt=no-new-privileges',
-  '--pids-limit=256', '--memory=2g', '--cpus=2',
+  ...(options.releaseChecks ? ['--init', '--pids-limit=1024'] : ['--pids-limit=256']),
+  '--memory=2g', '--cpus=2',
   '--user', `${uid}:${gid}`,
   '--mount', `type=bind,source=${workspace},target=/workspace${readOnly ? ',readonly' : ''}`,
   ...(expectedKind === 'tmpfs'

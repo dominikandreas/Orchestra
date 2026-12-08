@@ -244,7 +244,7 @@ test('update_repo_settings validates inputs, enforces project scoping, defaults 
   // Project scoping: project-scoped session cannot update a foreign repo
   await assert.rejects(
     () => invoke('update_repo_settings', { repoId: foreignRepo.id, testCommand: 'echo hijacked' }),
-    /access denied/i
+    /Workspace resource outside project/
   );
 
   // __global__ admin session CAN update a specific repoId across projects

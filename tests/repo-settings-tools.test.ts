@@ -65,7 +65,7 @@ before(async () => {
   const rOwner = s.redeemInvite(ownerInv.token, 'Repo Admin');
   owner = rOwner.user;
   ownerToken = rOwner.token;
-  ownerDevice = s.get('devices', rOwner.device.id) || s.put('devices', { userId: owner.id });
+  ownerDevice = s.all('devices').find((dev) => dev.userId === owner.id) || s.put('devices', { userId: owner.id });
 
   project = s.put('projects', { name: 'Settings Project' });
   foreignProject = s.put('projects', { name: 'Foreign Settings Project' });
@@ -74,7 +74,7 @@ before(async () => {
   const rOp = s.redeemInvite(opInv.token, 'Repo Operator');
   operator = rOp.user;
   operatorToken = rOp.token;
-  operatorDevice = s.get('devices', rOp.device.id) || s.put('devices', { userId: operator.id });
+  operatorDevice = s.all('devices').find((dev) => dev.userId === operator.id) || s.put('devices', { userId: operator.id });
 
   const appSrc = await createGitRepo('app-src', 'main', 'develop');
   repo = await g.importRepository(appSrc, 'Primary Repo', project.id);
@@ -112,7 +112,7 @@ after(async () => {
   await rm(root, { recursive: true, force: true }).catch(() => {});
 });
 
-test('update_repo_settings tool exposure, admin authorization, and child subagent withholding', () => {
+test('update_repo_settings tool exposure, admin authorization, and child subagent withholding', async () => {
   assert.ok(zodToTypeBox(updateRepoSettingsSchema));
 
   const adminSession = w.createSession(owner.id, ownerDevice.id, project.id, { scopeId: scope.id, mode: 'host' });
@@ -126,7 +126,7 @@ test('update_repo_settings tool exposure, admin authorization, and child subagen
     model: 'gpt-5',
     status: 'running'
   });
-  const mappedScope = d.resolveScope(project.id, scope.id);
+  const mappedScope = await d.resolveScope(project.id, scope.id);
   const adminTools = w.workspaceTools(adminTurn, mappedScope, new AbortController().signal);
   assert.ok(adminTools.some((t: any) => t.name === 'update_repo_settings'));
 
@@ -180,7 +180,7 @@ test('update_repo_settings validates inputs, enforces project scoping, defaults 
     model: 'gpt-5',
     status: 'running'
   });
-  const mappedScope = d.resolveScope(project.id, scope.id);
+  const mappedScope = await d.resolveScope(project.id, scope.id);
   const adminTools = w.workspaceTools(adminTurn, mappedScope, new AbortController().signal);
   const invoke = toolInvoke(adminTools);
 
@@ -391,7 +391,7 @@ rl.on('line', (line) => {
     await session.close();
   }
 
-  const section = rules.mcpRulesSection({
+  const section = rules.renderWorkspaceAgyGuidance({
     isSubagent: false,
     toolNames: ['update_repo_settings'],
     allowEdits: true,

@@ -9,7 +9,7 @@ import { once } from 'node:events';
 
 test('preview grant is consumed once across processes and checks current access', async () => {
  const dir = await mkdtemp(join(tmpdir(), 'preview-grant-race-'));
- const env = { ...process.env, RELAY_DATA_DIR: dir };
+ const env = { ...process.env, ORCHESTRA_DATA_DIR: dir, RELAY_DATA_DIR: dir };
  const storePath = JSON.stringify(resolve('src/server/store.ts'));
  const deploymentPath = JSON.stringify(resolve('src/server/deployments.ts'));
  const run = (script: string) => new Promise<string>((ok, fail) => {

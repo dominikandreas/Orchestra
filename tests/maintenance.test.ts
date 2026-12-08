@@ -8,6 +8,7 @@ import { join } from 'node:path';
 process.env.NODE_ENV = 'test';
 const rootDir = await mkdtemp(join(tmpdir(), 'orchestra-maint-test-'));
 process.env.RELAY_DATA_DIR = join(rootDir, 'data');
+process.env.ORCHESTRA_DATA_DIR = process.env.RELAY_DATA_DIR;
 
 const store = await import('../src/server/store.js');
 const git = await import('../src/server/git.js');

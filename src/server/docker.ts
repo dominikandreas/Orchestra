@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { chmodSync, chownSync, lchownSync, mkdirSync, readdirSync, realpathSync, statSync, lstatSync } from 'node:fs';
+import { chmodSync, chownSync, existsSync, lchownSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, lstatSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { dataDir } from './store.js';
@@ -114,26 +114,89 @@ export async function withSandboxLocks<T>(keys: string[], fn: () => Promise<T>):
  }
 }
 
+const SANDBOX_INSPECT_FORMAT = '{"Mounts":{{json .Mounts}},"Tmpfs":{{json .HostConfig.Tmpfs}},"Pid":{{.State.Pid}},"Running":{{.State.Running}}}';
+
+function unescapeMountinfoPath(p: string): string {
+ return p.replace(/\\([0-7]{3})/g, (_, oct) => String.fromCharCode(parseInt(oct, 8)));
+}
+
+export function verifyGitMaskMountinfo(mountinfo: string, expectedKind?: 'file' | 'tmpfs'): void {
+ const entries: Array<{ rootField: string; mountPoint: string; mountOpts: string[]; fsType: string }> = [];
+ for (const line of mountinfo.split('\n')) {
+  if (!line.trim()) continue;
+  const sep = line.indexOf(' - ');
+  if (sep === -1) continue;
+  const left = line.slice(0, sep).split(' ');
+  const right = line.slice(sep + 3).split(' ');
+  if (left.length < 6 || right.length < 2) continue;
+  entries.push({
+   rootField: unescapeMountinfoPath(left[3]),
+   mountPoint: unescapeMountinfoPath(left[4]),
+   mountOpts: left[5].split(',').filter(Boolean),
+   fsType: right[0]
+  });
+ }
+ if (entries.length === 0) {
+  throw Error('Sandbox Git mask verification failed: empty container mountinfo');
+ }
+ if (!entries.some((e) => e.mountPoint === '/workspace')) {
+  throw Error('Sandbox Git mask verification failed: /workspace is not mounted in container');
+ }
+ if (entries.some((e) => e.mountPoint === '/orchestra-git' || e.mountPoint.startsWith('/orchestra-git/'))) {
+  throw Error('Sandbox Git mask verification failed: /orchestra-git is mounted');
+ }
+ const gitEntries = entries.filter((e) => e.mountPoint === '/workspace/.git');
+ if (gitEntries.length === 0) {
+  throw Error('Sandbox Git mask verification failed: /workspace/.git is not mounted in container');
+ }
+ const top = gitEntries[gitEntries.length - 1];
+ if (!top.mountOpts.includes('ro') || top.mountOpts.includes('rw')) {
+  throw Error('Sandbox Git mask verification failed: /workspace/.git mount is not read-only');
+ }
+ const isTmpfsMount = top.fsType === 'tmpfs' && top.rootField === '/';
+ const isDevNullMount = (top.fsType === 'devtmpfs' || top.fsType === 'tmpfs') && (top.rootField === '/null' || top.rootField === '/dev/null');
+ if (expectedKind === 'tmpfs' || (!expectedKind && isTmpfsMount)) {
+  if (!isTmpfsMount || !top.mountOpts.includes('noexec') || !top.mountOpts.includes('nosuid') || !top.mountOpts.includes('nodev')) {
+   throw Error('Sandbox Git mask verification failed: /workspace/.git tmpfs mount options invalid');
+  }
+ } else {
+  if (!isDevNullMount) {
+   throw Error('Sandbox Git mask verification failed: /workspace/.git bind mask is not /dev/null');
+  }
+ }
+}
+
 // Host-side proof that the Git mask is really in place, checked immediately after
 // `docker run` returns and before any command runs inside the container. No command
 // is executed inside the container itself, preserving the no-exec invariant for
-// onboarding/isolated jobs. Inspects the container's actual mount table (not the
-// arguments we passed) so a mount substitution between check and setup fails closed.
-function verifyGitMaskMounts(mountsJson: string, workspace: string): void {
- let mounts: any[];
+// onboarding/isolated jobs. Inspects both .Mounts and .HostConfig.Tmpfs (plus
+// /proc/<pid>/mountinfo when available) so a mount substitution or symlink-swap
+// race between check and setup fails closed.
+export function verifyGitMaskMounts(
+ inspectJson: string,
+ workspace: string,
+ options: { expectedKind?: 'file' | 'tmpfs'; mountinfo?: string } = {}
+): { Mounts: any[]; Tmpfs: Record<string, string> | null; Pid?: number; Running?: boolean } {
+ let parsed: any;
  try {
-  mounts = JSON.parse(mountsJson);
-  if (!Array.isArray(mounts)) throw Error('not an array');
+  parsed = JSON.parse(inspectJson);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw Error('expected inspect object');
  } catch {
   throw Error('Sandbox Git mask verification failed: unreadable container mounts');
  }
+ if (parsed.Running === false) {
+  throw Error('Sandbox Git mask verification failed: container is not running');
+ }
+ const mounts = parsed.Mounts;
+ if (!Array.isArray(mounts)) {
+  throw Error('Sandbox Git mask verification failed: unreadable container mounts');
+ }
+ const rawTmpfs = parsed.Tmpfs ?? null;
+ if (rawTmpfs !== null && (typeof rawTmpfs !== 'object' || Array.isArray(rawTmpfs))) {
+  throw Error('Sandbox Git mask verification failed: unreadable container tmpfs configuration');
+ }
+ const tmpfs: Record<string, string> = rawTmpfs ?? {};
  const gitPath = join(workspace, '.git');
- const gitMask = mounts.find((m) => m?.Destination === '/workspace/.git');
- const readOnly = gitMask?.RW === false || String(gitMask?.Mode || '').split(',').includes('ro');
- const masked = !!gitMask && readOnly && (
-  gitMask.Type === 'tmpfs' || (gitMask.Type === 'bind' && gitMask.Source === '/dev/null')
- );
- if (!masked) throw Error('Sandbox Git mask verification failed: /workspace/.git is not a read-only mask');
  for (const m of mounts) {
   if (m?.Type === 'bind' && typeof m?.Source === 'string' &&
       (m.Source === gitPath || m.Source.startsWith(gitPath + '/'))) {
@@ -144,6 +207,41 @@ function verifyGitMaskMounts(mountsJson: string, workspace: string): void {
    throw Error('Sandbox Git mask verification failed: /orchestra-git is mounted');
   }
  }
+ const gitMounts = mounts.filter((m: any) => m?.Destination === '/workspace/.git');
+ if (gitMounts.length > 1) {
+  throw Error('Sandbox Git mask verification failed: duplicate /workspace/.git mounts');
+ }
+ const gitMask = gitMounts[0];
+ const hasHostTmpfs = Object.prototype.hasOwnProperty.call(tmpfs, '/workspace/.git');
+ if (gitMask && hasHostTmpfs) {
+  throw Error('Sandbox Git mask verification failed: conflicting /workspace/.git mounts');
+ }
+ const isReadOnlyMount = (m: any) => m?.RW === false || String(m?.Mode || '').split(',').includes('ro');
+ const validBindMask = !!gitMask && gitMask.Type === 'bind' && gitMask.Source === '/dev/null' && isReadOnlyMount(gitMask);
+ const validMountTmpfs = !!gitMask && gitMask.Type === 'tmpfs' && isReadOnlyMount(gitMask);
+ const hasValidTmpfsOptions = (raw: unknown): boolean => {
+  if (typeof raw !== 'string') return false;
+  const opts = raw.split(',').map((s) => s.trim()).filter(Boolean);
+  return opts.includes('ro') && !opts.includes('rw') &&
+   opts.includes('noexec') && opts.includes('nosuid') && opts.includes('nodev');
+ };
+ const validHostTmpfs = hasHostTmpfs && hasValidTmpfsOptions(tmpfs['/workspace/.git']);
+
+ if (options.expectedKind === 'file') {
+  if (!validBindMask || hasHostTmpfs) {
+   throw Error('Sandbox Git mask verification failed: /workspace/.git is not a read-only mask');
+  }
+ } else if (options.expectedKind === 'tmpfs') {
+  if (!(validHostTmpfs || validMountTmpfs) || (gitMask && !validMountTmpfs)) {
+   throw Error('Sandbox Git mask verification failed: /workspace/.git is not a read-only mask');
+  }
+ } else if (!(validBindMask || validHostTmpfs || validMountTmpfs)) {
+  throw Error('Sandbox Git mask verification failed: /workspace/.git is not a read-only mask');
+ }
+ if (options.mountinfo !== undefined) {
+  verifyGitMaskMountinfo(options.mountinfo, options.expectedKind);
+ }
+ return { Mounts: mounts, Tmpfs: rawTmpfs, Pid: parsed.Pid, Running: parsed.Running };
 }
 
 export async function startSandbox(name: string, path: string, image: string, readOnly = false, options: SandboxOptions = {}) {
@@ -176,6 +274,7 @@ async function startSandboxLocked(name: string, workspace: string, image: string
  const gitPath = join(workspace, '.git');
  const metadata = lstatOrNull(gitPath);
  if (metadata && (metadata.isSymbolicLink() || (!metadata.isFile() && !metadata.isDirectory()))) throw Error('Unsupported sandbox Git metadata');
+ const expectedKind: 'file' | 'tmpfs' = metadata?.isFile() ? 'file' : 'tmpfs';
  const { uid, gid } = sandboxUserIds();
  const args = [
   'run', '-d', '--name', name, '--label', 'relay.managed=true',
@@ -183,7 +282,7 @@ async function startSandboxLocked(name: string, workspace: string, image: string
   '--pids-limit=256', '--memory=2g', '--cpus=2',
   '--user', `${uid}:${gid}`,
   '--mount', `type=bind,source=${workspace},target=/workspace${readOnly ? ',readonly' : ''}`,
-  ...(!metadata || metadata.isDirectory()
+  ...(expectedKind === 'tmpfs'
    ? ['--tmpfs', '/workspace/.git:ro,noexec,nosuid,nodev']
    : ['--mount', 'type=bind,source=/dev/null,target=/workspace/.git,readonly']),
   '--workdir', '/workspace',
@@ -219,11 +318,46 @@ async function startSandboxLocked(name: string, workspace: string, image: string
  } else if (!recheck || recheck.ino !== metadata.ino || recheck.dev !== metadata.dev || recheck.isFile() !== metadata.isFile() || recheck.isDirectory() !== metadata.isDirectory()) {
   throw Error('Sandbox Git metadata changed while starting');
  }
- await command('docker', args, undefined, 180000);
+ try {
+  await command('docker', args, undefined, 180000);
+ } catch (e) {
+  await stopSandbox(name);
+  throw e;
+ }
  // Fail closed: prove the mask is really in place before anything runs.
  try {
-  const mountsJson = await command('docker', ['inspect', '--format', '{{json .Mounts}}', name], undefined, 20000);
-  verifyGitMaskMounts(mountsJson, workspace);
+  const inspectJson = await command('docker', ['inspect', '--format', SANDBOX_INSPECT_FORMAT, name], undefined, 20000);
+  const inspected = verifyGitMaskMounts(inspectJson, workspace, { expectedKind });
+  if (typeof inspected.Pid === 'number' && inspected.Pid > 0) {
+   try {
+    const mountinfo = readFileSync(`/proc/${inspected.Pid}/mountinfo`, 'utf8');
+    verifyGitMaskMountinfo(mountinfo, expectedKind);
+   } catch (e: any) {
+    if (e?.code === 'ENOENT' && existsSync('/proc/self/mountinfo')) {
+     const running = await command('docker', ['inspect', '--format', '{{.State.Running}}', name], undefined, 10000).catch(() => '');
+     if (running.trim() !== 'true') {
+      throw Error('Sandbox Git mask verification failed: container exited during verification');
+     }
+    } else if (e?.code !== 'ENOENT' && e?.code !== 'EACCES') {
+     throw e;
+    }
+   }
+  }
+  if (realpathSync(workspace) !== workspace) {
+   throw Error('Sandbox Git mask verification failed: sandbox path changed while starting');
+  }
+  const after = lstatOrNull(gitPath);
+  if (after?.isSymbolicLink()) {
+   throw Error('Sandbox Git mask verification failed: host .git became a symlink');
+  }
+  if (metadata) {
+   if (!after || after.ino !== metadata.ino || after.dev !== metadata.dev ||
+       after.isFile() !== metadata.isFile() || after.isDirectory() !== metadata.isDirectory()) {
+    throw Error('Sandbox Git mask verification failed: host .git changed while starting');
+   }
+  } else if (after && (!after.isDirectory() || readdirSync(gitPath).length > 0)) {
+   throw Error('Sandbox Git mask verification failed: host .git appeared while starting');
+  }
  } catch (e) {
   await stopSandbox(name);
   throw e instanceof Error && e.message.startsWith('Sandbox Git mask verification failed')

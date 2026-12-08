@@ -5,7 +5,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { currentSchemaVersion, runSchemaMigrations, SCHEMA_MIGRATIONS } from '../src/server/migrations.js';
-import { DATA_MIGRATIONS } from '../src/server/data-migrations.js';
+import { createTempRoot, cleanupTempRoot } from './helpers/temp-dir.js';
+
+const { root: suiteRoot } = await createTempRoot('orchestra-schema-migrations-');
+const { DATA_MIGRATIONS } = await import('../src/server/data-migrations.js');
+const store = await import('../src/server/store.js');
+
+test.after(async () => {
+  await cleanupTempRoot(suiteRoot, store.db);
+});
 
 const LEGACY_V1_DDL =
   'CREATE TABLE IF NOT EXISTS records(kind TEXT NOT NULL,id TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(kind,id)); CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,job TEXT NOT NULL,type TEXT NOT NULL,data TEXT NOT NULL,created TEXT NOT NULL); CREATE INDEX IF NOT EXISTS events_job ON events(job,seq); CREATE INDEX IF NOT EXISTS events_job_type ON events(job,type); PRAGMA user_version=1;';
@@ -100,8 +108,7 @@ test('migrations registry: SCHEMA_MIGRATIONS is ascending and DATA_MIGRATIONS li
   assert.deepEqual(DATA_MIGRATIONS.map((m) => m.id), ['previews-to-deployments', 'legacy-project-conversations']);
 });
 
-test('store startup applies migrations: fresh store database is at user_version 2', async () => {
-  const store = await import('../src/server/store.js');
+test('store startup applies migrations: fresh store database is at user_version 2', () => {
   const version = (store.db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
   assert.equal(version, 2);
   assert.ok(indexNames(store.db).includes('events_job_type_seq'));

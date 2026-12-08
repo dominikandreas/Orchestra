@@ -2,7 +2,7 @@ import {test,after} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,writeFile,readFile,rm,symlink} from 'node:fs/promises';
 import {join} from 'node:path';import {tmpdir} from 'node:os';
-const root=await mkdtemp(join(tmpdir(),'orchestra-self-auto-'));process.env.RELAY_DATA_DIR=join(root,'data');
+const root=await mkdtemp(join(tmpdir(),'orchestra-self-auto-'));process.env.RELAY_DATA_DIR=join(root,'data');process.env.ORCHESTRA_DATA_DIR=process.env.RELAY_DATA_DIR;
 const s=await import('../src/server/store.js'),g=await import('../src/server/git.js'),a=await import('../src/server/self-automation.js');
 after(async()=>{s.db.close();await rm(root,{recursive:true,force:true})});
 let sequence=0;

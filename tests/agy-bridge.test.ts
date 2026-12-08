@@ -9,6 +9,7 @@ import { Type } from 'typebox';
 
 const dataRoot = await mkdtemp(join(tmpdir(), 'orchestra-agy-bridge-data-'));
 process.env.RELAY_DATA_DIR = dataRoot;
+process.env.ORCHESTRA_DATA_DIR = dataRoot;
 
 const s = await import('../src/server/store.js');
 const {
@@ -489,7 +490,7 @@ case "$cmd" in
   run)
 ${onRunSnippet ? `    ${onRunSnippet}\n` : ''}    ;;
   inspect)
-${onInspectSnippet ? `    ${onInspectSnippet}\n` : ''}    echo '[{"Destination":"/workspace/.git","Type":"tmpfs","RW":false}]'
+${onInspectSnippet ? `    ${onInspectSnippet}\n` : ''}    echo '{"Mounts":[],"Tmpfs":{"/workspace/.git":"ro,noexec,nosuid,nodev"},"Pid":0,"Running":true}'
     ;;
   exec)
     echo "sandbox-exec-ok"

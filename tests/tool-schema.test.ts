@@ -12,19 +12,25 @@ import { Type } from 'typebox';
 import { z } from 'zod';
 import { zodToTypeBox, defineZodTool } from '../src/shared/tool-schema.js';
 import { PIPELINE_STAGES, THINKING_LEVELS } from '../src/shared/constants.js';
-import { PIPELINE_MODES } from '../src/server/workspace-project-tool-helpers.js';
-import { startJobSchema, planChangeSchema } from '../src/server/workspace-project-change-tools.js';
-import { resumeJobSchema, resumePipelineSchema, buildWaitForJobsSchema, checkSubagentsSchema, workspaceCheckJobsSchema } from '../src/server/agent-jobs.js';
-import { buildCheckJobsSchema, inspectJobSchema } from '../src/server/agent-job-targets.js';
-import { buildWatchJobsSchema } from '../src/server/agent-job-watches.js';
-import { createSkillSchema } from '../src/server/workspace-project-knowledge-tools.js';
-import { createRepoReadTools } from '../src/server/agent-context-repo-tools.js';
-import { projectKnowledgeRevisionSchema } from '../src/server/workspace-project-knowledge-tools.js';
-import { startChangePipelineSchema } from '../src/server/workspace-project-change-tools.js';
-import { externalDeployActionSchema } from '../src/server/workspace-project-deploy-tools.js';
-import { requestAdminActionSchema, verifyDockerTestsSchema } from '../src/server/workspace-project-admin-tools.js';
-import { draftPluginSchema } from '../src/server/admin-control.js';
-import { draftSchema } from '../src/server/external.js';
+import { createTempRoot, cleanupTempRoot } from './helpers/temp-dir.js';
+
+const { root } = await createTempRoot('orchestra-tool-schema-');
+const store = await import('../src/server/store.js');
+const { PIPELINE_MODES } = await import('../src/server/workspace-project-tool-helpers.js');
+const { startJobSchema, planChangeSchema, startChangePipelineSchema } = await import('../src/server/workspace-project-change-tools.js');
+const { resumeJobSchema, resumePipelineSchema, buildWaitForJobsSchema, checkSubagentsSchema, workspaceCheckJobsSchema } = await import('../src/server/agent-jobs.js');
+const { buildCheckJobsSchema, inspectJobSchema } = await import('../src/server/agent-job-targets.js');
+const { buildWatchJobsSchema } = await import('../src/server/agent-job-watches.js');
+const { createSkillSchema, projectKnowledgeRevisionSchema } = await import('../src/server/workspace-project-knowledge-tools.js');
+const { createRepoReadTools } = await import('../src/server/agent-context-repo-tools.js');
+const { externalDeployActionSchema } = await import('../src/server/workspace-project-deploy-tools.js');
+const { requestAdminActionSchema, verifyDockerTestsSchema } = await import('../src/server/workspace-project-admin-tools.js');
+const { draftPluginSchema } = await import('../src/server/admin-control.js');
+const { draftSchema } = await import('../src/server/external.js');
+
+test.after(async () => {
+  await cleanupTempRoot(root, store.db);
+});
 
 /** Simulates pi-ai toToolDeclaration: JSON.parse(JSON.stringify(parameters)). */
 const wire = (schema: unknown) => JSON.parse(JSON.stringify(schema));

@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
-const dir=await mkdtemp(join(tmpdir(),'external-test-'));process.env.RELAY_DATA_DIR=join(dir,'data');
+const dir=await mkdtemp(join(tmpdir(),'external-test-'));process.env.RELAY_DATA_DIR=join(dir,'data');process.env.ORCHESTRA_DATA_DIR=process.env.RELAY_DATA_DIR;
 const store=await import('../src/server/store.js'),git=await import('../src/server/git.js'),external=await import('../src/server/external.js');
 const {createApp}=await import('../src/server/app.js');
 const {assertCleanCheckout,updateCheckout}=await import('../src/server/external-checkout.js');

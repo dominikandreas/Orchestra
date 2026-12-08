@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 
 const root = await mkdtemp(join(tmpdir(), 'orchestra-errors-'));
 process.env.RELAY_DATA_DIR = root;
+process.env.ORCHESTRA_DATA_DIR = root;
 const store = await import('../src/server/store.js');
 const { createApp } = await import('../src/server/app.js');
 const app = await createApp();

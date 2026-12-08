@@ -362,7 +362,7 @@ assert.equal(calls.length, 1, 'Concurrent and cached calls must only spawn agy m
   const res = await new Promise<{ code: number | null; stderr: string }>((resolve) => {
     const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {
       cwd: process.cwd(),
-      env: { ...process.env, RELAY_DATA_DIR: join(root, 'child-data') },
+      env: { ...process.env, ORCHESTRA_DATA_DIR: join(root, 'child-data'), RELAY_DATA_DIR: join(root, 'child-data') },
       stdio: ['ignore', 'pipe', 'pipe']
     });
     let stderr = '';

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 
 const root = await mkdtemp(join(tmpdir(), 'orchestra-event-tx-'));
 process.env.RELAY_DATA_DIR = root;
+process.env.ORCHESTRA_DATA_DIR = root;
 const store = await import('../src/server/store.js');
 after(async () => { store.db.close(); await rm(root, { recursive: true, force: true }); });
 

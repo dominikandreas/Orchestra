@@ -7,6 +7,7 @@ import Fastify from 'fastify';
 
 const dir = await mkdtemp(join(tmpdir(), 'orchestra-planned-'));
 process.env.RELAY_DATA_DIR = dir;
+process.env.ORCHESTRA_DATA_DIR = dir;
 const store = await import('../src/server/store.js');
 const git = await import('../src/server/git.js');
 const planner = await import('../src/server/planned-change.js');

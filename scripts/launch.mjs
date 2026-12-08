@@ -76,7 +76,7 @@ const start = (path) =>
   spawn(process.execPath, ['--import', 'tsx', 'src/server/index.ts'], {
     cwd: path,
     stdio: 'inherit',
-    env: { ...process.env, RELAY_DATA_DIR: data, ORCHESTRA_INSTALLATION: root }
+    env: { ...process.env, ORCHESTRA_DATA_DIR: data, RELAY_DATA_DIR: data, ORCHESTRA_INSTALLATION: root }
   });
 
 let child = start(selected);

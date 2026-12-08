@@ -6,6 +6,7 @@ import { join } from 'node:path';
 // Set isolation before importing modules that open SQLite at module initialization.
 const dataRoot=await mkdtemp(join(tmpdir(),'orchestra-mcp-data-'));
 process.env.RELAY_DATA_DIR=dataRoot;
+process.env.ORCHESTRA_DATA_DIR=dataRoot;
 const s=await import('../src/server/store.js');
 const control=await import('../src/server/admin-control.js');
 const {createApp}=await import('../src/server/app.js');

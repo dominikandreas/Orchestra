@@ -190,12 +190,17 @@ try {
   symlinkSync(join(plain, '.git'), join(linked, '.git'));
   await scenario('symlinked .git', linked, { protectedPaths: [join(linked, '.git'), join(plain, '.git')], expectReject: true });
 
-  // 4. No .git at all: startSandboxLocked must not create a host .git entry while /workspace/.git inside the container is masked.
+  // 4. No .git at all: /workspace/.git inside the container is masked, and on the host
+  // startSandboxLocked creates no git metadata (runc may create at most an empty .git mountpoint dir on a writable bind mount).
   const bareDir = join(work, 'no-git');
   mkdirSync(bareDir);
   writeFileSync(join(bareDir, 'a.txt'), 'x');
-  await scenario('no .git', bareDir);
-  check(lstatSync(join(bareDir, '.git'), { throwIfNoEntry: false }) === undefined, 'no .git: no host .git entry was created');
+  await scenario('no .git', bareDir, { protectedPaths: [join(bareDir, 'a.txt')] });
+  const bareGit = lstatSync(join(bareDir, '.git'), { throwIfNoEntry: false });
+  check(
+    bareGit === undefined || (!bareGit.isSymbolicLink() && bareGit.isDirectory() && readdirSync(join(bareDir, '.git')).length === 0),
+    'no .git: host .git is absent or at most an empty mountpoint directory'
+  );
 
   // 5. Adversarial: swap .git between the host-side check and `docker run`.
   log('- racing replacement of .git (dir <-> symlink <-> file <-> absent)');

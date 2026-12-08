@@ -387,8 +387,8 @@ test('startSandbox always masks /workspace/.git (dir, file, missing) and rejects
     assert.equal(verifies.length, 6);
     assert.ok(!(await logLines(log)).some((l) => l.startsWith('exec ')), 'sandbox startup must not exec inside the container');
 
-    // Host metadata is unchanged; a missing .git stays missing (docker creates
-    // the tmpfs mountpoint inside the container; nothing is created on the host).
+    // Host metadata is unchanged; under mock docker a missing .git stays missing
+    // (on a real writable bind mount, runc creates at most an empty .git mountpoint dir).
     assert.equal(await readFile(join(dirRepo, '.git', 'config'), 'utf8'), 'https://user:token@example.com/x.git');
     assert.equal(await readFile(join(fileRepo, '.git'), 'utf8'), 'gitdir: /somewhere/bare/worktrees/w1\n');
     await assert.rejects(lstat(join(bareRepo, '.git')), /ENOENT/);
@@ -556,37 +556,106 @@ test('verifyGitMaskMounts validates HostConfig.Tmpfs exact options, Mounts, Runn
   assert.throws(() => dockerMod.verifyGitMaskMountinfo(execMountinfo, 'tmpfs'), /options invalid/);
 });
 
-test('startSandbox fails closed and cleans up on TOCTOU symlink-swap-and-restore or failed docker run', async () => {
-  // 1. Even if .git is swapped to a symlink during docker run AND restored back to the exact same inode before inspect,
-  // /proc/<pid>/mountinfo proves /workspace/.git is not mounted and tears the container down.
-  const scriptSwapRestore = `printf '%s\\n' "$*" >> $LOG
+test('verifyContainerProcMountinfo verifies container identity via cgroup and handles PID namespace and exit edge cases', async () => {
+  const procRoot = await mkdtemp(join(suiteRoot, 'proc-root-'));
+  const containerId = 'a'.repeat(64);
+  const pid = 4242;
+  const pidDir = join(procRoot, String(pid));
+  await mkdir(pidDir, { recursive: true });
+
+  const validTmpfsMountinfo = [
+    '10 1 8:1 /tmp/example-ws /workspace rw,relatime - ext4 /dev/sda1 rw',
+    '11 10 0:50 / /workspace/.git ro,nosuid,nodev,noexec,relatime - tmpfs tmpfs rw'
+  ].join('\n');
+  const swappedMountinfo = [
+    '10 1 8:1 /tmp/example-ws /workspace rw,relatime - ext4 /dev/sda1 rw',
+    '11 10 0:50 / /tmp/hold/real ro,nosuid,nodev,noexec,relatime - tmpfs tmpfs rw'
+  ].join('\n');
+
+  // 1. Matching cgroup + valid mountinfo passes without touching live /proc.
+  await writeFile(join(pidDir, 'cgroup'), `0::/docker/${containerId}\n`);
+  await writeFile(join(pidDir, 'mountinfo'), validTmpfsMountinfo);
+  await dockerMod.verifyContainerProcMountinfo('box', { Id: containerId, Pid: pid }, 'tmpfs', {
+    procRoot,
+    inspectState: async () => ({ running: true, pid })
+  });
+
+  // 2. Matching cgroup + symlink-swapped mountinfo fails closed.
+  await writeFile(join(pidDir, 'mountinfo'), swappedMountinfo);
+  await assert.rejects(
+    dockerMod.verifyContainerProcMountinfo('box', { Id: containerId, Pid: pid }, 'tmpfs', {
+      procRoot,
+      inspectState: async () => ({ running: true, pid })
+    }),
+    /not mounted in container/
+  );
+
+  // 3. PID namespace mismatch (unrelated local cgroup) while container is running avoids false failure.
+  await writeFile(join(pidDir, 'cgroup'), '0::/user.slice/unrelated-local-process.service\n');
+  await dockerMod.verifyContainerProcMountinfo('box', { Id: containerId, Pid: pid }, 'tmpfs', {
+    procRoot,
+    inspectState: async () => ({ running: true, pid })
+  });
+
+  // 4. Container exited (ENOENT or PID reuse with non-matching cgroup) fails closed.
+  await assert.rejects(
+    dockerMod.verifyContainerProcMountinfo('box', { Id: containerId, Pid: pid }, 'tmpfs', {
+      procRoot,
+      inspectState: async () => ({ running: false, pid: 0 })
+    }),
+    /container exited during verification/
+  );
+  await assert.rejects(
+    dockerMod.verifyContainerProcMountinfo('box', { Id: containerId, Pid: 99999999 }, 'tmpfs', {
+      procRoot,
+      inspectState: async () => ({ running: false, pid: 0 })
+    }),
+    /container exited during verification/
+  );
+
+  // 5. EACCES on mountinfo after confirming container identity in cgroup fails closed (non-root).
+  if (process.getuid?.() !== 0) {
+    await writeFile(join(pidDir, 'cgroup'), `0::/docker/${containerId}\n`);
+    await chmod(join(pidDir, 'mountinfo'), 0o000);
+    try {
+      await assert.rejects(
+        dockerMod.verifyContainerProcMountinfo('box', { Id: containerId, Pid: pid }, 'tmpfs', {
+          procRoot,
+          inspectState: async () => ({ running: true, pid })
+        }),
+        /permission denied/
+      );
+    } finally {
+      await chmod(join(pidDir, 'mountinfo'), 0o644);
+    }
+  }
+});
+
+test('startSandbox fails closed and cleans up on TOCTOU symlink-swap or failed docker run', async () => {
+  // 1. Container exiting during verification (Pid present in initial inspect, ENOENT in /proc, Running=false on re-inspect) fails closed and removes container.
+  const scriptExitedDuringVerify = `printf '%s\\n' "$*" >> $LOG
 if [ "$1" = "run" ]; then
   exit 0
 fi
 if [ "$1" = "inspect" ]; then
-  if [ "$2" = "--format" ] && [ "$3" = "{{.State.Running}}" ]; then
-    printf 'true'
+  if [ "$2" = "--format" ] && [ "$3" = "{{.State.Running}} {{.State.Pid}}" ]; then
+    printf 'false 0'
   else
-    printf '{"Mounts":[],"Tmpfs":{"/workspace/.git":"ro,noexec,nosuid,nodev"},"Pid":%s,"Running":true}' "$MOCK_PID"
+    printf '{"Mounts":[],"Tmpfs":{"/workspace/.git":"ro,noexec,nosuid,nodev"},"Pid":99999999,"Running":true,"Id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}'
   fi
 fi
 exit 0
 `;
-  const prevMockPid = process.env.MOCK_PID;
-  process.env.MOCK_PID = String(process.pid);
-  try {
-    await withMockDocker(scriptSwapRestore, async (log, root) => {
-      const repo = join(root, 'repo-swap');
+  if (existsSync('/proc/self/mountinfo')) {
+    await withMockDocker(scriptExitedDuringVerify, async (log, root) => {
+      const repo = join(root, 'repo-exit');
       await mkdir(join(repo, '.git'), { recursive: true });
       await assert.rejects(
-        dockerMod.startSandbox('mask-swap', repo, 'node:24-bookworm', true),
-        /mask verification failed/
+        dockerMod.startSandbox('mask-exit', repo, 'node:24-bookworm', true),
+        /container exited during verification/
       );
-      assert.ok((await logLines(log)).includes('rm -f mask-swap'), 'container must be removed after mountinfo failure');
+      assert.ok((await logLines(log)).includes('rm -f mask-exit'), 'container must be removed when verification detects exit');
     });
-  } finally {
-    if (prevMockPid === undefined) delete process.env.MOCK_PID;
-    else process.env.MOCK_PID = prevMockPid;
   }
 
   // 2. Host .git swapped to another inode/symlink and left swapped is caught even without /proc/<pid>/mountinfo.

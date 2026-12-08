@@ -19,7 +19,7 @@ const {
 } = await import('../src/server/agy-bridge.js');
 const { createSession, startTurn, workspaceTools, shutdownWorkspace } = await import('../src/server/workspace-runtime.js');
 const { projectConversationSession } = await import('../src/server/project-conversation.js');
-const { bindAgyBridgeConfig, invalidateExtensionProvidersCache, wrapAgyProviderConfig } = await import('../src/server/providers.js');
+const { bindAgyBridgeConfig, invalidateExtensionProvidersCache, wrapAgyProviderConfig, isCliModel } = await import('../src/server/providers.js');
 
 let adminUser: any;
 let adminDevice: any;
@@ -477,7 +477,7 @@ export default function (pi) {
   }
 });
 
-async function createFakeDocker(binDir: string, logPath: string, onInspectSnippet = '') {
+async function createFakeDocker(binDir: string, logPath: string, onInspectSnippet = '', onRunSnippet = '') {
   await mkdir(binDir, { recursive: true });
   await writeFile(
     join(binDir, 'docker'),
@@ -486,6 +486,8 @@ echo "$*" >> '${logPath}'
 cmd="$1"
 shift || true
 case "$cmd" in
+  run)
+${onRunSnippet ? `    ${onRunSnippet}\n` : ''}    ;;
   inspect)
 ${onInspectSnippet ? `    ${onInspectSnippet}\n` : ''}    echo '[{"Destination":"/workspace/.git","Type":"tmpfs","RW":false}]'
     ;;
@@ -498,7 +500,7 @@ esac
   );
 }
 
-async function runWorkerChild(jobId: string, binDir: string) {
+async function startWorkerChild(jobId: string, binDir: string) {
   const { fork } = await import('node:child_process');
   const { resolve } = await import('node:path');
   const messages: any[] = [];
@@ -515,11 +517,16 @@ async function runWorkerChild(jobId: string, binDir: string) {
   let stderr = '';
   child.stderr!.on('data', (chunk) => { stderr += chunk; });
   child.on('message', (message) => messages.push(message));
-  const code = await new Promise<number | null>((ok, fail) => {
+  const waitExit = () => new Promise<{ code: number | null; messages: any[]; stderr: string }>((ok, fail) => {
     child.on('error', fail);
-    child.on('exit', ok);
+    child.on('exit', (code) => ok({ code, messages, stderr }));
   });
-  return { code, messages, stderr };
+  return { child, messages, getStderr: () => stderr, waitExit };
+}
+
+async function runWorkerChild(jobId: string, binDir: string) {
+  const { waitExit } = await startWorkerChild(jobId, binDir);
+  return await waitExit();
 }
 
 async function writeMockWorkerCliExtension(
@@ -529,15 +536,21 @@ async function writeMockWorkerCliExtension(
     baseUrl: string;
     api: string;
     modelId: string;
+    modelBaseUrl?: string;
+    modelApi?: string;
     invokedMarkerPath?: string;
     observedPath?: string;
     demoteUserId?: string;
+    disconnectConnectionId?: string;
     callWorkspace?: boolean;
+    hangUntilAbort?: boolean;
     replyText?: string;
   }
 ) {
   const dbPath = join(dataRoot, 'relay.sqlite');
   const replyText = opts.replyText || 'Admin worker CLI ok';
+  const modelBaseUrl = opts.modelBaseUrl || opts.baseUrl;
+  const modelApi = opts.modelApi || opts.api;
   await writeFile(
     extPath,
     `
@@ -546,6 +559,8 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+
+let streamCount = 0;
 
 function callMcpWorkspace(serverPath) {
   return new Promise((resolve, reject) => {
@@ -578,11 +593,12 @@ export default function (pi) {
     baseUrl: ${JSON.stringify(opts.baseUrl)},
     api: ${JSON.stringify(opts.api)},
     apiKey: 'mock-cli-key',
-    models: [{ id: ${JSON.stringify(opts.modelId)}, name: ${JSON.stringify(opts.modelId)}, reasoning: false, input: ['text'], contextWindow: 128000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
-    streamSimple(model, context) {
+    models: [{ id: ${JSON.stringify(opts.modelId)}, name: ${JSON.stringify(opts.modelId)}, baseUrl: ${JSON.stringify(modelBaseUrl)}, api: ${JSON.stringify(modelApi)}, reasoning: false, input: ['text'], contextWindow: 128000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
+    streamSimple(model, context, options) {
       const stream = createAssistantMessageEventStream();
+      streamCount += 1;
       if (${JSON.stringify(Boolean(opts.invokedMarkerPath))}) {
-        writeFileSync(${JSON.stringify(opts.invokedMarkerPath || '')}, 'invoked');
+        writeFileSync(${JSON.stringify(opts.invokedMarkerPath || '')}, String(streamCount));
       }
       (async () => {
         const cwd = context?.cwd || '';
@@ -598,6 +614,16 @@ export default function (pi) {
           }
           db.close();
         }
+        if (${JSON.stringify(Boolean(opts.disconnectConnectionId))}) {
+          const db = new DatabaseSync(${JSON.stringify(dbPath)});
+          const row = db.prepare("SELECT data FROM records WHERE kind = 'connections' AND id = ?").get(${JSON.stringify(opts.disconnectConnectionId || '')});
+          if (row) {
+            const parsed = JSON.parse(row.data);
+            parsed.status = 'disconnected';
+            db.prepare("INSERT OR REPLACE INTO records(kind,id,data) VALUES('connections',?,?)").run(${JSON.stringify(opts.disconnectConnectionId || '')}, JSON.stringify(parsed));
+          }
+          db.close();
+        }
         let workspaceResult = null;
         if (${JSON.stringify(Boolean(opts.callWorkspace))} && existsSync(mcpPath)) {
           const mcpCfg = JSON.parse(readFileSync(mcpPath, 'utf8'));
@@ -610,7 +636,20 @@ export default function (pi) {
             hasMcp: existsSync(mcpPath),
             rules: existsSync(rulesPath) ? readFileSync(rulesPath, 'utf8') : '',
             workspaceResult,
+            streamCount,
           }));
+        }
+        if (${JSON.stringify(Boolean(opts.hangUntilAbort))}) {
+          await new Promise((resolveWait) => {
+            const sig = options?.signal;
+            if (sig?.aborted) { resolveWait(); return; }
+            const timer = setTimeout(resolveWait, 15000);
+            timer.unref?.();
+            sig?.addEventListener('abort', () => { clearTimeout(timer); resolveWait(); }, { once: true });
+          });
+          if (options?.signal?.aborted) {
+            throw new Error('Aborted');
+          }
         }
         const msg = {
           role: 'assistant',
@@ -820,7 +859,7 @@ db.close();
     assert.match(midDockerCalls, /^run /m);
     assert.match(midDockerCalls, /^rm -f /m);
 
-    // Mid-execution demotion inside workspace exec callback fails closed without calling docker exec
+    // Mid-execution demotion inside workspace exec callback fails closed without calling docker exec or subsequent streamSimple calls
     const execDemoteInvite = s.issueInvite(undefined, 'owner');
     const execDemoteUser = s.redeemInvite(execDemoteInvite.token, 'Exec-Demoted Admin').user;
     const execDemoteConn = s.put('connections', { provider: 'agy', ownerId: execDemoteUser.id, status: 'connected' });
@@ -849,14 +888,24 @@ db.close();
         provider: 'agy',
         model: 'gemini-4-hydrogen',
         kind: 'implement',
+        pipelineMode: 'adaptive',
+        pipelineId: 'pipe-exec-demote',
+        pipelineStage: 'implement',
       });
       const execRes = await runWorkerChild(execJob.id, binExec);
-      assert.equal(execRes.code, 0, `${execRes.stderr}\n${JSON.stringify(execRes.messages)}`);
+      assert.notEqual(execRes.code, 0, `${execRes.stderr}\n${JSON.stringify(execRes.messages)}`);
+      assert.ok(
+        execRes.messages.some((m) => m.type === 'failure' && /Job owner or provider access was revoked/.test(m.data)),
+        JSON.stringify(execRes.messages)
+      );
       const observed = JSON.parse(await readFile(execDemoteObserved, 'utf8'));
       assert.equal(observed.workspaceResult?.isError, true);
-      assert.match(observed.workspaceResult?.content?.[0]?.text || '', /Job owner access was revoked/);
+      assert.match(observed.workspaceResult?.content?.[0]?.text || '', /Job owner or provider access was revoked/);
+      assert.equal(observed.streamCount, 1, 'Subsequent streamSimple / choose_next_stage calls must not be invoked after demotion');
+      assert.equal(existsSync(observed.cwd), false, 'Bridge dir must be cleaned up after mid-execution demotion');
       const execDockerCalls = existsSync(logExec) ? await readFile(logExec, 'utf8') : '';
       assert.doesNotMatch(execDockerCalls, /^exec /m);
+      assert.match(execDockerCalls, /^rm -f /m);
     } finally {
       s.del('adminPlugins', execPlugin.id);
     }
@@ -919,6 +968,266 @@ test('isolated worker allows active admin Agy job, starts sandbox, routes throug
     assert.match(dockerCalls, /^run /m);
     assert.match(dockerCalls, /^inspect /m);
     assert.match(dockerCalls, /^exec /m);
+    assert.match(dockerCalls, /^rm -f /m);
+  } finally {
+    s.del('adminPlugins', plugin.id);
+    s.del('connections', conn.id);
+    invalidateExtensionProvidersCache();
+  }
+});
+
+test('isolated worker enforces isCliModel(model) fallback for https providers resolving cli: or agy-runner models', async () => {
+  assert.equal(isCliModel({ baseUrl: 'cli:custom', api: 'openai-completions' }), true);
+  assert.equal(isCliModel({ baseUrl: 'https://example.test', api: 'agy-runner' }), true);
+  assert.equal(isCliModel({ baseUrl: 'https://example.test', api: 'openai-completions' }), false);
+
+  const bin = join(dataRoot, 'worker-cli-model-fallback-bin');
+  const log = join(dataRoot, 'worker-cli-model-fallback-docker.log');
+  await createFakeDocker(bin, log);
+
+  const repo = s.put('repos', { projectId: project.id, image: 'node:24-bookworm' });
+  const extPath = join(dataRoot, 'worker-cli-model-fallback-ext.mjs');
+  const markerPath = join(dataRoot, 'worker-cli-model-fallback-invoked.txt');
+  const observedPath = join(dataRoot, 'worker-cli-model-fallback-observed.json');
+  await writeMockWorkerCliExtension(extPath, {
+    providerId: 'https-mixed-cli',
+    baseUrl: 'https://example.test',
+    api: 'agy-runner',
+    modelId: 'mixed-cli-model',
+    modelBaseUrl: 'cli:custom',
+    modelApi: 'agy-runner',
+    invokedMarkerPath: markerPath,
+    observedPath,
+    replyText: 'Fallback CLI model admin ok',
+  });
+  const plugin = s.put('adminPlugins', { name: 'Mixed CLI Model Fixture', kind: 'extension', status: 'enabled', path: extPath });
+  const opConn = s.put('connections', { provider: 'https-mixed-cli', ownerId: operatorUser.id, status: 'connected' });
+  const admConn = s.put('connections', { provider: 'https-mixed-cli', ownerId: adminUser.id, status: 'connected' });
+  const workspaceDir = join(dataRoot, 'worker-cli-model-fallback-ws');
+  await mkdir(workspaceDir, { recursive: true });
+
+  try {
+    const opJob = s.put('jobs', {
+      repoId: repo.id,
+      authorId: operatorUser.id,
+      path: workspaceDir,
+      connectionId: opConn.id,
+      provider: 'https-mixed-cli',
+      model: 'mixed-cli-model',
+      kind: 'implement',
+    });
+    const opRes = await runWorkerChild(opJob.id, bin);
+    assert.notEqual(opRes.code, 0, opRes.stderr);
+    assert.ok(
+      opRes.messages.some((m) => m.type === 'failure' && /CLI providers are unavailable for isolated jobs/.test(m.data)),
+      JSON.stringify(opRes.messages)
+    );
+    assert.equal(existsSync(markerPath), false, 'CLI model must never be invoked for operator');
+    const opDockerCalls = existsSync(log) ? await readFile(log, 'utf8') : '';
+    assert.doesNotMatch(opDockerCalls, /^run /m);
+
+    const admJob = s.put('jobs', {
+      repoId: repo.id,
+      authorId: adminUser.id,
+      path: workspaceDir,
+      connectionId: admConn.id,
+      provider: 'https-mixed-cli',
+      model: 'mixed-cli-model',
+      kind: 'implement',
+      prompt: 'Verify fallback CLI model for admin',
+    });
+    const admRes = await runWorkerChild(admJob.id, bin);
+    assert.equal(admRes.code, 0, `${admRes.stderr}\n${JSON.stringify(admRes.messages)}`);
+    assert.ok(admRes.messages.some((m) => m.type === 'result' && m.data === 'Fallback CLI model admin ok'), JSON.stringify(admRes.messages));
+    const observed = JSON.parse(await readFile(observedPath, 'utf8'));
+    assert.equal(existsSync(observed.cwd), false);
+    const admDockerCalls = await readFile(log, 'utf8');
+    assert.match(admDockerCalls, /^run /m);
+    assert.match(admDockerCalls, /^rm -f /m);
+  } finally {
+    s.del('adminPlugins', plugin.id);
+    s.del('connections', opConn.id);
+    s.del('connections', admConn.id);
+    invalidateExtensionProvidersCache();
+  }
+});
+
+test('isolated worker fails closed when connection is disconnected between startSandbox and createAgyToolBridge', async () => {
+  const repo = s.put('repos', { projectId: project.id, image: 'node:24-bookworm' });
+  const extPath = join(dataRoot, 'worker-midsetup-conn-ext.mjs');
+  const invokedMarker = join(dataRoot, 'worker-midsetup-conn-invoked.txt');
+  await writeMockWorkerCliExtension(extPath, {
+    providerId: 'agy',
+    baseUrl: 'cli:agy',
+    api: 'agy-runner',
+    modelId: 'gemini-4-hydrogen',
+    invokedMarkerPath: invokedMarker,
+  });
+  const plugin = s.put('adminPlugins', { name: 'Mid-Setup Conn Fixture', kind: 'extension', status: 'enabled', path: extPath });
+  const invite = s.issueInvite(undefined, 'owner');
+  const user = s.redeemInvite(invite.token, 'Mid-Setup Conn Admin').user;
+  const conn = s.put('connections', { provider: 'agy', ownerId: user.id, status: 'connected' });
+  const workspaceDir = join(dataRoot, 'worker-midsetup-conn-ws');
+  await mkdir(workspaceDir, { recursive: true });
+  const job = s.put('jobs', {
+    repoId: repo.id,
+    authorId: user.id,
+    path: workspaceDir,
+    connectionId: conn.id,
+    provider: 'agy',
+    model: 'gemini-4-hydrogen',
+    kind: 'implement',
+  });
+
+  const dbPath = join(dataRoot, 'relay.sqlite');
+  const disconnectScript = join(dataRoot, 'worker-midsetup-disconnect.mjs');
+  await writeFile(
+    disconnectScript,
+    `import { DatabaseSync } from 'node:sqlite';
+const db = new DatabaseSync(${JSON.stringify(dbPath)});
+const row = db.prepare("SELECT data FROM records WHERE kind = 'connections' AND id = ?").get(${JSON.stringify(conn.id)});
+const parsed = JSON.parse(row.data);
+parsed.status = 'disconnected';
+db.prepare("INSERT OR REPLACE INTO records(kind,id,data) VALUES('connections',?,?)").run(${JSON.stringify(conn.id)}, JSON.stringify(parsed));
+db.close();
+`
+  );
+
+  const bin = join(dataRoot, 'worker-midsetup-conn-bin');
+  const log = join(dataRoot, 'worker-midsetup-conn-docker.log');
+  await createFakeDocker(
+    bin,
+    log,
+    '',
+    `${JSON.stringify(process.execPath)} ${JSON.stringify(disconnectScript)}`
+  );
+
+  try {
+    const res = await runWorkerChild(job.id, bin);
+    assert.notEqual(res.code, 0, res.stderr);
+    assert.ok(
+      res.messages.some((m) => m.type === 'failure' && /Job owner or provider access was revoked/.test(m.data)),
+      JSON.stringify(res.messages)
+    );
+    assert.equal(existsSync(invokedMarker), false, 'streamSimple must never be invoked after mid-setup connection revocation');
+    const dockerCalls = await readFile(log, 'utf8');
+    assert.match(dockerCalls, /^run /m);
+    assert.match(dockerCalls, /^rm -f /m);
+  } finally {
+    s.del('adminPlugins', plugin.id);
+    s.del('connections', conn.id);
+    invalidateExtensionProvidersCache();
+  }
+});
+
+test('isolated worker fails closed when connection is disconnected mid-execution', async () => {
+  const bin = join(dataRoot, 'worker-midexec-conn-bin');
+  const log = join(dataRoot, 'worker-midexec-conn-docker.log');
+  await createFakeDocker(bin, log);
+
+  const repo = s.put('repos', { projectId: project.id, image: 'node:24-bookworm' });
+  const invite = s.issueInvite(undefined, 'owner');
+  const user = s.redeemInvite(invite.token, 'Mid-Exec Conn Admin').user;
+  const conn = s.put('connections', { provider: 'agy', ownerId: user.id, status: 'connected' });
+  const observedPath = join(dataRoot, 'worker-midexec-conn-observed.json');
+  const extPath = join(dataRoot, 'worker-midexec-conn-ext.mjs');
+  await writeMockWorkerCliExtension(extPath, {
+    providerId: 'agy',
+    baseUrl: 'cli:agy',
+    api: 'agy-runner',
+    modelId: 'gemini-4-hydrogen',
+    observedPath,
+    disconnectConnectionId: conn.id,
+    callWorkspace: true,
+  });
+  const plugin = s.put('adminPlugins', { name: 'Mid-Exec Conn Fixture', kind: 'extension', status: 'enabled', path: extPath });
+  const workspaceDir = join(dataRoot, 'worker-midexec-conn-ws');
+  await mkdir(workspaceDir, { recursive: true });
+  const job = s.put('jobs', {
+    repoId: repo.id,
+    authorId: user.id,
+    path: workspaceDir,
+    connectionId: conn.id,
+    provider: 'agy',
+    model: 'gemini-4-hydrogen',
+    kind: 'implement',
+    pipelineMode: 'adaptive',
+    pipelineId: 'pipe-midexec-conn',
+    pipelineStage: 'implement',
+  });
+
+  try {
+    const res = await runWorkerChild(job.id, bin);
+    assert.notEqual(res.code, 0, `${res.stderr}\n${JSON.stringify(res.messages)}`);
+    assert.ok(
+      res.messages.some((m) => m.type === 'failure' && /Job owner or provider access was revoked/.test(m.data)),
+      JSON.stringify(res.messages)
+    );
+    const observed = JSON.parse(await readFile(observedPath, 'utf8'));
+    assert.equal(observed.workspaceResult?.isError, true);
+    assert.match(observed.workspaceResult?.content?.[0]?.text || '', /Job owner or provider access was revoked/);
+    assert.equal(observed.streamCount, 1, 'Subsequent streamSimple calls must not run after connection revocation');
+    assert.equal(existsSync(observed.cwd), false, 'Bridge dir must be cleaned up');
+    const dockerCalls = await readFile(log, 'utf8');
+    assert.doesNotMatch(dockerCalls, /^exec /m);
+    assert.match(dockerCalls, /^rm -f /m);
+  } finally {
+    s.del('adminPlugins', plugin.id);
+    s.del('connections', conn.id);
+    invalidateExtensionProvidersCache();
+  }
+});
+
+test('isolated worker cleans up agyBridge and docker container before exiting 0 on cancel message', async () => {
+  const bin = join(dataRoot, 'worker-cancel-agy-bin');
+  const log = join(dataRoot, 'worker-cancel-agy-docker.log');
+  await createFakeDocker(bin, log);
+
+  const repo = s.put('repos', { projectId: project.id, image: 'node:24-bookworm' });
+  const conn = s.put('connections', { provider: 'agy', ownerId: adminUser.id, status: 'connected' });
+  const observedPath = join(dataRoot, 'worker-cancel-agy-observed.json');
+  const extPath = join(dataRoot, 'worker-cancel-agy-ext.mjs');
+  await writeMockWorkerCliExtension(extPath, {
+    providerId: 'agy',
+    baseUrl: 'cli:agy',
+    api: 'agy-runner',
+    modelId: 'gemini-4-hydrogen',
+    observedPath,
+    hangUntilAbort: true,
+  });
+  const plugin = s.put('adminPlugins', { name: 'Cancel Agy Fixture', kind: 'extension', status: 'enabled', path: extPath });
+  const workspaceDir = join(dataRoot, 'worker-cancel-agy-ws');
+  await mkdir(workspaceDir, { recursive: true });
+  const job = s.put('jobs', {
+    repoId: repo.id,
+    authorId: adminUser.id,
+    path: workspaceDir,
+    connectionId: conn.id,
+    provider: 'agy',
+    model: 'gemini-4-hydrogen',
+    kind: 'implement',
+    prompt: 'Hang until cancel message arrives',
+  });
+
+  try {
+    const { child, waitExit, getStderr } = await startWorkerChild(job.id, bin);
+    let observed: any = null;
+    for (let i = 0; i < 200; i++) {
+      if (existsSync(observedPath)) {
+        observed = JSON.parse(await readFile(observedPath, 'utf8'));
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.ok(observed?.cwd, `Expected worker to write observedPath before cancel (${getStderr()})`);
+    assert.equal(existsSync(observed.cwd), true, 'Bridge dir should exist while worker is running');
+
+    child.send({ type: 'cancel' });
+    const res = await waitExit();
+    assert.equal(res.code, 0, `${res.stderr}\n${JSON.stringify(res.messages)}`);
+    assert.equal(existsSync(observed.cwd), false, 'agyBridge dir must be removed before cancel exits');
+    const dockerCalls = await readFile(log, 'utf8');
+    assert.match(dockerCalls, /^run /m);
     assert.match(dockerCalls, /^rm -f /m);
   } finally {
     s.del('adminPlugins', plugin.id);

@@ -5,7 +5,7 @@ import { defineZodTool } from '../shared/tool-schema.js';
 import { join,resolve } from 'node:path';
 import { Type } from 'typebox';
 import { mkdir } from 'node:fs/promises';
-import { get,all,put,dataDir,event,canOperate,admin,waitForStoreCondition } from './store.js';
+import { get,all,put,dataDir,event,eventBus,canOperate,admin,waitForStoreCondition } from './store.js';
 import { protectExtensionProviderRegistrations,runtime,usable,isCliProvider,isCliModel } from './providers.js';
 import { attachAgyBridge,createAgyToolBridge,type AgyToolSpec,type AgyTurnBridge } from './agy-bridge.js';
 import { loadRuleTemplate } from './assistant-rules.js';
@@ -24,10 +24,23 @@ const id=process.argv[2],job=get('jobs',id)!,repo=get('repos',job.repoId)!;
 if(job?.path){try{process.chdir(job.path);}catch{}}
 let session:any;let mcpSession:ActiveMcpSession|undefined;let agyBridge:AgyTurnBridge|undefined;const container=`relay-job-${id}`;
 let finishing=false;
-process.on('disconnect',()=>{if(!finishing)void stopSandbox(container).finally(()=>process.exit(0))});
-process.on('SIGTERM',()=>{void Promise.resolve(session?.abort()).catch(()=>{}).finally(()=>stopSandbox(container)).finally(()=>process.exit(0));});
+let stopRevocationWatch:(()=>void)|undefined;
+let shutdownPromise:Promise<never>|null=null;
+const shutdown=(abortSession:boolean)=>{
+ if(shutdownPromise)return shutdownPromise;
+ finishing=true;
+ stopRevocationWatch?.();
+ shutdownPromise=(async()=>{
+  if(abortSession)await Promise.resolve(session?.abort()).catch(()=>{});
+  await Promise.allSettled([agyBridge?.close(),mcpSession?.close(),stopSandbox(container)]);
+  process.exit(0);
+ })();
+ return shutdownPromise;
+};
+process.on('disconnect',()=>{if(!finishing)void shutdown(false);});
+process.on('SIGTERM',()=>{void shutdown(true);});
 const send=(type:string,data:any)=>process.send?.({type,data});
-process.on('message',async(m:any)=>{try{if(m.type==='cancel'){await session?.abort();await stopSandbox(container);process.exit(0);}else if(m.type==='update_settings'){if(m.thinkingLevel&&session?.setThinkingLevel)session.setThinkingLevel(m.thinkingLevel);}else if(m.type==='steer')await session?.steer(m.text,m.images);else if(m.type==='followup')await session?.followUp(m.text,m.images);}catch(e){send('notice',String(e))}});
+process.on('message',async(m:any)=>{try{if(m.type==='cancel'){await shutdown(true);}else if(m.type==='update_settings'){if(m.thinkingLevel&&session?.setThinkingLevel)session.setThinkingLevel(m.thinkingLevel);}else if(m.type==='steer')await session?.steer(m.text,m.images);else if(m.type==='followup')await session?.followUp(m.text,m.images);}catch(e){send('notice',String(e))}});
 try {
  // Only active administrators may run CLI/Agy models in job workers: the CLI
  // executes on the host while repository commands stay inside the Docker sandbox
@@ -41,7 +54,19 @@ try {
    throw Error('Job owner or provider access was revoked');
   if((requireAdmin||connection.provider==='agy')&&!admin(author))
    throw Error('CLI providers are unavailable for isolated jobs');
+  if(get('jobs',job.id)?.status==='cancelled')
+   throw Error('Job was cancelled');
   return {author,connection};
+ };
+ let revocationError:unknown=null;
+ const checkRuntimeAccess=()=>{
+  try{
+   return checkConnection(isCliJob);
+  }catch(err){
+   if(!revocationError)revocationError=err;
+   void Promise.resolve(session?.abort()).catch(()=>{});
+   throw err;
+  }
  };
  checkConnection();
  const mr=await runtime(job.connectionId);
@@ -71,8 +96,8 @@ try {
  const activeMcpServerIds:string[]|undefined=job.mcpServers||agent?.mcpServers;
  const selectedMcpServers=job.deploymentId?[]:selectMcpServers(all('mcpServers'),repo.projectId,activeMcpServerIds);
  mcpSession=await connectMcpServers(selectedMcpServers,server=>{
-  const user=get('users',job.authorId),current=get('mcpServers',server.id);
-  if(!user||user.disabled||!canOperate(user,repo.projectId)||(isCliJob&&!admin(user))||get('jobs',job.id)?.status==='cancelled')throw Error('Job owner access was revoked');
+  checkRuntimeAccess();
+  const current=get('mcpServers',server.id);
   if(!current?.enabled||current.updated!==server.updated||(current.projectId&&current.projectId!==repo.projectId))throw Error('MCP configuration changed or was disabled; start a new task');
  });
 
@@ -150,7 +175,7 @@ try {
  let decision:any=null;let choosingNext=false;
  if(adaptiveStage)additionalTools.push({name:'choose_next_stage',label:'Choose next pipeline stage',description:`Choose the follow-up stage of this adaptive Orchestra pipeline once your ${job.pipelineStage} stage is complete. Orchestra validates the choice: done is rejected until an approved review and passing tests exist for the current revision.`,parameters:Type.Object({stage:Type.Union(PIPELINE_DECISIONS.map(x=>Type.Literal(x))),reason:Type.String({description:'Why this stage is the right follow-up'}),prompt:Type.Optional(Type.String({description:'Optional focused instructions for the next stage agent'}))}),execute:async(_id:string,args:any)=>{if(!choosingNext||decision)throw Error('Choose once, only after Orchestra requests the follow-up.');if(!String(args.reason||'').trim())throw Error('A transition reason is required');decision={stage:args.stage,reason:String(args.reason||'').slice(0,2000),prompt:args.prompt?String(args.prompt).slice(0,4000):undefined};send('pipeline_decision',decision);return {content:[{type:'text',text:`Next stage recorded: ${args.stage}. Finish your turn now.`}],details:decision};}});
  if(job.kind==='review'&&!planningStage)additionalTools.push({name:'submit_review',label:'Submit review',description:'Record your final review against these exact revisions. Approve only when there are no unresolved correctness concerns.',parameters:Type.Object({body:Type.String(),verdict:Type.Union([Type.Literal('approved'),Type.Literal('changes_requested'),Type.Literal('commented')])}),execute:async(_id:string,args:any)=>{send('review',args);return {content:[{type:'text',text:'Review recorded.'}],details:{}};}});
- const shell=createBashToolDefinition('/workspace',{exposeSessionEnvironment:false,operations:{exec:async(cmd,_cwd,options)=>{const user=get('users',job.authorId);if(!user||user.disabled||!canOperate(user,repo.projectId)||(isCliJob&&!admin(user)))throw Error('Job owner access was revoked');if(job.deploymentId)requireExternalAdmin(user);return dockerExec(container,cmd,options.onData,options.signal,options.timeout)}}});shell.name='workspace';shell.description='Run bash inside the isolated repository container. Use shell commands to read, edit, and test files in /workspace.';
+ const shell=createBashToolDefinition('/workspace',{exposeSessionEnvironment:false,operations:{exec:async(cmd,_cwd,options)=>{const {author:user}=checkRuntimeAccess();if(job.deploymentId)requireExternalAdmin(user);return dockerExec(container,cmd,options.onData,options.signal,options.timeout)}}});shell.name='workspace';shell.description='Run bash inside the isolated repository container. Use shell commands to read, edit, and test files in /workspace.';
  const activeToolNames=[...(enableWorkspace?['workspace']:[]),...additionalTools.map(t=>t.name),...loader.getExtensions().extensions.flatMap(e=>[...e.tools.keys()])];
  const activeCustomTools=[...(enableWorkspace?[shell as any]:[]),...additionalTools];
  ({session}=await createAgentSession({cwd:job.path,agentDir:join(dataDir,'pi'),modelRuntime:mr,model,resourceLoader:loader,tools:activeToolNames,customTools:activeCustomTools,sessionManager:manager,settingsManager:SettingsManager.inMemory({retry:{enabled:true,maxRetries:2}})}));
@@ -183,6 +208,7 @@ try {
     ...(adaptiveStage?['Call `choose_next_stage` when prompted by Orchestra after finishing this stage.']:[]),
     ...(job.kind==='review'&&!planningStage?['End your review by calling `submit_review`.']:[])
    ].join('\n'),
+   authorize:()=>{checkRuntimeAccess();},
    onToolStart:({toolCallId,name,args})=>send('tool',{toolCallId,name,args}),
    onToolEnd:({toolCallId,name,result,isError,durationMs})=>send('tool_result',{toolCallId,name,result,isError,durationMs})
   });
@@ -236,11 +262,35 @@ try {
  const suffix=job.kind==='review'&&!planningStage?'\nUse submit_review to record your final verdict.':job.kind==='adapt'?'\nUse propose_resource and propose_workflow to save changes as drafts. For modifications to Orchestra itself, edit source code as an ordinary change request.':'';
  const bodyPrompt=job.resumePrompt||job.prompt;
  const fullPrompt=!ctx||alreadyHasContext?`${bodyPrompt}${suffix}`:`${job.resumePrompt?'Updated context:\n':''}${ctx}\n\n${bodyPrompt}${suffix}`;
- await session.prompt(fullPrompt,promptImages?.length?{images:promptImages}:undefined);const last=session.messages.filter((m:any)=>m.role==='assistant').at(-1);if(last?.stopReason==='error'||last?.stopReason==='aborted')throw Error(last.errorMessage||'Provider request did not complete');const finalRes=session.getLastAssistantText();if(finalRes)send('result',finalRes);
+ const onRevocationChange=(ev:any)=>{
+  if(!finishing&&ev&&(ev.kind==='users'||ev.kind==='connections'||ev.kind==='jobs')){
+   try{checkRuntimeAccess();}catch{}
+  }
+ };
+ eventBus.on('change',onRevocationChange);
+ const revocationTimer=setInterval(()=>{
+  if(finishing)return;
+  try{checkRuntimeAccess();}catch{}
+ },500);
+ revocationTimer.unref?.();
+ stopRevocationWatch=()=>{
+  eventBus.off('change',onRevocationChange);
+  clearInterval(revocationTimer);
+ };
+ checkRuntimeAccess();
+ await session.prompt(fullPrompt,promptImages?.length?{images:promptImages}:undefined);
+ if(revocationError)throw revocationError;
+ checkRuntimeAccess();
+ const last=session.messages.filter((m:any)=>m.role==='assistant').at(-1);if(last?.stopReason==='error'||last?.stopReason==='aborted')throw Error(last.errorMessage||'Provider request did not complete');const finalRes=session.getLastAssistantText();if(finalRes)send('result',finalRes);
   // Orchestra asks the stage agent for its follow-up once the stage work is done.
   choosingNext=true;if(adaptiveStage)session.setActiveToolsByName(['choose_next_stage']);
   for(let attempt=0;adaptiveStage&&!decision&&attempt<2;attempt++){
+   checkRuntimeAccess();
    await session.prompt(`Orchestra: the ${job.pipelineStage} stage has finished. ${adaptiveStagePrompt(job.pipelineStage)} Call choose_next_stage now; do not do further work.`);
+   if(revocationError)throw revocationError;
+   checkRuntimeAccess();
    const l=session.messages.filter((m:any)=>m.role==='assistant').at(-1);if(l?.stopReason==='error'||l?.stopReason==='aborted')break;
   }
-}catch(e){send('failure',String(e));process.exitCode=1;}finally{await agyBridge?.close().catch(()=>{});await mcpSession?.close().catch(()=>{});session?.dispose();await stopSandbox(container);finishing=true;process.disconnect?.();}
+  if(revocationError)throw revocationError;
+  checkRuntimeAccess();
+}catch(e){if(!finishing){send('failure',String(e));process.exitCode=1;}}finally{finishing=true;stopRevocationWatch?.();if(shutdownPromise){await shutdownPromise;}else{await Promise.allSettled([agyBridge?.close(),mcpSession?.close()]);session?.dispose();await stopSandbox(container);process.disconnect?.();}}

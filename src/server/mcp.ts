@@ -20,7 +20,7 @@ const RESERVED_BUILTIN_TOOL_NAMES = [
   'project_knowledge_history', 'project_knowledge_revision', 'inspect_change', 'inspect_record',
   'list_skills', 'create_skill', 'deactivate_skill', 'plan_change',
   'start_change_pipeline', 'stop_change_pipeline', 'start_job', 'steer_job',
-  'create_change', 'refresh_change', 'merge_change', 'close_change', 'delete_change',
+  'create_change', 'refresh_change', 'merge_change', 'close_change', 'delete_change', 'update_repo_settings',
   'list_deployments', 'deploy_app', 'redeploy_app', 'stop_deployment', 'deployment_logs',
   'external_deploy_action', 'request_admin_action', 'draft_pi_extension',
   'self_status', 'sync_self_sources', 'prepare_release', 'verify_docker_tests',

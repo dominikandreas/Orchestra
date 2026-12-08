@@ -1,4 +1,5 @@
 import { Type } from 'typebox';
+import { z } from 'zod';
 import { isAbsolute, join, resolve } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { all, get, put, audit, dataDir, hash, waitForStoreCondition, type Row } from './store.js';
@@ -6,8 +7,24 @@ import { summarizeRelease, summarizeAdminAction } from './protocol.js';
 import { revision } from './git.js';
 import { prepareDeployment, prepareMainRelease, selfStatus } from './self.js';
 import { selfAutomationState, synchronizeMergedSources } from './self-automation.js';
-import { draftPlugin, proposeAction } from './admin-control.js';
+import { draftPlugin, draftPluginSchema, proposeAction } from './admin-control.js';
 import { formatActionOutcome, type ProjectToolRuntime } from './workspace-project-tool-helpers.js';
+import { zodToTypeBox } from '../shared/tool-schema.js';
+
+export const requestAdminActionSchema = z.object({
+  reason: z.string(),
+  action: z.union([z.string(), z.record(z.string(), z.any())])
+});
+
+export const verifyDockerTestsSchema = z.object({
+  releaseId: z.string().optional(),
+  changeId: z.string().optional(),
+  sha: z.string().optional(),
+  suite: z.enum(['docker', 'all']).optional(),
+  testFiles: z.array(z.string()).optional(),
+  reason: z.string(),
+  timeout: z.number().optional()
+});
 
 const ADMIN_ACTION_WAIT_KINDS = [
   'adminActions',
@@ -38,12 +55,10 @@ export function createProjectAdminTools(rt: ProjectToolRuntime) {
     wrapTool(
       'request_admin_action',
       'Propose a privileged administrator action ({kind:"host",command,cwd,timeout}, {kind:"plugin_install"|"plugin_update"|"plugin_remove",source}, {kind:"extension_enable"|"extension_disable",pluginId,digest}, {kind:"deploy",deploymentId,sha}, {kind:"repo_policy",repoId,autonomy}, {kind:"merge",changeId,sourceSha,targetSha,force}, {kind:"docker_test",sha,releaseId,changeId,suite,testFiles,timeout}, or {kind:"rollback",selection}). Manual mode awaits approval; YOLO mode executes immediately except deploy, rollback, plugin_*, extension_*, and repo_policy which always require explicit approval.',
-      Type.Object({
-        reason: Type.String(),
-        action: Type.Union([Type.String(), Type.Record(Type.String(), Type.Any())])
-      }),
-      (a) => {
+      zodToTypeBox(requestAdminActionSchema),
+      (raw) => {
         const user = requireAdminActor('admin action proposal');
+        const a = requestAdminActionSchema.parse(raw || {});
         const parsed = typeof a.action === 'string' ? JSON.parse(a.action) : a.action;
         if (!parsed || typeof parsed !== 'object' || typeof parsed.kind !== 'string') {
           throw Error('Action must be a JSON object specifying kind');
@@ -82,10 +97,7 @@ export function createProjectAdminTools(rt: ProjectToolRuntime) {
     wrapTool(
       'draft_pi_extension',
       'Create a TypeScript Pi extension draft. It cannot execute until an administrator approves enabling its exact content.',
-      Type.Object({
-        name: Type.String(),
-        content: Type.String()
-      }),
+      zodToTypeBox(draftPluginSchema),
       (a) => {
         const user = requireAdminActor('drafting a Pi extension');
         return draftPlugin(user.id, a, {
@@ -168,17 +180,10 @@ export function createProjectAdminTools(rt: ProjectToolRuntime) {
       wrapTool(
         'verify_docker_tests',
         'Run SHA-pinned host Docker verification tests (ORCHESTRA_DOCKER_TEST=1) for a ready releaseId, changeId, or self main SHA. Manual mode creates an admin action awaiting approval in chat or Settings -> Approvals; YOLO mode executes immediately.',
-        Type.Object({
-          releaseId: Type.Optional(Type.String()),
-          changeId: Type.Optional(Type.String()),
-          sha: Type.Optional(Type.String()),
-          suite: Type.Optional(Type.Union([Type.Literal('docker'), Type.Literal('all')])),
-          testFiles: Type.Optional(Type.Array(Type.String())),
-          reason: Type.String(),
-          timeout: Type.Optional(Type.Number())
-        }),
-        async (a, signal) => {
+        zodToTypeBox(verifyDockerTestsSchema),
+        async (raw, signal) => {
           const { user, repo } = requireSelfAdmin(false);
+          const a = verifyDockerTestsSchema.parse(raw || {});
           let sha = a.sha?.trim();
           if (a.releaseId) {
             const rel = get('releases', a.releaseId);

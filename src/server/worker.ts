@@ -1,6 +1,7 @@
 import { createAgentSession,createExtensionRuntime,SessionManager,SettingsManager,DefaultResourceLoader,createBashToolDefinition,type ResourceLoader } from '@earendil-works/pi-coding-agent';
 import { connectionContract } from './external-contract.js';
-import { saveConnectionDraft,requireExternalAdmin } from './external.js';
+import { draftSchema,saveConnectionDraft,requireExternalAdmin } from './external.js';
+import { defineZodTool } from '../shared/tool-schema.js';
 import { join,resolve } from 'node:path';
 import { Type } from 'typebox';
 import { mkdir } from 'node:fs/promises';
@@ -133,7 +134,7 @@ try {
    execute:async(_id:string,args:any)=>{const skill=indexedSkills.find(s=>s.id===args.nameOrId||s.name===args.nameOrId);if(!skill)throw Error(`Skill "${args.nameOrId}" not found`);return {content:[{type:'text',text:JSON.stringify({id:skill.id,name:skill.name,description:skill.description,content:skill.content})}],details:{id:skill.id}};}
   });
  }
- if(job.deploymentId){additionalTools.length=0;additionalTools.push({name:'propose_deployment_connection',label:'Propose deployment connection',description:'Save an unapproved, immutable host connection draft. This never executes the connection or authorizes operations.',parameters:Type.Object({content:Type.String(),notes:Type.String(),checkoutPaths:Type.Array(Type.String())}),execute:async(_id:string,args:any)=>{const c=(workerUsesOwnerIpc?await workerCall('proposeConnectionDraft',{deploymentId:job.deploymentId,content:args?.content,notes:args?.notes,checkoutPaths:args?.checkoutPaths}):(()=>{const user=get('users',job.authorId);if(!user)throw Error('Job owner unavailable');requireExternalAdmin(user);return saveConnectionDraft(job.deploymentId,args,user,id);})()) as any;return {content:[{type:'text',text:`Draft ${c.id} saved, digest ${c.digest}. Administrator review is required before any host execution.`}],details:{id:c.id,digest:c.digest}};}});}
+ if(job.deploymentId){additionalTools.length=0;additionalTools.push(defineZodTool({name:'propose_deployment_connection',label:'Propose deployment connection',description:'Save an unapproved, immutable host connection draft. This never executes the connection or authorizes operations.',parameters:draftSchema,execute:async(_id,args)=>{const c=(workerUsesOwnerIpc?await workerCall('proposeConnectionDraft',{deploymentId:job.deploymentId,content:args?.content,notes:args?.notes,checkoutPaths:args?.checkoutPaths}):(()=>{const user=get('users',job.authorId);if(!user)throw Error('Job owner unavailable');requireExternalAdmin(user);return saveConnectionDraft(job.deploymentId,args,user,id);})()) as any;return {content:[{type:'text',text:`Draft ${c.id} saved, digest ${c.digest}. Administrator review is required before any host execution.`}],details:{id:c.id,digest:c.digest}};}}));}
  const planningStage=['design','research'].includes(job.pipelineStage);
  const adaptiveStage=job.pipelineMode==='adaptive'&&job.pipelineId&&job.pipelineStage;
  let decision:any=null;let choosingNext=false;

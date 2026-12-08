@@ -75,10 +75,12 @@ export function proposeAction(userId: string, reason: string, input: unknown, or
   return row;
 }
 
+export const draftPluginSchema = z.object({ name: text.max(100), content: text.max(200000) });
+
 export function draftPlugin(userId: string, input: { name: string; content: string }, originInput?: ActionOrigin) {
   requireAdministrator(userId);
   const origin = normalizeOrigin(originInput);
-  const b = z.object({ name: text.max(100), content: text.max(200000) }).parse(input);
+  const b = draftPluginSchema.parse(input);
   const parsed = ts.transpileModule(b.content, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }, reportDiagnostics: true });
   if (parsed.diagnostics?.some(d => d.category === ts.DiagnosticCategory.Error)) throw Object.assign(Error('Fix TypeScript syntax errors before saving this extension'), { statusCode: 400 });
   return put('adminPlugins', {

@@ -19,6 +19,12 @@ import { buildCheckJobsSchema, inspectJobSchema } from '../src/server/agent-job-
 import { buildWatchJobsSchema } from '../src/server/agent-job-watches.js';
 import { createSkillSchema } from '../src/server/workspace-project-knowledge-tools.js';
 import { createRepoReadTools } from '../src/server/agent-context-repo-tools.js';
+import { projectKnowledgeRevisionSchema } from '../src/server/workspace-project-knowledge-tools.js';
+import { startChangePipelineSchema } from '../src/server/workspace-project-change-tools.js';
+import { externalDeployActionSchema } from '../src/server/workspace-project-deploy-tools.js';
+import { requestAdminActionSchema, verifyDockerTestsSchema } from '../src/server/workspace-project-admin-tools.js';
+import { draftPluginSchema } from '../src/server/admin-control.js';
+import { draftSchema } from '../src/server/external.js';
 
 /** Simulates pi-ai toToolDeclaration: JSON.parse(JSON.stringify(parameters)). */
 const wire = (schema: unknown) => JSON.parse(JSON.stringify(schema));
@@ -366,4 +372,74 @@ test('repo read tool projections are byte-identical (allowSelf + non-allowSelf s
     JSON.stringify(wire(withoutSelf.repo_commits)),
     JSON.stringify(wire(Type.Object({ ...targetPlain, ref: Type.Optional(Type.String()), limit: Type.Optional(Type.Number()) })))
   );
+});
+
+
+test('project_knowledge_revision projection is byte-identical', () => {
+  const legacy = Type.Object({
+    projectId: Type.Optional(Type.String()),
+    revision: Type.String()
+  });
+  assert.equal(JSON.stringify(wire(zodToTypeBox(projectKnowledgeRevisionSchema))), JSON.stringify(wire(legacy)));
+});
+
+test('start_change_pipeline projection is byte-identical', () => {
+  const legacy = Type.Object({
+    changeId: Type.Optional(Type.String()),
+    mode: Type.Optional(Type.Union(PIPELINE_MODES.map((v) => Type.Literal(v)))),
+    initialStage: Type.Optional(Type.Union(PIPELINE_STAGES.map((v) => Type.Literal(v)))),
+    prompt: Type.Optional(Type.String()),
+    thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v))))
+  });
+  assert.equal(JSON.stringify(wire(zodToTypeBox(startChangePipelineSchema))), JSON.stringify(wire(legacy)));
+});
+
+test('external_deploy_action projection is byte-identical', () => {
+  const legacy = Type.Object({
+    deploymentId: Type.String(),
+    operation: Type.Union(['status', 'logs', 'inspect', 'deploy'].map((v) => Type.Literal(v))),
+    revision: Type.Optional(Type.String()),
+    lines: Type.Optional(Type.Number()),
+    waitSeconds: Type.Optional(Type.Number())
+  });
+  assert.equal(JSON.stringify(wire(zodToTypeBox(externalDeployActionSchema))), JSON.stringify(wire(legacy)));
+});
+
+test('propose_deployment_connection projection via defineZodTool is byte-identical', () => {
+  const legacy = Type.Object({
+    content: Type.String(),
+    notes: Type.String(),
+    checkoutPaths: Type.Array(Type.String())
+  });
+  const tool = defineZodTool({
+    name: 'propose_deployment_connection',
+    label: 'Propose deployment connection',
+    description: 'Save draft',
+    parameters: draftSchema,
+    execute: () => ({})
+  });
+  assert.equal(JSON.stringify(wire(tool.parameters)), JSON.stringify(wire(legacy)));
+});
+
+test('request_admin_action, draft_pi_extension, and verify_docker_tests projections are byte-identical', () => {
+  const legacyAdminAction = Type.Object({
+    reason: Type.String(),
+    action: Type.Union([Type.String(), Type.Record(Type.String(), Type.Any())])
+  });
+  const legacyDraftPlugin = Type.Object({
+    name: Type.String(),
+    content: Type.String()
+  });
+  const legacyDockerTests = Type.Object({
+    releaseId: Type.Optional(Type.String()),
+    changeId: Type.Optional(Type.String()),
+    sha: Type.Optional(Type.String()),
+    suite: Type.Optional(Type.Union([Type.Literal('docker'), Type.Literal('all')])),
+    testFiles: Type.Optional(Type.Array(Type.String())),
+    reason: Type.String(),
+    timeout: Type.Optional(Type.Number())
+  });
+  assert.equal(JSON.stringify(wire(zodToTypeBox(requestAdminActionSchema))), JSON.stringify(wire(legacyAdminAction)));
+  assert.equal(JSON.stringify(wire(zodToTypeBox(draftPluginSchema))), JSON.stringify(wire(legacyDraftPlugin)));
+  assert.equal(JSON.stringify(wire(zodToTypeBox(verifyDockerTestsSchema))), JSON.stringify(wire(legacyDockerTests)));
 });

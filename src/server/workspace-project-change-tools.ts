@@ -38,6 +38,14 @@ export const planChangeSchema = z.object({
   thinkingLevel: z.enum(THINKING_LEVELS).optional()
 });
 
+export const startChangePipelineSchema = z.object({
+  changeId: z.string().optional(),
+  mode: z.enum(PIPELINE_MODES).optional(),
+  initialStage: z.enum(PIPELINE_STAGES).optional(),
+  prompt: z.string().optional(),
+  thinkingLevel: z.enum(THINKING_LEVELS).optional()
+});
+
 export function createProjectChangeTools(rt: ProjectToolRuntime) {
   const {
     turn,
@@ -117,15 +125,10 @@ export function createProjectChangeTools(rt: ProjectToolRuntime) {
     wrapTool(
       'start_change_pipeline',
       'Start a bounded subagent pipeline (research/design -> implement -> review -> test -> address) for an existing open project change.',
-      Type.Object({
-        changeId: Type.Optional(Type.String()),
-        mode: Type.Optional(Type.Union(PIPELINE_MODES.map((v) => Type.Literal(v)))),
-        initialStage: Type.Optional(Type.Union(PIPELINE_STAGES.map((v) => Type.Literal(v)))),
-        prompt: Type.Optional(Type.String()),
-        thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v))))
-      }),
-      (a) => {
+      zodToTypeBox(startChangePipelineSchema),
+      (raw) => {
         const { user } = guardFn();
+        const a = startChangePipelineSchema.parse(raw || {});
         const targetChangeId = a.changeId || session.changeId;
         if (!targetChangeId) throw Error('changeId is required');
         const change = resolveScopedChange(targetChangeId);

@@ -4,6 +4,9 @@ import { assertWritable } from './runtime.js';
 import type { Row } from './runtime.js';
 import { selectOneStmt, upsertRecordStmt, deleteRecordStmt } from './statements.js';
 import { deserializeRow, serializeRow } from './serialize.js';
+// Note: records.ts <-> redact.ts <-> caches.ts form an intentional import cycle
+// (all cross-edges are function-body-only references, evaluated after runtime.ts).
+// Do not add top-level evaluation dependencies across these three modules.
 import { recordsCache, recordsCacheEntries, getDevicesCache, invalidateDevicesCache } from './caches.js';
 import { invalidateSecretsCache } from './redact.js';
 import { transaction, txDepth, emitChange } from './commit.js';

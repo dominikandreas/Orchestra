@@ -29,6 +29,11 @@ export const createSkillSchema = z.object({
   activate: z.boolean().optional()
 });
 
+export const projectKnowledgeRevisionSchema = z.object({
+  projectId: z.string().optional(),
+  revision: z.string().regex(/^[a-f0-9]{40,64}$/)
+});
+
 export function createProjectKnowledgeTools(rt: ProjectToolRuntime) {
   const {
     session,
@@ -140,13 +145,10 @@ export function createProjectKnowledgeTools(rt: ProjectToolRuntime) {
     wrapTool(
       'project_knowledge_revision',
       'Inspect canonical project metadata at an exact Git revision SHA, including name, description, and all knowledge files.',
-      Type.Object({
-        projectId: Type.Optional(Type.String()),
-        revision: Type.String()
-      }),
+      zodToTypeBox(projectKnowledgeRevisionSchema),
       async (a) => {
         const project = resolveKnowledgeProject(a?.projectId);
-        const rev = z.string().regex(/^[a-f0-9]{40,64}$/).parse(a?.revision);
+        const { revision: rev } = projectKnowledgeRevisionSchema.parse(a || {});
         await ensureProjectKnowledge(project);
         return readProjectMetadata(project.id, rev);
       }

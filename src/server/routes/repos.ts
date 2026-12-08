@@ -14,13 +14,12 @@ import {
   repoCommits,
   repoTree,
   streamRepoRaw,
-  syncRepository,
-  updateRepositorySource
+  syncRepository
 } from '../git.js';
-import { usable } from '../providers.js';
+import { repoSettingsSchema, updateRepositorySettings } from '../repo-settings.js';
 import { safeRepository } from '../repository-projection.js';
-import { all, audit, put } from '../store.js';
-import { assertNoActiveExecution, id, mode, str, thinking, type AppContext } from './context.js';
+import { all, audit } from '../store.js';
+import { assertNoActiveExecution, id, str, type AppContext } from './context.js';
 
 export function registerRepoRoutes(app: FastifyInstance, ctx: AppContext): void {
   app.post('/api/repos', async (req) => {
@@ -68,37 +67,8 @@ export function registerRepoRoutes(app: FastifyInstance, ctx: AppContext): void 
   app.patch('/api/repos/:id', async (req: any) => {
     ctx.needAdmin(req);
     const r = ctx.entity(req, 'repos', req.params.id, true);
-    const b = ctx.body(
-      req,
-      z.object({
-        name: str.optional(),
-        source: str.optional(),
-        base: str.optional(),
-        testCommand: z.string().max(5000).optional(),
-        previewCommand: z.string().max(5000).optional(),
-        image: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._/:@-]+$/).optional(),
-        port: z.number().int().min(1).max(65535).optional(),
-        autonomy: mode.optional(),
-        connectionId: z.string().optional(),
-        model: z.string().optional(),
-        thinkingLevel: thinking.optional(),
-        requireReview: z.boolean().optional()
-      })
-    );
-    if (b.base && !(await branches(r)).includes(b.base)) throw Object.assign(Error('Base branch does not exist'), { statusCode: 400 });
-    if (b.connectionId !== undefined && b.connectionId !== '' && !usable(b.connectionId, ctx.user(req).id, r.projectId)) {
-      throw Object.assign(Error('Selected connection is unavailable'), { statusCode: 400 });
-    }
-    const { source: sourceInput, ...rest } = b;
-    let nextSource: string | undefined;
-    if (sourceInput !== undefined) {
-      nextSource = await updateRepositorySource(r, sourceInput);
-      audit(ctx.user(req).id, 'repository.source.update', r.id);
-    }
-    if (Object.keys(rest).length > 0 || nextSource === undefined) {
-      audit(ctx.user(req).id, 'repository.configure', r.id);
-    }
-    return safeRepository(put('repos', { id: r.id, ...rest, ...(nextSource !== undefined ? { source: nextSource } : {}) }));
+    const b = ctx.body(req, repoSettingsSchema);
+    return updateRepositorySettings(r, b, ctx.user(req).id);
   });
 
   app.post('/api/repos/:id/sync', async (req: any) => {

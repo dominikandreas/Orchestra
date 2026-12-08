@@ -8,8 +8,13 @@ import { revision } from './git.js';
 import { prepareDeployment, prepareMainRelease, selfStatus } from './self.js';
 import { selfAutomationState, synchronizeMergedSources } from './self-automation.js';
 import { draftPlugin, draftPluginSchema, proposeAction } from './admin-control.js';
+import { repoSettingsSchema, updateRepositorySettings } from './repo-settings.js';
 import { formatActionOutcome, type ProjectToolRuntime } from './workspace-project-tool-helpers.js';
 import { zodToTypeBox } from '../shared/tool-schema.js';
+
+export const updateRepoSettingsSchema = repoSettingsSchema.extend({
+  repoId: z.string().optional()
+});
 
 export const requestAdminActionSchema = z.object({
   reason: z.string(),
@@ -47,11 +52,23 @@ export function createProjectAdminTools(rt: ProjectToolRuntime) {
     projectHasSelfRepo,
     actionOrigin,
     requireAdminActor,
+    resolveProjectRepo,
     resolveScopedChange,
     requireSelfAdmin
   } = rt;
 
   const tools = [
+    wrapTool(
+      'update_repo_settings',
+      'Update repository settings (name, source, base, testCommand, previewCommand, image, port, autonomy, connectionId, model, thinkingLevel, requireReview) for a repository in this project (admin only). Defaults repoId to the active or single project repository when omitted.',
+      zodToTypeBox(updateRepoSettingsSchema),
+      async (raw) => {
+        const user = requireAdminActor('updating repository settings');
+        const { repoId, ...settings } = updateRepoSettingsSchema.parse(raw || {});
+        const repo = resolveProjectRepo(repoId);
+        return updateRepositorySettings(repo, settings, user.id);
+      }
+    ),
     wrapTool(
       'request_admin_action',
       'Propose a privileged administrator action ({kind:"host",command,cwd,timeout}, {kind:"plugin_install"|"plugin_update"|"plugin_remove",source}, {kind:"extension_enable"|"extension_disable",pluginId,digest}, {kind:"deploy",deploymentId,sha}, {kind:"repo_policy",repoId,autonomy}, {kind:"merge",changeId,sourceSha,targetSha,force}, {kind:"docker_test",sha,releaseId,changeId,suite,testFiles,timeout}, or {kind:"rollback",selection}). Manual mode awaits approval; YOLO mode executes immediately except deploy, rollback, plugin_*, extension_*, and repo_policy which always require explicit approval.',

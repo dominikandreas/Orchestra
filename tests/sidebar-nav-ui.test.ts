@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { register } from 'node:module';
 import React from 'react';
 import { Activity, GitPullRequest, Home, Rocket, Zap } from 'lucide-react';
@@ -201,6 +203,8 @@ test('App renders unified single sidebar (no icon rail, no project dropdown, no 
     assert.deepEqual(projectNames, ['Active Project', 'Older Project', 'Global Admin']);
 
     // Continue Working shows cross-project conversation and clicking navigates to /chat/:id?project=:projectId
+    const convHeaderOnHome = sidebar.querySelector('.sidebar-section-header > span');
+    assert.equal(convHeaderOnHome?.textContent?.trim(), 'Continue Working');
     const convBtn = [...sidebar.querySelectorAll('.sb-conv-card')].find((b) =>
       b.textContent?.includes('Refactor auth middleware')
     ) as HTMLButtonElement;
@@ -217,7 +221,13 @@ test('App renders unified single sidebar (no icon rail, no project dropdown, no 
     assert.equal(host.querySelector('.ws-sidebar'), null, 'Second SessionSidebar must not render inside App');
     assert.ok(host.querySelector('.ws-workbench.ws-no-sidebar'), 'Workbench should use single-sidebar layout');
 
-    // Inline 2-pill toggle (All | Active Project) in sidebar switches to project tree mode
+    // Inline 2-pill toggle (All | Active Project) in sidebar uses concise "Chats" label and switches to project tree mode
+    const convHeaderOnChat = sidebar.querySelector('.sidebar-section-header > span');
+    assert.equal(
+      convHeaderOnChat?.textContent?.trim(),
+      'Chats',
+      'Expected concise Chats header label when scope toggle is rendered'
+    );
     const projectScopeTab = [...sidebar.querySelectorAll('.sb-scope-pill')].find((b) =>
       b.textContent?.includes('Active Project')
     ) as HTMLButtonElement;
@@ -242,4 +252,80 @@ test('App renders unified single sidebar (no icon rail, no project dropdown, no 
     globalThis.fetch = originalFetch;
     await ctx.unmount();
   }
+});
+
+function extractCssBlock(css: string, selector: string): string {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = css.match(new RegExp(`(?:^|\\n)${escaped}\\s*\\{([\\s\\S]*?)\\n\\}`));
+  assert.ok(match, `Missing CSS rule block for "${selector}"`);
+  return match[1];
+}
+
+test('style.css enforces unified sidebar height bounds, non-shrinking flex scroll sections, specificity, and mobile drawer padding', () => {
+  const css = readFileSync(join(process.cwd(), 'src/web/style.css'), 'utf8');
+
+  // 1. Desktop shell & sidebar bounded to 100dvh viewport row
+  const shellRule = extractCssBlock(css, '.shell');
+  assert.match(shellRule, /grid-template-rows:\s*minmax\(0,\s*1fr\);/);
+
+  const sidebarRule = extractCssBlock(css, '.sidebar');
+  assert.match(sidebarRule, /height:\s*100%;/);
+  assert.match(sidebarRule, /min-height:\s*0;/);
+  assert.match(sidebarRule, /overflow:\s*hidden;/);
+  assert.doesNotMatch(sidebarRule, /overflow:\s*visible;/);
+
+  const workspaceMainRule = extractCssBlock(css, '.workspace-main');
+  assert.match(workspaceMainRule, /height:\s*100%;/);
+  assert.match(workspaceMainRule, /min-height:\s*0;/);
+
+  const workspaceMainFillRule = extractCssBlock(css, '.workspace-main-assistant,\n.workspace-main-fill');
+  assert.match(workspaceMainFillRule, /height:\s*100%;/);
+  assert.match(workspaceMainFillRule, /min-height:\s*0;/);
+
+  // 2. Non-shrinking sidebar chrome & scrollable sections inside .sidebar-scroll
+  const sidebarScrollRule = extractCssBlock(css, '.sidebar-scroll');
+  assert.match(sidebarScrollRule, /overscroll-behavior:\s*contain;/);
+
+  const sidebarScrollChildrenRule = extractCssBlock(css, '.sidebar-scroll > *');
+  assert.match(sidebarScrollChildrenRule, /flex-shrink:\s*0;/);
+
+  const sidebarSectionRule = extractCssBlock(css, '.sidebar-section');
+  assert.match(sidebarSectionRule, /flex-shrink:\s*0;/);
+
+  const sidebarTopRule = extractCssBlock(css, '.sidebar-top');
+  assert.match(sidebarTopRule, /flex-shrink:\s*0;/);
+
+  const sidebarSearchRule = extractCssBlock(css, '.sidebar-search');
+  assert.match(sidebarSearchRule, /flex-shrink:\s*0;/);
+
+  const sidebarFooterRule = extractCssBlock(css, '.sidebar-footer');
+  assert.match(sidebarFooterRule, /flex-shrink:\s*0;/);
+  assert.match(sidebarFooterRule, /gap:\s*8px;/);
+
+  const userAvatarRule = extractCssBlock(css, '.user-avatar');
+  assert.match(userAvatarRule, /flex-shrink:\s*0;/);
+
+  // 3. Header & scope toggle single-line protection
+  const sectionHeaderRule = extractCssBlock(css, '.sidebar-section-header');
+  assert.match(sectionHeaderRule, /gap:\s*6px;/);
+  assert.match(sectionHeaderRule, /min-width:\s*0;/);
+
+  const scopeToggleRule = extractCssBlock(css, '.sb-scope-toggle');
+  assert.match(scopeToggleRule, /flex-shrink:\s*0;/);
+
+  // 4. .icon-btn.sb-new-chat-btn specificity beats .icon-btn
+  const newChatBtnRule = extractCssBlock(css, '.icon-btn.sb-new-chat-btn');
+  assert.match(newChatBtnRule, /background:\s*var\(--accent-soft\);/);
+  const newChatBtnHoverRule = extractCssBlock(css, '.icon-btn.sb-new-chat-btn:hover:not(:disabled)');
+  assert.match(newChatBtnHoverRule, /background:\s*var\(--accent\);/);
+  assert.doesNotMatch(css, /(?:^|\n)\.sb-new-chat-btn\s*\{/);
+
+  // 5. Mobile drawer preserves padding while sliding off-screen
+  const mobileMediaMatch = css.match(/@media\s*\(max-width:\s*820px\)\s*\{([\s\S]*?)\n\}/);
+  assert.ok(mobileMediaMatch, 'Missing @media (max-width: 820px) block');
+  const mobileCollapsedMatch = mobileMediaMatch[1].match(
+    /\.shell\.sidebar-collapsed\s+\.sidebar\s*\{([\s\S]*?)\}/
+  );
+  assert.ok(mobileCollapsedMatch, 'Missing mobile .shell.sidebar-collapsed .sidebar rule');
+  assert.match(mobileCollapsedMatch[1], /padding:\s*10px;/);
 });

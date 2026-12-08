@@ -179,6 +179,7 @@ h1, h2, h3, h4, p {
 .shell {
   display: grid;
   grid-template-columns: 264px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   height: 100vh;
   height: 100dvh;
   overflow: hidden;
@@ -281,7 +282,9 @@ h1, h2, h3, h4, p {
   flex-direction: column;
   padding: 10px;
   gap: 8px;
-  overflow: visible;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
   user-select: none;
   min-width: 0;
   z-index: 30;
@@ -353,6 +356,7 @@ h1, h2, h3, h4, p {
   align-items: center;
   justify-content: space-between;
   padding: 2px 4px;
+  flex-shrink: 0;
 }
 
 .brand-btn {
@@ -391,6 +395,7 @@ h1, h2, h3, h4, p {
   color: var(--muted);
   cursor: pointer;
   font-size: 12.5px;
+  flex-shrink: 0;
   transition: border-color 0.12s, color 0.12s;
 }
 .sidebar-search:hover {
@@ -480,6 +485,7 @@ h1, h2, h3, h4, p {
   padding-top: 6px;
   border-top: 1px solid var(--line);
   min-height: 0;
+  flex-shrink: 0;
 }
 .sidebar-section-grow {
   flex: 1;
@@ -489,12 +495,21 @@ h1, h2, h3, h4, p {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
   padding: 2px 8px;
   font-size: 11px;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--muted);
+}
+.sidebar-section-header > span,
+.sidebar-section-header > .sb-section-link {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .sidebar-session-list {
   display: flex;
@@ -545,19 +560,23 @@ h1, h2, h3, h4, p {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 10px;
   padding-right: 2px;
   margin-right: -2px;
 }
+.sidebar-scroll > * {
+  flex-shrink: 0;
+}
 
-.sb-new-chat-btn {
+.icon-btn.sb-new-chat-btn {
   color: var(--text);
   background: var(--accent-soft);
   border: 1px solid var(--accent-line);
 }
-.sb-new-chat-btn:hover {
+.icon-btn.sb-new-chat-btn:hover:not(:disabled) {
   background: var(--accent);
   color: var(--on-accent);
   border-color: var(--accent);
@@ -629,6 +648,7 @@ h1, h2, h3, h4, p {
   background: var(--bg);
   border: 1px solid var(--line);
   max-width: 152px;
+  flex-shrink: 0;
 }
 
 .sb-scope-pill {
@@ -1056,8 +1076,13 @@ h1, h2, h3, h4, p {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   padding-top: 8px;
   border-top: 1px solid var(--line);
+  flex-shrink: 0;
+}
+.sidebar-footer .toolbar-actions {
+  flex-shrink: 0;
 }
 .user-pill {
   display: flex;
@@ -1076,6 +1101,7 @@ h1, h2, h3, h4, p {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
 }
 .user-meta {
   display: flex;
@@ -1096,7 +1122,8 @@ h1, h2, h3, h4, p {
 
 /* ---------- Main Workspace Container ---------- */
 .workspace-main {
-  height: 100vh;
+  height: 100%;
+  min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -1105,7 +1132,8 @@ h1, h2, h3, h4, p {
 .workspace-main-assistant,
 .workspace-main-fill {
   overflow: hidden;
-  height: 100vh;
+  height: 100%;
+  min-height: 0;
 }
 .workspace-main-fill > .session-page {
   height: 100%;
@@ -3042,6 +3070,7 @@ h1, h2, h3, h4, p {
   }
 
   .shell.sidebar-collapsed .sidebar {
+    padding: 10px;
     transform: translateX(-104%);
     box-shadow: none;
   }

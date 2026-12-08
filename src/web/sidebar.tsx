@@ -560,10 +560,10 @@ export function UnifiedSidebar({
           })}
         </nav>
 
-        {/* 4. Continue Working / Conversations */}
+        {/* 4. Continue Working / Chats */}
         <div className="sidebar-section">
           <div className="sidebar-section-header">
-            <span>{effectiveConvScope === 'project' ? 'Conversations' : 'Continue Working'}</span>
+            <span>{isChatPage && activeChatProjectId ? 'Chats' : 'Continue Working'}</span>
             {isChatPage && activeChatProjectId ? (
               <div className="sb-scope-toggle" role="tablist" aria-label="Conversation scope">
                 <button

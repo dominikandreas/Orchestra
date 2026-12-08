@@ -11,7 +11,6 @@ import { commitId } from './git-process.js';
 import { startSandbox, dockerExec, stopSandbox } from './docker.js';
 import { defaultSandboxImage } from './sandbox-image.js';
 
-const FINGERPRINT_TARGETS = ['src', 'scripts', 'dist', 'package.json', 'bun.lock'];
 const startupSha = git(resolve('.'), 'rev-parse', 'HEAD').catch(() => undefined);
 
 function canRestartHost(): boolean {
@@ -127,7 +126,10 @@ export async function releaseFingerprint(path: string) {
       hash.update(await readFile(full));
     }
   }
-  for (const name of FINGERPRINT_TARGETS) {
+  const lockfiles = existsSync(join(path, 'bun.lock'))
+    ? ['bun.lock']
+    : ['package-lock.json', join('node_modules', '.package-lock.json')];
+  for (const name of ['src', 'scripts', 'dist', 'package.json', ...lockfiles]) {
     if (existsSync(join(path, name))) await walk(name);
   }
   return hash.digest('hex');

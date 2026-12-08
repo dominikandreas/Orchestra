@@ -322,7 +322,7 @@ test('docker startSandbox mounts per-scope npm-cache only for writable sandboxes
   assert.equal(lines.length, 2);
   // Each start is followed by a host-side proof against the container's actual mount
   // table; no command is executed inside the container itself.
-  assert.equal((await allLines()).filter((l) => l.startsWith('inspect --format {"Mounts":{{json .Mounts}},"Tmpfs":{{json .HostConfig.Tmpfs}}') && l.includes(' test-')).length, 2);
+  assert.equal((await allLines()).filter((l) => l.startsWith('inspect --format {"Mounts":{{json .Mounts}},"HostConfig":{{json .HostConfig}}') && l.includes(' test-')).length, 2);
   assert.ok(!(await allLines()).some((l) => l.startsWith('exec ')), 'sandbox startup must not exec inside the container');
   for (const line of lines) {
    assert.ok(line.includes('type=bind,source=/dev/null,target=/workspace/.git,readonly'));

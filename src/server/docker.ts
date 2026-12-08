@@ -114,7 +114,7 @@ export async function withSandboxLocks<T>(keys: string[], fn: () => Promise<T>):
  }
 }
 
-const SANDBOX_INSPECT_FORMAT = '{"Mounts":{{json .Mounts}},"Tmpfs":{{json .HostConfig.Tmpfs}},"Pid":{{.State.Pid}},"Running":{{.State.Running}},"Id":{{json .Id}}}';
+const SANDBOX_INSPECT_FORMAT = '{"Mounts":{{json .Mounts}},"HostConfig":{{json .HostConfig}},"Pid":{{.State.Pid}},"Running":{{.State.Running}},"Id":{{json .Id}}}';
 
 function unescapeMountinfoPath(p: string): string {
  return p.replace(/\\([0-7]{3})/g, (_, oct) => String.fromCharCode(parseInt(oct, 8)));
@@ -194,7 +194,10 @@ export function verifyGitMaskMounts(
  if (!Array.isArray(mounts)) {
   throw Error('Sandbox Git mask verification failed: unreadable container mounts');
  }
- const rawTmpfs = parsed.Tmpfs ?? null;
+ if (parsed.HostConfig !== undefined && parsed.HostConfig !== null && (typeof parsed.HostConfig !== 'object' || Array.isArray(parsed.HostConfig))) {
+  throw Error('Sandbox Git mask verification failed: unreadable container tmpfs configuration');
+ }
+ const rawTmpfs = parsed.Tmpfs ?? parsed.HostConfig?.Tmpfs ?? null;
  if (rawTmpfs !== null && (typeof rawTmpfs !== 'object' || Array.isArray(rawTmpfs))) {
   throw Error('Sandbox Git mask verification failed: unreadable container tmpfs configuration');
  }

@@ -383,7 +383,7 @@ test('startSandbox always masks /workspace/.git (dir, file, missing) and rejects
     assert.deepEqual(kinds, { dir: 2, file: 2, missing: 2 });
     // Every start is followed by a host-side proof against the container's actual
     // mount table; no command is executed inside the container itself.
-    const verifies = (await logLines(log)).filter((l) => l.startsWith('inspect --format {"Mounts":{{json .Mounts}},"Tmpfs":{{json .HostConfig.Tmpfs}}') && l.includes(' mask-'));
+    const verifies = (await logLines(log)).filter((l) => l.startsWith('inspect --format {"Mounts":{{json .Mounts}},"HostConfig":{{json .HostConfig}}') && l.includes(' mask-'));
     assert.equal(verifies.length, 6);
     assert.ok(!(await logLines(log)).some((l) => l.startsWith('exec ')), 'sandbox startup must not exec inside the container');
 
@@ -509,8 +509,37 @@ test('verifyGitMaskMounts validates HostConfig.Tmpfs exact options, Mounts, Runn
     '11 10 0:5 /null /workspace/.git ro,nosuid,relatime - devtmpfs udev rw'
   ].join('\n');
 
+  const validHostConfigTmpfsInspect = JSON.stringify({
+    Mounts: [{ Type: 'bind', Source: ws, Destination: '/workspace', RW: true }],
+    HostConfig: { Tmpfs: { '/workspace/.git': 'ro,noexec,nosuid,nodev' } },
+    Pid: 0,
+    Running: true
+  });
+  const validHostConfigFileInspect = JSON.stringify({
+    Mounts: [
+      { Type: 'bind', Source: ws, Destination: '/workspace', RW: true },
+      { Type: 'bind', Source: '/dev/null', Destination: '/workspace/.git', Mode: '', RW: false }
+    ],
+    HostConfig: { NetworkMode: 'none' },
+    Pid: 0,
+    Running: true
+  });
+
   dockerMod.verifyGitMaskMounts(validTmpfsInspect, ws, { expectedKind: 'tmpfs', mountinfo: validTmpfsMountinfo });
   dockerMod.verifyGitMaskMounts(validFileInspect, ws, { expectedKind: 'file', mountinfo: validFileMountinfo });
+  dockerMod.verifyGitMaskMounts(validHostConfigTmpfsInspect, ws, { expectedKind: 'tmpfs', mountinfo: validTmpfsMountinfo });
+  dockerMod.verifyGitMaskMounts(validHostConfigFileInspect, ws, { expectedKind: 'file', mountinfo: validFileMountinfo });
+  assert.throws(() => dockerMod.verifyGitMaskMounts(validHostConfigTmpfsInspect, ws, { expectedKind: 'file' }), /mask verification failed/);
+  assert.throws(() => dockerMod.verifyGitMaskMounts(validHostConfigFileInspect, ws, { expectedKind: 'tmpfs' }), /mask verification failed/);
+  for (const badHostConfig of [
+    { HostConfig: { Tmpfs: 'ro,noexec,nosuid,nodev' } },
+    { HostConfig: { Tmpfs: [] } },
+    { HostConfig: { Tmpfs: { '/workspace/.git': 'ro' } } },
+    { HostConfig: 'invalid' }
+  ]) {
+    const badInspect = JSON.stringify({ Mounts: [], ...badHostConfig, Running: true });
+    assert.throws(() => dockerMod.verifyGitMaskMounts(badInspect, ws, { expectedKind: 'tmpfs' }), /mask verification failed/);
+  }
 
   // Incomplete or writable tmpfs options must fail closed.
   for (const badOpts of ['ro', 'ro,nosuid,nodev', 'rw,noexec,nosuid,nodev', 'ro,rw,noexec,nosuid,nodev', '']) {
@@ -715,5 +744,34 @@ exit 0
     await mkdir(join(repo, '.git'), { recursive: true });
     await assert.rejects(dockerMod.startSandbox('mask-run-fail', repo, 'node:24-bookworm', true));
     assert.ok((await logLines(log)).includes('rm -f mask-run-fail'), 'failed docker run must clean up any created container');
+  });
+});
+
+test('startSandbox accepts real-Docker HostConfig inspect output with and without Tmpfs key', async () => {
+  await withMockDocker(`printf '%s\\n' "$*" >> $LOG
+if [ "$1" = "inspect" ]; then
+ case "$4" in
+  hc-file) printf '{"Mounts":[{"Type":"bind","Source":"/dev/null","Destination":"/workspace/.git","Mode":"","RW":false}],"HostConfig":{"NetworkMode":"none"},"Pid":0,"Running":true,"Id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}' ;;
+  *) printf '{"Mounts":[],"HostConfig":{"Tmpfs":{"/workspace/.git":"ro,noexec,nosuid,nodev"}},"Pid":0,"Running":true,"Id":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}' ;;
+ esac
+fi
+exit 0
+`, async (log, root) => {
+    const fileRepo = join(root, 'hc-file-repo');
+    await mkdir(fileRepo, { recursive: true });
+    await writeFile(join(fileRepo, '.git'), 'gitdir: /somewhere/bare/worktrees/w1\n');
+
+    const dirRepo = join(root, 'hc-dir-repo');
+    await mkdir(join(dirRepo, '.git'), { recursive: true });
+
+    await dockerMod.startSandbox('hc-file', fileRepo, 'node:24-bookworm', true);
+    await dockerMod.startSandbox('hc-dir', dirRepo, 'node:24-bookworm', true);
+
+    const inspects = (await logLines(log)).filter((l) => l.startsWith('inspect --format '));
+    assert.equal(inspects.length, 2);
+    for (const line of inspects) {
+      assert.ok(!line.includes('.HostConfig.Tmpfs'), 'inspect template must not index .HostConfig.Tmpfs directly');
+      assert.ok(line.includes('"HostConfig":{{json .HostConfig}}'));
+    }
   });
 });

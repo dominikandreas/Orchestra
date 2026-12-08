@@ -249,18 +249,19 @@ export async function pruneOrphanDirsPass(
     }
   }
 
-  // 6. Orphan repo npm-cache dirs (always preserve self/self-release/default)
-  const npmCacheDir = join(dataDir, 'npm-cache');
-  if (existsSync(npmCacheDir)) {
-    const liveCacheKeys = new Set([
-      'self',
-      'self-release',
-      'default',
-      ...all('repos').map((r) => sanitizeCacheKey(r.id))
-    ]);
-    for (const name of readdirSync(npmCacheDir)) {
+  // 6. Orphan repo bun-cache and npm-cache dirs (always preserve self/self-release/default)
+  const liveCacheKeys = new Set([
+    'self',
+    'self-release',
+    'default',
+    ...all('repos').map((r) => sanitizeCacheKey(r.id))
+  ]);
+  for (const cacheName of ['bun-cache', 'npm-cache']) {
+    const cacheDir = join(dataDir, cacheName);
+    if (!existsSync(cacheDir)) continue;
+    for (const name of readdirSync(cacheDir)) {
       if (!liveCacheKeys.has(name)) {
-        await removeIfOld(join(npmCacheDir, name));
+        await removeIfOld(join(cacheDir, name));
       }
     }
   }

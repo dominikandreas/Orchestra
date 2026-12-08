@@ -146,6 +146,7 @@ export interface MaintenanceStorageUsage {
     reposCount: number;
     sessionsBytes: number;
     externalRunsBytes: number;
+    bunCacheBytes: number;
     npmCacheBytes: number;
     adminPiBytes: number;
     workspaceSessionsBytes: number;
@@ -401,6 +402,7 @@ export async function computeStorageUsage(): Promise<MaintenanceStorageUsage> {
     repos,
     sessions,
     externalRuns,
+    bunCache,
     npmCache,
     adminPi,
     workspaceSessions,
@@ -412,6 +414,7 @@ export async function computeStorageUsage(): Promise<MaintenanceStorageUsage> {
     measurePathStats(join(dataDir, 'repos')),
     measurePathStats(join(dataDir, 'sessions')),
     measurePathStats(join(dataDir, 'external-runs')),
+    measurePathStats(join(dataDir, 'bun-cache')),
     measurePathStats(join(dataDir, 'npm-cache')),
     measurePathStats(join(dataDir, 'admin-pi')),
     measurePathStats(join(dataDir, 'workspace-sessions')),
@@ -426,6 +429,7 @@ export async function computeStorageUsage(): Promise<MaintenanceStorageUsage> {
     repos.bytes +
     sessions.bytes +
     externalRuns.bytes +
+    bunCache.bytes +
     npmCache.bytes +
     adminPi.bytes +
     workspaceSessions.bytes +
@@ -446,6 +450,7 @@ export async function computeStorageUsage(): Promise<MaintenanceStorageUsage> {
       reposCount: repos.entries,
       sessionsBytes: sessions.bytes,
       externalRunsBytes: externalRuns.bytes,
+      bunCacheBytes: bunCache.bytes,
       npmCacheBytes: npmCache.bytes,
       adminPiBytes: adminPi.bytes,
       workspaceSessionsBytes: workspaceSessions.bytes,

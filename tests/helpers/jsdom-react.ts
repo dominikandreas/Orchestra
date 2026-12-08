@@ -253,3 +253,55 @@ export async function mountWithJsdom(
 
   return ctx;
 }
+
+export interface FakeIntervals {
+  tick: (ms: number) => void;
+  restore: () => void;
+}
+
+/**
+ * Deterministic fake setInterval/clearInterval controller leaving setTimeout real
+ * (required by React act() and explicit short waits in UI tests).
+ */
+export function installFakeIntervals(): FakeIntervals {
+  const origSetInterval = globalThis.setInterval;
+  const origClearInterval = globalThis.clearInterval;
+  let nextId = 1;
+  let now = 0;
+  const timers = new Map<number, { id: number; cb: (...args: any[]) => unknown; ms: number; nextRun: number; args: any[] }>();
+
+  (globalThis as any).setInterval = (cb: any, ms?: number, ...args: any[]) => {
+    const id = nextId++;
+    const intervalMs = Math.max(1, Number(ms) || 1);
+    const fn = typeof cb === 'function' ? cb : () => {};
+    timers.set(id, { id, cb: fn, ms: intervalMs, nextRun: now + intervalMs, args });
+    return id as any;
+  };
+  (globalThis as any).clearInterval = (id: any) => {
+    timers.delete(Number(id));
+  };
+
+  return {
+    tick(ms: number) {
+      const target = now + Math.max(0, ms);
+      while (true) {
+        let earliest: { id: number; cb: (...args: any[]) => unknown; ms: number; nextRun: number; args: any[] } | undefined;
+        for (const entry of timers.values()) {
+          if (entry.nextRun <= target && (!earliest || entry.nextRun < earliest.nextRun || (entry.nextRun === earliest.nextRun && entry.id < earliest.id))) {
+            earliest = entry;
+          }
+        }
+        if (!earliest) break;
+        now = earliest.nextRun;
+        earliest.nextRun += earliest.ms;
+        earliest.cb(...earliest.args);
+      }
+      now = target;
+    },
+    restore() {
+      timers.clear();
+      globalThis.setInterval = origSetInterval;
+      globalThis.clearInterval = origClearInterval;
+    }
+  };
+}

@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -18,7 +18,7 @@ let adminUser: any;
 let project: any;
 let adminDeviceToken: string;
 
-test.before(async () => {
+before(async () => {
   root = await mkdtemp(join(tmpdir(), 'orchestra-mcp-test-'));
   app = await createApp();
   await app.ready();
@@ -34,7 +34,7 @@ test.before(async () => {
   s.redeemInvite(regularInvite.token, 'Dev Tester');
 });
 
-test.after(async () => {
+after(async () => {
   await app?.close();
   s.db.close();
   await rm(root, { recursive: true, force: true }).catch(() => {});

@@ -1,4 +1,4 @@
-FROM node:24-bookworm
+FROM oven/bun:1.4.5-debian
 RUN apt-get update \
  && apt-get install -y --no-install-recommends chromium fonts-liberation xvfb \
  && rm -rf /var/lib/apt/lists/*

@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, writeFileSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
+import { isSqliteBusyError } from './store/sqlite-errors.js';
 
 /**
  * Lifetime-exclusive owner lock for a data directory.
@@ -26,10 +27,7 @@ export interface OwnerLock {
 export const OWNER_LOCK_FILE = 'owner.lock';
 export const OWNER_INFO_FILE = 'owner.json';
 
-function isBusy(err: unknown): boolean {
-  const code = (err as { errcode?: number }).errcode;
-  return typeof code === 'number' && (code & 0xff) === 5;
-}
+
 
 /** Returns the held lock or null when another live process owns the directory. */
 export function tryAcquireOwnerLock(dataDir: string, role = 'server'): OwnerLock | null {
@@ -41,7 +39,7 @@ export function tryAcquireOwnerLock(dataDir: string, role = 'server'): OwnerLock
     lockDb.exec('BEGIN EXCLUSIVE');
   } catch (err) {
     try { lockDb.close(); } catch {}
-    if (isBusy(err)) return null;
+    if (isSqliteBusyError(err)) return null;
     throw err;
   }
   const info = join(dataDir, OWNER_INFO_FILE);

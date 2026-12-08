@@ -106,7 +106,7 @@ export function ConfigureRepoModal({repo,onboarding=false,onClose}:{repo:Item,on
  const [testCommand,setTestCommand]=useState(repo.testCommand||'');
  const [previewCommand,setPreviewCommand]=useState(repo.previewCommand||'');
  const [port,setPort]=useState(repo.port||5173);
- const [image,setImage]=useState(repo.image||'node:24-bookworm');
+ const [image,setImage]=useState(repo.image||'oven/bun:1.4.5-debian');
  const [requireReview,setRequireReview]=useState(repo.requireReview??true);
  const {busy,error,submit}=useSubmit();
 
@@ -255,15 +255,15 @@ export function ConfigureRepoModal({repo,onboarding=false,onClose}:{repo:Item,on
    </div>
    <div className="form-grid-2">
     <Field label="Test command">
-     <input value={testCommand} onChange={e=>setTestCommand(e.target.value)} placeholder="npm ci && npm test"/>
+     <input value={testCommand} onChange={e=>setTestCommand(e.target.value)} placeholder="bun install --frozen-lockfile && bun run test"/>
     </Field>
     <Field label="Deployment command">
-     <input value={previewCommand} onChange={e=>setPreviewCommand(e.target.value)} placeholder="npm ci && npm run dev -- --host 0.0.0.0"/>
+     <input value={previewCommand} onChange={e=>setPreviewCommand(e.target.value)} placeholder="bun install --frozen-lockfile && bun run dev -- --host 0.0.0.0"/>
     </Field>
    </div>
    <div className="form-grid-2">
     <Field label="Container image">
-     <input value={image} onChange={e=>setImage(e.target.value)} placeholder="node:24-bookworm"/>
+     <input value={image} onChange={e=>setImage(e.target.value)} placeholder="oven/bun:1.4.5-debian"/>
     </Field>
     <Field label="Container port">
      <input type="number" value={port} onChange={e=>setPort(Number(e.target.value))}/>

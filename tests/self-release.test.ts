@@ -31,13 +31,12 @@ async function initGitRepo(dir: string, files: Record<string, string>) {
 }
 
 async function linkNodeModulesWithLock(targetDir: string, lockContent: string) {
+  await writeFile(join(targetDir, 'bun.lock'), lockContent);
   const nm = join(targetDir, 'node_modules');
   await mkdir(nm, { recursive: true });
-  await writeFile(join(nm, '.package-lock.json'), lockContent);
   const hostNm = join(process.cwd(), 'node_modules');
   if (existsSync(hostNm)) {
     for (const entry of await readdir(hostNm)) {
-      if (entry === '.package-lock.json') continue;
       await symlink(join(hostNm, entry), join(nm, entry));
     }
   }
@@ -146,7 +145,7 @@ test('runDockerVerification preserves adminActions.log and redacts secrets on pa
   }
 });
 
-test('restartApp restarts service without running npm run build', async () => {
+test('restartApp restarts service without running build', async () => {
   const owner = s.put('users', { role: 'owner' });
   const calls: Array<{ exe: string; args: string[]; cwd?: string }> = [];
   const res = await self.restartApp(owner.id, {
@@ -161,7 +160,7 @@ test('restartApp restarts service without running npm run build', async () => {
   assert.equal(calls.length, 1);
   assert.equal(calls[0].exe, 'systemctl');
   assert.deepEqual(calls[0].args, ['--user', 'restart', 'orchestra-workspace.service']);
-  assert.ok(!calls.some((c) => c.exe === 'npm' || c.args.includes('build')));
+  assert.ok(!calls.some((c) => c.exe === 'bun' || c.exe === 'npm' || c.args.includes('build')));
 });
 
 test('fast releaseFingerprint skips unrelated node_modules, detects lockfile changes, and avoids double hashing', async () => {
@@ -175,8 +174,7 @@ test('fast releaseFingerprint skips unrelated node_modules, detects lockfile cha
   await writeFile(join(fpDir, 'scripts', 's.mjs'), '// s');
   await writeFile(join(fpDir, 'dist', 'bundle.js'), '// d');
   await writeFile(join(fpDir, 'package.json'), '{"name":"fp"}\n');
-  await writeFile(join(fpDir, 'package-lock.json'), '{"lockfileVersion":3}\n');
-  await writeFile(join(fpDir, 'node_modules', '.package-lock.json'), '{"lockfileVersion":3,"packages":{}}\n');
+  await writeFile(join(fpDir, 'bun.lock'), '{"lockfileVersion":1}\n');
   await writeFile(join(fpDir, 'node_modules', 'pkg', 'index.js'), 'module.exports = 1;');
   const trapFile = join(fpDir, 'node_modules', 'trap', 'unreadable');
   await writeFile(trapFile, 'secret');
@@ -187,7 +185,7 @@ test('fast releaseFingerprint skips unrelated node_modules, detects lockfile cha
     await writeFile(join(fpDir, 'node_modules', 'pkg', 'index.js'), 'module.exports = 2;');
     assert.equal(await self.releaseFingerprint(fpDir), d1);
 
-    await writeFile(join(fpDir, 'node_modules', '.package-lock.json'), '{"lockfileVersion":3,"packages":{"x":{}}}\n');
+    await writeFile(join(fpDir, 'bun.lock'), '{"lockfileVersion":1,"packages":{"x":[]}}\n');
     assert.notEqual(await self.releaseFingerprint(fpDir), d1);
   } finally {
     await chmod(trapFile, 0o644);

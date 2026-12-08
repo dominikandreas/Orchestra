@@ -21,7 +21,7 @@ test('concurrent checkout initialization publishes once and cleans losing and fa
   await writeFile(join(bin,'git'),`#!/bin/sh\n"${git}" "$@" || exit $?\ntouch "$BARRIER/$$"\nn=0\nwhile [ "$(ls "$BARRIER" | wc -l)" -lt 2 ]; do n=$((n+1)); [ "$n" -lt 500 ] || exit 1; sleep 0.02; done\n`,{mode:0o755});
   const script=`import { initializeWorkspaceCheckout } from ${JSON.stringify(resolve('src/server/workspace-data.ts'))}; await initializeWorkspaceCheckout(process.argv[1],process.argv[2]);`;
   const run=(id:string)=>new Promise<void>((ok,fail)=>{
-   const child=spawn(process.execPath,['--import','tsx','--input-type=module','-e',script,checkout,source],{env:{...process.env,PATH:`${bin}:${process.env.PATH}`,BARRIER:barrier,ORCHESTRA_DATA_DIR:join(root,'data-'+id),RELAY_DATA_DIR:join(root,'data-'+id),NODE_ENV:'test'}});
+   const child=spawn(process.execPath,['-e',script,checkout,source],{env:{...process.env,PATH:`${bin}:${process.env.PATH}`,BARRIER:barrier,ORCHESTRA_DATA_DIR:join(root,'data-'+id),RELAY_DATA_DIR:join(root,'data-'+id),NODE_ENV:'test'}});
    let err=''; child.stderr.on('data',d=>err+=d); child.on('error',fail); child.on('close',code=>code===0?ok():fail(Error(`child exited ${code}: ${err}`)));
   });
   await Promise.all([run('one'),run('two')]);

@@ -255,8 +255,11 @@ export async function deleteRepoCascade(repo: Row): Promise<void> {
   }
   const checkoutsDir = join(dataDir, 'workspace-checkouts');
   await removeMatchingPrefixes(checkoutsDir, [safeSegment(repo.id)]);
-  const cacheDir = join(dataDir, 'npm-cache', sanitizeCacheKey(repo.id));
-  await rm(cacheDir, { recursive: true, force: true }).catch(() => {});
+  const cacheKey = sanitizeCacheKey(repo.id);
+  await Promise.all([
+    rm(join(dataDir, 'bun-cache', cacheKey), { recursive: true, force: true }).catch(() => {}),
+    rm(join(dataDir, 'npm-cache', cacheKey), { recursive: true, force: true }).catch(() => {})
+  ]);
   del('repos', repo.id);
 }
 

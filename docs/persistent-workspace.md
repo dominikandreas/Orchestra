@@ -102,7 +102,7 @@ the same SQLite/data directory. Memory is local persistent storage, not a cloud 
 
 - Ten minutes per turn, fifty tool starts, 128 KiB command output, 128 KiB repository
   file tools, 64 KiB per memory file, twenty children per parent, six parent levels.
-- Sandbox requires an already-present `node:24-bookworm` Docker image and a working
+- Sandbox requires an already-present `oven/bun:1.4.5-debian` Docker image and a working
   local daemon. No pull, daemon setup or host fallback is performed. The shell has
   no network and mounts only the selected subproject, with Git metadata read-only
   when present. Model transport and application-owned scoped file/memory tools run
@@ -142,4 +142,4 @@ the same SQLite/data directory. Memory is local persistent storage, not a cloud 
 
 The pinned Pi SDK is exercised in tests against a deterministic loopback model, real SQLite, temporary Git repositories, and JSONL transcripts. Backend and runtime tests cover direct edits/resume, mapping boundaries (including broken symlinks), memory CAS/new-session isolation, child delegation/mailbox deduplication, exact command approval, provider/device/user/membership revocation, cancellation/subtree cancellation, tracked-process recovery, lease quarantine, unavailable sandbox, and additive export. Regression tests also cover first-turn mailbox delivery, identity switching, cancellation cleanup gating, administrator demotion during approved execution, oversized/FIFO/hardlinked files, pinned-parent symlink swaps, and large legacy imports.
 
-JSDOM frontend tests cover deep-link reload rendering, tree/parent return, attribution, escaped output, memory saves, viewer controls, explicit scope/identity/sandbox selection, mode unavailability, and stale responses. Credential and context tests reject ambient model-auth fallback and redact known stored connection secrets before model requests. Full Docker integration requires a host with Docker and the `node:24-bookworm` image (`ORCHESTRA_DOCKER_TEST=1 npm test`).
+JSDOM frontend tests cover deep-link reload rendering, tree/parent return, attribution, escaped output, memory saves, viewer controls, explicit scope/identity/sandbox selection, mode unavailability, and stale responses. Credential and context tests reject ambient model-auth fallback and redact known stored connection secrets before model requests. Full Docker integration requires a host with Docker and the `oven/bun:1.4.5-debian` image (`ORCHESTRA_DOCKER_TEST=1 bun run test`).

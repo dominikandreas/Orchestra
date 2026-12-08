@@ -11,12 +11,12 @@ import { commitId } from './git-process.js';
 import { startSandbox, dockerExec, stopSandbox } from './docker.js';
 import { defaultSandboxImage } from './sandbox-image.js';
 
-const FINGERPRINT_TARGETS = ['src', 'scripts', 'dist', 'package.json', 'package-lock.json', join('node_modules', '.package-lock.json')];
+const FINGERPRINT_TARGETS = ['src', 'scripts', 'dist', 'package.json', 'bun.lock'];
 const startupSha = git(resolve('.'), 'rev-parse', 'HEAD').catch(() => undefined);
 
 function canRestartHost(): boolean {
   if (process.env.NODE_ENV === 'test') return false;
-  if (process.execArgv.includes('--test') || Boolean(process.env.NODE_TEST_CONTEXT)) return false;
+  if (process.execArgv.includes('--test') || Boolean(process.env.NODE_TEST_CONTEXT) || Boolean(process.env.BUN_TEST)) return false;
   const temp = tmpdir();
   if (resolve(dataDir).startsWith(resolve(temp))) return false;
   const dataDirEnv = process.env.ORCHESTRA_DATA_DIR || process.env.RELAY_DATA_DIR;
@@ -55,7 +55,7 @@ export async function registerSelf() {
   if (existing) return existing;
   const source = join(dataDir, 'self-source');
   await mkdir(source, { recursive: true });
-  for (const file of ['src', 'tests', 'scripts', 'package.json', 'package-lock.json', 'tsconfig.json', 'vite.config.ts', 'index.html', '.gitignore', 'README.md']) {
+  for (const file of ['src', 'tests', 'scripts', 'package.json', 'bun.lock', 'tsconfig.json', 'tsconfig.base.json', 'tsconfig.node.json', 'tsconfig.test.json', 'tsconfig.web.json', 'eslint.config.mjs', 'vite.config.ts', 'index.html', '.gitignore', 'README.md']) {
     if (existsSync(resolve(file))) await cp(resolve(file), join(source, file), { recursive: true });
   }
   await command('git', ['init', '-b', 'main', source]);
@@ -65,7 +65,7 @@ export async function registerSelf() {
   await git(source, 'commit', '-m', 'Orchestra application baseline');
   const project = put('projects', { name: 'Orchestra', description: 'Improve this workspace through reviewed changes.' });
   const repo = await importRepository(source, 'orchestra-workspace', project.id);
-  return put('repos', { id: repo.id, self: true, testCommand: 'npm ci && npm test && npm run build', previewCommand: 'npm ci && npm exec vite -- --host 0.0.0.0', port: 5173 });
+  return put('repos', { id: repo.id, self: true, testCommand: 'bun install --frozen-lockfile && bun run test && bun run build', previewCommand: 'bun install --frozen-lockfile && bun --bun ./node_modules/.bin/vite --host 0.0.0.0', port: 5173 });
 }
 
 export async function prepareDeployment(changeId: string, actor: string) {
@@ -102,9 +102,9 @@ async function build(d: Row, repo: Row) {
     const path = await locked(repo.id, () => createWorktree(repo, `release-${d.id}`, d.sha, undefined, { detached: true }));
     put('releases', { id: d.id, path });
     await startSandbox(name, path, defaultSandboxImage(), false, { cacheKey: 'self-release' });
-    const r = await dockerExec(name, 'npm ci && npm run build && ORCHESTRA_TEST_CONCURRENCY=2 npm test', (b) => { log = (log + b.toString()).slice(-100000); put('releases', { id: d.id, log }); }, undefined, 1800);
+    const r = await dockerExec(name, 'bun install --frozen-lockfile && bun run build && ORCHESTRA_TEST_CONCURRENCY=2 bun run test', (b) => { log = (log + b.toString()).slice(-100000); put('releases', { id: d.id, log }); }, undefined, 1800);
     if (r.exitCode !== 0) throw Error('Release checks failed. The current version is still running.');
-    const health = await dockerExec(name, `RELAY_DATA_DIR=/tmp/orchestra-release-health node --import tsx --input-type=module -e 'const {createApp}=await import("./src/server/app.ts");const app=await createApp();await app.listen({host:"127.0.0.1",port:0});const response=await fetch(app.server.address()&&"http://127.0.0.1:"+app.server.address().port+"/api/health");if(!response.ok)throw Error("Release health check failed");await app.close();'`, (b) => { log = (log + b.toString()).slice(-100000); put('releases', { id: d.id, log }); }, undefined, 120);
+    const health = await dockerExec(name, `RELAY_DATA_DIR=/tmp/orchestra-release-health ORCHESTRA_DATA_DIR=/tmp/orchestra-release-health bun -e 'const {createApp}=await import("./src/server/app.ts");const app=await createApp();await app.listen({host:"127.0.0.1",port:0});const response=await fetch(app.server.address()&&"http://127.0.0.1:"+app.server.address().port+"/api/health");if(!response.ok)throw Error("Release health check failed");await app.close();'`, (b) => { log = (log + b.toString()).slice(-100000); put('releases', { id: d.id, log }); }, undefined, 120);
     if (health.exitCode !== 0) throw Error('Release HTTP health check failed');
     put('releases', { id: d.id, status: 'ready', evidenceSha: d.sha, artifactDigest: await releaseFingerprint(path), health: 'passed', verifiedAt: new Date().toISOString() });
   } catch (e) {
@@ -317,8 +317,10 @@ function spawnLogged(
 
 function summarizeTestOutput(output: string): string {
   const lines = output.split('\n');
-  const summaryLines = lines.filter((l) => l.startsWith('# ') && /(tests|suites|pass|fail|cancelled|skipped|duration_ms)/i.test(l));
-  if (summaryLines.length) return summaryLines.slice(-10).join('\n');
+  const bunLines = lines.filter((l) => /^\s*\d+\s+(pass|fail|skip|todo)\b/i.test(l) || /^Ran\s+\d+\s+tests?\s+across/i.test(l));
+  if (bunLines.length) return bunLines.slice(-10).join('\n');
+  const tapLines = lines.filter((l) => l.startsWith('# ') && /(tests|suites|pass|fail|cancelled|skipped|duration_ms)/i.test(l));
+  if (tapLines.length) return tapLines.slice(-10).join('\n');
   return output.slice(-1500);
 }
 
@@ -363,27 +365,47 @@ export async function runDockerVerification(
       workDir = join(tmpRoot, 'work');
       ephemeral = true;
       await git(repo.path, 'worktree', 'add', '--detach', workDir, options.sha);
-      if (existsSync(join(workDir, 'package-lock.json')) && !existsSync(join(workDir, 'node_modules'))) {
-        const cacheDir = join(dataDir, 'npm-cache', 'self-release');
-        await mkdir(cacheDir, { recursive: true, mode: 0o700 });
-        const npmEnv = {
-          ...process.env,
-          HOME: tmpHome,
-          TMPDIR: tmpRoot,
-          npm_config_cache: cacheDir,
-          npm_config_prefer_offline: 'true',
-          npm_config_fund: 'false',
-          npm_config_update_notifier: 'false'
-        };
-        const install = await spawnLogged('npm', ['ci'], {
-          cwd: workDir,
-          env: npmEnv,
-          timeoutSec: Math.min(options.timeout, 300),
-          onOutput: (out) => { put('adminActions', { id: actionId, log: String(redact(out)) }); }
-        });
-        combinedLog = String(redact(install.output.slice(-100000)));
-        put('adminActions', { id: actionId, log: combinedLog });
-        if (install.exitCode !== 0) throw Error(`npm ci exited ${install.exitCode}`);
+      if (!existsSync(join(workDir, 'node_modules'))) {
+        if (existsSync(join(workDir, 'bun.lock')) || existsSync(join(workDir, 'bun.lockb'))) {
+          const cacheDir = join(dataDir, 'bun-cache', 'self-release');
+          await mkdir(cacheDir, { recursive: true, mode: 0o700 });
+          const bunEnv = {
+            ...process.env,
+            HOME: tmpHome,
+            TMPDIR: tmpRoot,
+            BUN_INSTALL_CACHE_DIR: cacheDir
+          };
+          const install = await spawnLogged(process.execPath, ['install', '--frozen-lockfile'], {
+            cwd: workDir,
+            env: bunEnv,
+            timeoutSec: Math.min(options.timeout, 300),
+            onOutput: (out) => { put('adminActions', { id: actionId, log: String(redact(out)) }); }
+          });
+          combinedLog = String(redact(install.output.slice(-100000)));
+          put('adminActions', { id: actionId, log: combinedLog });
+          if (install.exitCode !== 0) throw Error(`bun install exited ${install.exitCode}`);
+        } else if (existsSync(join(workDir, 'package-lock.json'))) {
+          const cacheDir = join(dataDir, 'npm-cache', 'self-release');
+          await mkdir(cacheDir, { recursive: true, mode: 0o700 });
+          const npmEnv = {
+            ...process.env,
+            HOME: tmpHome,
+            TMPDIR: tmpRoot,
+            npm_config_cache: cacheDir,
+            npm_config_prefer_offline: 'true',
+            npm_config_fund: 'false',
+            npm_config_update_notifier: 'false'
+          };
+          const install = await spawnLogged('npm', ['ci'], {
+            cwd: workDir,
+            env: npmEnv,
+            timeoutSec: Math.min(options.timeout, 300),
+            onOutput: (out) => { put('adminActions', { id: actionId, log: String(redact(out)) }); }
+          });
+          combinedLog = String(redact(install.output.slice(-100000)));
+          put('adminActions', { id: actionId, log: combinedLog });
+          if (install.exitCode !== 0) throw Error(`npm ci exited ${install.exitCode}`);
+        }
       }
     }
 
@@ -423,11 +445,9 @@ export async function runDockerVerification(
     delete testEnv.NODE_TEST_CONTEXT;
     delete testEnv.NODE_TEST_ENTRYPOINT;
 
-    const tsxBin = join(workDir, 'node_modules', '.bin', 'tsx');
     const concurrency = options.suite === 'docker' ? 1 : 2;
-    const [exe, args] = existsSync(tsxBin)
-      ? [tsxBin, ['--test', `--test-concurrency=${concurrency}`, ...files]]
-      : [process.execPath, ['--import', import.meta.resolve('tsx'), '--test', `--test-concurrency=${concurrency}`, ...files]];
+    const exe = process.execPath;
+    const args = ['test', ...(concurrency > 1 ? [`--parallel=${concurrency}`] : ['--isolate']), `--timeout=${Math.max(60000, options.timeout * 1000)}`, ...files];
 
     const basePrefix = combinedLog ? `${combinedLog}\n` : '';
     const result = await spawnLogged(exe, args, {

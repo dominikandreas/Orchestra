@@ -506,7 +506,6 @@ async function startWorkerChild(jobId: string, binDir: string) {
   const { resolve } = await import('node:path');
   const messages: any[] = [];
   const child = fork(resolve('src/server/worker.ts'), [jobId], {
-    execArgv: ['--import', 'tsx'],
     env: {
       ...process.env,
       ORCHESTRA_DATA_DIR: dataRoot,
@@ -706,7 +705,7 @@ test('isolated worker rejects Agy and custom CLI providers for operators before 
   const log = join(dataRoot, 'worker-operator-policy-docker.log');
   await createFakeDocker(bin, log);
 
-  const repo = s.put('repos', { projectId: project.id, image: 'node:24-bookworm' });
+  const repo = s.put('repos', { projectId: project.id, image: 'oven/bun:1.4.5-debian' });
 
   // 1. Operator with an Agy connection is rejected via usable()/admin check before runtime or docker run
   const opAgyConn = s.put('connections', { provider: 'agy', ownerId: operatorUser.id, status: 'connected' });
@@ -769,7 +768,7 @@ test('isolated worker fails closed when CLI job author is disabled or demoted be
   const logPre = join(dataRoot, 'worker-demoted-pre-docker.log');
   await createFakeDocker(binPre, logPre);
 
-  const repo = s.put('repos', { projectId: project.id, image: 'node:24-bookworm' });
+  const repo = s.put('repos', { projectId: project.id, image: 'oven/bun:1.4.5-debian' });
   const extPath = join(dataRoot, 'worker-demote-ext.mjs');
   const cliInvokedMarker = join(dataRoot, 'worker-demote-cli-invoked.txt');
   await writeMockWorkerCliExtension(extPath, {
@@ -946,7 +945,7 @@ test('isolated worker allows active admin Agy job, starts sandbox, routes throug
   });
   const plugin = s.put('adminPlugins', { name: 'Worker Admin Agy Fixture', kind: 'extension', status: 'enabled', path: extPath });
   const conn = s.put('connections', { provider: 'agy', ownerId: adminUser.id, status: 'connected' });
-  const repo = s.put('repos', { projectId: project.id, image: 'node:24-bookworm' });
+  const repo = s.put('repos', { projectId: project.id, image: 'oven/bun:1.4.5-debian' });
   const workspaceDir = join(dataRoot, 'worker-admin-agy-ws');
   await mkdir(workspaceDir, { recursive: true });
   const job = s.put('jobs', {
@@ -998,7 +997,7 @@ test('isolated worker enforces isCliModel(model) fallback for https providers re
   const log = join(dataRoot, 'worker-cli-model-fallback-docker.log');
   await createFakeDocker(bin, log);
 
-  const repo = s.put('repos', { projectId: project.id, image: 'node:24-bookworm' });
+  const repo = s.put('repos', { projectId: project.id, image: 'oven/bun:1.4.5-debian' });
   const extPath = join(dataRoot, 'worker-cli-model-fallback-ext.mjs');
   const markerPath = join(dataRoot, 'worker-cli-model-fallback-invoked.txt');
   const observedPath = join(dataRoot, 'worker-cli-model-fallback-observed.json');
@@ -1066,7 +1065,7 @@ test('isolated worker enforces isCliModel(model) fallback for https providers re
 });
 
 test('isolated worker fails closed when connection is disconnected between startSandbox and createAgyToolBridge', async () => {
-  const repo = s.put('repos', { projectId: project.id, image: 'node:24-bookworm' });
+  const repo = s.put('repos', { projectId: project.id, image: 'oven/bun:1.4.5-debian' });
   const extPath = join(dataRoot, 'worker-midsetup-conn-ext.mjs');
   const invokedMarker = join(dataRoot, 'worker-midsetup-conn-invoked.txt');
   await writeMockWorkerCliExtension(extPath, {
@@ -1138,7 +1137,7 @@ test('isolated worker fails closed when connection is disconnected mid-execution
   const log = join(dataRoot, 'worker-midexec-conn-docker.log');
   await createFakeDocker(bin, log);
 
-  const repo = s.put('repos', { projectId: project.id, image: 'node:24-bookworm' });
+  const repo = s.put('repos', { projectId: project.id, image: 'oven/bun:1.4.5-debian' });
   const invite = s.issueInvite(undefined, 'owner');
   const user = s.redeemInvite(invite.token, 'Mid-Exec Conn Admin').user;
   const conn = s.put('connections', { provider: 'agy', ownerId: user.id, status: 'connected' });
@@ -1196,7 +1195,7 @@ test('isolated worker cleans up agyBridge and docker container before exiting 0 
   const log = join(dataRoot, 'worker-cancel-agy-docker.log');
   await createFakeDocker(bin, log);
 
-  const repo = s.put('repos', { projectId: project.id, image: 'node:24-bookworm' });
+  const repo = s.put('repos', { projectId: project.id, image: 'oven/bun:1.4.5-debian' });
   const conn = s.put('connections', { provider: 'agy', ownerId: adminUser.id, status: 'connected' });
   const observedPath = join(dataRoot, 'worker-cancel-agy-observed.json');
   const extPath = join(dataRoot, 'worker-cancel-agy-ext.mjs');

@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,7 +11,7 @@ const { root: suiteRoot } = await createTempRoot('orchestra-schema-migrations-')
 const { DATA_MIGRATIONS } = await import('../src/server/data-migrations.js');
 const store = await import('../src/server/store.js');
 
-test.after(async () => {
+after(async () => {
   await cleanupTempRoot(suiteRoot, store.db);
 });
 

@@ -65,6 +65,6 @@ Do not rewrite existing sessions or change Git refs during migration. Old task a
 
 ## Verification scope
 
-- `npm run build`: verifies TypeScript compilation and the Vite production bundle.
-- `ORCHESTRA_DOCKER_TEST=1 npm test`: runs the full suite including Docker-isolated Pi worker tests against a deterministic loopback model fixture (no paid or live provider credentials required).
+- `bun run build`: verifies TypeScript compilation and the Vite production bundle.
+- `ORCHESTRA_DOCKER_TEST=1 bun run test`: runs the full suite including Docker-isolated Pi worker tests against a deterministic loopback model fixture (no paid or live provider credentials required).
 - Automated unit and JSDOM UI tests exercise isolated temporary SQLite/Git fixtures rather than production `.data` directories.

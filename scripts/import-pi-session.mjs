@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 
 import {
   mkdirSync,
@@ -595,6 +595,11 @@ export async function importPiSession(sourcePath, options = {}) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const _bunVer = String(process.versions?.bun || "").match(/^(\d+)\.(\d+)\.(\d+)/);
+  if (!_bunVer || Number(_bunVer[1]) < 1 || (Number(_bunVer[1]) === 1 && (Number(_bunVer[2]) < 4 || (Number(_bunVer[2]) === 4 && Number(_bunVer[3]) < 5)))) {
+    console.error(`import-pi-session requires Bun >= 1.4.5 (found ${process.versions?.bun ? "Bun " + process.versions.bun : process.execPath}).`);
+    process.exit(1);
+  }
   const args = process.argv.slice(2);
   let sessionPath = null;
   const options = {};

@@ -264,6 +264,7 @@ test('cascading delete fixes clean pipelines, triggers, project/admin threads, e
   store.event(jRow.id, 'text', 'job event');
   await mkdir(join(store.dataDir, 'sessions', jRow.id), { recursive: true });
   await mkdir(join(store.dataDir, 'workspace-checkouts', encodeURIComponent(tempRepo.id)), { recursive: true });
+  await mkdir(join(store.dataDir, 'bun-cache', sanitizeCacheKey(tempRepo.id)), { recursive: true });
   await mkdir(join(store.dataDir, 'npm-cache', sanitizeCacheKey(tempRepo.id)), { recursive: true });
   const wsSess = store.put('workspaceSessions', { projectId: p2.id, authorId: owner.id, status: 'idle', title: 'ws' });
   store.event(wsSess.id, 'text', { turnId: 't1', agentName: 'Orchestra', text: 'ws msg' });
@@ -282,6 +283,7 @@ test('cascading delete fixes clean pipelines, triggers, project/admin threads, e
   assert.ok(!existsSync(jWt));
   assert.ok(!existsSync(join(store.dataDir, 'sessions', jRow.id)));
   assert.ok(!existsSync(join(store.dataDir, 'workspace-checkouts', encodeURIComponent(tempRepo.id))));
+  assert.ok(!existsSync(join(store.dataDir, 'bun-cache', sanitizeCacheKey(tempRepo.id))));
   assert.ok(!existsSync(join(store.dataDir, 'npm-cache', sanitizeCacheKey(tempRepo.id))));
   assert.equal(store.allEvents(jRow.id).length, 0);
 

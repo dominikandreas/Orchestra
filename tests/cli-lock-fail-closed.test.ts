@@ -24,7 +24,7 @@ const env = () => ({ ...process.env, RELAY_DATA_DIR: dataDir, ORCHESTRA_DATA_DIR
 
 function runCli(...args: string[]): { ok: boolean; output: string } {
   try {
-    const out = execFileSync(process.execPath, ['--import', 'tsx', cliPath, ...args], {
+    const out = execFileSync(process.execPath, [cliPath, ...args], {
       encoding: 'utf8',
       env: env(),
       cwd: repoRoot,

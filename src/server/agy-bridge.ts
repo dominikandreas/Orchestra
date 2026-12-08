@@ -18,6 +18,7 @@ export interface AgyTurnBridgeOptions {
   tools: AgyToolSpec[];
   systemPrompt?: string;
   toolGuidance?: string;
+  authorize?: () => void;
   onToolStart?: (ev: { toolCallId: string; name: string; args: any }) => void;
   onToolEnd?: (ev: { toolCallId: string; name: string; result: any; isError: boolean; durationMs: number }) => void;
 }
@@ -26,6 +27,7 @@ export interface AgyTurnBridge {
   dir: string;
   ipcDir: string;
   toolNames: string[];
+  authorize?: () => void;
   close: () => Promise<void>;
 }
 
@@ -301,6 +303,13 @@ export async function createAgyToolBridge(options: AgyTurnBridgeOptions): Promis
         return;
       }
 
+      try {
+        options.authorize?.();
+      } catch (err: any) {
+        sendJson(403, { error: String(redact(err?.message || String(err))) });
+        return;
+      }
+
       const args = payload?.arguments && typeof payload.arguments === 'object' ? payload.arguments : {};
       const toolCallId = `agy-${randomUUID()}`;
       const ac = new AbortController();
@@ -415,6 +424,7 @@ export async function createAgyToolBridge(options: AgyTurnBridgeOptions): Promis
     dir,
     ipcDir,
     toolNames: mcpTools.map((t) => t.name),
+    authorize: options.authorize,
     async close() {
       if (closed) return;
       closed = true;

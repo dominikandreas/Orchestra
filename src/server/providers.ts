@@ -510,7 +510,7 @@ export function credentialStore(connectionId:string):CredentialStore {
 export function bindAgyBridgeConfig<T extends Record<string, any>>(
  name: string,
  config: T,
- getBridge: () => { dir: string } | undefined
+ getBridge: () => { dir: string; authorize?: () => void } | undefined
 ): T {
  if (!config || (name !== 'agy' && config.api !== 'agy-runner')) return config;
  const base = wrapAgyProviderConfig(name, config);
@@ -519,6 +519,7 @@ export function bindAgyBridgeConfig<T extends Record<string, any>>(
   const orig = base.streamSimple;
   bound.streamSimple = (model: any, context: Context, options?: any) => {
    const bridge = getBridge();
+   bridge?.authorize?.();
    const nextContext = bridge ? ({ ...(context as any), cwd: bridge.dir } as Context) : context;
    return orig(model, nextContext, options);
   };
@@ -527,6 +528,7 @@ export function bindAgyBridgeConfig<T extends Record<string, any>>(
   const orig = base.stream;
   bound.stream = (model: any, context: Context, options?: any) => {
    const bridge = getBridge();
+   bridge?.authorize?.();
    const nextContext = bridge ? ({ ...(context as any), cwd: bridge.dir } as Context) : context;
    return orig(model, nextContext, options);
   };

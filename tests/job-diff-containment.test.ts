@@ -7,6 +7,7 @@ import { join } from 'node:path';
 
 const tmp = await mkdtemp(join(tmpdir(), 'orchestra-job-diff-'));
 process.env.RELAY_DATA_DIR = join(tmp, 'data');
+process.env.ORCHESTRA_DATA_DIR = process.env.RELAY_DATA_DIR;
 const store = await import('../src/server/store.js');
 const { git } = await import('../src/server/git.js');
 const { readUntrackedDiffFile, structuredJobFileDiff } = await import('../src/server/jobs.js');

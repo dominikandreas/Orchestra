@@ -309,7 +309,7 @@ test('docker startSandbox mounts per-scope npm-cache only for writable sandboxes
  const binDir = join(root, 'mock-bin');
  const dockerLog = join(root, 'docker-args.log');
  await mkdir(binDir, { recursive: true });
- await writeFile(join(binDir, 'docker'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${dockerLog}'\nif [ "$1" = "inspect" ]; then printf '[{"Type":"tmpfs","Source":"tmpfs","Destination":"/workspace/.git","Mode":"ro","RW":false}]'; fi\nexit 0\n`, { mode: 0o700 });
+ await writeFile(join(binDir, 'docker'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${dockerLog}'\nif [ "$1" = "inspect" ]; then case "$4" in test-direct) printf '{"Mounts":[],"Tmpfs":{"/workspace/.git":"ro,noexec,nosuid,nodev"},"Pid":0,"Running":true}' ;; *) printf '{"Mounts":[{"Type":"bind","Source":"/dev/null","Destination":"/workspace/.git","Mode":"","RW":false}],"Tmpfs":null,"Pid":0,"Running":true}' ;; esac; fi\nexit 0\n`, { mode: 0o700 });
  const oldPath = process.env.PATH;
  process.env.PATH = `${binDir}:${oldPath}`;
  const wt = await g.createWorktree(repo, 'docker-cache-wt', 'main');
@@ -322,7 +322,7 @@ test('docker startSandbox mounts per-scope npm-cache only for writable sandboxes
   assert.equal(lines.length, 2);
   // Each start is followed by a host-side proof against the container's actual mount
   // table; no command is executed inside the container itself.
-  assert.equal((await allLines()).filter((l) => l.startsWith('inspect --format {{json .Mounts}} test-')).length, 2);
+  assert.equal((await allLines()).filter((l) => l.startsWith('inspect --format {"Mounts":{{json .Mounts}},"HostConfig":{{json .HostConfig}}') && l.includes(' test-')).length, 2);
   assert.ok(!(await allLines()).some((l) => l.startsWith('exec ')), 'sandbox startup must not exec inside the container');
   for (const line of lines) {
    assert.ok(line.includes('type=bind,source=/dev/null,target=/workspace/.git,readonly'));

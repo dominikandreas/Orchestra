@@ -4,7 +4,7 @@ import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 const root=await mkdtemp(join(tmpdir(),'orchestra-publication-'));
-process.env.RELAY_DATA_DIR=join(root,'data');
+process.env.RELAY_DATA_DIR=join(root,'data');process.env.ORCHESTRA_DATA_DIR=process.env.RELAY_DATA_DIR;
 const {git,createChange,createWorktree,revision}=await import('../src/server/git.js');
 const {publishJobBranch,submitChangeForJob,stageJobChanges,runJob}=await import('../src/server/jobs.js');
 const s=await import('../src/server/store.js');

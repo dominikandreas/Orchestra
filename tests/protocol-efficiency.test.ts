@@ -719,7 +719,7 @@ test('isChangeVisibleToUser enforces expanded admin-only kinds, reviews/checks p
  const otherProcEtag = execFileSync(
   process.execPath,
   ['--import', 'tsx', '-e', "import('./src/server/protocol.js').then(m => process.stdout.write(m.makeEtag('state', 1, 'u1')))"],
-  { env: { ...process.env, RELAY_DATA_DIR: join(root, 'etag-subproc') }, encoding: 'utf8' }
+  { env: { ...process.env, ORCHESTRA_DATA_DIR: join(root, 'etag-subproc'), RELAY_DATA_DIR: join(root, 'etag-subproc') }, encoding: 'utf8' }
  );
  assert.notEqual(otherProcEtag, etag1);
 });

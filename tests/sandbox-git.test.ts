@@ -271,7 +271,7 @@ if [ "$cmd" = "exec" ]; then
   fi
   exit 0
 fi
-if [ "$cmd" = "inspect" ]; then printf '[{"Type":"tmpfs","Source":"tmpfs","Destination":"/workspace/.git","Mode":"ro","RW":false}]'; fi
+if [ "$cmd" = "inspect" ]; then printf '{"Mounts":[],"Tmpfs":{"/workspace/.git":"ro,noexec,nosuid,nodev"},"Pid":0,"Running":true}'; fi
 exit 0
 `;
  await writeFile(join(binDir, 'docker'), mockDocker, { mode: 0o755 });
@@ -344,7 +344,7 @@ async function withMockDocker<T>(script: string, fn: (logFile: string, root: str
 const logLines = async (f: string) => existsSync(f) ? (await readFile(f, 'utf8')).trim().split('\n').filter(Boolean) : [];
 
 test('startSandbox always masks /workspace/.git (dir, file, missing) and rejects symlinks without touching host metadata', async () => {
-  await withMockDocker(`printf '%s\\n' "$*" >> $LOG\nif [ "$1" = "inspect" ]; then\n case "$4" in\n  mask-file*) printf '[{"Type":"bind","Source":"/dev/null","Destination":"/workspace/.git","Mode":"ro","RW":false}]' ;;\n  *) printf '[{"Type":"tmpfs","Source":"tmpfs","Destination":"/workspace/.git","Mode":"ro","RW":false}]' ;;\n esac\nfi\nexit 0\n`, async (log, root) => {
+  await withMockDocker(`printf '%s\\n' "$*" >> $LOG\nif [ "$1" = "inspect" ]; then\n case "$4" in\n  mask-file*) printf '{"Mounts":[{"Type":"bind","Source":"/dev/null","Destination":"/workspace/.git","Mode":"","RW":false}],"Tmpfs":null,"Pid":0,"Running":true}' ;;\n  *) printf '{"Mounts":[],"Tmpfs":{"/workspace/.git":"ro,noexec,nosuid,nodev"},"Pid":0,"Running":true}' ;;\n esac\nfi\nexit 0\n`, async (log, root) => {
     const dirRepo = join(root, 'dir-repo');
     await mkdir(join(dirRepo, '.git'), { recursive: true });
     await writeFile(join(dirRepo, '.git', 'config'), 'https://user:token@example.com/x.git');
@@ -383,12 +383,12 @@ test('startSandbox always masks /workspace/.git (dir, file, missing) and rejects
     assert.deepEqual(kinds, { dir: 2, file: 2, missing: 2 });
     // Every start is followed by a host-side proof against the container's actual
     // mount table; no command is executed inside the container itself.
-    const verifies = (await logLines(log)).filter((l) => l.startsWith('inspect --format {{json .Mounts}} mask-'));
+    const verifies = (await logLines(log)).filter((l) => l.startsWith('inspect --format {"Mounts":{{json .Mounts}},"HostConfig":{{json .HostConfig}}') && l.includes(' mask-'));
     assert.equal(verifies.length, 6);
     assert.ok(!(await logLines(log)).some((l) => l.startsWith('exec ')), 'sandbox startup must not exec inside the container');
 
-    // Host metadata is unchanged; a missing .git stays missing (docker creates
-    // the tmpfs mountpoint inside the container; nothing is created on the host).
+    // Host metadata is unchanged; under mock docker a missing .git stays missing
+    // (on a real writable bind mount, runc creates at most an empty .git mountpoint dir).
     assert.equal(await readFile(join(dirRepo, '.git', 'config'), 'utf8'), 'https://user:token@example.com/x.git');
     assert.equal(await readFile(join(fileRepo, '.git'), 'utf8'), 'gitdir: /somewhere/bare/worktrees/w1\n');
     await assert.rejects(lstat(join(bareRepo, '.git')), /ENOENT/);
@@ -410,7 +410,7 @@ test('startSandbox always masks /workspace/.git (dir, file, missing) and rejects
 });
 
 test('startSandbox verifies the mask against container mounts and tears the container down when verification fails', async () => {
-  await withMockDocker(`printf '%s\\n' "$*" >> $LOG\nif [ "$1" = "inspect" ]; then printf '[]'; fi\nexit 0\n`, async (log, root) => {
+  await withMockDocker(`printf '%s\\n' "$*" >> $LOG\nif [ "$1" = "inspect" ]; then printf '{"Mounts":[],"Tmpfs":null,"Pid":0,"Running":true}'; fi\nexit 0\n`, async (log, root) => {
     const repo = join(root, 'repo');
     await mkdir(join(repo, '.git'), { recursive: true });
     await assert.rejects(dockerMod.startSandbox('mask-bad', repo, 'node:24-bookworm', true), /mask verification failed/);
@@ -420,7 +420,7 @@ test('startSandbox verifies the mask against container mounts and tears the cont
 
 test('startSandbox serializes per worktree path and per container name', async () => {
   // `run` records begin/end around a short sleep so interleaving would be visible.
-  const script = `if [ "$1" = run ]; then\n n="$4"\n echo "begin $n" >> $LOG\n sleep 0.2\n echo "end $n" >> $LOG\nfi\nif [ "$1" = "inspect" ]; then printf '[{"Type":"tmpfs","Source":"tmpfs","Destination":"/workspace/.git","Mode":"ro","RW":false}]'; fi
+  const script = `if [ "$1" = run ]; then\n n="$4"\n echo "begin $n" >> $LOG\n sleep 0.2\n echo "end $n" >> $LOG\nfi\nif [ "$1" = "inspect" ]; then printf '{"Mounts":[],"Tmpfs":{"/workspace/.git":"ro,noexec,nosuid,nodev"},"Pid":0,"Running":true}'; fi
 exit 0\n`;
   await withMockDocker(script, async (log, root) => {
     const a = join(root, 'a'); const b = join(root, 'b');
@@ -481,4 +481,297 @@ test('defaultSandboxImage honours ORCHESTRA_SANDBOX_IMAGE, then RELAY_SANDBOX_IM
       if (v === undefined) delete process.env[k]; else process.env[k] = v;
     }
   }
+});
+
+test('verifyGitMaskMounts validates HostConfig.Tmpfs exact options, Mounts, Running, and mountinfo', async () => {
+  const ws = '/tmp/example-ws';
+  const validTmpfsInspect = JSON.stringify({
+    Mounts: [{ Type: 'bind', Source: ws, Destination: '/workspace', RW: true }],
+    Tmpfs: { '/workspace/.git': 'ro,noexec,nosuid,nodev' },
+    Pid: 0,
+    Running: true
+  });
+  const validFileInspect = JSON.stringify({
+    Mounts: [
+      { Type: 'bind', Source: ws, Destination: '/workspace', RW: true },
+      { Type: 'bind', Source: '/dev/null', Destination: '/workspace/.git', Mode: '', RW: false }
+    ],
+    Tmpfs: null,
+    Pid: 0,
+    Running: true
+  });
+  const validTmpfsMountinfo = [
+    '10 1 8:1 /tmp/example-ws /workspace rw,relatime - ext4 /dev/sda1 rw',
+    '11 10 0:50 / /workspace/.git ro,nosuid,nodev,noexec,relatime - tmpfs tmpfs rw'
+  ].join('\n');
+  const validFileMountinfo = [
+    '10 1 8:1 /tmp/example-ws /workspace rw,relatime - ext4 /dev/sda1 rw',
+    '11 10 0:5 /null /workspace/.git ro,nosuid,relatime - devtmpfs udev rw'
+  ].join('\n');
+
+  const validHostConfigTmpfsInspect = JSON.stringify({
+    Mounts: [{ Type: 'bind', Source: ws, Destination: '/workspace', RW: true }],
+    HostConfig: { Tmpfs: { '/workspace/.git': 'ro,noexec,nosuid,nodev' } },
+    Pid: 0,
+    Running: true
+  });
+  const validHostConfigFileInspect = JSON.stringify({
+    Mounts: [
+      { Type: 'bind', Source: ws, Destination: '/workspace', RW: true },
+      { Type: 'bind', Source: '/dev/null', Destination: '/workspace/.git', Mode: '', RW: false }
+    ],
+    HostConfig: { NetworkMode: 'none' },
+    Pid: 0,
+    Running: true
+  });
+
+  dockerMod.verifyGitMaskMounts(validTmpfsInspect, ws, { expectedKind: 'tmpfs', mountinfo: validTmpfsMountinfo });
+  dockerMod.verifyGitMaskMounts(validFileInspect, ws, { expectedKind: 'file', mountinfo: validFileMountinfo });
+  dockerMod.verifyGitMaskMounts(validHostConfigTmpfsInspect, ws, { expectedKind: 'tmpfs', mountinfo: validTmpfsMountinfo });
+  dockerMod.verifyGitMaskMounts(validHostConfigFileInspect, ws, { expectedKind: 'file', mountinfo: validFileMountinfo });
+  assert.throws(() => dockerMod.verifyGitMaskMounts(validHostConfigTmpfsInspect, ws, { expectedKind: 'file' }), /mask verification failed/);
+  assert.throws(() => dockerMod.verifyGitMaskMounts(validHostConfigFileInspect, ws, { expectedKind: 'tmpfs' }), /mask verification failed/);
+  for (const badHostConfig of [
+    { HostConfig: { Tmpfs: 'ro,noexec,nosuid,nodev' } },
+    { HostConfig: { Tmpfs: [] } },
+    { HostConfig: { Tmpfs: { '/workspace/.git': 'ro' } } },
+    { HostConfig: 'invalid' }
+  ]) {
+    const badInspect = JSON.stringify({ Mounts: [], ...badHostConfig, Running: true });
+    assert.throws(() => dockerMod.verifyGitMaskMounts(badInspect, ws, { expectedKind: 'tmpfs' }), /mask verification failed/);
+  }
+
+  // Incomplete or writable tmpfs options must fail closed.
+  for (const badOpts of ['ro', 'ro,nosuid,nodev', 'rw,noexec,nosuid,nodev', 'ro,rw,noexec,nosuid,nodev', '']) {
+    const badInspect = JSON.stringify({ Mounts: [], Tmpfs: { '/workspace/.git': badOpts }, Running: true });
+    assert.throws(() => dockerMod.verifyGitMaskMounts(badInspect, ws, { expectedKind: 'tmpfs' }), /mask verification failed/);
+  }
+
+  // Kind mismatch (tmpfs reported when file expected, or bind reported when tmpfs expected) must fail closed.
+  assert.throws(() => dockerMod.verifyGitMaskMounts(validTmpfsInspect, ws, { expectedKind: 'file' }), /mask verification failed/);
+  assert.throws(() => dockerMod.verifyGitMaskMounts(validFileInspect, ws, { expectedKind: 'tmpfs' }), /mask verification failed/);
+
+  // Non-running container must fail closed.
+  assert.throws(
+    () => dockerMod.verifyGitMaskMounts(JSON.stringify({ Mounts: [], Tmpfs: { '/workspace/.git': 'ro,noexec,nosuid,nodev' }, Running: false }), ws, { expectedKind: 'tmpfs' }),
+    /not running/
+  );
+
+  // TOCTOU symlink-swap simulation in mountinfo: runc followed a symlink to /tmp/hold/real instead of /workspace/.git.
+  const symlinkFollowedMountinfo = [
+    '10 1 8:1 /tmp/example-ws /workspace rw,relatime - ext4 /dev/sda1 rw',
+    '11 10 0:50 / /tmp/hold/real ro,nosuid,nodev,noexec,relatime - tmpfs tmpfs rw'
+  ].join('\n');
+  assert.throws(
+    () => dockerMod.verifyGitMaskMounts(validTmpfsInspect, ws, { expectedKind: 'tmpfs', mountinfo: symlinkFollowedMountinfo }),
+    /not mounted in container/
+  );
+  assert.throws(
+    () => dockerMod.verifyGitMaskMounts(validFileInspect, ws, { expectedKind: 'file', mountinfo: symlinkFollowedMountinfo }),
+    /not mounted in container/
+  );
+
+  // Writable or missing-noexec mountinfo must fail closed.
+  const rwMountinfo = [
+    '10 1 8:1 /tmp/example-ws /workspace rw,relatime - ext4 /dev/sda1 rw',
+    '11 10 0:50 / /workspace/.git rw,nosuid,nodev,noexec - tmpfs tmpfs rw'
+  ].join('\n');
+  assert.throws(() => dockerMod.verifyGitMaskMountinfo(rwMountinfo, 'tmpfs'), /not read-only/);
+
+  const execMountinfo = [
+    '10 1 8:1 /tmp/example-ws /workspace rw,relatime - ext4 /dev/sda1 rw',
+    '11 10 0:50 / /workspace/.git ro,nosuid,nodev - tmpfs tmpfs rw'
+  ].join('\n');
+  assert.throws(() => dockerMod.verifyGitMaskMountinfo(execMountinfo, 'tmpfs'), /options invalid/);
+});
+
+test('verifyContainerProcMountinfo verifies container identity via cgroup and handles PID namespace and exit edge cases', async () => {
+  const procRoot = await mkdtemp(join(suiteRoot, 'proc-root-'));
+  const containerId = 'a'.repeat(64);
+  const pid = 4242;
+  const pidDir = join(procRoot, String(pid));
+  await mkdir(pidDir, { recursive: true });
+
+  const validTmpfsMountinfo = [
+    '10 1 8:1 /tmp/example-ws /workspace rw,relatime - ext4 /dev/sda1 rw',
+    '11 10 0:50 / /workspace/.git ro,nosuid,nodev,noexec,relatime - tmpfs tmpfs rw'
+  ].join('\n');
+  const swappedMountinfo = [
+    '10 1 8:1 /tmp/example-ws /workspace rw,relatime - ext4 /dev/sda1 rw',
+    '11 10 0:50 / /tmp/hold/real ro,nosuid,nodev,noexec,relatime - tmpfs tmpfs rw'
+  ].join('\n');
+
+  // 1. Matching cgroup + valid mountinfo passes without touching live /proc.
+  await writeFile(join(pidDir, 'cgroup'), `0::/docker/${containerId}\n`);
+  await writeFile(join(pidDir, 'mountinfo'), validTmpfsMountinfo);
+  await dockerMod.verifyContainerProcMountinfo('box', { Id: containerId, Pid: pid }, 'tmpfs', {
+    procRoot,
+    inspectState: async () => ({ running: true, pid })
+  });
+
+  // 2. Matching cgroup + symlink-swapped mountinfo fails closed.
+  await writeFile(join(pidDir, 'mountinfo'), swappedMountinfo);
+  await assert.rejects(
+    dockerMod.verifyContainerProcMountinfo('box', { Id: containerId, Pid: pid }, 'tmpfs', {
+      procRoot,
+      inspectState: async () => ({ running: true, pid })
+    }),
+    /not mounted in container/
+  );
+
+  // 3. PID namespace mismatch (unrelated local cgroup) while container is running avoids false failure.
+  await writeFile(join(pidDir, 'cgroup'), '0::/user.slice/unrelated-local-process.service\n');
+  await dockerMod.verifyContainerProcMountinfo('box', { Id: containerId, Pid: pid }, 'tmpfs', {
+    procRoot,
+    inspectState: async () => ({ running: true, pid })
+  });
+
+  // 4. Container exited (ENOENT or PID reuse with non-matching cgroup) fails closed.
+  await assert.rejects(
+    dockerMod.verifyContainerProcMountinfo('box', { Id: containerId, Pid: pid }, 'tmpfs', {
+      procRoot,
+      inspectState: async () => ({ running: false, pid: 0 })
+    }),
+    /container exited during verification/
+  );
+  await assert.rejects(
+    dockerMod.verifyContainerProcMountinfo('box', { Id: containerId, Pid: 99999999 }, 'tmpfs', {
+      procRoot,
+      inspectState: async () => ({ running: false, pid: 0 })
+    }),
+    /container exited during verification/
+  );
+
+  // 5. EACCES on mountinfo after confirming container identity in cgroup fails closed (non-root).
+  if (process.getuid?.() !== 0) {
+    await writeFile(join(pidDir, 'cgroup'), `0::/docker/${containerId}\n`);
+    await chmod(join(pidDir, 'mountinfo'), 0o000);
+    try {
+      await assert.rejects(
+        dockerMod.verifyContainerProcMountinfo('box', { Id: containerId, Pid: pid }, 'tmpfs', {
+          procRoot,
+          inspectState: async () => ({ running: true, pid })
+        }),
+        /permission denied/
+      );
+    } finally {
+      await chmod(join(pidDir, 'mountinfo'), 0o644);
+    }
+  }
+});
+
+test('startSandbox fails closed and cleans up on TOCTOU symlink-swap or failed docker run', async () => {
+  // 1. Container exiting during verification (Pid present in initial inspect, ENOENT in /proc, Running=false on re-inspect) fails closed and removes container.
+  const scriptExitedDuringVerify = `printf '%s\\n' "$*" >> $LOG
+if [ "$1" = "run" ]; then
+  exit 0
+fi
+if [ "$1" = "inspect" ]; then
+  if [ "$2" = "--format" ] && [ "$3" = "{{.State.Running}} {{.State.Pid}}" ]; then
+    printf 'false 0'
+  else
+    printf '{"Mounts":[],"Tmpfs":{"/workspace/.git":"ro,noexec,nosuid,nodev"},"Pid":99999999,"Running":true,"Id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}'
+  fi
+fi
+exit 0
+`;
+  if (existsSync('/proc/self/mountinfo')) {
+    await withMockDocker(scriptExitedDuringVerify, async (log, root) => {
+      const repo = join(root, 'repo-exit');
+      await mkdir(join(repo, '.git'), { recursive: true });
+      await assert.rejects(
+        dockerMod.startSandbox('mask-exit', repo, 'node:24-bookworm', true),
+        /container exited during verification/
+      );
+      assert.ok((await logLines(log)).includes('rm -f mask-exit'), 'container must be removed when verification detects exit');
+    });
+  }
+
+  // 2. Host .git swapped to another inode/symlink and left swapped is caught even without /proc/<pid>/mountinfo.
+  await withMockDocker(`printf '%s\\n' "$*" >> $LOG
+if [ "$1" = "run" ]; then
+  mv "$SWAP_GIT" "$SWAP_HOLD" && ln -s "$SWAP_HOLD" "$SWAP_GIT"
+fi
+if [ "$1" = "inspect" ]; then printf '{"Mounts":[],"Tmpfs":{"/workspace/.git":"ro,noexec,nosuid,nodev"},"Pid":0,"Running":true}'; fi
+exit 0
+`, async (log, root) => {
+    const repo = join(root, 'repo-left-link');
+    const hold = join(root, 'held-git');
+    await mkdir(join(repo, '.git'), { recursive: true });
+    process.env.SWAP_GIT = join(repo, '.git');
+    process.env.SWAP_HOLD = hold;
+    try {
+      await assert.rejects(
+        dockerMod.startSandbox('mask-link-swap', repo, 'node:24-bookworm', true),
+        /mask verification failed.*symlink/
+      );
+      assert.ok((await logLines(log)).includes('rm -f mask-link-swap'));
+    } finally {
+      delete process.env.SWAP_GIT;
+      delete process.env.SWAP_HOLD;
+    }
+  });
+
+  // 3. Host .git swapped to a different directory inode (file->dir) is caught.
+  await withMockDocker(`printf '%s\\n' "$*" >> $LOG
+if [ "$1" = "run" ]; then
+  rm -rf "$SWAP_GIT" && mkdir -p "$SWAP_GIT"
+fi
+if [ "$1" = "inspect" ]; then printf '{"Mounts":[{"Type":"bind","Source":"/dev/null","Destination":"/workspace/.git","Mode":"","RW":false}],"Tmpfs":null,"Pid":0,"Running":true}'; fi
+exit 0
+`, async (log, root) => {
+    const repo = join(root, 'repo-file-to-dir');
+    await mkdir(repo, { recursive: true });
+    await writeFile(join(repo, '.git'), 'gitdir: /somewhere\n');
+    process.env.SWAP_GIT = join(repo, '.git');
+    try {
+      await assert.rejects(
+        dockerMod.startSandbox('mask-file-swap', repo, 'node:24-bookworm', true),
+        /mask verification failed/
+      );
+      assert.ok((await logLines(log)).includes('rm -f mask-file-swap'));
+    } finally {
+      delete process.env.SWAP_GIT;
+    }
+  });
+
+  // 4. Failed docker run still invokes stopSandbox to clean up any Created container.
+  await withMockDocker(`printf '%s\\n' "$*" >> $LOG
+if [ "$1" = "run" ]; then exit 125; fi
+exit 0
+`, async (log, root) => {
+    const repo = join(root, 'repo-fail-run');
+    await mkdir(join(repo, '.git'), { recursive: true });
+    await assert.rejects(dockerMod.startSandbox('mask-run-fail', repo, 'node:24-bookworm', true));
+    assert.ok((await logLines(log)).includes('rm -f mask-run-fail'), 'failed docker run must clean up any created container');
+  });
+});
+
+test('startSandbox accepts real-Docker HostConfig inspect output with and without Tmpfs key', async () => {
+  await withMockDocker(`printf '%s\\n' "$*" >> $LOG
+if [ "$1" = "inspect" ]; then
+ case "$4" in
+  hc-file) printf '{"Mounts":[{"Type":"bind","Source":"/dev/null","Destination":"/workspace/.git","Mode":"","RW":false}],"HostConfig":{"NetworkMode":"none"},"Pid":0,"Running":true,"Id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}' ;;
+  *) printf '{"Mounts":[],"HostConfig":{"Tmpfs":{"/workspace/.git":"ro,noexec,nosuid,nodev"}},"Pid":0,"Running":true,"Id":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}' ;;
+ esac
+fi
+exit 0
+`, async (log, root) => {
+    const fileRepo = join(root, 'hc-file-repo');
+    await mkdir(fileRepo, { recursive: true });
+    await writeFile(join(fileRepo, '.git'), 'gitdir: /somewhere/bare/worktrees/w1\n');
+
+    const dirRepo = join(root, 'hc-dir-repo');
+    await mkdir(join(dirRepo, '.git'), { recursive: true });
+
+    await dockerMod.startSandbox('hc-file', fileRepo, 'node:24-bookworm', true);
+    await dockerMod.startSandbox('hc-dir', dirRepo, 'node:24-bookworm', true);
+
+    const inspects = (await logLines(log)).filter((l) => l.startsWith('inspect --format '));
+    assert.equal(inspects.length, 2);
+    for (const line of inspects) {
+      assert.ok(!line.includes('.HostConfig.Tmpfs'), 'inspect template must not index .HostConfig.Tmpfs directly');
+      assert.ok(line.includes('"HostConfig":{{json .HostConfig}}'));
+    }
+  });
 });

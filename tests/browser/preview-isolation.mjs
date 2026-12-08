@@ -46,15 +46,20 @@ if (process.env.ORCHESTRA_BROWSER_CHILD !== '1') {
     process.exit(0);
   }
   const dataDir = mkdtempSync(join(tmpdir(), 'orchestra-browser-data-'));
-  const profile = mkdtempSync(join(tmpdir(), 'orchestra-browser-profile-'));
-  const child = spawnSync(process.execPath, ['--import', 'tsx', fileURLToPath(import.meta.url)], {
-    cwd: repoRoot,
-    stdio: 'inherit',
-    env: { ...process.env, ORCHESTRA_BROWSER_CHILD: '1', ORCHESTRA_BROWSER_CHROME: chrome, ORCHESTRA_BROWSER_PROFILE: profile, NODE_ENV: 'test', RELAY_DATA_DIR: dataDir }
-  });
-  rmSync(dataDir, { recursive: true, force: true });
-  rmSync(profile, { recursive: true, force: true });
-  process.exit(child.status ?? 1);
+  let profile;
+  let child;
+  try {
+    profile = mkdtempSync(join(tmpdir(), 'orchestra-browser-profile-'));
+    child = spawnSync(process.execPath, ['--import', 'tsx', fileURLToPath(import.meta.url)], {
+      cwd: repoRoot,
+      stdio: 'inherit',
+      env: { ...process.env, ORCHESTRA_BROWSER_CHILD: '1', ORCHESTRA_BROWSER_CHROME: chrome, ORCHESTRA_BROWSER_PROFILE: profile, NODE_ENV: 'test', ORCHESTRA_DATA_DIR: dataDir, RELAY_DATA_DIR: dataDir }
+    });
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    if (profile) rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+  process.exit(child?.status ?? 1);
 }
 
 // ---- child (tsx): fixtures + real browser ----------------------------------
@@ -170,6 +175,33 @@ function launchChrome(debugPort) {
   });
 }
 
+async function stopChrome(proc) {
+  if (!proc || proc.exitCode !== null || proc.signalCode !== null) return;
+  await new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(killTimer);
+      clearTimeout(giveUpTimer);
+      proc.off('exit', finish);
+      resolve();
+    };
+    const killTimer = setTimeout(() => {
+      try { proc.kill('SIGKILL'); } catch {}
+    }, 3000);
+    const giveUpTimer = setTimeout(finish, 5000);
+    killTimer.unref?.();
+    giveUpTimer.unref?.();
+    proc.once('exit', finish);
+    try {
+      proc.kill('SIGTERM');
+    } catch {
+      finish();
+    }
+  });
+}
+
 // Minimal CDP session over the built-in WebSocket.
 class Session {
   constructor(url) { this.url = url; this.id = 0; this.pending = new Map(); this.handlers = []; }
@@ -273,7 +305,7 @@ try {
 } finally {
   try { tabA?.close(); } catch {}
   try { tabB?.close(); } catch {}
-  try { chromeProc.kill(); } catch {}
+  try { await stopChrome(chromeProc); } catch {}
   await app.close();
   await new Promise((res) => previewServer.close(() => res()));
   upA.server.close(); upB.server.close();

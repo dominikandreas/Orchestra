@@ -4,7 +4,7 @@ import { mkdtemp, writeFile, mkdir, rm, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 const root=await mkdtemp(join(tmpdir(),'orchestra-backend-'));
-process.env.RELAY_DATA_DIR=join(root,'data');
+process.env.RELAY_DATA_DIR=join(root,'data');process.env.ORCHESTRA_DATA_DIR=process.env.RELAY_DATA_DIR;
 const g=await import('../src/server/git.js');
 const store=await import('../src/server/store.js');
 const d=await import('../src/server/structured-diff.js');

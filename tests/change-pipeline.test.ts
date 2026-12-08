@@ -7,6 +7,7 @@ import Fastify from 'fastify';
 
 const dir = await mkdtemp(join(tmpdir(), 'orchestra-pipeline-'));
 process.env.RELAY_DATA_DIR = dir;
+process.env.ORCHESTRA_DATA_DIR = dir;
 const store = await import('../src/server/store.js');
 const pipeline = await import('../src/server/change-pipeline.js');
 after(async () => { store.db.close(); await rm(dir, { recursive: true, force: true }); });

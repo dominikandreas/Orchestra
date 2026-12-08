@@ -8,6 +8,7 @@ import { join } from 'node:path';
 
 const root = await mkdtemp(join(tmpdir(), 'orchestra-pa-orch-'));
 process.env.RELAY_DATA_DIR = join(root, 'data');
+process.env.ORCHESTRA_DATA_DIR = process.env.RELAY_DATA_DIR;
 
 const s = await import('../src/server/store.js');
 const d = await import('../src/server/workspace-data.js');

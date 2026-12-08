@@ -11,7 +11,7 @@ import {startOpenAISseMock} from './helpers/openai-sse-mock.js';
 test('onboarding worker proposes a connection without edits, checks, change requests, or auto-merge',{timeout:60000},async()=>{
  const {root}=await createTempRoot('external-agent-');
  const oldPath=process.env.PATH;await mkdir(join(root,'bin'));const dockerLog=join(root,'docker.log');
- await writeFile(join(root,'bin','docker'),`#!/bin/sh\nprintf '%s\\n' "$*" >> '${dockerLog}'\nif [ "$1" = "inspect" ]; then printf '[{"Type":"tmpfs","Source":"tmpfs","Destination":"/workspace/.git","Mode":"ro","RW":false}]'; fi\nexit 0\n`,{mode:0o700});process.env.PATH=join(root,'bin')+':'+oldPath;
+ await writeFile(join(root,'bin','docker'),`#!/bin/sh\nprintf '%s\\n' "$*" >> '${dockerLog}'\nif [ "$1" = "inspect" ]; then printf '{"Mounts":[{"Type":"bind","Source":"/dev/null","Destination":"/workspace/.git","Mode":"","RW":false}],"Tmpfs":null,"Pid":0,"Running":true}'; fi\nexit 0\n`,{mode:0o700});process.env.PATH=join(root,'bin')+':'+oldPath;
  const s=await import('../src/server/store.js'),g=await import('../src/server/git.js'),jobs=await import('../src/server/jobs.js');let requests=0;
  const mockAi=await startOpenAISseMock(({body:parsed,sendToolCall,sendText})=>{
   requests++;

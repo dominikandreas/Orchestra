@@ -9,6 +9,7 @@ import { Type } from 'typebox';
 
 const dataRoot = await mkdtemp(join(tmpdir(), 'orchestra-agy-bridge-data-'));
 process.env.RELAY_DATA_DIR = dataRoot;
+process.env.ORCHESTRA_DATA_DIR = dataRoot;
 
 const s = await import('../src/server/store.js');
 const {
@@ -489,7 +490,7 @@ case "$cmd" in
   run)
 ${onRunSnippet ? `    ${onRunSnippet}\n` : ''}    ;;
   inspect)
-${onInspectSnippet ? `    ${onInspectSnippet}\n` : ''}    echo '[{"Destination":"/workspace/.git","Type":"tmpfs","RW":false}]'
+${onInspectSnippet ? `    ${onInspectSnippet}\n` : ''}    echo '{"Mounts":[],"Tmpfs":{"/workspace/.git":"ro,noexec,nosuid,nodev"},"Pid":0,"Running":true}'
     ;;
   exec)
     echo "sandbox-exec-ok"
@@ -515,13 +516,22 @@ async function startWorkerChild(jobId: string, binDir: string) {
     stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
   });
   let stderr = '';
+  let exited = false;
+  let exitCode: number | null = null;
   child.stderr!.on('data', (chunk) => { stderr += chunk; });
   child.on('message', (message) => messages.push(message));
-  const waitExit = () => new Promise<{ code: number | null; messages: any[]; stderr: string }>((ok, fail) => {
-    child.on('error', fail);
-    child.on('exit', (code) => ok({ code, messages, stderr }));
+  const exitPromise = new Promise<{ code: number | null; messages: any[]; stderr: string }>((ok, fail) => {
+    child.on('error', (err) => { exited = true; fail(err); });
+    child.on('exit', (code) => { exited = true; exitCode = code; ok({ code, messages, stderr }); });
   });
-  return { child, messages, getStderr: () => stderr, waitExit };
+  return {
+    child,
+    messages,
+    getStderr: () => stderr,
+    hasExited: () => exited,
+    getExitCode: () => exitCode,
+    waitExit: () => exitPromise,
+  };
 }
 
 async function runWorkerChild(jobId: string, binDir: string) {
@@ -555,7 +565,7 @@ async function writeMockWorkerCliExtension(
     extPath,
     `
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -631,19 +641,22 @@ export default function (pi) {
           workspaceResult = responses.find((r) => r.id === 2)?.result || null;
         }
         if (${JSON.stringify(Boolean(opts.observedPath))}) {
-          writeFileSync(${JSON.stringify(opts.observedPath || '')}, JSON.stringify({
+          const target = ${JSON.stringify(opts.observedPath || '')};
+          const tmp = target + '.tmp-' + process.pid;
+          writeFileSync(tmp, JSON.stringify({
             cwd,
             hasMcp: existsSync(mcpPath),
             rules: existsSync(rulesPath) ? readFileSync(rulesPath, 'utf8') : '',
             workspaceResult,
             streamCount,
           }));
+          renameSync(tmp, target);
         }
         if (${JSON.stringify(Boolean(opts.hangUntilAbort))}) {
           await new Promise((resolveWait) => {
             const sig = options?.signal;
             if (sig?.aborted) { resolveWait(); return; }
-            const timer = setTimeout(resolveWait, 15000);
+            const timer = setTimeout(resolveWait, 30000);
             timer.unref?.();
             sig?.addEventListener('abort', () => { clearTimeout(timer); resolveWait(); }, { once: true });
           });
@@ -1209,17 +1222,24 @@ test('isolated worker cleans up agyBridge and docker container before exiting 0 
     prompt: 'Hang until cancel message arrives',
   });
 
+  let workerChild: Awaited<ReturnType<typeof startWorkerChild>> | undefined;
   try {
-    const { child, waitExit, getStderr } = await startWorkerChild(job.id, bin);
+    workerChild = await startWorkerChild(job.id, bin);
+    const { child, messages, waitExit, getStderr, hasExited, getExitCode } = workerChild;
     let observed: any = null;
-    for (let i = 0; i < 200; i++) {
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline) {
       if (existsSync(observedPath)) {
         observed = JSON.parse(await readFile(observedPath, 'utf8'));
         break;
       }
+      if (hasExited()) break;
       await new Promise((r) => setTimeout(r, 25));
     }
-    assert.ok(observed?.cwd, `Expected worker to write observedPath before cancel (${getStderr()})`);
+    assert.ok(
+      observed?.cwd,
+      `Expected worker to write observedPath before cancel (exited=${hasExited()} code=${getExitCode()} stderr=${getStderr()} messages=${JSON.stringify(messages)})`
+    );
     assert.equal(existsSync(observed.cwd), true, 'Bridge dir should exist while worker is running');
 
     child.send({ type: 'cancel' });
@@ -1230,6 +1250,10 @@ test('isolated worker cleans up agyBridge and docker container before exiting 0 
     assert.match(dockerCalls, /^run /m);
     assert.match(dockerCalls, /^rm -f /m);
   } finally {
+    if (workerChild && !workerChild.hasExited()) {
+      try { workerChild.child.kill('SIGKILL'); } catch {}
+      await workerChild.waitExit().catch(() => {});
+    }
     s.del('adminPlugins', plugin.id);
     s.del('connections', conn.id);
     invalidateExtensionProvidersCache();

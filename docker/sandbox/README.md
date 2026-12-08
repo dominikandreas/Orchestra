@@ -1,6 +1,6 @@
 # Orchestra sandbox image
 
-`oven/bun:1.4.5-debian` plus Chromium, fonts and Xvfb so jobs can run browser tests
+`oven/bun:1.4.5-debian` plus Git, Chromium, fonts and Xvfb so jobs can run repository and browser tests
 inside the isolated sandbox. `CHROME_BIN` and `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`
 point at the system Chromium (no browser download needed).
 

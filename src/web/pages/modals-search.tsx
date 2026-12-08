@@ -95,7 +95,7 @@ export function SearchCommandModal({
    actions.push(()=>{
     onClose();
     if(onOpenWorkspaceSession)onOpenWorkspaceSession(ws.id,ws.projectId);
-    else go('chat',ws.id);
+    else go('chat',ws.id,ws.projectId?{project:ws.projectId}:{});
    });
   }
   for(const cmd of commands)actions.push(cmd.action);

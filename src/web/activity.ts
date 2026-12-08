@@ -156,6 +156,8 @@ export async function quickStartConversation(opts: {
     }
   } catch {
     // Fall back to creating session without pre-resolved model; draft will be preserved if prompt cannot dispatch.
+    connectionId = '';
+    model = '';
   }
 
   const created = await api(`/workspace/projects/${encodeURIComponent(projectId)}/sessions`, 'POST', {

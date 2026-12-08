@@ -145,18 +145,10 @@ export function ProjectWorkspace({
             );
             const lastAct = getProjectLastActivity(p, state);
             return (
-              <div
+              <article
                 className="pw-project-card"
                 key={p.id}
-                role="button"
-                tabIndex={0}
                 onClick={() => setProject(p.id)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    setProject(p.id);
-                  }
-                }}
               >
                 <div className="pw-project-card-head">
                   <h2>
@@ -201,7 +193,7 @@ export function ProjectWorkspace({
                     </button>
                   )}
                 </div>
-              </div>
+              </article>
             );
           })}
         </div>

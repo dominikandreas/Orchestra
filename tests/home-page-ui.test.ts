@@ -296,3 +296,157 @@ test('SearchCommandModal shows recent state.workspaceSessions when query is empt
     env.close();
   }
 });
+
+test('quickStartConversation clears stale connectionId/model when /connections fails and queues prompt draft', async () => {
+  const env = createJsdomEnv({ url: 'http://localhost/' });
+  const { dom } = env;
+  const { quickStartConversation, consumePendingQuickPrompt } = await import('../src/web/activity.js');
+  const { writeStoredModelPref } = await import('../src/web/workspace/utils.js');
+
+  const calls: Array<{ path: string; method?: string; data?: any }> = [];
+
+  try {
+    writeStoredModelPref('p-stale', 'conn-deleted', 'model-deleted', 'medium');
+    assert.ok(dom.window.localStorage.getItem('orchestra.workspace.model.p-stale'));
+
+    const res = await quickStartConversation({
+      projectId: 'p-stale',
+      prompt: 'Resume this investigation',
+      api: async (path: string, method = 'GET', data?: any) => {
+        calls.push({ path, method, data });
+        if (path === '/workspace/projects/p-stale/connections') {
+          throw new Error('Provider discovery unavailable');
+        }
+        if (path === '/workspace/projects/p-stale/sessions' && method === 'POST') {
+          return { id: 'ws-fallback-1', projectId: 'p-stale', title: data.title };
+        }
+        throw new Error(`Unexpected API call: ${method} ${path}`);
+      }
+    });
+
+    assert.equal(res.session.id, 'ws-fallback-1');
+    assert.equal(res.dispatched, false);
+
+    const createCall = calls.find((c) => c.path === '/workspace/projects/p-stale/sessions' && c.method === 'POST');
+    assert.ok(createCall, 'Session creation should still run after discovery failure');
+    assert.equal(createCall!.data.connectionId, undefined, 'Stale connectionId must be cleared on discovery failure');
+    assert.equal(createCall!.data.model, undefined, 'Stale model must be cleared on discovery failure');
+
+    assert.equal(
+      consumePendingQuickPrompt('ws-fallback-1'),
+      'Resume this investigation',
+      'Prompt draft must be preserved via pending quick prompt queue'
+    );
+  } finally {
+    env.close();
+  }
+});
+
+test('SearchCommandModal Enter fallback passes project query and HomePage Global Admin card singularizes 1 chat', async () => {
+  const env = createJsdomEnv({ url: 'http://localhost/' });
+  const { dom } = env;
+  const { createRoot } = await import('react-dom/client');
+  const { WorkspaceContext } = await import('../src/web/ui.js');
+  const { SearchCommandModal } = await import('../src/web/pages/modals-search.js');
+  const { HomePage } = await import('../src/web/pages/home-page.js');
+
+  const host = document.getElementById('root')!;
+  const root = createRoot(host);
+  const goCalls: Array<[string, string | null | undefined, Record<string, string> | undefined]> = [];
+
+  try {
+    await act(async () => {
+      root.render(
+        React.createElement(
+          WorkspaceContext.Provider,
+          {
+            value: makeWorkspaceValue({
+              go: (p: string, id?: string | null, q?: Record<string, string>) => goCalls.push([p, id, q]),
+              state: {
+                projects: [{ id: 'p1', name: 'Core' }],
+                repos: [],
+                jobs: [],
+                changes: [],
+                workspaceSessions: [
+                  {
+                    id: 'ws-enter',
+                    projectId: 'p1',
+                    title: 'Fix auth redirect',
+                    agentName: 'Orchestra',
+                    mode: 'host',
+                    status: 'idle',
+                    archived: false,
+                    lastActivity: '2026-12-08T11:00:00Z'
+                  }
+                ]
+              }
+            })
+          },
+          React.createElement(SearchCommandModal, {
+            onClose: () => {},
+            onNewSession: () => {},
+            onNewAgent: () => {},
+            onNewWorkflow: () => {},
+            onNewDeployment: () => {},
+            onNewRepo: () => {}
+          })
+        )
+      );
+    });
+
+    const input = host.querySelector('input[role="combobox"]') as HTMLInputElement;
+    assert.ok(input);
+    await act(async () => {
+      input.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    });
+    assert.deepEqual(goCalls, [['chat', 'ws-enter', { project: 'p1' }]]);
+
+    await act(async () => {
+      root.render(
+        React.createElement(
+          WorkspaceContext.Provider,
+          {
+            value: makeWorkspaceValue({
+              isAdmin: true,
+              state: {
+                projects: [],
+                repos: [],
+                changes: [],
+                jobs: [],
+                deployments: [],
+                workspaceSessions: [
+                  {
+                    id: 'ws-global-1',
+                    projectId: '__global__',
+                    title: 'Check daemon logs',
+                    agentName: 'Orchestra',
+                    mode: 'host',
+                    status: 'idle',
+                    archived: false,
+                    lastActivity: '2026-12-08T12:00:00Z'
+                  }
+                ],
+                adminPendingCount: 0
+              }
+            })
+          },
+          React.createElement(HomePage, {
+            onOpenChat: () => {},
+            onNewChat: () => {},
+            onOpenProject: () => {},
+            onNewProject: () => {}
+          })
+        )
+      );
+    });
+
+    const globalCard = host.querySelector('.home-global-card') as HTMLElement;
+    assert.ok(globalCard);
+    const globalStats = globalCard.querySelector('.home-project-stats') as HTMLElement;
+    assert.ok(globalStats);
+    assert.equal(globalStats.textContent?.trim(), '1 chat');
+  } finally {
+    await act(async () => root.unmount());
+    env.close();
+  }
+});

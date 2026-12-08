@@ -1307,3 +1307,75 @@ test('ProjectWorkspace fixes nested main, empty settings route, raw Bearer blob 
     env.close();
   }
 });
+
+test('ProjectWorkspace directory Chat button is not hijacked by parent card on keyboard Enter', async () => {
+  const env = createJsdomEnv({ url: 'http://localhost/project' });
+  const { dom } = env;
+  const { createRoot } = await import('react-dom/client');
+  const { WorkspaceContext } = await import('../src/web/ui.js');
+  const { ProjectWorkspace } = await import('../src/web/project-workspace.js');
+
+  const host = document.getElementById('root')!;
+  const root = createRoot(host);
+  const selectedProjects: string[] = [];
+  const openedWorkspaces: string[] = [];
+
+  try {
+    await act(async () => {
+      root.render(
+        React.createElement(
+          WorkspaceContext.Provider,
+          {
+            value: makeWorkspaceValue({
+              project: 'all',
+              setProject: (id: string) => selectedProjects.push(id),
+              state: {
+                projects: [{ id: 'p1', name: 'Core Platform', description: 'API and worker' }],
+                repos: [],
+                jobs: [],
+                changes: [],
+                workflows: [],
+                workspaceSessions: []
+              }
+            })
+          },
+          React.createElement(ProjectWorkspace, {
+            onOpenWorkspace: (projectId: string) => openedWorkspaces.push(projectId)
+          })
+        )
+      );
+    });
+
+    const card = host.querySelector('.pw-project-card') as HTMLElement;
+    assert.ok(card);
+    assert.equal(card.tagName.toLowerCase(), 'article');
+    assert.equal(card.getAttribute('role'), null, 'Card container should not nest interactive role="button"');
+
+    const chatBtn = [...card.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Chat')
+    ) as HTMLButtonElement;
+    assert.ok(chatBtn, 'Chat button should be rendered on project card');
+
+    let keyEvent!: KeyboardEvent;
+    await act(async () => {
+      chatBtn.focus();
+      keyEvent = new dom.window.KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true
+      });
+      chatBtn.dispatchEvent(keyEvent);
+    });
+    assert.equal(keyEvent.defaultPrevented, false, 'Parent card must not preventDefault Enter on Chat button');
+    assert.deepEqual(selectedProjects, [], 'Enter on Chat button must not call setProject');
+
+    await act(async () => {
+      chatBtn.click();
+    });
+    assert.deepEqual(openedWorkspaces, ['p1']);
+    assert.deepEqual(selectedProjects, [], 'Clicking Chat button must not bubble to setProject');
+  } finally {
+    await act(async () => root.unmount());
+    env.close();
+  }
+});

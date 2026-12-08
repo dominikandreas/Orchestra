@@ -4,9 +4,11 @@
 
 /* Medium laptop: keep center stage wide by overlaying inspector cleanly with scrim */
 @media (max-width: 1180px) and (min-width: 821px) {
-  .ws-workbench.ws-has-inspector,
-  .ws-workbench.ws-no-sidebar.ws-has-inspector {
+  .ws-workbench.ws-has-inspector {
     grid-template-columns: 268px minmax(0, 1fr);
+  }
+  .ws-workbench.ws-no-sidebar.ws-has-inspector {
+    grid-template-columns: minmax(0, 1fr);
   }
   .ws-inspector-backdrop {
     display: block;

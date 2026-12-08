@@ -231,6 +231,14 @@ export function HomePage({
     [workspaceSessions]
   );
 
+  const globalChatCount = useMemo(
+    () =>
+      workspaceSessions.filter(
+        (s) => s.projectId === GLOBAL_WORKSPACE_PROJECT_ID && !s.archived
+      ).length,
+    [workspaceSessions]
+  );
+
   const firstName = String(me?.name || '').trim().split(/\s+/)[0] || '';
   const greeting = `${greetingForHour(new Date().getHours())}${firstName ? `, ${firstName}` : ''}`;
 
@@ -607,12 +615,7 @@ export function HomePage({
                   <div className="home-project-stats">
                     <span>
                       <MessageSquare size={11} aria-hidden="true" />
-                      {
-                        workspaceSessions.filter(
-                          (s) => s.projectId === GLOBAL_WORKSPACE_PROJECT_ID && !s.archived
-                        ).length
-                      }{' '}
-                      chats
+                      {globalChatCount} chat{globalChatCount === 1 ? '' : 's'}
                     </span>
                     {adminPendingCount > 0 && (
                       <span className="tone-warn-text">

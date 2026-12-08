@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile, mkdir } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 // Set isolation before importing modules that open SQLite at module initialization.
@@ -9,12 +9,11 @@ process.env.RELAY_DATA_DIR=dataRoot;
 const s=await import('../src/server/store.js');
 const control=await import('../src/server/admin-control.js');
 const {createApp}=await import('../src/server/app.js');
-const {syncMcpServerTools,connectMcpServers}=await import('../src/server/mcp.js');
+const {connectMcpServers}=await import('../src/server/mcp.js');
 
 let app: any;
 let root: string;
 let adminUser: any;
-let regularUser: any;
 let project: any;
 let adminDeviceToken: string;
 
@@ -31,8 +30,7 @@ test.before(async () => {
   project = s.put('projects', { name: 'MCP Project' });
 
   const regularInvite = s.issueInvite(undefined, 'developer', [project.id]);
-  const regularRedeemed = s.redeemInvite(regularInvite.token, 'Dev Tester');
-  regularUser = regularRedeemed.user;
+  s.redeemInvite(regularInvite.token, 'Dev Tester');
 });
 
 test.after(async () => {

@@ -15,7 +15,7 @@ const baseSession = {
   scopeId: 'sc1'
 };
 
-function makeFixture(session: any, isAdmin: boolean) {
+function makeFixture(session: any, _isAdmin: boolean) {
   const calls: any[] = [];
   const api = async (path: string, method = 'GET', data?: any) => {
     calls.push({ path, method, data });

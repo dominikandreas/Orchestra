@@ -47,13 +47,9 @@ import {
   stopTrackedProcess,
   removeContainer,
   executeProcess,
-  executeProcessDetailed,
   sandboxAvailability,
-  resetSandboxAvailabilityCacheForTest
 } from './workspace-process.js';
 import {
-  type WorkspaceImageInput,
-  type WorkspaceAttachmentInput,
   type ActiveTurnState,
   active,
   mutatingSessions,
@@ -61,28 +57,15 @@ import {
   setClosing,
   registerPumpTrigger,
   waitForActiveDrain,
-  THINKING_LEVELS,
-  type ThinkingLevel,
   validateThinkingLevel,
-  sessionPublic,
-  createSession,
   guardTurnAccess,
   guard,
-  startTurn,
   communicate,
-  cancelSession
 } from './workspace-turn-state.js';
 import {
-  resolveWorkspaceSessionFile,
-  getSessionTokensAndCompactions,
   acknowledgeDeliveries,
-  deleteSession,
-  editTurn,
-  deleteTurn,
-  forkSession,
-  compactSession
 } from './workspace-transcripts.js';
-import { decideWorkspaceApproval, workspaceTools } from './workspace-tools.js';
+import { workspaceTools } from './workspace-tools.js';
 import { defaultSandboxImage } from './sandbox-image.js';
 
 export { allEvents } from './store.js';

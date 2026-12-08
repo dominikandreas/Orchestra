@@ -1,9 +1,19 @@
 import { Type } from 'typebox';
+import { z } from 'zod';
 import { all, get, admin, audit, waitForStoreCondition } from './store.js';
 import { revision, command } from './git.js';
 import { startDeployment, updateDeployment, stopDeployment } from './deployments.js';
-import { externalAccess, requestExternalOperation } from './external.js';
+import { externalAccess, operationSchema, requestExternalOperation } from './external.js';
 import type { ProjectToolRuntime } from './workspace-project-tool-helpers.js';
+import { zodToTypeBox } from '../shared/tool-schema.js';
+
+export const externalDeployActionSchema = z.object({
+  deploymentId: z.string(),
+  operation: operationSchema.shape.operation,
+  revision: z.string().optional(),
+  lines: z.number().optional(),
+  waitSeconds: z.number().optional()
+});
 
 const DEPLOY_WAIT_KINDS = [
   'externalOperations',
@@ -184,15 +194,10 @@ export function createProjectDeployTools(rt: ProjectToolRuntime) {
     wrapTool(
       'external_deploy_action',
       'Inspect status/logs or trigger deployment on an external deployment target. operation="deploy" requires administrator role; revision defaults to repository base branch HEAD SHA when omitted. In manual policy deploy creates an awaiting_approval operation.',
-      Type.Object({
-        deploymentId: Type.String(),
-        operation: Type.Union(['status', 'logs', 'inspect', 'deploy'].map((v) => Type.Literal(v))),
-        revision: Type.Optional(Type.String()),
-        lines: Type.Optional(Type.Number()),
-        waitSeconds: Type.Optional(Type.Number())
-      }),
-      async (a, signal) => {
+      zodToTypeBox(externalDeployActionSchema),
+      async (raw, signal) => {
         const { user } = guardFn();
+        const a = externalDeployActionSchema.parse(raw || {});
         const d = externalAccess(user, a.deploymentId, a.operation === 'deploy');
         if (!isGlobal && d.projectId !== session.projectId) {
           throw Error('Project resource access denied');

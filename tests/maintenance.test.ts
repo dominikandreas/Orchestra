@@ -1,6 +1,6 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { mkdtemp, mkdir, rm, writeFile, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,7 +17,7 @@ const selfMod = await import('../src/server/self.js');
 const externalMod = await import('../src/server/external.js');
 const workspaceRuntime = await import('../src/server/workspace-runtime.js');
 const { planProjectChange } = await import('../src/server/planned-change.js');
-const { adminDir } = await import('../src/server/admin-control.js');
+await import('../src/server/admin-control.js');
 const { memoryRoot } = await import('../src/server/workspace-data.js');
 const { projectMetadataPath } = await import('../src/server/project-metadata.js');
 const { sanitizeCacheKey } = await import('../src/server/docker.js');
@@ -32,7 +32,6 @@ const {
 
 let app: any;
 let owner: any;
-let viewer: any;
 let ownerToken: string;
 let viewerToken: string;
 let project: any;
@@ -63,7 +62,6 @@ before(async () => {
 
   const invViewer = store.issueInvite(undefined, 'viewer');
   const resViewer = store.redeemInvite(invViewer.token, 'MaintViewer');
-  viewer = resViewer.user;
   viewerToken = resViewer.token;
 
   project = store.put('projects', { name: 'MaintProject', description: 'Maintenance tests' });

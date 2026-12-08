@@ -1,7 +1,7 @@
 import React from 'react';
 import { Plus, Zap, Settings2, Bot, Trash2 } from 'lucide-react';
-import { api, ago, triggerLabel, kindLabel, autonomyLabel, thinkingLabel, realProjectId, type Item } from '../lib';
-import { Dot, Empty, PageHeader, Status, Switch, useWorkspace } from '../ui';
+import { api, triggerLabel, kindLabel, autonomyLabel, thinkingLabel, realProjectId, type Item } from '../lib';
+import { Empty, PageHeader, Status, Switch, useWorkspace } from '../ui';
 import { WorkflowModal } from './modals';
 
 export function AutomationsPage(){

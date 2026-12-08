@@ -278,7 +278,6 @@ test('ChangeView deduplicates loadEvidence and loadCheckLog, and surfaces commen
 
 test('ProjectConversation pauses SSE when inactive and ChangeView aborts SSE when switching tabs', async () => {
   const env = createJsdomEnv({ url: 'http://localhost/changes/chg-2' });
-  const { dom } = env;
   const { createRoot } = await import('react-dom/client');
   const { WorkspaceContext } = await import('../src/web/ui.js');
   const { clearApiCache } = await import('../src/web/lib.js');
@@ -385,7 +384,6 @@ test('ProjectConversation pauses SSE when inactive and ChangeView aborts SSE whe
 
 test('SessionView renders tools via shared renderer, deduplicates loadCheckLog, and navigates in one step', async () => {
   const env = createJsdomEnv({ url: 'http://localhost/sessions/job-1' });
-  const { dom } = env;
   const { createRoot } = await import('react-dom/client');
   const { WorkspaceContext } = await import('../src/web/ui.js');
   const { clearApiCache, emitInvalidate } = await import('../src/web/lib.js');
@@ -514,7 +512,6 @@ test('SessionView renders tools via shared renderer, deduplicates loadCheckLog, 
 
 test('SessionView routes Project conversation button to workspace chat when workspaceSessionId is present', async () => {
   const env = createJsdomEnv({ url: 'http://localhost/sessions/job-ws-1' });
-  const { dom } = env;
   const { createRoot } = await import('react-dom/client');
   const { WorkspaceContext } = await import('../src/web/ui.js');
   const { clearApiCache } = await import('../src/web/lib.js');

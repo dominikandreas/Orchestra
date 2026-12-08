@@ -37,7 +37,6 @@ import {
 } from './providers.js';
 import {
   access,
-  scoped,
   isAutoScope,
   mapRepositories,
   createScope,

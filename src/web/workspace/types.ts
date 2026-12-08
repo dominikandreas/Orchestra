@@ -1,5 +1,6 @@
 export type ExecutionMode = 'host' | 'sandbox';
 import type { ThinkingLevel } from '../../shared/constants';
+import type { Item } from '../lib';
 export type { ThinkingLevel };
 
 export interface WorkspaceSandboxInfo {
@@ -335,3 +336,25 @@ export interface MemoryFileMeta {
   description: string;
   bytes: number;
 }
+
+export type ChatWorkspaceProps = {
+  api: (path: string, method?: string, data?: any) => Promise<any>;
+  projects: Item[];
+  repos: Item[];
+  connections: Item[];
+  resources?: Item[];
+  projectId: string;
+  sessionId: string | null;
+  initialAgentId?: string;
+  initialScopeId?: string;
+  canEdit: boolean;
+  isAdmin: boolean;
+  onProject: (id: string) => void;
+  onSession: (id: string, projectId?: string) => void;
+  onOpenProject?: () => void;
+  onOpenJob?: (jobId: string) => void;
+  onOpenChange?: (changeId: string) => void;
+  onOpenApprovals?: () => void;
+  onOpenSystemSettings?: () => void;
+  liveStream?: boolean;
+};

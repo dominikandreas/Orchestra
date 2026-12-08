@@ -1,6 +1,5 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createTempRoot, cleanupTempRoot } from './helpers/temp-dir.js';
 import { createGitRepoFixture } from './helpers/git-fixture.js';

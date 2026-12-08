@@ -1,7 +1,8 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import {
-  Plus, Sparkles, Bot, Play, Trash2, Check, FileCode2, Archive, Pencil,
-  Clock, Layers, Server, Eye, X, RotateCw, ShieldAlert, Package, Loader2
+  Plus, Sparkles, Bot, Play, Trash2, FileCode2, Pencil,
+  Server, Eye, X, RotateCw, ShieldAlert, Package, Loader2
 } from 'lucide-react';
 import { api, ago, short, label, cx, onInvalidate, realProjectId, type Item } from '../lib';
 import { Status, Empty, PageHeader, Modal, Field, ErrorNote, Tabs, Segmented, useWorkspace, useSubmit } from '../ui';

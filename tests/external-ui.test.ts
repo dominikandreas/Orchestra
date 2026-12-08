@@ -148,7 +148,7 @@ test('ExternalDeployments deduplicates loadOpLog and loadVersionContent, retries
  };
 
  const ctx=await mountWithJsdom(()=>React.createElement(ExternalDeployments,{api,deployments:[depA,depB],repos:[],jobs:[],admin:true,refresh:async()=>{},openJob:()=>{}}));
- const {dom,host,act}=ctx;
+ const {host,act}=ctx;
  try{
   await act(async()=>{(host.querySelectorAll('.list-row')[0] as HTMLButtonElement).click();});
 

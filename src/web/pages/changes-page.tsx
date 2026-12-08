@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
-import { Plus, GitPullRequest, GitBranch, Search, ArrowRight } from 'lucide-react';
-import { ago, short, realProjectId, type Item } from '../lib';
+import React from 'react';
+import { useState } from 'react';
+import { Plus, GitPullRequest, Search, ArrowRight } from 'lucide-react';
+import { ago, realProjectId, type Item } from '../lib';
 import { Status, Empty, PageHeader, Segmented, useWorkspace } from '../ui';
 
 export function ChangesPage({onNewSession}:{onNewSession:()=>void}){

@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React from 'react';
+import { useEffect, useState } from 'react';
 import { Check, Clock, Copy, FolderOpen, ShieldAlert, XCircle } from 'lucide-react';
 import type { WorkspaceApproval } from './types';
 import { formatCountdown } from './utils';

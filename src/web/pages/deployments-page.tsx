@@ -1,10 +1,11 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React from 'react';
+import { useState, useEffect } from 'react';
 import {
-  Plus, GitBranch, Rocket, Settings2, ExternalLink, Terminal,
-  RotateCw, Square, Play, Trash2, Clock, SlidersHorizontal, Search
+  Plus, GitBranch, Rocket, ExternalLink, Terminal,
+  RotateCw, Square, Trash2, Clock, SlidersHorizontal, Search
 } from 'lucide-react';
 import { api, ago, short, formatLifetime, realProjectId, type Item } from '../lib';
-import { Status, Dot, Empty, PageHeader, Modal, Tabs, Confirm, CopyButton, useWorkspace } from '../ui';
+import { Status, Dot, Empty, PageHeader, Modal, Tabs, Confirm, useWorkspace } from '../ui';
 import { ExternalDeployments } from '../external-deployments';
 import { NewDeploymentModal, ConfigureDeploymentModal } from './modals';
 

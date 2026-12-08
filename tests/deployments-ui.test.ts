@@ -61,7 +61,6 @@ test('route parsing supports /deployments, /previews, and /external-deployments'
 
 test('DeploymentsPage renders empty state New deployment CTA for editors and displays lastUsed activity', async () => {
   const env = createJsdomEnv({ url: 'http://localhost/deployments' });
-  const { dom } = env;
   const { createRoot } = await import('react-dom/client');
   const { WorkspaceContext } = await import('../src/web/ui.js');
   const { DeploymentsPage, NewDeploymentModal } = await import('../src/web/pages.js');
@@ -362,7 +361,6 @@ test('NewDeploymentModal shows missing-command warning, disables when unready, a
 
 test('RepositoriesPage renders Deploy action on ready repositories and opens NewDeploymentModal', async () => {
   const env = createJsdomEnv({ url: 'http://localhost/repositories' });
-  const { dom } = env;
   const { createRoot } = await import('react-dom/client');
   const { WorkspaceContext } = await import('../src/web/ui.js');
   const { RepositoriesPage, NewDeploymentModal } = await import('../src/web/pages.js');

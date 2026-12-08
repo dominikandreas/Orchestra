@@ -1,3 +1,10 @@
+import {
+  diffLineClass,
+  INSPECTOR_LINKED_PREVIEW_LIMIT,
+  MAX_MEMORY_BYTES,
+  statusBadgeMeta,
+  type ContextInspectorProps
+} from './context-inspector-parts';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
@@ -27,17 +34,11 @@ import {
 } from 'lucide-react';
 import { cx, thinkingLabel } from '../lib';
 import type {
-  ContextSnapshot,
   InspectorTab,
-  WorkspaceAgent,
   WorkspaceDiffResponse,
   WorkspaceFileReadResponse,
   WorkspaceFilesResponse,
-  WorkspaceMemoryFile,
-  WorkspaceLinkedJobs,
-  WorkspaceScope,
-  WorkspaceSession,
-  WorkspaceTurn
+  WorkspaceSession
 } from './types';
 import {
   agentTone,
@@ -59,62 +60,6 @@ import {
   type LinkedWorkFilter
 } from './linked-work';
 
-const MAX_MEMORY_BYTES = 65536;
-const INSPECTOR_LINKED_PREVIEW_LIMIT = 5;
-
-interface ContextInspectorProps {
-  api: (path: string, method?: string, data?: any) => Promise<any>;
-  session: WorkspaceSession;
-  sessions: WorkspaceSession[];
-  scopes: WorkspaceScope[];
-  agents: WorkspaceAgent[];
-  turns: WorkspaceTurn[];
-  linkedJobs?: WorkspaceLinkedJobs;
-  contextSnapshots: ContextSnapshot[];
-  onOpenJob?: (jobId: string) => void;
-  onOpenChange?: (changeId: string) => void;
-  onOpenSystemSettings?: () => void;
-  open: boolean;
-  tab: InspectorTab;
-  onTabChange: (tab: InspectorTab) => void;
-  onClose: () => void;
-  canEdit: boolean;
-  busy: boolean;
-  memory: WorkspaceMemoryFile[] | null;
-  memoryPath: string;
-  memoryDraft: string;
-  memoryLoading: boolean;
-  memoryError?: string;
-  onSelectMemoryPath: (path: string) => void;
-  onMemoryDraftChange: (draft: string) => void;
-  onReloadMemory: () => void;
-  onSaveMemory: () => void;
-  onSelectSession: (id: string) => void;
-  onCreateChild: () => void;
-  target: string;
-  onTargetChange: (id: string) => void;
-  communication: string;
-  onCommunicationChange: (text: string) => void;
-  onCommunicate: () => void;
-}
-
-function diffLineClass(line: string): string {
-  if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('diff ')) {
-    return 'ws-diff-meta';
-  }
-  if (line.startsWith('@@')) return 'ws-diff-hunk';
-  if (line.startsWith('+')) return 'ws-diff-add';
-  if (line.startsWith('-')) return 'ws-diff-del';
-  return 'ws-diff-ctx';
-}
-
-function statusBadgeMeta(status: string): { label: string; tone: string } {
-  const s = status.trim();
-  if (s === '??' || s.includes('A')) return { label: s === '??' ? '?' : 'A', tone: 'add' };
-  if (s.includes('D')) return { label: 'D', tone: 'del' };
-  if (s.includes('R')) return { label: 'R', tone: 'mod' };
-  return { label: s || 'M', tone: 'mod' };
-}
 
 export function ContextInspector({
   api,

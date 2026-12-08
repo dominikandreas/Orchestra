@@ -11,7 +11,7 @@ test('chat deep links are distinct from legacy sessions and preserve project on 
 });
 
 test('workspace reload renders persistent attributed tree/output, memory, mode warnings and viewer controls',async()=>{
- const env=createJsdomEnv({url:'http://localhost/chat/child?project=p'});const {dom}=env;
+ const env=createJsdomEnv({url:'http://localhost/chat/child?project=p'});
  const {createRoot}=await import('react-dom/client');const root=createRoot(document.getElementById('root')!),host=document.getElementById('root')!;
  const calls:any[]=[],navigated:string[]=[];
  const sessions=[{id:'parent',projectId:'p',title:'Parent',agentName:'Orchestra',mode:'host',status:'idle'},{id:'child',projectId:'p',parentSessionId:'parent',title:'Child',agentName:'Ada',mode:'host',status:'idle',scopeId:'scope'}];
@@ -37,7 +37,7 @@ test('workspace reload renders persistent attributed tree/output, memory, mode w
 });
 
 test('project switch rejects stale session response and does not expose old transcript',async()=>{
- const env=createJsdomEnv({url:'http://localhost'});const {dom}=env;
+ const env=createJsdomEnv({url:'http://localhost'});
  const {createRoot}=await import('react-dom/client');const root=createRoot(document.getElementById('root')!),host=document.getElementById('root')!;
  let resolveOld:(value:any)=>void=()=>{};
  const api=async(path:string)=>path.endsWith('/connections')?[]:path.includes('/projects/')?{sessions:[],scopes:[],agents:[],sandbox:{available:false}}:new Promise(r=>{resolveOld=r;});
@@ -65,7 +65,7 @@ test('new conversation explicitly selects subproject, identity and sandbox witho
 });
 
 test('navigation exposes selection and mobile disclosure; permissions remain opt-in',async()=>{
- const env=createJsdomEnv({url:'http://localhost'});const {dom}=env;
+ const env=createJsdomEnv({url:'http://localhost'});
  const {createRoot}=await import('react-dom/client');const root=createRoot(document.getElementById('root')!),host=document.getElementById('root')!;
  const selected:string[]=[];const session={id:'c',projectId:'p',parentSessionId:'p1',agentName:'Ada',title:'Child',mode:'host',status:'idle',scopeId:'scope'};
  const api=async(path:string)=>path.endsWith('/connections')?[]:path.includes('/projects/')?{sessions:[{id:'p1',agentName:'Orchestra',title:'Parent',mode:'host',status:'idle'},session],scopes:[],agents:[],sandbox:{available:false}}:{session,turns:[],events:[],next:0,hasMore:false,approvals:[]};
@@ -95,7 +95,7 @@ test('narrow navigation creation closes, focuses new conversation and Escape res
 
 test('project loading, failure, recovery and viewer empty states are distinct',async(t)=>{
  t.mock.timers.enable({apis:['setInterval']});
- const env=createJsdomEnv({url:'http://localhost'});const {dom}=env;const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);
+ const env=createJsdomEnv({url:'http://localhost'});const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);
  let reject:(e:Error)=>void=()=>{};let attempt=0;const api=async(path:string)=>{if(path.endsWith('/connections'))return [];attempt++;if(attempt===1)return new Promise((_,r)=>{reject=r;});return {sessions:[],scopes:[],agents:[],sandbox:{available:false}};};
  try{await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:null,canEdit:false,isAdmin:false,onProject:()=>{},onSession:()=>{}})));assert.match(host.textContent!,/Loading conversations/);assert.doesNotMatch(host.textContent!,/No conversations yet/);
   await act(async()=>reject(Error('offline')));assert.match(host.textContent!,/Could not load conversations/);assert.doesNotMatch(host.textContent!,/No conversations yet/);
@@ -105,7 +105,7 @@ test('project loading, failure, recovery and viewer empty states are distinct',a
 
 test('stream announces activity once per response and completion; formats output safely',async(t)=>{
  t.mock.timers.enable({apis:['setInterval']});
- const env=createJsdomEnv({url:'http://localhost'});const {dom}=env;const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);
+ const env=createJsdomEnv({url:'http://localhost'});const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);
  const session={id:'s',projectId:'p',title:'Title',agentName:'Ada',status:'running',mode:'sandbox'};let poll=0;
  const api=async(path:string)=>{if(path.endsWith('/connections'))return [];if(path.includes('/projects/'))return {sessions:[session],scopes:[],agents:[],sandbox:{available:true}};poll++;const events=poll===2?[{seq:1,type:'text',data:{turnId:'t',text:'**Hello** '}}]:poll===3?[{seq:2,type:'text',data:{turnId:'t',text:'world'}}]:poll===4?[{seq:3,type:'result',data:{turnId:'t',text:'Hello world'}}]:[];return {session,turns:[],events,next:poll,hasMore:false,approvals:[]};};
  try{await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s',canEdit:true,isAdmin:false,onProject:()=>{},onSession:()=>{}})));const live=host.querySelector('[aria-live="polite"]')!;assert.equal(live.textContent,'');
@@ -115,7 +115,7 @@ test('stream announces activity once per response and completion; formats output
 });
 
 test('tool activity and long untrusted output remain readable without loading remote images',async()=>{
- const env=createJsdomEnv({url:'http://localhost'});const {dom}=env;const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);
+ const env=createJsdomEnv({url:'http://localhost'});const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);
  const session={id:'s',projectId:'p',title:'Title',agentName:'Ada',status:'idle',mode:'host'};const long='x'.repeat(5000);
  const api=async(path:string)=>path.endsWith('/connections')?[]:path.includes('/projects/')?{sessions:[session],scopes:[],agents:[],sandbox:{available:false}}:{session,turns:[],events:[{seq:1,type:'text',data:{turnId:'t',text:`${long}\n\n![private](https://example.com/tracker)`}},{seq:2,type:'tool',data:{name:'read_file',args:{path:'a'}}},{seq:3,type:'tool_result',data:{name:'read_file',isError:true,result:'error'}}],next:3,hasMore:false,approvals:[]};
  try{await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s',canEdit:true,isAdmin:false,onProject:()=>{},onSession:()=>{}})));assert.ok(host.textContent!.includes(long));assert.match(host.textContent!,/Tool started: read_file/);assert.match(host.textContent!,/Tool failed: read_file/);assert.equal(host.querySelector('img'),null);assert.match(host.textContent!,/\[Image: private\]/);}
@@ -153,7 +153,7 @@ test('selecting an existing conversation focuses its heading without browser scr
 
 test('multiple and repeated activity notices remain distinct across polls',async(t)=>{
  t.mock.timers.enable({apis:['setInterval']});
- const env=createJsdomEnv({url:'http://localhost'});const {dom}=env;const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);let poll=0;const session={id:'s',projectId:'p',title:'T',agentName:'Ada',status:'idle',mode:'sandbox'};
+ const env=createJsdomEnv({url:'http://localhost'});const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);let poll=0;const session={id:'s',projectId:'p',title:'T',agentName:'Ada',status:'idle',mode:'sandbox'};
  const api=async(path:string)=>path.endsWith('/connections')?[]:path.includes('/projects/')?{sessions:[session],scopes:[],agents:[]}:{session,turns:[],events:++poll===1?[]:[{seq:poll*2,type:'user',data:{}},{seq:poll*2+1,type:'result',data:{turnId:String(poll),text:'done'}}],next:poll,hasMore:false,approvals:[]};
  try{await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s',canEdit:true,isAdmin:false,onProject:()=>{},onSession:()=>{}})));const live=host.querySelector('[aria-live="polite"]')!;await act(async()=>{t.mock.timers.tick(730);});const first=live.textContent!;assert.match(first,/New conversation activity/);assert.match(first,/Ada completed a response/);await act(async()=>{t.mock.timers.tick(730);});assert.notEqual(live.textContent,first);assert.match(live.textContent!,/Ada completed a response/);
  }finally{await act(async()=>root.unmount());env.close();}
@@ -196,7 +196,7 @@ test('discovery error and empty states disable send and recover on retry',async(
 });
 
 test('project switching ignores stale connection and model discovery responses',async()=>{
- const env=createJsdomEnv({url:'http://localhost'});const {dom}=env;
+ const env=createJsdomEnv({url:'http://localhost'});
  const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);let oldConnections!:(x:any)=>void,oldModels!:(x:any)=>void;let pLists=0;
  const api=async(path:string)=>{if(path==='/workspace/projects/p/connections'){pLists++;return pLists===1?[{id:'old',name:'Old'}]:new Promise(r=>{oldConnections=r;});}if(path==='/workspace/projects/p/connections/old/models')return new Promise(r=>{oldModels=r;});if(path==='/workspace/projects/q/connections')return [{id:'new',name:'New'}];if(path==='/workspace/projects/q/connections/new/models')return {models:[{id:'new-model'}]};if(path.includes('/models'))return {models:[]};if(path.includes('/sessions/'))return {session:{id:'s',projectId:path.includes('after=')?'q':'p',agentName:'Agent',mode:'host'},turns:[],events:[],next:0,hasMore:false};return {sessions:[],scopes:[],agents:[]};};
  const props={api,projects:[{id:'p',name:'P'},{id:'q',name:'Q'}],repos:[],connections:[],projectId:'p',sessionId:null,canEdit:true,isAdmin:false,onProject:()=>{},onSession:()=>{}};
@@ -244,7 +244,7 @@ test('idle and duplicate polls preserve the composer position; new output does n
 });
 
 test('paired tool groups, coalesced terminal output, and markdown safety render cleanly',async()=>{
- const env=createJsdomEnv({url:'http://localhost'});const {dom}=env;
+ const env=createJsdomEnv({url:'http://localhost'});
  const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);
  const session={id:'s',projectId:'p',title:'Audit',agentName:'Ada',status:'idle',mode:'sandbox',scopeId:'sc1'};
  const events=[
@@ -346,7 +346,7 @@ test('context inspector shows scoped diff, file browser, agents mailbox, and act
 });
 
 test('approval gate displays exact host command, countdown, and admin-only actions',async()=>{
- const env=createJsdomEnv({url:'http://localhost'});const {dom}=env;
+ const env=createJsdomEnv({url:'http://localhost'});
  const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);
  const decisions:any[]=[];
  const session={id:'s',projectId:'p',title:'Ops',agentName:'Orchestra',status:'running',mode:'host',scopeId:'sc1'};
@@ -524,15 +524,14 @@ test('switching sessions mid-memory load does not wedge memoryLoading, and renam
 });
 
 test('liveStream SSE orders out-of-order seqs, avoids duplicate notices on reconnect, and recovers from initial poll failure',async()=>{
- const env=createJsdomEnv({url:'http://localhost'});const {dom}=env;
+ const env=createJsdomEnv({url:'http://localhost'});
  const origFetch=globalThis.fetch;
  const streamUrls:string[]=[];
  const controllers:ReadableStreamDefaultController<Uint8Array>[]=[];
  const enc=new TextEncoder();
  (globalThis as any).fetch=async(url:string)=>{
   streamUrls.push(url);
-  let ctrl!:ReadableStreamDefaultController<Uint8Array>;
-  const body=new ReadableStream<Uint8Array>({start(c){ctrl=c;controllers.push(c);}});
+  const body=new ReadableStream<Uint8Array>({start(c){controllers.push(c);}});
   return new Response(body,{status:200,headers:{'Content-Type':'text/event-stream'}});
  };
  const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);

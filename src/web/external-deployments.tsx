@@ -1,4 +1,5 @@
-import React,{useEffect,useRef,useState} from 'react';
+import React from 'react';
+import {useEffect,useRef,useState} from 'react';
 import {onInvalidate} from './lib';
 type Item=Record<string,any>;
 type Props={api:(path:string,method?:string,data?:any)=>Promise<any>;deployments:Item[];repos:Item[];jobs:Item[];admin:boolean;refresh:()=>Promise<void>;openJob:(id:string)=>void};

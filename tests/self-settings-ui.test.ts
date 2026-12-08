@@ -51,7 +51,6 @@ function makeWorkspaceValue(overrides: Record<string, any> = {}) {
 
 test('SystemSettingsPanel shows unregistered setup CTA and registers Orchestra repo', async () => {
   const env = createJsdomEnv({ url: 'http://localhost/settings?tab=system' });
-  const { dom } = env;
   const { createRoot } = await import('react-dom/client');
   const { WorkspaceContext } = await import('../src/web/ui.js');
   const { SystemSettingsPanel } = await import('../src/web/self-workflow.js');
@@ -457,7 +456,6 @@ test('PipelineDefaults configures model and thinking effort per stage, tracks di
 
 test('SettingsPage opens System tab via query param and renders SystemSettingsPanel for admins', async () => {
   const env = createJsdomEnv({ url: 'http://localhost/settings?tab=system' });
-  const { dom } = env;
   const { createRoot } = await import('react-dom/client');
   const { WorkspaceContext } = await import('../src/web/ui.js');
   const { SettingsPage } = await import('../src/web/pages.js');

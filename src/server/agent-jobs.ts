@@ -1,5 +1,4 @@
 import { existsSync } from 'node:fs';
-import { Type } from 'typebox';
 import { z } from 'zod';
 import { all, get, put, audit, event, admin, canProject, canOperate, transaction, waitForStoreCondition, GLOBAL_WORKSPACE_PROJECT_ID, type Row } from './store.js';
 import { summarizePipeline } from './protocol.js';
@@ -26,14 +25,17 @@ import {
   type ToolWrapper
 } from './agent-job-lineage.js';
 import {
+  buildCheckJobsSchema,
   checkAgentJobs,
   computeBaselineWorkflowJobs,
   evaluateTargets,
   inspectAgentJob,
+  inspectJobSchema,
   resolveWatchTargets,
   type EvaluationResult
 } from './agent-job-targets.js';
 import {
+  buildWatchJobsSchema,
   watchAgentJobs
 } from './agent-job-watches.js';
 
@@ -151,18 +153,32 @@ export function resumeAgentPipeline(scope: AgentScope, rawArgs: unknown, guardFn
   return summarizePipeline(resumed);
 }
 
-const waitForJobsSchema = z.object({
+// Single-source wait_for_jobs field blocks (Phase 3 M5b): the model-facing projection is
+// derived via zodToTypeBox(buildWaitForJobsSchema(allowAdminTargets)); the runtime parse
+// keeps the full shape (admin targets are gated inside waitForAgentWork/resolveWatchTargets).
+const waitIdFields = {
   jobIds: z.array(z.string().min(1)).max(100).optional(),
   pipelineIds: z.array(z.string().min(1)).max(50).optional(),
   workflowIds: z.array(z.string().min(1)).max(50).optional(),
-  subagentSessionIds: z.array(z.string().min(1)).max(50).optional(),
+  subagentSessionIds: z.array(z.string().min(1)).max(50).optional()
+};
+const waitAdminIdFields = {
   actionIds: z.array(z.string().min(1)).max(50).optional(),
-  releaseIds: z.array(z.string().min(1)).max(50).optional(),
+  releaseIds: z.array(z.string().min(1)).max(50).optional()
+};
+const waitTailFields = {
   includeChildren: z.boolean().default(true),
   waitFor: z.enum(['all', 'any']).default('all'),
   waitOnApproval: z.boolean().default(false),
   timeoutSeconds: z.number().min(0).max(300).default(30)
-});
+};
+
+const waitForJobsSchema = z.object({ ...waitIdFields, ...waitAdminIdFields, ...waitTailFields });
+
+export const buildWaitForJobsSchema = (allowAdminTargets: boolean) =>
+  allowAdminTargets
+    ? waitForJobsSchema
+    : z.object({ ...waitIdFields, ...waitTailFields });
 
 export async function waitForAgentWork(scope: AgentScope, rawArgs: unknown, guardFn: () => Row, signal?: AbortSignal) {
   guardFn();
@@ -241,26 +257,13 @@ export function createAgentJobTools(
     ? 'this global workspace session (or across all projects)'
     : 'this project assistant session (or across this project)';
   const canCrossProject = isGlobalWs;
-  const scopeEnum = isGlobalWs
-    ? Type.Union([Type.Literal('thread'), Type.Literal('run'), Type.Literal('project'), Type.Literal('all')])
-    : Type.Union([Type.Literal('thread'), Type.Literal('run'), Type.Literal('project')]);
   const allowAdminTargets = canUseAdminTargets(scope);
 
   return [
     wrapTool(
       'check_jobs',
       `Check on jobs, change pipelines, scheduled workflows, and subagents created by ${scopeLabel} so work can resume when background tasks finish.`,
-      Type.Object({
-        scope: Type.Optional(scopeEnum),
-        jobIds: Type.Optional(Type.Array(Type.String())),
-        ...(canCrossProject ? { projectId: Type.Optional(Type.String()) } : {}),
-        status: Type.Optional(Type.Union(['all', 'active', 'done', 'attention', 'queued', 'running', 'awaiting_approval', 'completed', 'failed', 'blocked', 'interrupted', 'cancelled', 'idle'].map(v => Type.Literal(v)))),
-        kind: Type.Optional(Type.String()),
-        includeChildren: Type.Optional(Type.Boolean()),
-        includeWorkflows: Type.Optional(Type.Boolean()),
-        includeSubagents: Type.Optional(Type.Boolean()),
-        limit: Type.Optional(Type.Number())
-      }),
+      zodToTypeBox(buildCheckJobsSchema(canCrossProject)),
       a => checkAgentJobs(scope, a)
     ),
     wrapTool(
@@ -268,14 +271,7 @@ export function createAgentJobTools(
       isGlobalWs
         ? 'Inspect a specific job in detail, including sanitized status/result/error, coalesced execution events, test checks, reviews, child jobs, pending approvals, and linked change/pipeline/workflow.'
         : 'Inspect a job and its execution events, checks, reviews, child jobs, and linked change/pipeline/workflow within this project only.',
-      Type.Object({
-        jobId: Type.String(),
-        includeThinking: Type.Optional(Type.Boolean()),
-        includeFullTools: Type.Optional(Type.Boolean()),
-        includeLogs: Type.Optional(Type.Boolean()),
-        afterSeq: Type.Optional(Type.Number()),
-        limit: Type.Optional(Type.Number())
-      }),
+      zodToTypeBox(inspectJobSchema),
       a => inspectAgentJob(scope, a)
     ),
     wrapTool(
@@ -283,17 +279,7 @@ export function createAgentJobTools(
       allowAdminTargets
         ? 'Wait synchronously (up to timeoutSeconds, default 30, max 300) for specified jobs, pipelines, scheduled workflows, subagents, admin actions, or releases (or active work created by this conversation) to finish or need attention, so work can resume immediately in this turn.'
         : 'Wait synchronously (up to timeoutSeconds, default 30, max 300) for specified jobs, pipelines, scheduled workflows, or subagents (or active work created by this conversation) to finish or need attention, so work can resume immediately in this turn.',
-      Type.Object({
-        jobIds: Type.Optional(Type.Array(Type.String())),
-        pipelineIds: Type.Optional(Type.Array(Type.String())),
-        workflowIds: Type.Optional(Type.Array(Type.String())),
-        subagentSessionIds: Type.Optional(Type.Array(Type.String())),
-        ...(allowAdminTargets ? { actionIds: Type.Optional(Type.Array(Type.String())), releaseIds: Type.Optional(Type.Array(Type.String())) } : {}),
-        includeChildren: Type.Optional(Type.Boolean()),
-        waitFor: Type.Optional(Type.Union([Type.Literal('all'), Type.Literal('any')])),
-        waitOnApproval: Type.Optional(Type.Boolean()),
-        timeoutSeconds: Type.Optional(Type.Number())
-      }),
+      zodToTypeBox(buildWaitForJobsSchema(allowAdminTargets)),
       (a, signal) => waitForAgentWork(scope, a, guardFn, signal)
     ),
     wrapTool(
@@ -301,18 +287,7 @@ export function createAgentJobTools(
       allowAdminTargets
         ? 'Register, list, or cancel an automatic continuation watch that resumes this conversation when watched jobs, child jobs, pipelines, scheduled workflows, subagents, admin actions, or release builds finish. Use when background work takes longer than the current turn.'
         : 'Register, list, or cancel an automatic continuation watch that resumes this conversation when watched jobs, child jobs, pipelines, scheduled workflows, or subagents finish. Use when background work takes longer than the current turn.',
-      Type.Object({
-        action: Type.Optional(Type.Union([Type.Literal('watch'), Type.Literal('list'), Type.Literal('cancel')])),
-        watchId: Type.Optional(Type.String()),
-        jobIds: Type.Optional(Type.Array(Type.String())),
-        pipelineIds: Type.Optional(Type.Array(Type.String())),
-        workflowIds: Type.Optional(Type.Array(Type.String())),
-        subagentSessionIds: Type.Optional(Type.Array(Type.String())),
-        ...(allowAdminTargets ? { actionIds: Type.Optional(Type.Array(Type.String())), releaseIds: Type.Optional(Type.Array(Type.String())) } : {}),
-        includeChildren: Type.Optional(Type.Boolean()),
-        mode: Type.Optional(Type.Union([Type.Literal('all'), Type.Literal('any')])),
-        resumeMessage: Type.Optional(Type.String())
-      }),
+      zodToTypeBox(buildWatchJobsSchema(allowAdminTargets)),
       a => watchAgentJobs(scope, a, selection, guardFn)
     ),
     wrapTool(
@@ -330,16 +305,18 @@ export function createAgentJobTools(
   ];
 }
 
+export const checkSubagentsSchema = z.object({
+  sessionId: z.string().min(1).optional(),
+  includeDescendants: z.boolean().default(true)
+});
+
 export function createCheckSubagentsTool(session: Row, wrapTool: ToolWrapper) {
   return wrapTool(
     'check_subagents',
     'Inspect child subagent sessions spawned by this session (or a specific session in this project), including their turns, deliverables, errors, and recent output. Non-blocking; child writers start only after your turn yields.',
-    Type.Object({
-      sessionId: Type.Optional(Type.String()),
-      includeDescendants: Type.Optional(Type.Boolean())
-    }),
+    zodToTypeBox(checkSubagentsSchema),
     raw => {
-      const a = z.object({ sessionId: z.string().min(1).optional(), includeDescendants: z.boolean().default(true) }).parse(raw || {});
+      const a = checkSubagentsSchema.parse(raw || {});
       const scopedProject = session.projectId === GLOBAL_WORKSPACE_PROJECT_ID ? undefined : session.projectId;
       const seedIds = a.sessionId
         ? [(scopedProject ? assertInProject('workspaceSessions', a.sessionId, scopedProject) : (get('workspaceSessions', a.sessionId) ?? (() => { throw Error('Subagent session not found'); })())).id]
@@ -365,25 +342,22 @@ export function createCheckSubagentsTool(session: Row, wrapTool: ToolWrapper) {
   );
 }
 
+export const workspaceCheckJobsSchema = z.object({
+  jobIds: z.array(z.string().min(1)).max(100).optional(),
+  status: z.enum(['all', 'active', 'done', 'attention', 'queued', 'running', 'awaiting_approval', 'completed', 'failed', 'blocked', 'interrupted', 'cancelled', 'idle']).default('all'),
+  includeWorkflows: z.boolean().default(true),
+  includeSubagents: z.boolean().default(true)
+});
+
 export function createWorkspaceJobTools(session: Row, wrapTool: ToolWrapper) {
   return [
     createCheckSubagentsTool(session, wrapTool),
     wrapTool(
       'check_jobs',
       'Read-only check on project jobs, pipelines, and scheduled workflows in this project, plus subagents spawned by this session.',
-      Type.Object({
-        jobIds: Type.Optional(Type.Array(Type.String())),
-        status: Type.Optional(Type.Union(['all', 'active', 'done', 'attention', 'queued', 'running', 'awaiting_approval', 'completed', 'failed', 'blocked', 'interrupted', 'cancelled', 'idle'].map(v => Type.Literal(v)))),
-        includeWorkflows: Type.Optional(Type.Boolean()),
-        includeSubagents: Type.Optional(Type.Boolean())
-      }),
+      zodToTypeBox(workspaceCheckJobsSchema),
       raw => {
-        const a = z.object({
-          jobIds: z.array(z.string().min(1)).max(100).optional(),
-          status: z.enum(['all', 'active', 'done', 'attention', 'queued', 'running', 'awaiting_approval', 'completed', 'failed', 'blocked', 'interrupted', 'cancelled', 'idle']).default('all'),
-          includeWorkflows: z.boolean().default(true),
-          includeSubagents: z.boolean().default(true)
-        }).parse(raw || {});
+        const a = workspaceCheckJobsSchema.parse(raw || {});
         const scopedProject = session.projectId === GLOBAL_WORKSPACE_PROJECT_ID ? undefined : session.projectId;
         const projectJobs = scopedProject ? all('jobs').filter(j => j.projectId === scopedProject) : all('jobs');
         let jobs = projectJobs;

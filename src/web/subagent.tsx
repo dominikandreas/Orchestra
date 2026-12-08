@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React from 'react';
+import { useState } from 'react';
 import { Bot, Terminal, Check, AlertCircle, Loader2, Sparkles, ChevronDown, Clock, Wrench } from 'lucide-react';
 import { Markdown } from './markdown';
 

@@ -15,7 +15,7 @@
   gap: 16px;
   flex-wrap: wrap;
   padding: 16px 18px;
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
   background: var(--bg-panel);
   border: 1px solid var(--line);
 }
@@ -75,7 +75,7 @@
   gap: 12px;
   flex-wrap: wrap;
   padding: 10px 14px;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   font-size: 12.5px;
 }
 
@@ -89,13 +89,13 @@
 
 .sys-banner-warn {
   background: var(--warn-soft);
-  border: 1px solid rgba(245, 158, 11, 0.35);
+  border: 1px solid var(--warn-line);
   color: var(--warn-fg);
 }
 
 .sys-banner-live {
   background: var(--live-soft);
-  border: 1px solid rgba(96, 165, 250, 0.35);
+  border: 1px solid var(--live-line);
   color: var(--text);
 }
 
@@ -228,7 +228,7 @@
   flex-direction: column;
   gap: 8px;
   padding: 12px;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: var(--bg);
   border: 1px solid var(--line);
   min-width: 0;
@@ -239,7 +239,7 @@
 }
 
 .sys-source-node.warn {
-  border-color: rgba(245, 158, 11, 0.4);
+  border-color: var(--warn-line-strong);
 }
 
 .sys-source-node-top {
@@ -326,7 +326,7 @@
   flex: 1;
   min-width: 0;
   padding: 7px 10px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--line);
   background: var(--bg);
   color: var(--text);
@@ -378,7 +378,7 @@
 }
 
 .sys-run-item.blocked {
-  border-color: rgba(239, 68, 68, 0.35);
+  border-color: var(--bad-line);
 }
 
 .sys-run-top {
@@ -422,7 +422,7 @@
 
 .sys-release-card {
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: var(--bg);
   overflow: hidden;
   transition: border-color 0.14s ease;
@@ -433,11 +433,11 @@
 }
 
 .sys-release-card.is-ready {
-  border-color: rgba(94, 106, 210, 0.45);
+  border-color: var(--accent-line-strong);
 }
 
 .sys-release-card.is-failed {
-  border-color: rgba(239, 68, 68, 0.35);
+  border-color: var(--bad-line);
 }
 
 .sys-release-main {
@@ -534,14 +534,14 @@
   flex-direction: column;
   gap: 9px;
   padding: 12px;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: var(--bg);
   border: 1px solid var(--line);
   transition: border-color 0.14s ease, background 0.14s ease;
 }
 
 .sys-stage-card.customized {
-  border-color: rgba(94, 106, 210, 0.45);
+  border-color: var(--accent-line-strong);
   background: var(--bg-elevated);
 }
 
@@ -561,7 +561,7 @@
 .sys-stage-num {
   width: 22px;
   height: 22px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--bg-hover);
   border: 1px solid var(--line);
   color: var(--text-secondary);
@@ -576,7 +576,7 @@
 
 .sys-stage-card.customized .sys-stage-num {
   background: var(--accent-soft);
-  border-color: rgba(94, 106, 210, 0.35);
+  border-color: var(--accent-line);
   color: var(--accent);
 }
 
@@ -597,7 +597,7 @@
   width: 100%;
   min-width: 0;
   padding: 6px 8px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--line);
   background: var(--bg-panel);
   color: var(--text);
@@ -657,7 +657,7 @@
   flex-direction: column;
   gap: 4px;
   padding: 11px 12px;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: var(--bg);
   border: 1px solid var(--line);
   min-width: 0;
@@ -716,7 +716,7 @@
   width: 100%;
   min-width: 0;
   padding: 6px 8px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--line);
   background: var(--bg);
   color: var(--text);

@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, ArrowDown, CheckCircle2, Loader2, Menu, RotateCw, X } from 'lucide-react';
-import { cx, GLOBAL_WORKSPACE_PROJECT_ID, onInvalidate, type Item } from './lib';
+import { cx, GLOBAL_WORKSPACE_PROJECT_ID, onInvalidate } from './lib';
 import { useAttachmentState } from './attachments';
 import type {
+  ChatWorkspaceProps,
   InspectorTab,
   WorkspaceProjectPayload,
   WorkspaceSession,
@@ -33,27 +34,6 @@ import { useAdminActionControls } from './workspace/useAdminActionControls';
 import { useWorkspaceSessionActions } from './workspace/useWorkspaceSessionActions';
 import { WorkspaceSessionHeader } from './workspace/WorkspaceSessionHeader';
 
-type Props = {
-  api: (path: string, method?: string, data?: any) => Promise<any>;
-  projects: Item[];
-  repos: Item[];
-  connections: Item[];
-  resources?: Item[];
-  projectId: string;
-  sessionId: string | null;
-  initialAgentId?: string;
-  initialScopeId?: string;
-  canEdit: boolean;
-  isAdmin: boolean;
-  onProject: (id: string) => void;
-  onSession: (id: string, projectId?: string) => void;
-  onOpenProject?: () => void;
-  onOpenJob?: (jobId: string) => void;
-  onOpenChange?: (changeId: string) => void;
-  onOpenApprovals?: () => void;
-  onOpenSystemSettings?: () => void;
-  liveStream?: boolean;
-};
 
 export function ChatWorkspace({
   api,
@@ -75,7 +55,7 @@ export function ChatWorkspace({
   onOpenApprovals,
   onOpenSystemSettings,
   liveStream = false
-}: Props) {
+}: ChatWorkspaceProps) {
   const effectiveProjectId = projectId === GLOBAL_WORKSPACE_PROJECT_ID && !isAdmin ? 'all' : projectId;
   const project =
     effectiveProjectId === 'all' ? projects[0]?.id || (isAdmin ? GLOBAL_WORKSPACE_PROJECT_ID : '') : effectiveProjectId;

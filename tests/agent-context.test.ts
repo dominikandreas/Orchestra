@@ -1,6 +1,6 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, writeFile, appendFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createTempRoot, cleanupTempRoot } from './helpers/temp-dir.js';
 import { createGitRepoFixture } from './helpers/git-fixture.js';
@@ -13,7 +13,7 @@ const g = await import('../src/server/git.js');
 const control = await import('../src/server/admin-control.js');
 const conv = await import('../src/server/project-conversation.js');
 const planner = await import('../src/server/planned-change.js');
-const pipeline = await import('../src/server/change-pipeline.js');
+await import('../src/server/change-pipeline.js');
 const workspaceData = await import('../src/server/workspace-data.js');
 const workspaceRuntime = await import('../src/server/workspace-runtime.js');
 const ctx = await import('../src/server/agent-context.js');

@@ -384,19 +384,26 @@ async function startSandboxLocked(name: string, workspace: string, image: string
   '--env', 'HOME=/tmp'
  ];
  if (!readOnly) {
-  const cacheRoot = join(dataDir, 'npm-cache');
-  const cacheDir = join(cacheRoot, sanitizeCacheKey(options.cacheKey));
-  assertMountSafe(cacheDir);
-  mkdirSync(cacheRoot, { recursive: true, mode: 0o755 });
-  mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
-  chmodSync(cacheRoot, 0o755);
-  chmodSync(cacheDir, 0o700);
-  if (process.getuid?.() === 0 || statSync(cacheDir).uid !== uid) {
-   if (statSync(cacheRoot).uid === 0) chownSync(cacheRoot, uid, gid);
-   chownRecursive(cacheDir, uid, gid);
+  const cacheKey = sanitizeCacheKey(options.cacheKey);
+  const bunCacheRoot = join(dataDir, 'bun-cache');
+  const bunCacheDir = join(bunCacheRoot, cacheKey);
+  const npmCacheRoot = join(dataDir, 'npm-cache');
+  const npmCacheDir = join(npmCacheRoot, cacheKey);
+  for (const [cacheRoot, cacheDir] of [[bunCacheRoot, bunCacheDir], [npmCacheRoot, npmCacheDir]] as const) {
+   assertMountSafe(cacheDir);
+   mkdirSync(cacheRoot, { recursive: true, mode: 0o755 });
+   mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
+   chmodSync(cacheRoot, 0o755);
+   chmodSync(cacheDir, 0o700);
+   if (process.getuid?.() === 0 || statSync(cacheDir).uid !== uid) {
+    if (statSync(cacheRoot).uid === 0) chownSync(cacheRoot, uid, gid);
+    chownRecursive(cacheDir, uid, gid);
+   }
   }
   args.push(
-   '--mount', `type=bind,source=${cacheDir},target=/npm-cache`,
+   '--mount', `type=bind,source=${bunCacheDir},target=/bun-cache`,
+   '--env', 'BUN_INSTALL_CACHE_DIR=/bun-cache',
+   '--mount', `type=bind,source=${npmCacheDir},target=/npm-cache`,
    '--env', 'npm_config_cache=/npm-cache',
    '--env', 'npm_config_prefer_offline=true',
    '--env', 'npm_config_fund=false',

@@ -305,7 +305,7 @@ test('selectQueuedJobsToStart permits parallel read-only jobs on same repo while
  assert.deepEqual(pickedFresh.map((j) => j.id), ['m1', 'rev2', 'resA', 'resB']);
 });
 
-test('docker startSandbox mounts per-scope npm-cache only for writable sandboxes', async () => {
+test('docker startSandbox mounts per-scope bun-cache and npm-cache only for writable sandboxes', async () => {
  const binDir = join(root, 'mock-bin');
  const dockerLog = join(root, 'docker-args.log');
  await mkdir(binDir, { recursive: true });
@@ -314,8 +314,8 @@ test('docker startSandbox mounts per-scope npm-cache only for writable sandboxes
  process.env.PATH = `${binDir}:${oldPath}`;
  const wt = await g.createWorktree(repo, 'docker-cache-wt', 'main');
  try {
-  await docker.startSandbox('test-rw', wt, 'node:24-bookworm', false, { cacheKey: 'repo-123' });
-  await docker.startSandbox('test-ro', wt, 'node:24-bookworm', true, { cacheKey: 'repo-123' });
+  await docker.startSandbox('test-rw', wt, 'oven/bun:1.4.5-debian', false, { cacheKey: 'repo-123' });
+  await docker.startSandbox('test-ro', wt, 'oven/bun:1.4.5-debian', true, { cacheKey: 'repo-123' });
   const allLines = () => readFile(dockerLog, 'utf8').then((t) => t.trim().split('\n'));
   const runLines = async () => (await allLines()).filter((l) => l.startsWith('run '));
   const lines = await runLines();
@@ -329,15 +329,19 @@ test('docker startSandbox mounts per-scope npm-cache only for writable sandboxes
    assert.ok(!line.includes('/orchestra-git'));
    assert.ok(!line.includes(`source=${wt}/.git`));
   }
+  assert.match(lines[0], /target=\/bun-cache/);
+  assert.match(lines[0], /BUN_INSTALL_CACHE_DIR=\/bun-cache/);
   assert.match(lines[0], /target=\/npm-cache/);
   assert.match(lines[0], /npm_config_cache=\/npm-cache/);
   assert.match(lines[0], /npm_config_prefer_offline=true/);
+  assert.ok(existsSync(join(s.dataDir, 'bun-cache', 'repo-123')));
   assert.ok(existsSync(join(s.dataDir, 'npm-cache', 'repo-123')));
+  assert.ok(!lines[1].includes('/bun-cache'), 'Read-only sandbox must not mount writable bun cache');
   assert.ok(!lines[1].includes('/npm-cache'), 'Read-only sandbox must not mount writable npm cache');
   const plain = join(root, 'sandbox-direct-repo');
   await mkdir(join(plain, '.git'), { recursive: true });
   await writeFile(join(plain, '.git', 'credentials'), 'secret');
-  await docker.startSandbox('test-direct', plain, 'node:24-bookworm', true);
+  await docker.startSandbox('test-direct', plain, 'oven/bun:1.4.5-debian', true);
   const directLine = (await runLines())[2];
   assert.ok(directLine.includes('--tmpfs /workspace/.git:ro,noexec,nosuid,nodev'));
   assert.ok(!directLine.includes(`source=${plain}/.git`));
@@ -345,7 +349,7 @@ test('docker startSandbox mounts per-scope npm-cache only for writable sandboxes
   const hostile = join(root, 'sandbox-hostile');
   await mkdir(hostile, { recursive: true });
   await symlink(join(plain, '.git'), join(hostile, '.git'));
-  await assert.rejects(docker.startSandbox('test-hostile', hostile, 'node:24-bookworm'), /Unsupported sandbox Git metadata/);
+  await assert.rejects(docker.startSandbox('test-hostile', hostile, 'oven/bun:1.4.5-debian'), /Unsupported sandbox Git metadata/);
   assert.equal((await runLines()).length, 3);
 
  } finally {
@@ -446,7 +450,7 @@ test('merge_change enforces gates without force-merge audit; release watch resum
  assert.equal(finishedVerify.status, 'completed', finishedVerify.error);
  assert.equal(finishedVerify.result.ok, true);
  assert.equal(finishedVerify.result.sha, nextSha);
- assert.match(finishedVerify.result.summary, /pass 1/);
+ assert.match(finishedVerify.result.summary, /1\s+pass\b/);
 
  // Reject mismatched SHA, unknown SHA, or tampered artifactDigest on release verification
  const fakeRelDir = await g.createWorktree(selfRepo, 'fake-release', 'main');

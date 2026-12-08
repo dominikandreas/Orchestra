@@ -21,7 +21,7 @@ function runCli(env: Record<string, string>): string {
   // environment happens to define it.
   if (env.ORCHESTRA_BASE_URL === undefined) delete full.ORCHESTRA_BASE_URL;
   if (env.RELAY_BASE_URL === undefined) delete full.RELAY_BASE_URL;
-  return String(execFileSync(process.execPath, ['--import', 'tsx', cliPath, 'invite'], {
+  return String(execFileSync(process.execPath, [cliPath, 'invite'], {
     encoding: 'utf8',
     env: full,
     cwd: repoRoot,

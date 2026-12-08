@@ -1,4 +1,4 @@
-import { test, describe, after } from 'node:test';
+import { test, describe, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -140,7 +140,7 @@ describe('ORCHESTRA_* env precedence (item 6)', () => {
     'ORCHESTRA_ALLOW_SAME_ORIGIN_PREVIEW', 'RELAY_ALLOW_SAME_ORIGIN_PREVIEW',
   ];
   const saved: Record<string, string | undefined> = {};
-  test.afterEach(() => {
+  afterEach(() => {
     for (const key of touched) {
       if (saved[key] === undefined) delete process.env[key];
       else process.env[key] = saved[key];

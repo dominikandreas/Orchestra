@@ -13,7 +13,7 @@ test('store startup waits for a concurrent database writer', async () => {
  try {
   db.exec('CREATE TABLE existing (id INTEGER); BEGIN EXCLUSIVE; INSERT INTO existing VALUES (1)');
   const script = `console.log('starting'); const {db} = await import(${JSON.stringify(resolve('src/server/store.ts'))}); db.close();`;
-  child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {env:{...process.env, ORCHESTRA_DATA_DIR:dir, RELAY_DATA_DIR:dir}, stdio:['ignore','pipe','pipe']});
+  child = spawn(process.execPath, ['-e', script], {env:{...process.env, ORCHESTRA_DATA_DIR:dir, RELAY_DATA_DIR:dir}, stdio:['ignore','pipe','pipe']});
   let stderr = '';
   child.stderr!.on('data', data => stderr += data);
   const result = new Promise<number | null>((ok, fail) => { child!.on('error', fail); child!.on('close', ok); });
@@ -34,7 +34,7 @@ test('concurrent store startups publish one complete master key', async () => {
  try {
   const script = `const s = await import(${JSON.stringify(resolve('src/server/store.ts'))}); console.log(JSON.stringify({key:s.ensureMasterKey(${JSON.stringify(join(dir, 'master.key'))}).toString('hex'), ciphertext:s.encrypt('shared')})); s.db.close();`;
   const results = await Promise.all(Array.from({length: 8}, () => new Promise<{key:string;ciphertext:string}>((ok, fail) => {
-   const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {env:{...process.env, ORCHESTRA_DATA_DIR:dir, RELAY_DATA_DIR:dir}, stdio:['ignore','pipe','pipe']});
+   const child = spawn(process.execPath, ['-e', script], {env:{...process.env, ORCHESTRA_DATA_DIR:dir, RELAY_DATA_DIR:dir}, stdio:['ignore','pipe','pipe']});
    let out = '', err = '';
    child.stdout.on('data', data => out += data);
    child.stderr.on('data', data => err += data);
@@ -61,7 +61,7 @@ test('store rejects a pre-existing incomplete master key without replacing it', 
   await writeFile(keyFile, 'incomplete');
   const script = `await import(${JSON.stringify(resolve('src/server/store.ts'))})`;
   const { code, stderr } = await new Promise<{code:number|null;stderr:string}>((ok, fail) => {
-   const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {env:{...process.env, ORCHESTRA_DATA_DIR:dir, RELAY_DATA_DIR:dir}, stdio:['ignore','ignore','pipe']});
+   const child = spawn(process.execPath, ['-e', script], {env:{...process.env, ORCHESTRA_DATA_DIR:dir, RELAY_DATA_DIR:dir}, stdio:['ignore','ignore','pipe']});
    let stderr = ''; child.stderr.on('data', data => stderr += data);
    child.on('error', fail); child.on('close', code => ok({code, stderr}));
   });
@@ -78,7 +78,7 @@ test('store startup fails rather than waiting indefinitely for a persistent lock
   db.exec('CREATE TABLE existing (id INTEGER); BEGIN EXCLUSIVE; INSERT INTO existing VALUES (1)');
   const script = `await import(${JSON.stringify(resolve('src/server/store.ts'))});`;
   const result = await new Promise<{code:number|null;stderr:string}>((ok, fail) => {
-   const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {env:{...process.env, ORCHESTRA_DATA_DIR:dir, RELAY_DATA_DIR:dir}, stdio:['ignore','ignore','pipe']});
+   const child = spawn(process.execPath, ['-e', script], {env:{...process.env, ORCHESTRA_DATA_DIR:dir, RELAY_DATA_DIR:dir}, stdio:['ignore','ignore','pipe']});
    let stderr = '';
    const timer = setTimeout(() => { child.kill('SIGKILL'); fail(Error('store startup did not time out')); }, 12000);
    child.stderr.on('data', data => stderr += data);

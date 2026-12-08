@@ -4,6 +4,12 @@ import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, execFileSync } from 'node:child_process';
 
+const _bunVer = String(process.versions?.bun || "").match(/^(\d+)\.(\d+)\.(\d+)/);
+if (!_bunVer || Number(_bunVer[1]) < 1 || (Number(_bunVer[1]) === 1 && (Number(_bunVer[2]) < 4 || (Number(_bunVer[2]) === 4 && Number(_bunVer[3]) < 5)))) {
+  console.error(`Orchestra requires Bun >= 1.4.5 (found ${process.versions?.bun ? "Bun " + process.versions.bun : process.execPath}).`);
+  process.exit(1);
+}
+
 for (const [name, value] of Object.entries(process.env)) {
   if (name.startsWith('ORCHESTRA_') && value !== undefined) {
     process.env['RELAY_' + name.slice(10)] = value;
@@ -51,7 +57,7 @@ function releaseFingerprint(dir) {
       hash.update(readFileSync(full));
     }
   };
-  for (const name of ['src', 'scripts', 'dist', 'package.json', 'package-lock.json', join('node_modules', '.package-lock.json')]) {
+  for (const name of ['src', 'scripts', 'dist', 'package.json', 'bun.lock']) {
     if (existsSync(join(dir, name))) walk(name);
   }
   return hash.digest('hex');
@@ -73,7 +79,7 @@ function previousVerified() {
 }
 
 const start = (path) =>
-  spawn(process.execPath, ['--import', 'tsx', 'src/server/index.ts'], {
+  spawn(process.execPath, ['src/server/index.ts'], {
     cwd: path,
     stdio: 'inherit',
     env: { ...process.env, ORCHESTRA_DATA_DIR: data, RELAY_DATA_DIR: data, ORCHESTRA_INSTALLATION: root }

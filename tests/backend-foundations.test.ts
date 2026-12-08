@@ -57,7 +57,7 @@ test('structured diffs navigate hunks, renamed and unusual filenames, hidden fil
  await g.git(repo.path,'mv','rename.txt','renamed.txt');await rm(join(repo.path,'delete.txt'));
  for(const dir of ['node_modules/pkg','dist','src'])await mkdir(join(repo.path,dir),{recursive:true});
  await writeFile(join(repo.path,'node_modules/pkg/index.js'),'dependency\n');await writeFile(join(repo.path,'dist/app.js'),'generated\n');
- await writeFile(join(repo.path,'package-lock.json'),'{}\n');
+ await writeFile(join(repo.path,'bun.lock'),'{}\n');
  await writeFile(join(repo.path,'src/odd\tname\n.txt'),'odd\n');
  await writeFile(join(repo.path,'binary.dat'),Buffer.from([0,1,2,3]));
  await writeFile(join(repo.path,'large.txt'),'x'.repeat(d.MAX_DIFF_FILE_BYTES+1));

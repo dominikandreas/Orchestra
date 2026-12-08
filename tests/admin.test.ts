@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile, access } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createTempRoot, cleanupTempRoot } from './helpers/temp-dir.js';
+import { patchMethod } from './helpers/mock.js';
 import { startOpenAISseMock } from './helpers/openai-sse-mock.js';
 
 const { root } = await createTempRoot('orchestra-admin-test-');
@@ -218,16 +219,20 @@ test('Pi extension stays a draft until approved, loads into host workspace sessi
   assert.equal(control.pluginPaths().length, 0);
 });
 
-test('Pi package install is approval gated and uses its package manager', async (t) => {
+test('Pi package install is approval gated and uses its package manager', async () => {
   const { DefaultPackageManager } = await import('@earendil-works/pi-coding-agent');
   let called = '';
-  t.mock.method(DefaultPackageManager.prototype, 'installAndPersist', async (source: string) => { called = source; });
-  const a = control.proposeAction(owner.id, 'Install test package', { kind: 'plugin_install', source: 'npm:fixture-package@1.0.0' });
-  assert.equal(called, '');
-  await control.decideAction(a.id, 'approve', owner.id);
-  await control.waitForAdminActions();
-  assert.equal(called, 'npm:fixture-package@1.0.0');
-  assert.equal(s.get('adminActions', a.id)?.status, 'completed', s.get('adminActions', a.id)?.error);
+  const restore = patchMethod(DefaultPackageManager.prototype, 'installAndPersist', async (source: string) => { called = source; });
+  try {
+    const a = control.proposeAction(owner.id, 'Install test package', { kind: 'plugin_install', source: 'npm:fixture-package@1.0.0' });
+    assert.equal(called, '');
+    await control.decideAction(a.id, 'approve', owner.id);
+    await control.waitForAdminActions();
+    assert.equal(called, 'npm:fixture-package@1.0.0');
+    assert.equal(s.get('adminActions', a.id)?.status, 'completed', s.get('adminActions', a.id)?.error);
+  } finally {
+    restore();
+  }
 });
 
 test('self-adaptation starts one tracked adaptive stage', async () => {

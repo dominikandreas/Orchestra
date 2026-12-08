@@ -1,13 +1,12 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // Real-browser verification of per-deployment preview origin isolation.
 //
-// Run as:  npm run test:browser
+// Run as:  bun run test:browser
 //
-// Not part of `npm test` (the default glob is tests/*.test.ts). Exits 0 with a
-// SKIP message when no Chrome/Chromium binary is available. Uses only Node
+// Not part of `bun run test` (the default glob is tests/*.test.ts). Exits 0 with a
+// SKIP message when no Chrome/Chromium binary is available. Uses Bun/Node
 // builtins plus Chrome DevTools Protocol over the built-in WebSocket client —
-// no puppeteer/playwright dependency. The TypeScript server code is loaded by
-// re-executing this file with `node --import tsx`.
+// no puppeteer/playwright dependency. Preflights Chromium before launching the child test process.
 //
 // What it proves: with ORCHESTRA_PREVIEW_BASE_DOMAIN set, deployments A and B
 // get distinct origins (<label>.preview.localhost:<port>). Two hostile
@@ -38,7 +37,7 @@ function findChrome() {
   return undefined;
 }
 
-// ---- parent (plain node): preflight, then re-exec with tsx -----------------
+// ---- parent: preflight, then spawn child -----------------------------------
 if (process.env.ORCHESTRA_BROWSER_CHILD !== '1') {
   const chrome = findChrome();
   if (!chrome) {
@@ -50,7 +49,7 @@ if (process.env.ORCHESTRA_BROWSER_CHILD !== '1') {
   let child;
   try {
     profile = mkdtempSync(join(tmpdir(), 'orchestra-browser-profile-'));
-    child = spawnSync(process.execPath, ['--import', 'tsx', fileURLToPath(import.meta.url)], {
+    child = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
       cwd: repoRoot,
       stdio: 'inherit',
       env: { ...process.env, ORCHESTRA_BROWSER_CHILD: '1', ORCHESTRA_BROWSER_CHROME: chrome, ORCHESTRA_BROWSER_PROFILE: profile, NODE_ENV: 'test', ORCHESTRA_DATA_DIR: dataDir, RELAY_DATA_DIR: dataDir }
@@ -62,7 +61,7 @@ if (process.env.ORCHESTRA_BROWSER_CHILD !== '1') {
   process.exit(child?.status ?? 1);
 }
 
-// ---- child (tsx): fixtures + real browser ----------------------------------
+// ---- child: fixtures + real browser ----------------------------------------
 const CHROME = process.env.ORCHESTRA_BROWSER_CHROME;
 const PROFILE = process.env.ORCHESTRA_BROWSER_PROFILE;
 const { spawn } = await import('node:child_process');

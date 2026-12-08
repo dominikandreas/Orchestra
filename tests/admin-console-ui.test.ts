@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { register } from 'node:module';
 import React, { act } from 'react';
-import { createJsdomEnv, setControlValue, withAcceleratedTimers } from './helpers/jsdom-react.js';
+import { createJsdomEnv, setControlValue, withAcceleratedTimers, installFakeIntervals } from './helpers/jsdom-react.js';
 
 register(
   'data:text/javascript,' +
@@ -201,8 +201,8 @@ test('ChatWorkspace renders global __global__ scope, inline & dock admin approva
   }
 });
 
-test('ChatWorkspace supports running turn inline approvals, sidebar fork/subagent trees & delete, skills autocomplete, empty-text attachment send, turn actions & compact modal', async (t) => {
-  t.mock.timers.enable({ apis: ['setInterval'] });
+test('ChatWorkspace supports running turn inline approvals, sidebar fork/subagent trees & delete, skills autocomplete, empty-text attachment send, turn actions & compact modal', async () => {
+  const intervals = installFakeIntervals();
   const env = createJsdomEnv({ url: 'http://localhost/chat/root-sess?project=proj-1' });
   const { dom } = env;
   const { createRoot } = await import('react-dom/client');
@@ -311,7 +311,7 @@ test('ChatWorkspace supports running turn inline approvals, sidebar fork/subagen
 
     // Transition mock session/turn to idle/completed and wait for poll refresh
     sessionRunning = false;
-    await act(async () => { t.mock.timers.tick(760); });
+    await act(async () => { intervals.tick(760); });
     assert.equal((host.querySelector('textarea[aria-label="Message"]') as HTMLTextAreaElement).disabled, false);
 
     // Turn actions: Edit, Fork from here, header Fork
@@ -387,8 +387,7 @@ test('ChatWorkspace supports running turn inline approvals, sidebar fork/subagen
     await act(async () => { confirmDel.click(); });
     assert.ok(calls.some((c) => c.path === '/workspace/sessions/fork-sess' && c.method === 'DELETE'));
   } finally {
-    await act(async () => root.unmount());
-    env.close();
+    try { await act(async () => root.unmount()); } finally { env.close(); intervals.restore(); }
   }
 });
 

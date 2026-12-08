@@ -34,10 +34,10 @@ test('automatic staging excludes newly installed dependencies/build output, not 
  const {repo}=await fixture('staging');
  await mkdir(join(repo.path,'node_modules','example'),{recursive:true});await mkdir(join(repo.path,'dist'),{recursive:true});
  await writeFile(join(repo.path,'node_modules','example','index.js'),'dependency');await writeFile(join(repo.path,'dist','bundle.js'),'generated');
- await writeFile(join(repo.path,'package-lock.json'),'{}');await writeFile(join(repo.path,'new file.ts'),'export {};');await writeFile(join(repo.path,'file.txt'),'changed');
+ await writeFile(join(repo.path,'bun.lock'),'{}');await writeFile(join(repo.path,'new file.ts'),'export {};');await writeFile(join(repo.path,'file.txt'),'changed');
  await stageJobChanges(repo.path);
  const staged=await git(repo.path,'diff','--cached','--name-only');
- assert.match(staged,/file.txt/);assert.match(staged,/new file.ts/);assert.match(staged,/package-lock.json/);
+ assert.match(staged,/file.txt/);assert.match(staged,/new file.ts/);assert.match(staged,/bun.lock/);
  assert.doesNotMatch(staged,/node_modules|bundle/);
 });
 

@@ -4,12 +4,12 @@ A private software orchestration workspace with Pi agents, local change requests
 
 ## Run
 
-Requires Node.js 22.22.2+ or 24.15.0+ (24 recommended), Git, and a running Docker daemon accessible to the service user.
+Requires Bun 1.4.5+ (for stable `node:sqlite` and `node:test` support; avoid older snap packages such as 1.3.9), Git, and a running Docker daemon accessible to the service user.
 
 ```sh
-npm ci
-npm run build
-npm start
+bun install --frozen-lockfile
+bun run build
+bun start
 ```
 
 Dashboard: `http://localhost:4310`. The first single-use owner invitation is saved in `.data/bootstrap-url` (expires after 24 hours). Open that URL, enter your name, create a project, import a repository, and add a provider in **Settings → Connections**. Select its model in repository or workspace settings. No password is needed. Browser access tokens live in local storage; provider credentials are encrypted on the server.
@@ -17,7 +17,7 @@ Dashboard: `http://localhost:4310`. The first single-use owner invitation is sav
 Install a persistent Linux user service:
 
 ```sh
-node scripts/install-service.mjs
+bun scripts/install-service.mjs
 systemctl --user status orchestra-workspace
 journalctl --user -u orchestra-workspace -f
 ```
@@ -50,18 +50,18 @@ Providers and models come from Pi's catalog. API keys, browser OAuth, device cod
 Owner/admin users manage members, project access, credentials, and executable extensions. Operators run work on assigned projects; viewers inspect them. Invitations are single-use, expire after 24 hours, and can be revoked. Devices are independently revocable. Only owners can manage ownership, and the last active owner cannot be disabled.
 
 ```sh
-npm run cli -- users
-npm run cli -- invite "User Name"   # another device for an existing user
-npm run cli -- invite               # a new viewer, with no projects initially
-npm run cli -- recover              # fresh owner recovery invitation
-npm run cli -- revoke DEVICE_ID
+bun run cli -- users
+bun run cli -- invite "User Name"   # another device for an existing user
+bun run cli -- invite               # a new viewer, with no projects initially
+bun run cli -- recover              # fresh owner recovery invitation
+bun run cli -- revoke DEVICE_ID
 ```
 
 Use the same `ORCHESTRA_DATA_DIR` and `ORCHESTRA_BASE_URL` as the service when invoking the CLI. Anyone with OS-level access to the service data directory can recover ownership; keep that directory private.
 
 ## Previews and deployments
 
-Configure a preview command (for example `npm ci && npm run dev -- --host 0.0.0.0`) and its container port. Launch from a task or the **Deployments** page. Docker chooses a loopback-only host port; Orchestra proxies it through a separate preview origin on port `4311`, including WebSocket upgrades. Open with a short-lived grant, exchanged for an HttpOnly cookie; the dashboard token is never forwarded. Previews stop after 30 minutes without requests. Logs and explicit stop controls are available.
+Configure a preview command (for example `bun install --frozen-lockfile && bun run dev -- --host 0.0.0.0`) and its container port. Launch from a task or the **Deployments** page. Docker chooses a loopback-only host port; Orchestra proxies it through a separate preview origin on port `4311`, including WebSocket upgrades. Open with a short-lived grant, exchanged for an HttpOnly cookie; the dashboard token is never forwarded. Previews stop after 30 minutes without requests. Logs and explicit stop controls are available.
 
 ## Updating Orchestra with Orchestra
 
@@ -82,10 +82,10 @@ SQLite uses WAL and schema version 1. Back up the entire data directory **includ
 ## Verification
 
 ```sh
-npm test
-ORCHESTRA_DOCKER_TEST=1 npm test
-npm run build
-npm audit
+bun run test
+ORCHESTRA_DOCKER_TEST=1 bun run test
+bun run build
+bun pm audit
 ```
 
 Core tests cover access control, invite reuse/expiry, device revocation, original-checkout preservation, stale merge gates, approval restrictions, encryption/redaction, and owner protection. The Docker suite runs the actual Pi worker against a deterministic local OpenAI-compatible streaming fixture, executes a tool, commits a change request, and tests the candidate. It does not require or consume a paid provider account.

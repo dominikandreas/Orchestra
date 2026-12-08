@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createTempRoot,cleanupTempRoot} from './helpers/temp-dir.js';
+import {patchMethod} from './helpers/mock.js';
 import {createGitRepoFixture} from './helpers/git-fixture.js';
 process.env.NODE_ENV='test';
 const {root:dir}=await createTempRoot('relay-test-');
@@ -67,10 +68,10 @@ test('state endpoint includes providers catalog and connection models',async()=>
  assert.equal(found.models[0].id,'model-1');
 });
 
-test('provider login supplies a persistent installation UUID and supports retry after failure',async(t)=>{
+test('provider login supplies a persistent installation UUID and supports retry after failure',async()=>{
  const {ModelRuntime}=await import('@earendil-works/pi-coding-agent');
  const ids:string[]=[];
- t.mock.method(ModelRuntime.prototype,'login',async(_provider:any,_method:any,_interaction:any,options:any)=>{
+ const restore=patchMethod(ModelRuntime.prototype,'login',async(_provider:any,_method:any,_interaction:any,options:any)=>{
   assert.equal(options.agentName,'Orchestra');
   const deviceId=options.getDeviceId();
   assert.match(deviceId,/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
@@ -78,17 +79,21 @@ test('provider login supplies a persistent installation UUID and supports retry 
   if(ids.length===1)throw Error('Test cancellation');
   return {type:'oauth',access:'fixture',refresh:'fixture',expires:0};
  });
- const c=store.put('connections',{name:'OpenAI test',ownerId:owner.id,provider:'openai',status:'disconnected'});
- for(const status of ['error','connected']){
-  const start=await request('POST',`/api/connections/${c.id}/login`,ownerToken,{method:'oauth'});
-  assert.equal(start.statusCode,200,start.body);
-  await new Promise(resolve=>setImmediate(resolve));
-  assert.equal((await request('GET',`/api/connections/${c.id}/login`,ownerToken)).json().status,status);
+ try{
+  const c=store.put('connections',{name:'OpenAI test',ownerId:owner.id,provider:'openai',status:'disconnected'});
+  for(const status of ['error','connected']){
+   const start=await request('POST',`/api/connections/${c.id}/login`,ownerToken,{method:'oauth'});
+   assert.equal(start.statusCode,200,start.body);
+   await new Promise(resolve=>setImmediate(resolve));
+   assert.equal((await request('GET',`/api/connections/${c.id}/login`,ownerToken)).json().status,status);
+  }
+  assert.equal(ids.length,2);
+  assert.equal(ids[0],ids[1]);
+  assert.equal(store.get('system','installation')?.deviceId,ids[0]);
+  assert.equal(store.installationDeviceId(),ids[0]);
+ }finally{
+  restore();
  }
- assert.equal(ids.length,2);
- assert.equal(ids[0],ids[1]);
- assert.equal(store.get('system','installation')?.deviceId,ids[0]);
- assert.equal(store.installationDeviceId(),ids[0]);
 });
 
 

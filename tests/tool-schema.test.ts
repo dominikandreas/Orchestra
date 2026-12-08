@@ -6,7 +6,7 @@
  * the hand-written TypeBox schemas it replaced EXACTLY, so model-visible tool schemas
  * do not drift during the M2 single-source-of-truth migration.
  */
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { Type } from 'typebox';
 import { z } from 'zod';
@@ -28,7 +28,7 @@ const { requestAdminActionSchema, verifyDockerTestsSchema } = await import('../s
 const { draftPluginSchema } = await import('../src/server/admin-control.js');
 const { draftSchema } = await import('../src/server/external.js');
 
-test.after(async () => {
+after(async () => {
   await cleanupTempRoot(root, store.db);
 });
 

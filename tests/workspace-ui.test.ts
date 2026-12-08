@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import React,{act} from 'react';
-import {createJsdomEnv} from './helpers/jsdom-react.js';
+import {createJsdomEnv, installFakeIntervals} from './helpers/jsdom-react.js';
 import {ChatWorkspace} from '../src/web/chat-workspace.js';
 import {parseRoute,buildUrl} from '../src/web/routes.js';
 
@@ -93,25 +93,25 @@ test('narrow navigation creation closes, focuses new conversation and Escape res
  }finally{await act(async()=>root.unmount());env.close();}
 });
 
-test('project loading, failure, recovery and viewer empty states are distinct',async(t)=>{
- t.mock.timers.enable({apis:['setInterval']});
+test('project loading, failure, recovery and viewer empty states are distinct',async()=>{
+ const intervals=installFakeIntervals();
  const env=createJsdomEnv({url:'http://localhost'});const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);
  let reject:(e:Error)=>void=()=>{};let attempt=0;const api=async(path:string)=>{if(path.endsWith('/connections'))return [];attempt++;if(attempt===1)return new Promise((_,r)=>{reject=r;});return {sessions:[],scopes:[],agents:[],sandbox:{available:false}};};
  try{await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:null,canEdit:false,isAdmin:false,onProject:()=>{},onSession:()=>{}})));assert.match(host.textContent!,/Loading conversations/);assert.doesNotMatch(host.textContent!,/No conversations yet/);
   await act(async()=>reject(Error('offline')));assert.match(host.textContent!,/Could not load conversations/);assert.doesNotMatch(host.textContent!,/No conversations yet/);
-  await act(async()=>{t.mock.timers.tick(1850);});assert.match(host.textContent!,/No conversations yet/);assert.doesNotMatch(host.textContent!,/Start one above/);
- }finally{await act(async()=>root.unmount());env.close();}
+  await act(async()=>{intervals.tick(1850);});assert.match(host.textContent!,/No conversations yet/);assert.doesNotMatch(host.textContent!,/Start one above/);
+ }finally{try{await act(async()=>root.unmount());}finally{env.close();intervals.restore();}}
 });
 
-test('stream announces activity once per response and completion; formats output safely',async(t)=>{
- t.mock.timers.enable({apis:['setInterval']});
+test('stream announces activity once per response and completion; formats output safely',async()=>{
+ const intervals=installFakeIntervals();
  const env=createJsdomEnv({url:'http://localhost'});const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);
  const session={id:'s',projectId:'p',title:'Title',agentName:'Ada',status:'running',mode:'sandbox'};let poll=0;
  const api=async(path:string)=>{if(path.endsWith('/connections'))return [];if(path.includes('/projects/'))return {sessions:[session],scopes:[],agents:[],sandbox:{available:true}};poll++;const events=poll===2?[{seq:1,type:'text',data:{turnId:'t',text:'**Hello** '}}]:poll===3?[{seq:2,type:'text',data:{turnId:'t',text:'world'}}]:poll===4?[{seq:3,type:'result',data:{turnId:'t',text:'Hello world'}}]:[];return {session,turns:[],events,next:poll,hasMore:false,approvals:[]};};
  try{await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s',canEdit:true,isAdmin:false,onProject:()=>{},onSession:()=>{}})));const live=host.querySelector('[aria-live="polite"]')!;assert.equal(live.textContent,'');
-  const wait=()=>act(async()=>{t.mock.timers.tick(730);});await wait();assert.match(live.textContent!,/Ada is responding\./);assert.equal(host.querySelector('.chat-message-markdown strong')?.textContent,'Hello');await wait();assert.match(live.textContent!,/Ada is responding\./);assert.match(host.textContent!,/Hello world/);await wait();assert.match(live.textContent!,/Ada completed a response\./);
+  const wait=()=>act(async()=>{intervals.tick(730);});await wait();assert.match(live.textContent!,/Ada is responding\./);assert.equal(host.querySelector('.chat-message-markdown strong')?.textContent,'Hello');await wait();assert.match(live.textContent!,/Ada is responding\./);assert.match(host.textContent!,/Hello world/);await wait();assert.match(live.textContent!,/Ada completed a response\./);
   assert.match((host.querySelector('[aria-current="page"]') as HTMLElement).getAttribute('aria-label')!,/running, sandbox/);assert.equal(host.querySelector('.chat-composer a')?.getAttribute('href'),'/settings?project=p');
- }finally{await act(async()=>root.unmount());env.close();}
+ }finally{try{await act(async()=>root.unmount());}finally{env.close();intervals.restore();}}
 });
 
 test('tool activity and long untrusted output remain readable without loading remote images',async()=>{
@@ -122,8 +122,8 @@ test('tool activity and long untrusted output remain readable without loading re
  finally{await act(async()=>root.unmount());env.close();}
 });
 
-test('transcript end follows streaming and jump recovers from above or tall controls below',async(t)=>{
- t.mock.timers.enable({apis:['setInterval']});
+test('transcript end follows streaming and jump recovers from above or tall controls below',async()=>{
+ const intervals=installFakeIntervals();
  for(const width of [1200,375]){
   const env=createJsdomEnv({...{url:'http://localhost',pretendToBeVisual:true},innerWidth:width});const {dom}=env;
   const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);let poll=0;const session={id:'s',projectId:'p',title:'Long',agentName:'Ada',status:'idle',mode:'sandbox'};
@@ -131,14 +131,14 @@ test('transcript end follows streaming and jump recovers from above or tall cont
   try{await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s',canEdit:true,isAdmin:false,onProject:()=>{},onSession:()=>{}})));
    const transcript=host.querySelector('.chat-transcript') as HTMLElement,scroller=transcript,end=host.querySelector('.chat-transcript-end') as HTMLElement;let endPosition=1500;
    Object.defineProperty(scroller,'clientHeight',{value:300});scroller.getBoundingClientRect=()=>({top:0,bottom:300} as DOMRect);end.getBoundingClientRect=()=>({bottom:endPosition-scroller.scrollTop} as DOMRect);
-   await act(async()=>{scroller.scrollTop=1212;scroller.dispatchEvent(new dom.window.Event('scroll'));endPosition=1900;t.mock.timers.tick(730);});await act(async()=>{await new Promise(r=>setTimeout(r,25));});assert.equal(scroller.scrollTop,1612);
+   await act(async()=>{scroller.scrollTop=1212;scroller.dispatchEvent(new dom.window.Event('scroll'));endPosition=1900;intervals.tick(730);});await act(async()=>{await new Promise(r=>setTimeout(r,25));});assert.equal(scroller.scrollTop,1612);
    await act(async()=>{scroller.scrollTop=100;scroller.dispatchEvent(new dom.window.Event('scroll'));});assert.ok(host.textContent!.includes('Jump to latest'));
-   await act(async()=>{endPosition=2300;t.mock.timers.tick(730);});assert.equal(scroller.scrollTop,100);
+   await act(async()=>{endPosition=2300;intervals.tick(730);});assert.equal(scroller.scrollTop,100);
    await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent?.includes('Jump to latest'))!.click();});assert.equal(scroller.scrollTop,2012);assert.equal(document.activeElement,transcript);
    // Simulate scrolling past the end, then jump back.
    await act(async()=>{scroller.scrollTop=3000;scroller.dispatchEvent(new dom.window.Event('scroll'));});assert.ok(host.textContent!.includes('Jump to latest'));
    await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent?.includes('Jump to latest'))!.click();});assert.equal(scroller.scrollTop,2012);
-  }finally{await act(async()=>root.unmount());env.close();}
+  }finally{try{await act(async()=>root.unmount());}finally{env.close();if(width===375)intervals.restore();}}
  }
 });
 
@@ -151,12 +151,12 @@ test('selecting an existing conversation focuses its heading without browser scr
  try{await act(async()=>root.render(React.createElement(Harness)));await act(async()=>{(host.querySelector('[aria-label="Ada, s2, idle, sandbox"]') as HTMLButtonElement).click();});assert.equal(document.activeElement?.tagName,'H2');assert.match(document.activeElement!.textContent!,/s2/);assert.deepEqual(focusOptions,{preventScroll:true});}finally{await act(async()=>root.unmount());env.close();}
 });
 
-test('multiple and repeated activity notices remain distinct across polls',async(t)=>{
- t.mock.timers.enable({apis:['setInterval']});
+test('multiple and repeated activity notices remain distinct across polls',async()=>{
+ const intervals=installFakeIntervals();
  const env=createJsdomEnv({url:'http://localhost'});const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);let poll=0;const session={id:'s',projectId:'p',title:'T',agentName:'Ada',status:'idle',mode:'sandbox'};
  const api=async(path:string)=>path.endsWith('/connections')?[]:path.includes('/projects/')?{sessions:[session],scopes:[],agents:[]}:{session,turns:[],events:++poll===1?[]:[{seq:poll*2,type:'user',data:{}},{seq:poll*2+1,type:'result',data:{turnId:String(poll),text:'done'}}],next:poll,hasMore:false,approvals:[]};
- try{await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s',canEdit:true,isAdmin:false,onProject:()=>{},onSession:()=>{}})));const live=host.querySelector('[aria-live="polite"]')!;await act(async()=>{t.mock.timers.tick(730);});const first=live.textContent!;assert.match(first,/New conversation activity/);assert.match(first,/Ada completed a response/);await act(async()=>{t.mock.timers.tick(730);});assert.notEqual(live.textContent,first);assert.match(live.textContent!,/Ada completed a response/);
- }finally{await act(async()=>root.unmount());env.close();}
+ try{await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s',canEdit:true,isAdmin:false,onProject:()=>{},onSession:()=>{}})));const live=host.querySelector('[aria-live="polite"]')!;await act(async()=>{intervals.tick(730);});const first=live.textContent!;assert.match(first,/New conversation activity/);assert.match(first,/Ada completed a response/);await act(async()=>{intervals.tick(730);});assert.notEqual(live.textContent,first);assert.match(live.textContent!,/Ada completed a response/);
+ }finally{try{await act(async()=>root.unmount());}finally{env.close();intervals.restore();}}
 });
 
 test('workspace discovers models, switches connections and ignores stale responses',async()=>{
@@ -212,8 +212,8 @@ test('project switching ignores stale connection and model discovery responses',
  }finally{await act(async()=>root.unmount());env.close();}
 });
 
-test('sending resumes following in the transcript scrollport with memory inspector open',async(t)=>{
- t.mock.timers.enable({apis:['setInterval']});
+test('sending resumes following in the transcript scrollport with memory inspector open',async()=>{
+ const intervals=installFakeIntervals();
  const env=createJsdomEnv({url:'http://localhost',pretendToBeVisual:true});const {dom}=env;
  const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);let poll=0;const session={id:'s',projectId:'p',agentName:'Ada',title:'Chat',mode:'sandbox',status:'idle'};
  const api=async(path:string,method='GET')=>{if(method==='POST')return {};if(path.endsWith('/connections'))return [{id:'c',name:'Provider'}];if(path.endsWith('/models'))return {models:[{id:'m'}]};if(path.endsWith('/memory'))return [{path:'MEMORY.md',content:'Notes',revision:'r'}];if(path.includes('/sessions/s?'))return {session,turns:[],events:[{seq:++poll,type:'text',data:{turnId:'t',text:'Output'}}],next:poll,hasMore:false,approvals:[]};return {sessions:[session],scopes:[],agents:[],sandbox:{available:true}};};
@@ -223,12 +223,12 @@ test('sending resumes following in the transcript scrollport with memory inspect
   await act(async()=>{scroller.scrollTop=100;scroller.dispatchEvent(new dom.window.Event('scroll'));});assert.ok(host.textContent!.includes('Jump to latest'));
   const input=host.querySelector('[aria-label="Message"]') as HTMLTextAreaElement;await act(async()=>{input.focus();Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype,'value')!.set!.call(input,'hello');input.dispatchEvent(new dom.window.Event('input',{bubbles:true}));});
   await act(async()=>host.querySelector('form.chat-composer')!.dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true})));assert.equal(scroller.scrollTop,2112);assert.ok(!host.textContent!.includes('Jump to latest'));
-  await act(async()=>{height=2800;t.mock.timers.tick(730);});await act(async()=>{await new Promise(r=>setTimeout(r,25));});assert.equal(scroller.scrollTop,2512);
- }finally{await act(async()=>root.unmount());env.close();}
+  await act(async()=>{height=2800;intervals.tick(730);});await act(async()=>{await new Promise(r=>setTimeout(r,25));});assert.equal(scroller.scrollTop,2512);
+ }finally{try{await act(async()=>root.unmount());}finally{env.close();intervals.restore();}}
 });
 
-test('idle and duplicate polls preserve the composer position; new output does not interrupt typing',async(t)=>{
- t.mock.timers.enable({apis:['setInterval']});
+test('idle and duplicate polls preserve the composer position; new output does not interrupt typing',async()=>{
+ const intervals=installFakeIntervals();
  const env=createJsdomEnv({url:'http://localhost',pretendToBeVisual:true});const {dom}=env;
  const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);let poll=0;const session={id:'s',projectId:'p',title:'Chat',agentName:'Ada',status:'idle',mode:'sandbox'};
  const event={seq:1,type:'text',data:{turnId:'t',text:'Output'}};
@@ -237,10 +237,10 @@ test('idle and duplicate polls preserve the composer position; new output does n
   const scroller=host.querySelector('.chat-transcript') as HTMLElement,end=host.querySelector('.chat-transcript-end') as HTMLElement,input=host.querySelector('[aria-label="Message"]') as HTMLTextAreaElement;
   Object.defineProperty(scroller,'clientHeight',{value:300});scroller.getBoundingClientRect=()=>({top:0,bottom:300} as DOMRect);end.getBoundingClientRect=()=>({bottom:1500-scroller.scrollTop} as DOMRect);
   await act(async()=>{scroller.scrollTop=1250;scroller.dispatchEvent(new dom.window.Event('scroll'));input.focus();});
-  const wait=()=>act(async()=>{t.mock.timers.tick(730);});await wait();assert.equal(scroller.scrollTop,1250);await wait();assert.equal(scroller.scrollTop,1250);
+  const wait=()=>act(async()=>{intervals.tick(730);});await wait();assert.equal(scroller.scrollTop,1250);await wait();assert.equal(scroller.scrollTop,1250);
   await wait();assert.equal(scroller.scrollTop,1250);assert.equal(document.activeElement,input);assert.match(host.textContent!,/Jump to latest/);
   await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent?.includes('Jump to latest'))!.click();});assert.equal(scroller.scrollTop,1212);
- }finally{await act(async()=>root.unmount());env.close();}
+ }finally{try{await act(async()=>root.unmount());}finally{env.close();intervals.restore();}}
 });
 
 test('paired tool groups, coalesced terminal output, and markdown safety render cleanly',async()=>{

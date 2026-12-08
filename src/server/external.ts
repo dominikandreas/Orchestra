@@ -123,7 +123,7 @@ export async function runExternalOperation(id:string):Promise<void> {
   authorizeRun(op);
   if(stopping)throw Error('Service is stopping');
   await new Promise<void>((resolve,reject)=>{
-   const child=spawn(process.execPath,['--import',import.meta.resolve('tsx'),fileURLToPath(new URL('./external-runner.ts',import.meta.url)),path],{cwd:directory,detached:true,env:{PATH:process.env.PATH,HOME:process.env.HOME,LANG:'C.UTF-8'},stdio:['pipe','pipe','pipe','ipc']});
+   const child=spawn(process.execPath,[fileURLToPath(new URL('./external-runner.ts',import.meta.url)),path],{cwd:directory,detached:true,env:{PATH:process.env.PATH,HOME:process.env.HOME,LANG:'C.UTF-8'},stdio:['pipe','pipe','pipe','ipc']});
    active.set(id,child);let reason='';
    const stop=(why:string)=>{reason=why;killGroup(child)};
    const timer=setTimeout(()=>stop(`Operation timed out after ${timeoutMs}ms; inspect for partial effects before retrying`),timeoutMs);

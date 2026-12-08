@@ -8,7 +8,7 @@ Missing decisions, unavailable explicit models, interrupted jobs, and absent evi
 
 ## Build, approve, activate
 
-A merged Orchestra change has a `mergedSha`; it is not automatically running. Select it under **Settings → System** or use the merged change's build action. A reconciled managed-`main` revision can also be prepared with **Build and test managed main** (`POST /api/self/build-revision` with its exact `sha`); the server requires that commit to be an ancestor of managed `main`. The release worktree is pinned to that SHA. Docker runs `npm ci && npm run build && ORCHESTRA_TEST_CONCURRENCY=2 npm test` and an HTTP health probe with isolated data. Build output/errors remain in the release record. Only successful evidence bound to that SHA and the release artifact fingerprint permits activation; source or artifact changes invalidate it and require rebuilding.
+A merged Orchestra change has a `mergedSha`; it is not automatically running. Select it under **Settings → System** or use the merged change's build action. A reconciled managed-`main` revision can also be prepared with **Build and test managed main** (`POST /api/self/build-revision` with its exact `sha`); the server requires that commit to be an ancestor of managed `main`. The release worktree is pinned to that SHA. Docker runs `bun install --frozen-lockfile && bun run build && ORCHESTRA_TEST_CONCURRENCY=2 bun run test` and an HTTP health probe with isolated data. Build output/errors remain in the release record. Only successful evidence bound to that SHA and the release artifact fingerprint permits activation; source or artifact changes invalidate it and require rebuilding.
 
 Activation and rollback require explicit approval even in a YOLO assistant conversation. Choose **Approve activation** explicitly to select that release and restart. Until then the old process keeps running. The dashboard distinguishes source tips, prepared releases, selected release, and the running process's startup revision. Rollback selects the previous checkout and restarts after explicit approval. The launcher (`scripts/launch.mjs`) also restores the previous checkout on early startup failure within 30 seconds. No operation claims a merge activated code.
 
@@ -17,8 +17,8 @@ Activation and rollback require explicit approval even in a YOLO assistant conve
 Run from the installation, with the service's data-directory environment:
 
 ```sh
-node --import tsx scripts/sync-self.ts
-node --import tsx scripts/sync-self.ts --apply
+bun scripts/sync-self.ts
+bun scripts/sync-self.ts --apply
 ```
 
 Inspection prints installation, mirror, and managed tips plus local changes. Apply exports **committed** installation history only, fetches without force, requires both destination tips to be ancestors, refuses dirty mirror/tracked installation changes, fast-forwards the mirror, and uses compare-and-swap for managed `main`. Untracked installation configuration stays local and is listed, never exported. Successful synchronization is recorded under `sourceSyncs`. If another writer changes a tip, stop and inspect; never hard-reset or force-push. A partial fast-forward is safe to rerun after inspection. Synchronization does not activate a deployment.
@@ -35,7 +35,7 @@ A synchronized revision is built/tested and health-checked in its own pinned rel
 
 ## Verification
 
-`ORCHESTRA_DOCKER_TEST=1 npm test` exercises actual `fork(worker.ts)` + `tsx` + Pi + Docker for fixed and adaptive pipelines using a deterministic loopback model endpoint; it does not simulate successful jobs by database edits. `npm run build` verifies TypeScript and builds the browser app. Deployment activation remains a separate approval.
+`ORCHESTRA_DOCKER_TEST=1 bun run test` exercises actual `fork(worker.ts)` + Bun + Pi + Docker for fixed and adaptive pipelines using a deterministic loopback model endpoint; it does not simulate successful jobs by database edits. `bun run build` verifies TypeScript and builds the browser app. Deployment activation remains a separate approval.
 
 ## Evidence: source synchronization is not deployment
 

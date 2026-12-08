@@ -1,13 +1,13 @@
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { createTempRoot, cleanupTempRoot } from './helpers/temp-dir.js';
 
 const { root } = await createTempRoot('orchestra-data-dir-isolation-');
-test.after(async () => {
+after(async () => {
   await cleanupTempRoot(root, null);
 });
 
@@ -101,7 +101,7 @@ test('inherited ORCHESTRA_DATA_DIR does not leak into sentinel data dir when run
       'tests/tool-schema.test.ts',
       'tests/preview-grant-concurrency.test.ts',
     ]) {
-      const res = spawnSync(process.execPath, ['--import', 'tsx', '--test', testFile], {
+      const res = spawnSync(process.execPath, ['test', '--isolate', '--timeout=60000', testFile], {
         cwd: resolve('.'),
         env: poisonedEnv,
         encoding: 'utf8',
@@ -109,7 +109,7 @@ test('inherited ORCHESTRA_DATA_DIR does not leak into sentinel data dir when run
       });
       assert.equal(res.status, 0, `${testFile} failed with inherited ORCHESTRA_DATA_DIR:\n${res.stdout}\n${res.stderr}`);
       assert.doesNotMatch(res.stderr, /skipping running files/, `${testFile} must actually execute, not skip`);
-      assert.match(res.stdout, /pass [1-9]/, `${testFile} must report executed passing tests`);
+      assert.match(res.stdout + '\n' + res.stderr, /[1-9]\d*\s+pass\b/, `${testFile} must report executed passing tests`);
     }
 
     // 2. package.json "test" isolation pattern overrides inherited ORCHESTRA_DATA_DIR.
@@ -117,13 +117,13 @@ test('inherited ORCHESTRA_DATA_DIR does not leak into sentinel data dir when run
     const cmdPrefix = String(pkg.scripts.test).replace(/tests\/\*\.test\.ts$/, 'tests/error-boundary.test.ts');
     execFileSync('sh', ['-c', cmdPrefix], {
       cwd: resolve('.'),
-      env: poisonedEnv,
+      env: { ...poisonedEnv, PATH: `${dirname(process.execPath)}:${process.env.PATH || ''}` },
       encoding: 'utf8',
       timeout: 60000,
     });
 
     // 3. Sandbox git test (including mock docker + store) overrides inherited ORCHESTRA_DATA_DIR.
-    const sandboxGit = spawnSync(process.execPath, ['--import', 'tsx', '--test', 'tests/sandbox-git.test.ts'], {
+    const sandboxGit = spawnSync(process.execPath, ['test', '--isolate', '--timeout=60000', 'tests/sandbox-git.test.ts'], {
       cwd: resolve('.'),
       env: poisonedEnv,
       encoding: 'utf8',

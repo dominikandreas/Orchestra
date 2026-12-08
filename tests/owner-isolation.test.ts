@@ -65,11 +65,11 @@ test('worker processes with RELAY_STORE_ROLE=readonly cannot write SQLite direct
   `;
   try {
     // Initialize the database read-write first; the read-only probe then opens it.
-    execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '--eval', 'await import(' + JSON.stringify(join(repoRoot, 'src/server/store.js')) + ').then((m) => { try { m.db.close(); } catch {} });'], {
+    execFileSync(process.execPath, ['-e', 'await import(' + JSON.stringify(join(repoRoot, 'src/server/store.js')) + ').then((m) => { try { m.db.close(); } catch {} });'], {
       encoding: 'utf8',
       env: { ...process.env, ORCHESTRA_DATA_DIR: probeDir, RELAY_DATA_DIR: probeDir }
     });
-    const out = execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '--eval', script], {
+    const out = execFileSync(process.execPath, ['-e', script], {
       encoding: 'utf8',
       env: { ...process.env, ORCHESTRA_DATA_DIR: probeDir, RELAY_DATA_DIR: probeDir, RELAY_STORE_ROLE: 'readonly' }
     });

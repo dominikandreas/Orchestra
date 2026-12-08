@@ -115,6 +115,7 @@ export function MaintenancePanel({ apiFn = defaultApi }: { apiFn?: ApiFn }) {
   const cachesBytes =
     Number(dirs.sessionsBytes || 0) +
     Number(dirs.externalRunsBytes || 0) +
+    Number(dirs.bunCacheBytes || 0) +
     Number(dirs.npmCacheBytes || 0) +
     Number(dirs.adminPiBytes || 0) +
     Number(dirs.workspaceSessionsBytes || 0) +
@@ -224,7 +225,7 @@ export function MaintenancePanel({ apiFn = defaultApi }: { apiFn?: ApiFn }) {
           <span className="sys-maint-label">Runtimes & caches</span>
           <strong>{formatBytes(cachesBytes)}</strong>
           <small className="muted-meta">
-            Sessions {formatBytes(dirs.sessionsBytes)} · npm cache {formatBytes(dirs.npmCacheBytes)}
+            Sessions {formatBytes(dirs.sessionsBytes)} · Bun cache {formatBytes(dirs.bunCacheBytes)} · npm cache {formatBytes(dirs.npmCacheBytes)}
           </small>
         </div>
 

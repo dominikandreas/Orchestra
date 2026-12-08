@@ -1,4 +1,6 @@
 import { existsSync } from 'node:fs';
+import { assertBunVersion } from './check-bun.mjs';
+assertBunVersion();
 import { mkdir,writeFile } from 'node:fs/promises';
 import { homedir,networkInterfaces } from 'node:os';
 import { resolve,join } from 'node:path';

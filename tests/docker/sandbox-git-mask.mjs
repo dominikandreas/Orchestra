@@ -1,13 +1,11 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // Real-Docker verification of the sandbox .git mask (startSandbox in src/server/docker.ts).
 //
-// Run as:  npm run test:docker
+// Run as:  bun run test:docker
 //
-// Not part of `npm test` (the default glob is tests/*.test.ts). Exits 0 with a
+// Not part of `bun run test` (the default glob is tests/*.test.ts). Exits 0 with a
 // SKIP message when docker or the sandbox image is unavailable. The image is
-// ORCHESTRA_SANDBOX_IMAGE (alias RELAY_SANDBOX_IMAGE), default node:24-bookworm.
-// The TypeScript server code is loaded by re-executing this file with
-// `node --import tsx`.
+// ORCHESTRA_SANDBOX_IMAGE (alias RELAY_SANDBOX_IMAGE), default oven/bun:1.4.5-debian.
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
@@ -19,14 +17,14 @@ import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, '..', '..');
-const IMAGE = process.env.ORCHESTRA_SANDBOX_IMAGE || process.env.RELAY_SANDBOX_IMAGE || 'node:24-bookworm';
+const IMAGE = process.env.ORCHESTRA_SANDBOX_IMAGE || process.env.RELAY_SANDBOX_IMAGE || 'oven/bun:1.4.5-debian';
 const SECRET = 'SECRETTOKEN-7f3a9c';
 
 function dockerOut(args, timeout = 120000) {
   return spawnSync('docker', args, { encoding: 'utf8', timeout });
 }
 
-// ---- parent (plain node): preflight, then re-exec with tsx -----------------
+// ---- parent: preflight, then spawn child -----------------------------------
 if (process.env.ORCHESTRA_MASK_CHILD !== '1') {
   const info = dockerOut(['info', '--format', '{{.ServerVersion}}'], 15000);
   if (info.error || info.status !== 0) {
@@ -41,7 +39,7 @@ if (process.env.ORCHESTRA_MASK_CHILD !== '1') {
   const dataDir = mkdtempSync(join(tmpdir(), 'orchestra-mask-data-'));
   let child;
   try {
-    child = spawnSync(process.execPath, ['--import', 'tsx', fileURLToPath(import.meta.url)], {
+    child = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
       cwd: repoRoot,
       stdio: 'inherit',
       env: { ...process.env, ORCHESTRA_MASK_CHILD: '1', NODE_ENV: 'test', ORCHESTRA_DATA_DIR: dataDir, RELAY_DATA_DIR: dataDir }
@@ -52,7 +50,7 @@ if (process.env.ORCHESTRA_MASK_CHILD !== '1') {
   process.exit(child?.status ?? 1);
 }
 
-// ---- child (tsx): the actual checks ----------------------------------------
+// ---- child: the actual checks ----------------------------------------------
 const { startSandbox, stopSandbox } = await import('../../src/server/docker.ts');
 
 const work = mkdtempSync(join(tmpdir(), 'orchestra-mask-'));

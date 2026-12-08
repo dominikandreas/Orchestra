@@ -718,7 +718,7 @@ test('isChangeVisibleToUser enforces expanded admin-only kinds, reviews/checks p
  const { execFileSync } = await import('node:child_process');
  const otherProcEtag = execFileSync(
   process.execPath,
-  ['--import', 'tsx', '-e', "import('./src/server/protocol.js').then(m => process.stdout.write(m.makeEtag('state', 1, 'u1')))"],
+  ['-e', "import('./src/server/protocol.js').then(m => process.stdout.write(m.makeEtag('state', 1, 'u1')))"],
   { env: { ...process.env, ORCHESTRA_DATA_DIR: join(root, 'etag-subproc'), RELAY_DATA_DIR: join(root, 'etag-subproc') }, encoding: 'utf8' }
  );
  assert.notEqual(otherProcEtag, etag1);
@@ -816,9 +816,9 @@ test('actual CLI revocation closes both streams before subsequent local delivery
   // Synchronously wait for the real CLI commit: the server cannot run timers or
   // deliver events while the child runs. This tests a post-commit local event,
   // not the unresolved cross-process check-to-send race or immediate idle close.
-  const output = execFileSync(process.execPath, ['--import', 'tsx', 'src/server/cli.ts', 'revoke', device.id], { encoding: 'utf8' });
+  const output = execFileSync(process.execPath, ['src/server/cli.ts', 'revoke', device.id], { encoding: 'utf8' });
   assert.match(output, /Device revoked/);
-  // The synchronous child blocks this event loop for as long as tsx startup takes
+  // The synchronous child blocks this event loop for as long as CLI startup takes
   // (seconds under suite load); only post-commit delivery is time-bounded.
   clearTimeout(timeout);
   timeout = setTimeout(() => abort.abort(), 10000);
@@ -999,7 +999,7 @@ test('general SSE polls cross-process store writes to checks and admin actions w
   await Promise.all([operator.ready, administrator.ready]);
   // Use the real store API in a different Node process rather than injecting
   // SQL, so transaction and process-local event dispatch match worker writes.
-  execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
+  execFileSync(process.execPath, ['-e', `
    import { put, db } from './src/server/store.ts';
    put('adminActions', { id: process.argv[1], status: 'awaiting_approval' });
    put('checks', { id: process.argv[2], jobId: process.argv[3], status: 'running' });

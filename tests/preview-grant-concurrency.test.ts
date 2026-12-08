@@ -13,7 +13,7 @@ test('preview grant is consumed once across processes and checks current access'
  const storePath = JSON.stringify(resolve('src/server/store.ts'));
  const deploymentPath = JSON.stringify(resolve('src/server/deployments.ts'));
  const run = (script: string) => new Promise<string>((ok, fail) => {
-  const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], { env });
+  const child = spawn(process.execPath, ['-e', script], { env });
   let out = '', err = '';
   child.stdout.on('data', d => out += d); child.stderr.on('data', d => err += d);
   child.on('error', fail); child.on('close', code => code === 0 ? ok(out) : fail(Error(err)));
@@ -23,7 +23,7 @@ test('preview grant is consumed once across processes and checks current access'
   const db = new DatabaseSync(join(dir, 'relay.sqlite'));
   try {
    const script = `const d=await import(${deploymentPath}); process.stdout.write('ready\\n'); process.stdin.once('data',()=>{console.log(JSON.stringify(!!d.claimGrantToken('d','secret'))); process.exit(0)});`;
-   const children = Array.from({length: 2}, () => spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], { env, stdio: ['pipe', 'pipe', 'pipe'] }));
+   const children = Array.from({length: 2}, () => spawn(process.execPath, ['-e', script], { env, stdio: ['pipe', 'pipe', 'pipe'] }));
    const outputs = children.map(child => {
     let out = '', err = '';
     child.stdout.on('data', d => out += d); child.stderr.on('data', d => err += d);

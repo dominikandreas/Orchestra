@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { resolveDataDir } from '../data-dir.js';
 import { runSchemaMigrations } from '../migrations.js';
+import { isSqliteBusyError } from './sqlite-errors.js';
 import { EventEmitter } from 'node:events';
 
 // Accept Orchestra settings while retaining compatibility with existing installations.
@@ -41,8 +42,7 @@ try {
    runSchemaMigrations(db, { readOnly: storeReadOnly });
    break;
   } catch (err) {
-   const code = (err as { errcode?: number }).errcode;
-   if (typeof code !== 'number' || (code & 0xff) !== 5 || performance.now() >= startupDeadline) throw err;
+   if (!isSqliteBusyError(err) || performance.now() >= startupDeadline) throw err;
    Atomics.wait(startupWait, 0, 0, Math.min(25, Math.max(0, startupDeadline - performance.now())));
   }
  }

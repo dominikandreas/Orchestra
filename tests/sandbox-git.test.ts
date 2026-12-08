@@ -42,14 +42,14 @@ test('Docker hides linked and non-linked Git metadata', { skip: process.env.ORCH
   await writeFile(join(commonDir, 'legacy-credentials'), 'common-secret');
   const worktreeDir = await gitMod.git(path, 'rev-parse', '--absolute-git-dir');
   await writeFile(join(worktreeDir, 'config.worktree'), 'worktree-secret');
-  await dockerMod.startSandbox(name, path, 'node:24-bookworm', true);
+  await dockerMod.startSandbox(name, path, 'oven/bun:1.4.5-debian', true);
   let out = '';
   assert.equal((await dockerMod.dockerExec(name, 'cat .git; test ! -e /orchestra-git', (b) => { out += b; })).exitCode, 0);
   assert.notEqual((await dockerMod.dockerExec(name, 'git rev-parse HEAD', () => {})).exitCode, 0);
   assert.doesNotMatch(out, /common-secret|worktree-secret|worktrees\//);
   await dockerMod.stopSandbox(name);
   await writeFile(join(source, '.git', 'legacy-credentials'), 'nonlinked-secret');
-  await dockerMod.startSandbox(name, source, 'node:24-bookworm', true);
+  await dockerMod.startSandbox(name, source, 'oven/bun:1.4.5-debian', true);
   let direct = '';
   const directResult = await dockerMod.dockerExec(name, 'cat .git/legacy-credentials', (b) => { direct += b; });
   assert.notEqual(directResult.exitCode, 0);
@@ -222,7 +222,7 @@ test('unified safe Git runner strips GIT_* env, disables hooks, bounds output, a
  }
 });
 
-test('dockerExec isolates timeouts/aborts without killing the container and startSandbox fixes root npm-cache ownership', async () => {
+test('dockerExec isolates timeouts/aborts without killing the container and startSandbox fixes root cache ownership', async () => {
  const root = await mkdtemp(join(suiteRoot, 'mock-docker-'));
  const binDir = join(root, 'bin');
  const logFile = join(root, 'docker-calls.log');
@@ -313,15 +313,17 @@ exit 0
   if (realUid === 0 || realUid === 1000) {
    process.getuid = () => 0;
    process.getgid = () => 0;
-   await dockerMod.startSandbox('mock-root-cache', repoSrc, 'node:24-bookworm', false, { cacheKey: 'root-cache-test' });
+   await dockerMod.startSandbox('mock-root-cache', repoSrc, 'oven/bun:1.4.5-debian', false, { cacheKey: 'root-cache-test' });
    const updatedLog = (await readFile(logFile, 'utf8')).trim().split('\n');
    const runLine = updatedLog.find((line) => line.startsWith('run -d --name mock-root-cache'));
    assert.ok(runLine && runLine.includes('--user 1000:1000'), 'root host must run container as 1000:1000');
-   const cacheDir = join(store.dataDir, 'npm-cache', 'root-cache-test');
-   const st = await stat(cacheDir);
-   assert.equal(st.uid, 1000);
-   assert.equal(st.gid, 1000);
-   assert.equal(st.mode & 0o777, 0o700);
+   for (const cacheName of ['bun-cache', 'npm-cache']) {
+    const cacheDir = join(store.dataDir, cacheName, 'root-cache-test');
+    const st = await stat(cacheDir);
+    assert.equal(st.uid, 1000);
+    assert.equal(st.gid, 1000);
+    assert.equal(st.mode & 0o777, 0o700);
+   }
   }
  } finally {
   process.env.PATH = prevPath;
@@ -364,9 +366,9 @@ test('startSandbox always masks /workspace/.git (dir, file, missing) and rejects
     await symlink('/nonexistent/host/.git', join(danglingRepo, '.git'));
 
     for (const readOnly of [true, false]) {
-      await dockerMod.startSandbox('mask-dir', dirRepo, 'node:24-bookworm', readOnly);
-      await dockerMod.startSandbox('mask-file', fileRepo, 'node:24-bookworm', readOnly);
-      await dockerMod.startSandbox('mask-missing', bareRepo, 'node:24-bookworm', readOnly);
+      await dockerMod.startSandbox('mask-dir', dirRepo, 'oven/bun:1.4.5-debian', readOnly);
+      await dockerMod.startSandbox('mask-file', fileRepo, 'oven/bun:1.4.5-debian', readOnly);
+      await dockerMod.startSandbox('mask-missing', bareRepo, 'oven/bun:1.4.5-debian', readOnly);
     }
     const runs = (await logLines(log)).filter((l) => l.startsWith('run '));
     assert.equal(runs.length, 6);
@@ -396,7 +398,7 @@ test('startSandbox always masks /workspace/.git (dir, file, missing) and rejects
     // Symlinked .git (valid or dangling) fails closed before docker is invoked.
     const before = (await logLines(log)).length;
     for (const repo of [linkRepo, danglingRepo]) {
-      await assert.rejects(dockerMod.startSandbox('mask-link', repo, 'node:24-bookworm'), /Unsupported sandbox Git metadata/);
+      await assert.rejects(dockerMod.startSandbox('mask-link', repo, 'oven/bun:1.4.5-debian'), /Unsupported sandbox Git metadata/);
     }
     assert.equal((await logLines(log)).length, before);
     assert.equal(await readlink(join(linkRepo, '.git')), join(dirRepo, '.git'));
@@ -405,7 +407,7 @@ test('startSandbox always masks /workspace/.git (dir, file, missing) and rejects
     // Mount-option injection through the path is rejected.
     const comma = join(root, 'evil,readonly=false');
     await mkdir(join(comma, '.git'), { recursive: true });
-    await assert.rejects(dockerMod.startSandbox('mask-comma', comma, 'node:24-bookworm'), /Unsupported characters/);
+    await assert.rejects(dockerMod.startSandbox('mask-comma', comma, 'oven/bun:1.4.5-debian'), /Unsupported characters/);
   });
 });
 
@@ -413,7 +415,7 @@ test('startSandbox verifies the mask against container mounts and tears the cont
   await withMockDocker(`printf '%s\\n' "$*" >> $LOG\nif [ "$1" = "inspect" ]; then printf '{"Mounts":[],"Tmpfs":null,"Pid":0,"Running":true}'; fi\nexit 0\n`, async (log, root) => {
     const repo = join(root, 'repo');
     await mkdir(join(repo, '.git'), { recursive: true });
-    await assert.rejects(dockerMod.startSandbox('mask-bad', repo, 'node:24-bookworm', true), /mask verification failed/);
+    await assert.rejects(dockerMod.startSandbox('mask-bad', repo, 'oven/bun:1.4.5-debian', true), /mask verification failed/);
     assert.ok((await logLines(log)).includes('rm -f mask-bad'), 'unverified container must be removed');
   });
 });
@@ -431,9 +433,9 @@ exit 0\n`;
 
     // Same canonical path (one via a symlinked alias), different container names.
     await Promise.all([
-      dockerMod.startSandbox('ser-1', a, 'node:24-bookworm', true),
-      dockerMod.startSandbox('ser-2', aLink, 'node:24-bookworm', true),
-      dockerMod.startSandbox('ser-3', a, 'node:24-bookworm', true)
+      dockerMod.startSandbox('ser-1', a, 'oven/bun:1.4.5-debian', true),
+      dockerMod.startSandbox('ser-2', aLink, 'oven/bun:1.4.5-debian', true),
+      dockerMod.startSandbox('ser-3', a, 'oven/bun:1.4.5-debian', true)
     ]);
     let lines = await logLines(log);
     assert.equal(lines.length, 6);
@@ -445,8 +447,8 @@ exit 0\n`;
     // Same container name, different paths.
     await rm(log);
     await Promise.all([
-      dockerMod.startSandbox('same-name', a, 'node:24-bookworm', true),
-      dockerMod.startSandbox('same-name', b, 'node:24-bookworm', true)
+      dockerMod.startSandbox('same-name', a, 'oven/bun:1.4.5-debian', true),
+      dockerMod.startSandbox('same-name', b, 'oven/bun:1.4.5-debian', true)
     ]);
     lines = await logLines(log);
     assert.deepEqual(lines, ['begin same-name', 'end same-name', 'begin same-name', 'end same-name']);
@@ -454,28 +456,28 @@ exit 0\n`;
     // Independent worktrees and names still run concurrently.
     await rm(log);
     await Promise.all([
-      dockerMod.startSandbox('par-a', a, 'node:24-bookworm', true),
-      dockerMod.startSandbox('par-b', b, 'node:24-bookworm', true)
+      dockerMod.startSandbox('par-a', a, 'oven/bun:1.4.5-debian', true),
+      dockerMod.startSandbox('par-b', b, 'oven/bun:1.4.5-debian', true)
     ]);
     lines = await logLines(log);
     assert.deepEqual(lines.slice(0, 2).sort(), ['begin par-a', 'begin par-b']);
 
     // A failure releases the lock for later callers.
-    await assert.rejects(dockerMod.startSandbox('ser-x', join(root, 'does-not-exist'), 'node:24-bookworm'));
-    await dockerMod.startSandbox('ser-4', a, 'node:24-bookworm', true);
+    await assert.rejects(dockerMod.startSandbox('ser-x', join(root, 'does-not-exist'), 'oven/bun:1.4.5-debian'));
+    await dockerMod.startSandbox('ser-4', a, 'oven/bun:1.4.5-debian', true);
   });
 });
 
-test('defaultSandboxImage honours ORCHESTRA_SANDBOX_IMAGE, then RELAY_SANDBOX_IMAGE, then node:24-bookworm', async () => {
+test('defaultSandboxImage honours ORCHESTRA_SANDBOX_IMAGE, then RELAY_SANDBOX_IMAGE, then oven/bun:1.4.5-debian', async () => {
   const { defaultSandboxImage } = await import('../src/server/sandbox-image.js');
   const prev = { o: process.env.ORCHESTRA_SANDBOX_IMAGE, r: process.env.RELAY_SANDBOX_IMAGE };
   try {
     delete process.env.ORCHESTRA_SANDBOX_IMAGE; delete process.env.RELAY_SANDBOX_IMAGE;
-    assert.equal(defaultSandboxImage(), 'node:24-bookworm');
+    assert.equal(defaultSandboxImage(), 'oven/bun:1.4.5-debian');
     process.env.RELAY_SANDBOX_IMAGE = 'legacy:1';
     assert.equal(defaultSandboxImage(), 'legacy:1');
-    process.env.ORCHESTRA_SANDBOX_IMAGE = 'orchestra-sandbox:node24-chrome';
-    assert.equal(defaultSandboxImage(), 'orchestra-sandbox:node24-chrome');
+    process.env.ORCHESTRA_SANDBOX_IMAGE = 'orchestra-sandbox:bun-chrome';
+    assert.equal(defaultSandboxImage(), 'orchestra-sandbox:bun-chrome');
   } finally {
     for (const [k, v] of [['ORCHESTRA_SANDBOX_IMAGE', prev.o], ['RELAY_SANDBOX_IMAGE', prev.r]] as const) {
       if (v === undefined) delete process.env[k]; else process.env[k] = v;
@@ -680,7 +682,7 @@ exit 0
       const repo = join(root, 'repo-exit');
       await mkdir(join(repo, '.git'), { recursive: true });
       await assert.rejects(
-        dockerMod.startSandbox('mask-exit', repo, 'node:24-bookworm', true),
+        dockerMod.startSandbox('mask-exit', repo, 'oven/bun:1.4.5-debian', true),
         /container exited during verification/
       );
       assert.ok((await logLines(log)).includes('rm -f mask-exit'), 'container must be removed when verification detects exit');
@@ -702,7 +704,7 @@ exit 0
     process.env.SWAP_HOLD = hold;
     try {
       await assert.rejects(
-        dockerMod.startSandbox('mask-link-swap', repo, 'node:24-bookworm', true),
+        dockerMod.startSandbox('mask-link-swap', repo, 'oven/bun:1.4.5-debian', true),
         /mask verification failed.*symlink/
       );
       assert.ok((await logLines(log)).includes('rm -f mask-link-swap'));
@@ -726,7 +728,7 @@ exit 0
     process.env.SWAP_GIT = join(repo, '.git');
     try {
       await assert.rejects(
-        dockerMod.startSandbox('mask-file-swap', repo, 'node:24-bookworm', true),
+        dockerMod.startSandbox('mask-file-swap', repo, 'oven/bun:1.4.5-debian', true),
         /mask verification failed/
       );
       assert.ok((await logLines(log)).includes('rm -f mask-file-swap'));
@@ -742,7 +744,7 @@ exit 0
 `, async (log, root) => {
     const repo = join(root, 'repo-fail-run');
     await mkdir(join(repo, '.git'), { recursive: true });
-    await assert.rejects(dockerMod.startSandbox('mask-run-fail', repo, 'node:24-bookworm', true));
+    await assert.rejects(dockerMod.startSandbox('mask-run-fail', repo, 'oven/bun:1.4.5-debian', true));
     assert.ok((await logLines(log)).includes('rm -f mask-run-fail'), 'failed docker run must clean up any created container');
   });
 });
@@ -764,8 +766,8 @@ exit 0
     const dirRepo = join(root, 'hc-dir-repo');
     await mkdir(join(dirRepo, '.git'), { recursive: true });
 
-    await dockerMod.startSandbox('hc-file', fileRepo, 'node:24-bookworm', true);
-    await dockerMod.startSandbox('hc-dir', dirRepo, 'node:24-bookworm', true);
+    await dockerMod.startSandbox('hc-file', fileRepo, 'oven/bun:1.4.5-debian', true);
+    await dockerMod.startSandbox('hc-dir', dirRepo, 'oven/bun:1.4.5-debian', true);
 
     const inspects = (await logLines(log)).filter((l) => l.startsWith('inspect --format '));
     assert.equal(inspects.length, 2);

@@ -110,7 +110,7 @@ rl.on('line', (line) => {
       name: 'Mock MCP',
       description: 'Mock stdio server for testing',
       type: 'stdio',
-      command: 'node',
+      command: process.execPath,
       args: [scriptPath],
       enabled: true,
       projectId: project.id

@@ -1,4 +1,4 @@
-import { after, before, test } from 'node:test';
+import { afterAll, beforeAll, test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { createTempRoot, cleanupTempRoot } from './helpers/temp-dir.js';
@@ -14,7 +14,7 @@ let jobs: typeof import('../src/server/jobs.js');
 let p: typeof import('../src/server/change-pipeline.js');
 let planProjectChange: typeof import('../src/server/planned-change.js').planProjectChange;
 
-before(async () => {
+beforeAll(async () => {
   if (!dockerEnabled) return;
   ({ root } = await createTempRoot('orchestra-pipeline-docker-'));
   s = await import('../src/server/store.js');
@@ -24,7 +24,7 @@ before(async () => {
   ({ planProjectChange } = await import('../src/server/planned-change.js'));
 });
 
-after(async () => {
+afterAll(async () => {
   if (root) {
     await cleanupTempRoot(root, s?.db);
   }
@@ -48,9 +48,9 @@ const cases = [
 ];
 
 for (const { mode, expectedStages, nextStages } of cases) {
-  test(
+  test.if(dockerEnabled)(
     `${mode} pipeline executes real Docker tasks and reaches ready without auto-merging`,
-    { skip: !dockerEnabled, timeout: 180000 },
+    { timeout: 180000 },
     async () => {
       const mockAi = await startOpenAISseMock(
         ({ body: input, sendToolCall, sendText }) => {

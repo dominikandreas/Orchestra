@@ -1,7 +1,7 @@
-import { test } from 'node:test';
+import { test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { DatabaseSync } from 'node:sqlite';
+import { Database } from 'bun:sqlite';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -20,7 +20,7 @@ test('preview grant is consumed once across processes and checks current access'
  });
  try {
   await run(`const s=await import(${storePath}); s.put('users',{id:'u',role:'owner'}); s.put('deployments',{id:'d',status:'running'}); s.put('previewGrants',{id:'g',deploymentId:'d',userId:'u',hash:s.hash('secret'),expires:Date.now()+60000}); s.db.close();`);
-  const db = new DatabaseSync(join(dir, 'relay.sqlite'));
+  const db = new Database(join(dir, 'relay.sqlite'));
   try {
    const script = `const d=await import(${deploymentPath}); process.stdout.write('ready\\n'); process.stdin.once('data',()=>{console.log(JSON.stringify(!!d.claimGrantToken('d','secret'))); process.exit(0)});`;
    const children = Array.from({length: 2}, () => spawn(process.execPath, ['-e', script], { env, stdio: ['pipe', 'pipe', 'pipe'] }));

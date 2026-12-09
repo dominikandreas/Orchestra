@@ -1,4 +1,4 @@
-import { test, after } from 'node:test';
+import { test, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -12,7 +12,7 @@ const store = await import('../src/server/store.js');
 const { createApp } = await import('../src/server/app.js');
 const { createAppContext } = await import('../src/server/routes/context.js');
 const git = await import('../src/server/git.js');
-after(async () => { store.db.close(); await rm(root, { recursive: true, force: true }); });
+afterAll(async () => { store.db.close(); await rm(root, { recursive: true, force: true }); });
 
 test('link origins do not trust arbitrary Host headers', () => {
   const base = createAppContext().base;

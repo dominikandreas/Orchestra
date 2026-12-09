@@ -1,4 +1,4 @@
-import {test,before,after} from 'node:test';
+import {test,beforeAll,afterAll} from 'bun:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,readFile,writeFile,symlink,link} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -36,12 +36,12 @@ const request=(method:string,path:string,payload?:any,user=owner,dev=device)=>ap
 const input=(message:string,allowEdits=false,allowCommands=false)=>({message,connectionId:connection.id,model:'fixture',allowEdits,allowCommands});
 async function wait(id:string){for(let n=0;n<600;n++){const t=s.get('workspaceTurns',id)!;if(!['queued','running'].includes(t.status))return t;await new Promise(r=>setTimeout(r,20));}throw Error('Workspace fixture timed out');}
 const create=(extra:any={})=>w.createSession(owner.id,device.id,p.id,{scopeId:scope.id,...extra});
-before(async()=>{
+beforeAll(async()=>{
  const source=join(root,'source');await mkdir(source);await command('git',['init','-b','main',source]);await mkdir(join(source,'packages'));await mkdir(join(source,'packages','app'));await writeFile(join(source,'packages','app','app.txt'),'app');await writeFile(join(source,'README.md'),'fixture');await command('git',['-C',source,'add','.']);await command('git',['-C',source,'-c','user.name=Fixture','-c','user.email=fixture@local','commit','-m','fixture']);
  repo=await importRepository(source,'Fixture repository',p.id);scope=d.mapRepositories(p.id)[0];
  connection=s.put('connections',{name:'Fixture',provider:'workspace-fixture',ownerId:owner.id,status:'connected',secret:s.encrypt({type:'api_key',key:'fixture-secret-value'}),config:{name:'Fixture',api:'openai-completions',baseUrl:mockAi.baseUrl,models:[{id:'fixture',name:'Fixture',reasoning:false,input:['text'],contextWindow:32000,maxTokens:2048,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}}]}});await app.ready();
 });
-after(async()=>{await app.close();await mockAi.close();await cleanupTempRoot(root,s.db);});
+afterAll(async()=>{await app.close();await mockAi.close();await cleanupTempRoot(root,s.db);});
 
 test('primary API creates direct persistent Pi chat, edits host checkout and reopens same JSONL without legacy jobs',async()=>{
  const response=await request('POST',`/projects/${p.id}/sessions`,{scopeId:scope.id,mode:'host'});assert.equal(response.statusCode,200,response.body);const chat=response.json();

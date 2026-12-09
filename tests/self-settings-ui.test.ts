@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test } from 'bun:test';
 import assert from 'node:assert/strict';
 import React, { act, useState } from 'react';
 import { createJsdomEnv } from './helpers/jsdom-react.js';

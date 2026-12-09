@@ -1,4 +1,4 @@
-import { test, before, after } from 'node:test';
+import { test, beforeAll, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -12,7 +12,7 @@ const { createApp } = await import('../src/server/app.js');
 
 let app: any, token: string;
 
-before(async () => {
+beforeAll(async () => {
   await mkdir(join(dir, 'dist'));
   await writeFile(join(dir, 'dist', 'index.html'), '<!doctype html><html><body>SPA fixture</body></html>');
   const cwd = process.cwd();
@@ -27,7 +27,7 @@ before(async () => {
   token = r.token;
 });
 
-after(async () => {
+afterAll(async () => {
   await app.close();
   await cleanupTempRoot(dir, store.db);
 });

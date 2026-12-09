@@ -1,4 +1,4 @@
-import { test, before, after } from 'node:test';
+import { test, beforeAll, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import { readFile, access } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -98,7 +98,7 @@ async function chat(text: string, projectId = s.GLOBAL_WORKSPACE_PROJECT_ID) {
   return { session: s.get('workspaceSessions', session.id)!, turn: s.get('workspaceTurns', turn.id)!, events: s.allEvents(session.id) };
 }
 
-before(async () => {
+beforeAll(async () => {
   app = await createApp();
   await app.ready();
   const r = s.redeemInvite(s.issueInvite(undefined, 'owner').token, 'Admin');
@@ -127,7 +127,7 @@ before(async () => {
   });
 });
 
-after(async () => {
+afterAll(async () => {
   await wsRuntime.shutdownWorkspace();
   await control.waitForAdminActions();
   await app.close();

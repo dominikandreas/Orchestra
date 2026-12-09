@@ -13,7 +13,7 @@ import {
 } from 'node:fs';
 import { resolve, join, basename, sep } from 'node:path';
 import { createHash } from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
+import { Database } from 'bun:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const GLOBAL_WORKSPACE_PROJECT_ID = '__global__';
@@ -201,7 +201,7 @@ export async function importPiSession(sourcePath, options = {}) {
   if (!existsSync(dbPath)) {
     throw new Error(`Orchestra database not found at ${dbPath}. Verify dataDir.`);
   }
-  const db = new DatabaseSync(dbPath);
+  const db = new Database(dbPath);
   let derivedTitle = explicitTitle || 'Imported Pi Conversation';
 
   try {

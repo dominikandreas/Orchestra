@@ -1,4 +1,4 @@
-import { test, after } from 'node:test';
+import { test, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import { writeFile, readFile, rm, mkdir, chmod, symlink, readdir, cp } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -11,7 +11,7 @@ const s = await import('../src/server/store.js');
 const g = await import('../src/server/git.js');
 const self = await import('../src/server/self.js');
 
-after(async () => {
+afterAll(async () => {
   await cleanupTempRoot(root, s.db);
 });
 
@@ -94,13 +94,13 @@ test('runDockerVerification preserves adminActions.log and redacts secrets on pa
   const shaPass = await initGitRepo(repoDir, {
     'package.json': '{"name":"verify-fixture","type":"module"}\n',
     'tests/pass.test.ts': [
-      "import { test } from 'node:test';",
+      "import { test } from 'bun:test';",
       "import assert from 'node:assert/strict';",
       "test('logs output', () => { console.log('VERIFY_PASS_MARKER secret=super-secret-verify-token'); assert.ok(true); });"
     ].join('\n')
   });
   await writeFile(join(repoDir, 'tests', 'fail.test.ts'), [
-    "import { test } from 'node:test';",
+    "import { test } from 'bun:test';",
     "import assert from 'node:assert/strict';",
     "test('logs failure', () => { console.error('VERIFY_FAIL_MARKER'); assert.fail('boom'); });"
   ].join('\n'));

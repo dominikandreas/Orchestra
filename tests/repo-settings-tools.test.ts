@@ -1,4 +1,4 @@
-import { test, before, after } from 'node:test';
+import { test, beforeAll, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -57,7 +57,7 @@ async function createGitRepo(dirName: string, initialBranch = 'main', extraBranc
   return srcPath;
 }
 
-before(async () => {
+beforeAll(async () => {
   app = await createApp();
   await app.ready();
 
@@ -106,7 +106,7 @@ before(async () => {
   });
 });
 
-after(async () => {
+afterAll(async () => {
   await app?.close();
   s.db.close();
   await rm(root, { recursive: true, force: true }).catch(() => {});

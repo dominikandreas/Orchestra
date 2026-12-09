@@ -1,4 +1,4 @@
-import {test,after} from 'node:test';
+import {test,afterAll} from 'bun:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,rm,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -9,7 +9,7 @@ const s=await import('../src/server/store.js');
 const {createApp}=await import('../src/server/app.js');
 const {selectMcpServers,connectMcpServers}=await import('../src/server/mcp.js');
 const app=await createApp();await app.ready();
-after(async()=>{await app.close();s.db.close();await rm(root,{recursive:true,force:true});});
+afterAll(async()=>{await app.close();s.db.close();await rm(root,{recursive:true,force:true});});
 function actor(role:string,projectId:string){const user=s.put('users',{name:role,role,projects:[projectId]});const token=s.token();s.put('devices',{userId:user.id,hash:s.hash(token)});return {user,headers:{authorization:`Bearer ${token}`}};}
 
 test('MCP host execution configuration is admin-only and project reads omit secrets',async()=>{

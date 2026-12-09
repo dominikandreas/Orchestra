@@ -1,4 +1,4 @@
-import { test, before, after } from 'node:test';
+import { test, beforeAll, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
@@ -24,7 +24,7 @@ let ownerToken = '';
 let mockConn: any;
 let mockServer: OpenAISseMock;
 
-before(async () => {
+beforeAll(async () => {
   const invite = s.issueInvite(undefined, 'owner');
   const redeemed = s.redeemInvite(invite.token, 'Owner Admin');
   owner = redeemed.user;
@@ -63,7 +63,7 @@ before(async () => {
   await app.ready();
 });
 
-after(async () => {
+afterAll(async () => {
   await shutdownWorkspace();
   await app?.close();
   await mockServer?.close();

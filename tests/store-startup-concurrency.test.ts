@@ -1,6 +1,6 @@
-import { test } from 'node:test';
+import { test } from 'bun:test';
 import assert from 'node:assert/strict';
-import { DatabaseSync } from 'node:sqlite';
+import { Database } from 'bun:sqlite';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process';
 
 test('store startup waits for a concurrent database writer', async () => {
  const dir = await mkdtemp(join(tmpdir(), 'store-startup-'));
- const db = new DatabaseSync(join(dir, 'relay.sqlite'));
+ const db = new Database(join(dir, 'relay.sqlite'));
  let child: ReturnType<typeof spawn> | undefined;
  try {
   db.exec('CREATE TABLE existing (id INTEGER); BEGIN EXCLUSIVE; INSERT INTO existing VALUES (1)');
@@ -73,7 +73,7 @@ test('store rejects a pre-existing incomplete master key without replacing it', 
 
 test('store startup fails rather than waiting indefinitely for a persistent lock', async () => {
  const dir = await mkdtemp(join(tmpdir(), 'store-startup-timeout-'));
- const db = new DatabaseSync(join(dir, 'relay.sqlite'));
+ const db = new Database(join(dir, 'relay.sqlite'));
  try {
   db.exec('CREATE TABLE existing (id INTEGER); BEGIN EXCLUSIVE; INSERT INTO existing VALUES (1)');
   const script = `await import(${JSON.stringify(resolve('src/server/store.ts'))});`;

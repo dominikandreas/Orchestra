@@ -1,4 +1,4 @@
-import { test, after } from 'node:test';
+import { test, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -7,7 +7,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { createTempRoot, cleanupTempRoot } from './helpers/temp-dir.js';
 
 const { root } = await createTempRoot('orchestra-data-dir-isolation-');
-after(async () => {
+afterAll(async () => {
   await cleanupTempRoot(root, null);
 });
 
@@ -101,7 +101,7 @@ test('inherited ORCHESTRA_DATA_DIR does not leak into sentinel data dir when run
       'tests/tool-schema.test.ts',
       'tests/preview-grant-concurrency.test.ts',
     ]) {
-      const res = spawnSync(process.execPath, ['test', '--isolate', '--timeout=60000', testFile], {
+      const res = spawnSync(process.execPath, ['test', '--timeout=60000', testFile], {
         cwd: resolve('.'),
         env: poisonedEnv,
         encoding: 'utf8',
@@ -123,7 +123,7 @@ test('inherited ORCHESTRA_DATA_DIR does not leak into sentinel data dir when run
     });
 
     // 3. Sandbox git test (including mock docker + store) overrides inherited ORCHESTRA_DATA_DIR.
-    const sandboxGit = spawnSync(process.execPath, ['test', '--isolate', '--timeout=60000', 'tests/sandbox-git.test.ts'], {
+    const sandboxGit = spawnSync(process.execPath, ['test', '--timeout=60000', 'tests/sandbox-git.test.ts'], {
       cwd: resolve('.'),
       env: poisonedEnv,
       encoding: 'utf8',

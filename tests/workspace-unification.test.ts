@@ -1,4 +1,4 @@
-import { test, before, after } from 'node:test';
+import { test, beforeAll, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile, readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -130,7 +130,7 @@ async function waitTurn(turnId: string) {
   throw Error('Timed out waiting for turn ' + turnId);
 }
 
-before(async () => {
+beforeAll(async () => {
   app = await createApp();
   projectA = s.put('projects', { name: 'Alpha Project', description: 'Primary test project' });
   projectB = s.put('projects', { name: 'Beta Project', description: 'Secondary test project' });
@@ -194,7 +194,7 @@ before(async () => {
   });
 });
 
-after(async () => {
+afterAll(async () => {
   await w.shutdownWorkspace();
   await control.waitForAdminActions();
   await app.close();

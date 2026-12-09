@@ -1,4 +1,4 @@
-import { test, before, after } from 'node:test';
+import { test, beforeAll, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -104,7 +104,7 @@ async function wait(id: string) {
   throw Error('Coordinator fixture timed out');
 }
 
-before(async () => {
+beforeAll(async () => {
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   connection = s.put('connections', {
     name: 'Project fixture',
@@ -131,7 +131,7 @@ before(async () => {
   });
 });
 
-after(async () => {
+afterAll(async () => {
   await workspaceRuntime.shutdownWorkspace();
   await app.close();
   await new Promise<void>((resolve) => server.close(() => resolve()));

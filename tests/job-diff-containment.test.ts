@@ -1,4 +1,4 @@
-import { test, after } from 'node:test';
+import { test, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, symlink, link, rm } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
@@ -11,9 +11,9 @@ process.env.ORCHESTRA_DATA_DIR = process.env.RELAY_DATA_DIR;
 const store = await import('../src/server/store.js');
 const { git } = await import('../src/server/git.js');
 const { readUntrackedDiffFile, structuredJobFileDiff } = await import('../src/server/jobs.js');
-after(async () => { store.db.close(); await rm(tmp, { recursive: true, force: true }); });
+afterAll(async () => { store.db.close(); await rm(tmp, { recursive: true, force: true }); });
 
-test('untracked job diff never dereferences symlinks, parent symlinks, hardlinks or special files', { skip: process.platform !== 'linux' }, async () => {
+test.if(process.platform === 'linux')('untracked job diff never dereferences symlinks, parent symlinks, hardlinks or special files', async () => {
   const root = join(tmp, 'repo'); const outside = join(tmp, 'outside');
   await mkdir(root); await mkdir(outside);
   await git(root, 'init', '-b', 'main');

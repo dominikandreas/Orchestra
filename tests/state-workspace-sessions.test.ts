@@ -216,6 +216,16 @@ test('workspace session summaries expose canonical scope/turn counts and cleanup
     title: 'Change conversation', agentName: 'Orchestra', mode: 'host', status: 'idle'
   });
   store.put('workspaceTurns', { sessionId: withTurns.id, projectId: proj.id, status: 'completed', message: 'hello' });
+  const eventOnly = store.put('workspaceSessions', {
+    projectId: proj.id, changeId: chg.id, conversationScope: 'change',
+    title: 'Change conversation', agentName: 'Orchestra', mode: 'host', status: 'idle'
+  });
+  store.event(eventOnly.id, 'text', { text: 'streamed-delta' });
+  const approvalGuarded = store.put('workspaceSessions', {
+    projectId: proj.id, changeId: chg.id, conversationScope: 'change',
+    title: 'Change conversation', agentName: 'Orchestra', mode: 'host', status: 'idle'
+  });
+  store.put('workspaceApprovals', { sessionId: approvalGuarded.id, projectId: proj.id, status: 'pending' });
   const plain = store.put('workspaceSessions', {
     projectId: proj.id, title: 'Ordinary chat', agentName: 'Ada', mode: 'host', status: 'idle'
   });
@@ -238,12 +248,21 @@ test('workspace session summaries expose canonical scope/turn counts and cleanup
   assert.equal(activity.isEmptyCanonicalChangeConversation(byId.get(withTurns.id)!), false);
   assert.equal(activity.isEmptyCanonicalChangeConversation(byId.get(plain.id)!), false);
 
-  // Migration removes the empty row, retitles the dusty generic row with turns, keeps the rest.
+  // Event-only rows are hidden from CHATS (no turns/messages yet) but retained server-side.
+  assert.equal(byId.get(eventOnly.id)!?.hasTurns, false);
+  assert.equal(activity.isEmptyCanonicalChangeConversation(byId.get(eventOnly.id)!), true);
+  // Rows with pending approvals are never hidden, even without turns.
+  assert.ok((byId.get(approvalGuarded.id)!.pendingApprovalCount || 0) > 0);
+  assert.equal(activity.isEmptyCanonicalChangeConversation(byId.get(approvalGuarded.id)!), false);
+
+  // Migration removes only the truly empty row, retitles the dusty generic row with turns, keeps the rest.
   const result = mig.cleanupEmptyCanonicalChangeConversations();
   assert.equal(result.removed, 1);
   assert.equal(store.get('workspaceSessions', emptyChange.id), undefined);
   assert.ok(store.get('workspaceSessions', pinnedEmpty.id));
   assert.ok(store.get('workspaceSessions', liveEmpty.id));
+  assert.ok(store.get('workspaceSessions', eventOnly.id), 'event-only sessions are retained');
+  assert.ok(store.get('workspaceSessions', approvalGuarded.id), 'sessions with pending approvals are retained');
   assert.equal(store.get('workspaceSessions', withTurns.id)?.title, 'Rewire the trellis');
   assert.equal(store.get('workspaceSessions', plain.id)?.title, 'Ordinary chat');
 });

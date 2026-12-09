@@ -63,16 +63,19 @@ export function projectConversationSession(
   return peekProjectConversationSession(projectId, changeId);
 }
 
+/** Sentinel timestamps for the transient peek stub: fixed so repeated reads of a
+ * virgin conversation return a stable body under the stable missing-row ETag. */
+export const PEEK_STUB_TIMESTAMP = '1970-01-01T00:00:00.000Z';
+
 /** Read-only lookup of the canonical session: returns the persisted row, or a transient stub when none exists. */
 export function peekProjectConversationSession(projectId: string, changeId?: string): Row {
   const id = canonicalConversationId(projectId, changeId);
   const existing = get('workspaceSessions', id);
   if (existing) return existing;
   const conversationScope = changeId ? 'change' : 'project';
-  const now = new Date().toISOString();
   return {
-    created: now,
-    updated: now,
+    created: PEEK_STUB_TIMESTAMP,
+    updated: PEEK_STUB_TIMESTAMP,
     id,
     projectId,
     ...(changeId ? { changeId } : {}),
@@ -274,7 +277,10 @@ export async function stopProjectConversationTurn(
   projectId: string,
   changeId?: string
 ) {
-  access(userId, deviceId, projectId, false);
+  // Stop requires write access even when the canonical row was never created: a
+  // read-only operator stopping a virgin conversation must still get a 403, not a
+  // silent {ok:true}. The row itself is never created here (get-only lookup below).
+  access(userId, deviceId, projectId, true);
   if (changeId) scoped('changes', changeId, projectId);
   const session = get('workspaceSessions', canonicalConversationId(projectId, changeId));
   // Stopping a conversation that was never started is a no-op: never create a row on the way out.

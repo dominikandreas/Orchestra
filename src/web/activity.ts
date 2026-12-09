@@ -111,6 +111,7 @@ export function isChangeNeedingAttention(change: Item): boolean {
 export function isEmptyCanonicalChangeConversation(s: Item): boolean {
   if (!s || s.conversationScope !== 'change') return false;
   if (s.pinned) return false;
+  if ((s.pendingApprovalCount || 0) > 0) return false;
   if (typeof s.status === 'string' && activeStatuses.includes(s.status)) return false;
   if (typeof s.turnCount === 'number') return s.turnCount === 0;
   if (typeof s.hasTurns === 'boolean') return !s.hasTurns;

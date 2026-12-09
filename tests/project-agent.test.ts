@@ -172,6 +172,29 @@ test('project and change conversations are canonical workspace sessions across o
   assert.equal(anonymous.statusCode, 401);
 });
 
+test('stop on a virgin canonical conversation is a no-op without creating a row, and stays write-guarded', async () => {
+  const fresh = s.put('changes', { projectId: project.id, repoId: repo.id, status: 'open', title: 'Fresh stop target', source: 'feat/fresh', target: 'main' });
+  const before = s.all('workspaceSessions').length;
+  // Resolving the deterministic id (as the SSE events route does) creates no row.
+  assert.equal(s.get('workspaceSessions', conv.canonicalConversationId(project.id, fresh.id)), undefined);
+  // An operator with write access stops nothing and still creates no row.
+  const noop = await conv.stopProjectConversationTurn(operator.id, devicesByUser.get(operator.id).id, project.id, fresh.id);
+  assert.deepEqual(noop, { ok: true });
+  assert.equal(s.get('workspaceSessions', conv.canonicalConversationId(project.id, fresh.id)), undefined);
+  assert.equal(s.all('workspaceSessions').length, before);
+  // A read-only viewer stopping the same virgin conversation is refused, not silently ok.
+  assert.equal((await request('POST', `/changes/${fresh.id}/conversation/stop`, viewer, {})).statusCode, 403);
+  assert.equal(s.get('workspaceSessions', conv.canonicalConversationId(project.id, fresh.id)), undefined);
+  // Peek stubs are stable: identical bodies across reads (no per-GET timestamp churn).
+  const tagA = conv.projectConversationTag(operator.id, devicesByUser.get(operator.id).id, project.id, fresh.id);
+  const bodyA = conv.projectConversation(operator.id, devicesByUser.get(operator.id).id, project.id, fresh.id);
+  const tagB = conv.projectConversationTag(operator.id, devicesByUser.get(operator.id).id, project.id, fresh.id);
+  const bodyB = conv.projectConversation(operator.id, devicesByUser.get(operator.id).id, project.id, fresh.id);
+  assert.equal(tagA, tagB);
+  assert.deepEqual(bodyA.thread, bodyB.thread);
+  s.del('changes', fresh.id);
+});
+
 test('real persistent workspace session delegates through enqueue with default changeId and restores context', async () => {
   const path = `/changes/${change.id}/conversation`;
   const response = await request('POST', path, operator, body('delegate fixture remember this requirement'));

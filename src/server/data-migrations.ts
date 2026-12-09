@@ -260,15 +260,25 @@ export interface DataMigration {
 export function cleanupEmptyCanonicalChangeConversations(): { removed: number; retitled: number } {
   let removed = 0;
   let retitled = 0;
+  // Index turns and live approvals once instead of scanning per session (O(S*T) -> O(S+T)).
+  const turnSessionIds = new Set(all('workspaceTurns').map((t) => t.sessionId));
+  const now = Date.now();
+  const approvalSessionIds = new Set(
+    all('workspaceApprovals')
+      .filter((a) => a.status === 'pending' && (!a.expires || a.expires > now))
+      .map((a) => a.sessionId)
+  );
   for (const session of all('workspaceSessions')) {
     if (session.conversationScope !== 'change') continue;
     if (session.pinned) continue;
     if (session.status === 'running' || session.status === 'queued') continue;
     const changeId = session.changeId ? String(session.changeId) : undefined;
     const changeTitle = changeId ? String(get('changes', changeId)?.title || '').trim() : '';
-    const hasTurns = all('workspaceTurns').some((t) => t.sessionId === session.id);
-    const hasEvents = allEvents(session.id).length > 0;
-    if (!hasTurns && !hasEvents) {
+    const hasTurns = turnSessionIds.has(session.id);
+    // Approvals imply operator-visible work even without turns: never delete those rows.
+    const hasPendingApproval = approvalSessionIds.has(session.id);
+    const hasEvents = !hasTurns && !hasPendingApproval ? allEvents(session.id).length > 0 : true;
+    if (!hasTurns && !hasEvents && !hasPendingApproval) {
       // No turns and no stream events: an empty eager row. Never delete a session the
       // change view still references through a live pipeline lineage — but lineage stores
       // only the deterministic id, which survives deletion and is recreated lazily on POST.

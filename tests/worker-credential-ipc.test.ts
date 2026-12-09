@@ -3,8 +3,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createTempRoot, cleanupTempRoot } from './helpers/temp-dir.js';
@@ -54,10 +53,10 @@ let repo: any;
 let seq = 0;
 
 function expiredOauth(tag: string) {
-  return { type: 'oauth', refresh: `${SECRET_MARK}refresh-${tag}`, access: `${SECRET_MARK}access-old-${tag}`, expires: Date.now() - 60000 };
+  return { type: 'oauth' as const, refresh: `${SECRET_MARK}refresh-${tag}`, access: `${SECRET_MARK}access-old-${tag}`, expires: Date.now() - 60000 };
 }
 function freshOauth(tag: string) {
-  return { type: 'oauth', refresh: `${SECRET_MARK}refresh-${tag}`, access: `${SECRET_MARK}access-new-${tag}`, expires: Date.now() + 3600000 };
+  return { type: 'oauth' as const, refresh: `${SECRET_MARK}refresh-${tag}`, access: `${SECRET_MARK}access-new-${tag}`, expires: Date.now() + 3600000 };
 }
 function readSecret(connId: string): any {
   const row = store.get('connections', connId);
@@ -206,8 +205,8 @@ test('owner delete serializes against live leases and clears the secret', async 
   const done: any = await clientMod.ownerCall(socketPath, fx.auth, 'credentialDelete', { connectionId: fx.conn.id, providerId: 'openai' });
   assert.equal(done.ok, true);
   const row = store.get('connections', fx.conn.id);
-  assert.equal(row.secret, null);
-  assert.equal(row.status, 'disconnected');
+  assert.equal(row?.secret, null);
+  assert.equal(row?.status, 'disconnected');
 });
 
 test('writable-owner modify path still persists directly', async () => {
@@ -217,13 +216,15 @@ test('writable-owner modify path still persists directly', async () => {
     assert.equal(cur.access, `${SECRET_MARK}access-old-direct-${seq}`);
     return freshOauth('direct');
   });
-  assert.equal(out?.access, `${SECRET_MARK}access-new-direct`);
+  assert.ok(out && out.type === 'oauth');
+  assert.equal(out.access, `${SECRET_MARK}access-new-direct`);
   assert.equal(readSecret(fx.conn.id).access, `${SECRET_MARK}access-new-direct`);
 });
 
-function workerEnv(auth: { jobId: string; token: string }) {
+function workerEnv(auth: { jobId: string; token: string }, extra: Record<string, string> = {}) {
   return {
     ...process.env,
+    ...extra,
     ORCHESTRA_DATA_DIR: dataDir,
     RELAY_DATA_DIR: dataDir,
     RELAY_STORE_ROLE: 'readonly',
@@ -269,8 +270,8 @@ test('a read-only worker can delete (logout) via owner IPC', async () => {
   seenMessages.push(out);
   assert.match(out, /WORKER-DELETE-OK/);
   const row = store.get('connections', fx.conn.id);
-  assert.equal(row.secret, null);
-  assert.equal(row.status, 'disconnected');
+  assert.equal(row?.secret, null);
+  assert.equal(row?.status, 'disconnected');
 });
 
 test('concurrent read-only workers serialize refreshes into a single write', async () => {

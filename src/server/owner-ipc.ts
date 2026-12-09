@@ -22,7 +22,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { all, canOperate, decrypt, del, encrypt, event, get, issueInvite, put, transaction } from './store.js';
 import { proposeAction } from './admin-control.js';
 import { saveConnectionDraft } from './external.js';
-import { revokeJobCapability, verifyJobCapability } from './owner-caps.js';
+import { revokeJobCapability, verifyJobCapability, type JobCapability } from './owner-caps.js';
 import { usable } from './providers.js';
 import { MAX_IPC_LINE, CLI_TOKEN_FILE } from './owner-client.js';
 
@@ -91,14 +91,17 @@ function credentialLease(cap: JobCapability, args: any): unknown {
   const leaseId = randomBytes(16).toString('hex');
   const secret = connection.secret ? String(connection.secret) : '';
   put('locks', { id: key, owner: leaseId, expires: Date.now() + CREDENTIAL_LEASE_TTL_MS, jobId: cap.jobId, baseHash: credentialBaseHash(secret) });
-  let credential: unknown = null;
-  try {
-   credential = secret ? decrypt(secret) : null;
-  } catch {
-   throw Object.assign(Error('Credential store is unavailable'), { statusCode: 500 });
-  }
+  const credential = mustDecryptCredential(secret);
   return { leaseId, expiresAt: Date.now() + CREDENTIAL_LEASE_TTL_MS, credential };
  });
+}
+
+function mustDecryptCredential(secret: string): unknown {
+ try {
+  return secret ? decrypt(secret) : null;
+ } catch {
+  throw Object.assign(Error('Credential store is unavailable'), { statusCode: 500 });
+ }
 }
 
 function isStorableCredential(v: unknown): boolean {
@@ -126,12 +129,7 @@ function credentialCommit(cap: JobCapability, args: any): unknown {
   if (credentialBaseHash(currentSecret) !== String(lock.baseHash || '')) {
    throw Object.assign(Error('Credential changed since lease; retry the operation'), { statusCode: 409 });
   }
-  let currentCredential: unknown = null;
-  try {
-   currentCredential = currentSecret ? decrypt(currentSecret) : null;
-  } catch {
-   throw Object.assign(Error('Credential store is unavailable'), { statusCode: 500 });
-  }
+  const currentCredential = mustDecryptCredential(currentSecret);
   if (changed && next) {
    // Never overwrite a newer credential: an OAuth result must extend expiry
    // beyond what is stored; any concurrent change already failed above.

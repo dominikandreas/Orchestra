@@ -127,7 +127,7 @@ test('createApp registers pipeline read/start/stop routes without executing jobs
  const path=`/changes/${change.id}/pipeline`;
  assert.equal(ok(await request('GET',path,viewer)).pipeline,null);
  refused(await request('GET',path,outsider));refused(await request('POST',path,viewer,{}));
- const started=ok(await request('POST',path,operator,{}));assert.equal(started.status,'running');assert.equal(started.stage,'design');assert.equal(started.changeId,change.id);
+ const started=ok(await request('POST',path,operator,{}));assert.equal(started.status,'running');assert.equal(started.mode,'adaptive');assert.equal(started.stage,'research');assert.equal(started.changeId,change.id);
  assert.equal(ok(await request('GET',path,colleague)).pipeline.id,started.id);
  refused(await request('POST',path,operator,{}));refused(await request('POST',path+'/stop',viewer,{}));
  assert.equal(ok(await request('POST',path+'/stop',colleague,{})).status,'stopped');

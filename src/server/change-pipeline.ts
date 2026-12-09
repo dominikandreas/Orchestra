@@ -115,11 +115,17 @@ export function startChangePipeline(changeId: string, input: unknown, user: Row,
     if (old && !restartable.includes(old.status)) throw Object.assign(Error('A pipeline already exists; stop it before restarting'), { statusCode: 400 });
     if (old?.currentJobId && activeStatuses.includes(get('jobs', old.currentJobId)?.status))
       throw Object.assign(Error('The previous pipeline task is still active'), { statusCode: 400 });
+    // Omitted mode resolves to adaptive (research first), consistent with the
+    // plan_change / start_change_pipeline tool defaults. Callers wanting the
+    // deterministic fixed sequence (design first) must pass mode:'fixed'
+    // explicitly. Previously omitted resolved to fixed/design, which silently
+    // flipped UI-created pipelines when the UI stopped sending mode explicitly.
+    const mode = settings.mode || 'adaptive';
     return put('changePipelines', {
       id: changeId, changeId, repoId: repo.id, projectId: repo.projectId,
-      authorId: user.id, runId: randomUUID(), settings,
-      status: 'running', stage: settings.initialStage || (settings.mode === 'adaptive' ? 'research' : 'design'),
-      mode: settings.mode || 'fixed', stageCount: 0, decisions: [], repairCycles: 0, maxRepairCycles: settings.maxRepairCycles ?? 3,
+      authorId: user.id, runId: randomUUID(), settings: { ...settings, mode },
+      status: 'running', stage: settings.initialStage || (mode === 'adaptive' ? 'research' : 'design'),
+      mode, stageCount: 0, decisions: [], repairCycles: 0, maxRepairCycles: settings.maxRepairCycles ?? 3,
       currentJobId: null, reason: null, evidence: old?.evidence || [],
       workspaceSessionId: lineage?.workspaceSessionId ?? null,
       workspaceTurnId: lineage?.workspaceTurnId ?? null,

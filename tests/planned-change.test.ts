@@ -48,7 +48,9 @@ test('plans without code changes: unique meaningful source, pinned empty diff, s
   // Lazy creation: planning (or pipeline dispatch) must not add an empty CHATS row.
   assert.equal(store.get('workspaceSessions', c.threadId), undefined);
   assert.ok(c.pipeline);
-  assert.equal(c.pipeline.stage, 'design');
+  // Omitted mode/initialStage defaults to adaptive research on every entry point.
+  assert.equal(c.pipeline.mode, 'adaptive');
+  assert.equal(c.pipeline.stage, 'research');
   assert.equal(c.pipeline.currentJobId, null);
   assert.equal(store.all('jobs').length, 0);
   const second = await f.plan({ startPipeline: false });
@@ -76,7 +78,7 @@ test('existing non-base target is used, not main or an arbitrary revision expres
 test('polling queues read-only design first with metadata and requested model; approval policy is retained', async () => {
   const f = await fixture('approve');
   await metadata.createProjectMetadata(f.project.id, { name: 'Calendar', description: 'Accessible scheduling', knowledge: 'All reminders must respect user timezones.' });
-  const c = await f.plan({ connectionId: 'later-provider', model: 'selected-model', thinkingLevel: 'high' });
+  const c = await f.plan({ connectionId: 'later-provider', model: 'selected-model', thinkingLevel: 'high', mode: 'fixed' });
   const calls: any[] = [];
   const dependencies = { enqueue(input: any, actor: any) {
     calls.push(input);

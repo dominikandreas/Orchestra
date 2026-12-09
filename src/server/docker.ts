@@ -9,6 +9,15 @@ export type SandboxOptions = {
  cacheKey?: string;
  // Retained for self-release semantics; execution caps are now unified for all sandboxes.
  releaseChecks?: boolean;
+ publishPort?: number;
+ networkMode?: 'bridge' | 'none';
+ extraLabels?: Record<string, string>;
+};
+
+export type StartSandboxResult = {
+ id?: string;
+ imageId?: string;
+ publishedPort?: number;
 };
 
 export function sanitizeCacheKey(raw?: string): string {
@@ -33,7 +42,7 @@ function chownRecursive(targetPath: string, uid: number, gid: number) {
  }
 }
 
-const KILL_EXEC_SCRIPT = [
+export const KILL_EXEC_SCRIPT = [
  'for p in /proc/[0-9]*; do',
  ' pid=${p#/proc/};',
  ' [ "$pid" = "$$" ] || [ "$pid" = "1" ] && continue;',
@@ -45,6 +54,23 @@ const KILL_EXEC_SCRIPT = [
  ' done < "$p/environ" 2>/dev/null || true;',
  'done'
 ].join(' ');
+
+const REAP_EXEC_SH_WRAPPER = [
+ 'if command -v bash >/dev/null 2>&1; then exec bash -c "$1" _ "$2"; fi;',
+ 'for p in /proc/[0-9]*; do',
+ ' pid=${p#/proc/};',
+ ' [ "$pid" = "$$" ] || [ "$pid" = "1" ] && continue;',
+ ' if tr "\\0" "\\n" < "$p/environ" 2>/dev/null | grep -Fxq "ORCHESTRA_EXEC_ID=$2"; then',
+ '  kill -KILL "$pid" 2>/dev/null || true;',
+ ' fi;',
+ 'done'
+].join(' ');
+
+export async function reapContainerExec(name: string, execId: string): Promise<void> {
+ if (!name || !execId) return;
+ if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(name)) return;
+ await command('docker', ['exec', name, 'sh', '-c', REAP_EXEC_SH_WRAPPER, '_', KILL_EXEC_SCRIPT, execId], undefined, 5000).catch(() => {});
+}
 
 export async function dockerExec(name: string, cmd: string, onData: (b: Buffer) => void, signal?: AbortSignal, timeout = 120) {
  if (signal?.aborted) return { exitCode: 137 };
@@ -116,7 +142,7 @@ export async function withSandboxLocks<T>(keys: string[], fn: () => Promise<T>):
  }
 }
 
-const SANDBOX_INSPECT_FORMAT = '{"Mounts":{{json .Mounts}},"HostConfig":{{json .HostConfig}},"Pid":{{.State.Pid}},"Running":{{.State.Running}},"Id":{{json .Id}}}';
+const SANDBOX_INSPECT_FORMAT = '{"Mounts":{{json .Mounts}},"HostConfig":{{json .HostConfig}},"Pid":{{.State.Pid}},"Running":{{.State.Running}},"Id":{{json .Id}},"Image":{{json .Image}}}';
 
 function unescapeMountinfoPath(p: string): string {
  return p.replace(/\\([0-7]{3})/g, (_, oct) => String.fromCharCode(parseInt(oct, 8)));
@@ -181,7 +207,7 @@ export function verifyGitMaskMounts(
  inspectJson: string,
  workspace: string,
  options: { expectedKind?: 'file' | 'tmpfs'; mountinfo?: string } = {}
-): { Id?: string; Mounts: any[]; Tmpfs: Record<string, string> | null; Pid?: number; Running?: boolean } {
+): { Id?: string; Image?: string; Mounts: any[]; Tmpfs: Record<string, string> | null; Pid?: number; Running?: boolean } {
  let parsed: any;
  try {
   parsed = JSON.parse(inspectJson);
@@ -251,6 +277,7 @@ export function verifyGitMaskMounts(
  }
  return {
   Id: typeof parsed.Id === 'string' ? parsed.Id : undefined,
+  Image: typeof parsed.Image === 'string' && parsed.Image ? parsed.Image : undefined,
   Mounts: mounts,
   Tmpfs: rawTmpfs,
   Pid: parsed.Pid,
@@ -339,9 +366,37 @@ export async function verifyContainerProcMountinfo(
  verifyGitMaskMountinfo(mountinfo, expectedKind);
 }
 
-export async function startSandbox(name: string, path: string, image: string, readOnly = false, options: SandboxOptions = {}) {
+function validateSandboxOptions(options: SandboxOptions): void {
+ if (options.networkMode !== undefined && options.networkMode !== 'bridge' && options.networkMode !== 'none') {
+  throw Error('Invalid sandbox networkMode');
+ }
+ if (options.publishPort !== undefined) {
+  if (!Number.isInteger(options.publishPort) || options.publishPort < 1 || options.publishPort > 65535) {
+   throw Error('Invalid publishPort');
+  }
+  if (options.networkMode === 'none') {
+   throw Error('publishPort cannot be used when networkMode is none');
+  }
+ }
+ if (options.extraLabels !== undefined) {
+  if (!options.extraLabels || typeof options.extraLabels !== 'object' || Array.isArray(options.extraLabels)) {
+   throw Error('Invalid container extraLabels');
+  }
+  for (const [key, val] of Object.entries(options.extraLabels)) {
+   if (!/^[a-zA-Z0-9._/-]+$/.test(key) || key === 'relay.managed') {
+    throw Error('Invalid container label key');
+   }
+   if (typeof val !== 'string' || /[\0\r\n]/.test(val)) {
+    throw Error('Invalid container label value');
+   }
+  }
+ }
+}
+
+export async function startSandbox(name: string, path: string, image: string, readOnly = false, options: SandboxOptions = {}): Promise<StartSandboxResult> {
  if (!/^[a-zA-Z0-9][a-zA-Z0-9._/:@-]+$/.test(image)) throw Error('Invalid container image');
  if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(name)) throw Error('Invalid container name');
+ validateSandboxOptions(options);
  const workspace = realpathSync(path);
  assertMountSafe(workspace);
  return withSandboxLocks([`path:${workspace}`, `name:${name}`], () => startSandboxLocked(name, workspace, image, readOnly, options));
@@ -352,7 +407,7 @@ function assertMountSafe(p: string) {
  if (/[,\n\r\0]/.test(p)) throw Error('Unsupported characters in sandbox path');
 }
 
-async function startSandboxLocked(name: string, workspace: string, image: string, readOnly: boolean, options: SandboxOptions) {
+async function startSandboxLocked(name: string, workspace: string, image: string, readOnly: boolean, options: SandboxOptions): Promise<StartSandboxResult> {
  // Never mount host Git metadata: config masks do not hide worktree configs,
  // hooks, alternate object stores, or arbitrary credential-bearing files.
  // Until a safe scoped Git view exists, Git is unavailable inside sandboxes.
@@ -373,8 +428,17 @@ async function startSandboxLocked(name: string, workspace: string, image: string
  if (metadata && (metadata.isSymbolicLink() || (!metadata.isFile() && !metadata.isDirectory()))) throw Error('Unsupported sandbox Git metadata');
  const expectedKind: 'file' | 'tmpfs' = metadata?.isFile() ? 'file' : 'tmpfs';
  const { uid, gid } = sandboxUserIds();
+ const extraLabelArgs: string[] = [];
+ if (options.extraLabels) {
+  for (const [k, v] of Object.entries(options.extraLabels)) {
+   extraLabelArgs.push('--label', `${k}=${v}`);
+  }
+ }
  const args = [
   'run', '-d', '--name', name, '--label', 'relay.managed=true',
+  ...extraLabelArgs,
+  ...(options.networkMode === 'none' ? ['--network=none'] : []),
+  ...(options.publishPort !== undefined ? ['-p', `127.0.0.1::${options.publishPort}`] : []),
   '--cap-drop=ALL', '--security-opt=no-new-privileges',
   // --init reaps zombies (sleep infinity as PID 1 never reaps); 1024 pids + 4g headroom for parallel bun forks.
   '--init', '--pids-limit=1024',
@@ -431,9 +495,10 @@ async function startSandboxLocked(name: string, workspace: string, image: string
   throw e;
  }
  // Fail closed: prove the mask is really in place before anything runs.
+ let inspected!: ReturnType<typeof verifyGitMaskMounts>;
  try {
   const inspectJson = await command('docker', ['inspect', '--format', SANDBOX_INSPECT_FORMAT, name], undefined, 20000);
-  const inspected = verifyGitMaskMounts(inspectJson, workspace, { expectedKind });
+  inspected = verifyGitMaskMounts(inspectJson, workspace, { expectedKind });
   await verifyContainerProcMountinfo(name, inspected, expectedKind);
   if (realpathSync(workspace) !== workspace) {
    throw Error('Sandbox Git mask verification failed: sandbox path changed while starting');
@@ -457,6 +522,28 @@ async function startSandboxLocked(name: string, workspace: string, image: string
   throw e instanceof Error && e.message.startsWith('Sandbox Git mask verification failed')
    ? e : Error(`Sandbox Git mask verification failed: ${String(e)}`);
  }
+ let publishedPort: number | undefined;
+ if (options.publishPort !== undefined) {
+  try {
+   const portOut = await command('docker', ['port', name, `${options.publishPort}/tcp`], undefined, 10000);
+   const lines = portOut.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+   const line = lines.find((l) => l.startsWith('127.0.0.1:')) || lines[0] || '';
+   const match = line.match(/:(\d+)$/);
+   const parsedPort = match ? Number(match[1]) : NaN;
+   if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+    throw Error(`Unable to resolve published port for ${name}:${options.publishPort}`);
+   }
+   publishedPort = parsedPort;
+  } catch (e) {
+   await stopSandbox(name);
+   throw e instanceof Error ? e : Error(String(e));
+  }
+ }
+ return {
+  id: inspected.Id,
+  imageId: inspected.Image,
+  ...(publishedPort !== undefined ? { publishedPort } : {})
+ };
 }
 
 function lstatOrNull(p: string) {

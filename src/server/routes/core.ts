@@ -17,6 +17,7 @@ import { hasHostConfiguredAuth, isCliProvider, runtime, safeConnection } from '.
 import {
   admin,
   all,
+  canOperate,
   canProject,
   changesSince,
   collectSecrets,
@@ -97,6 +98,7 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
     const rawJobs = all('jobs').filter(visible);
     const rawResources = all('resources').filter((r) => visible(r) || (!r.projectId && admin(u)));
     const rawDeployments = all('deployments').filter(visible);
+    const rawConsoles = all('consoles').filter((c) => Boolean(c.projectId && get('projects', c.projectId) && canOperate(u, c.projectId)));
     const rawMcp = all('mcpServers').filter((s) => !s.projectId || canProject(u, s.projectId)).map((s) => safeMcpServer(s, u));
     const rawConnections = all('connections')
       .filter((c) => c.ownerId === u.id || admin(u) || (c.shared && (c.projects || []).some((p: string) => canProject(u, p))))
@@ -130,6 +132,7 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
         : {}),
       previews: summary ? [] : rawDeployments,
       deployments: rawDeployments,
+      consoles: rawConsoles,
       externalDeployments: all('externalDeployments').filter(visible),
       resources: summary ? rawResources.map(summarizeResource) : rawResources,
       mcpServers: summary ? rawMcp.map(summarizeMcpServer) : rawMcp,

@@ -15,6 +15,7 @@ import type http from 'node:http';
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const LABEL_REGEX = /^d-([0-9a-f]{32})$/;
+const CONSOLE_LABEL_REGEX = /^c-([0-9a-f]{32})$/;
 
 /** Reserved path prefix on a deployment origin; never proxied to the application. */
 export const ISOLATED_PATH_PREFIX = '/__orchestra';
@@ -119,8 +120,22 @@ export function deploymentIdFromLabel(label: string): string | undefined {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 
+/** DNS label for a console: `c-` + 32 lowercase hex digits (<= 63 chars). */
+export function consoleLabel(id: string): string {
+  if (!UUID_REGEX.test(id)) throw new Error('Invalid console ID');
+  return `c-${id.replace(/-/g, '').toLowerCase()}`;
+}
+
+export function consoleIdFromLabel(label: string): string | undefined {
+  const m = label.match(CONSOLE_LABEL_REGEX);
+  if (!m) return undefined;
+  const h = m[1];
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
 export type ResolvedPreviewHost =
   | { kind: 'deployment'; id: string; label: string; host: string; origin: string }
+  | { kind: 'console'; id: string; label: string; host: string; origin: string }
   | { kind: 'base' }
   | { kind: 'unknown' };
 
@@ -136,9 +151,11 @@ export function resolvePreviewHost(hostHeader: unknown, cfg: Extract<PreviewOrig
   const dot = hostHeader.indexOf('.');
   if (dot < 1 || hostHeader.slice(dot + 1) !== cfg.suffix) return { kind: 'unknown' };
   const label = hostHeader.slice(0, dot);
-  const id = deploymentIdFromLabel(label);
-  if (!id) return { kind: 'unknown' };
-  return { kind: 'deployment', id, label, host: hostHeader, origin: `${cfg.scheme}://${hostHeader}` };
+  const depId = deploymentIdFromLabel(label);
+  if (depId) return { kind: 'deployment', id: depId, label, host: hostHeader, origin: `${cfg.scheme}://${hostHeader}` };
+  const conId = consoleIdFromLabel(label);
+  if (conId) return { kind: 'console', id: conId, label, host: hostHeader, origin: `${cfg.scheme}://${hostHeader}` };
+  return { kind: 'unknown' };
 }
 
 export function isolatedCookieName(label: string, secure: boolean): string {

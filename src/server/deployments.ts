@@ -22,16 +22,19 @@ export {
   restartDeployment,
   configureDeployment,
   removeDeployment,
+  onDeploymentClosed,
   cleanupStoppedDeployments
 } from './deployments/lifecycle.js';
-export { deploymentLink, previewLink } from './deployments/links.js';
+export { deploymentLink, previewLink, consolePreviewLink } from './deployments/links.js';
 export {
   authorizeDeployment,
   claimGrantToken,
   parseCookies,
   stripOrchestraCookies,
   isAuthorizedForDeploymentUser,
+  isAuthorizedForConsoleUser,
   authorizeDeploymentRequest,
+  authorizeConsoleRequest,
   claimGrant,
   renderOpenPage,
   sendOpenPageResponse,

@@ -14,6 +14,7 @@ import {
   type RunMaintenanceOptions
 } from './maintenance-types.js';
 import {
+  pruneConsolesPass,
   pruneDeploymentsPass,
   pruneGitReposPass,
   pruneJobWorktreesPass,
@@ -113,6 +114,7 @@ export async function runMaintenance(options: RunMaintenanceOptions = {}): Promi
       const worktreesByRepo = await pruneJobWorktreesPass(policy, protectedPaths, nowMs, dryRun, counts);
       await pruneOrphanDirsPass(policy, protectedPaths, nowMs, dryRun, counts);
       await pruneDeploymentsPass(policy, nowMs, dryRun, counts);
+      await pruneConsolesPass(policy, nowMs, dryRun, counts);
       await pruneReleasesPass(policy, protectedRelIds, protectedPaths, nowMs, dryRun, counts);
       await pruneGitReposPass(policy, protectedRelIds, worktreesByRepo, repoGcAt, nowMs, options, counts);
       const purgedRecords = await pruneDbRecordsPass(policy, nowMs, dryRun, counts);
@@ -162,6 +164,7 @@ export async function runMaintenance(options: RunMaintenanceOptions = {}): Promi
           releasesPruned:
             prevStatus.totals.releasesPruned + counts.releasesWorktreesPruned + counts.releasesRecordsPruned,
           deploymentsPruned: prevStatus.totals.deploymentsPruned + counts.deploymentsPruned,
+          consolesPruned: (prevStatus.totals.consolesPruned || 0) + counts.consolesPruned,
           jobsPurged: prevStatus.totals.jobsPurged + counts.jobsPurged,
           recordsPurged: prevStatus.totals.recordsPurged + recordsPurgedNow,
           eventsCompacted: prevStatus.totals.eventsCompacted + counts.eventRowsDeleted,

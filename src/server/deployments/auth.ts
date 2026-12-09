@@ -1,7 +1,9 @@
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
-import { all, get, put, token, hash, transaction, type Row } from '../store.js';
-import { UUID_REGEX, touchDeploymentLastUsed } from './lifecycle.js';
+import { touchConsoleLastUsed } from '../consoles.js';
+import { all, canOperate, get, hash, put, token, transaction, type Row } from '../store.js';
+import { touchDeploymentLastUsed, UUID_REGEX } from './lifecycle.js';
+
 export function parseCookies(header?: string): Record<string, string> {
   if (!header) return {};
   const map: Record<string, string> = {};
@@ -16,8 +18,8 @@ export function stripOrchestraCookies(header?: string): string | undefined {
   if (!header) return undefined;
   const kept = header
     .split(';')
-    .map(c => c.trim())
-    .filter(c => c && !c.toLowerCase().startsWith('relay_') && !c.toLowerCase().startsWith('orchestra_') && !/^(?:__host-)?orch_pv2_/i.test(c));
+    .map((c) => c.trim())
+    .filter((c) => c && !c.toLowerCase().startsWith('relay_') && !c.toLowerCase().startsWith('orchestra_') && !/^(?:__host-)?orch_pv2_/i.test(c));
   return kept.length ? kept.join('; ') : undefined;
 }
 
@@ -25,13 +27,21 @@ export function isAuthorizedForDeploymentUser(u: Row | undefined, p: Row): boole
   return Boolean(u && !u.disabled && (['owner', 'admin'].includes(u.role) || (u.projects || []).includes(p.projectId)));
 }
 
+export function isAuthorizedForConsoleUser(u: Row | undefined, c: Row): boolean {
+  return Boolean(u && !u.disabled && c.projectId && canOperate(u, c.projectId));
+}
+
 export function authorizeDeploymentRequest(req: http.IncomingMessage, deploymentId?: string): Row | null {
   const cookies = parseCookies(req.headers.cookie);
 
   if (!deploymentId) {
     const secret = cookies['relay_deployment'] || cookies['relay_preview'];
-    const grant = secret ? all('previewGrants').find(g => g.hash === hash(secret) && !g.host && g.expires > Date.now()) : undefined;
-    const id = grant ? (grant.deploymentId || grant.previewId) : undefined;
+    const grant = secret
+      ? all('previewGrants').find(
+          (g) => g.hash === hash(secret) && !g.host && !g.consoleId && Boolean(g.deploymentId || g.previewId) && g.expires > Date.now()
+        )
+      : undefined;
+    const id = grant ? grant.deploymentId || grant.previewId : undefined;
     const p = id ? get('deployments', id) : undefined;
     const u = grant ? get('users', grant.userId) : undefined;
     if (!p || p.status !== 'running' || !isAuthorizedForDeploymentUser(u, p)) return null;
@@ -44,11 +54,13 @@ export function authorizeDeploymentRequest(req: http.IncomingMessage, deployment
 
   const secret = cookies[`relay_deployment_${deploymentId}`] || cookies[`relay_preview_${deploymentId}`] || cookies['relay_preview'];
   if (secret) {
-    const g = all('previewGrants').find(g =>
-      (g.deploymentId === deploymentId || g.previewId === deploymentId) &&
-      g.hash === hash(secret) &&
-      !g.host &&
-      g.expires > Date.now()
+    const g = all('previewGrants').find(
+      (g) =>
+        (g.deploymentId === deploymentId || g.previewId === deploymentId) &&
+        !g.consoleId &&
+        g.hash === hash(secret) &&
+        !g.host &&
+        g.expires > Date.now()
     );
     const u = g && get('users', g.userId);
     if (isAuthorizedForDeploymentUser(u, p)) {
@@ -58,7 +70,7 @@ export function authorizeDeploymentRequest(req: http.IncomingMessage, deployment
   }
   const rawAuth = req.headers.authorization?.replace(/^Bearer /, '');
   if (rawAuth) {
-    const d = all('devices').find(d => d.hash === hash(rawAuth));
+    const d = all('devices').find((d) => d.hash === hash(rawAuth));
     const u = d && get('users', d.userId);
     if (isAuthorizedForDeploymentUser(u, p)) {
       touchDeploymentLastUsed(p);
@@ -68,63 +80,155 @@ export function authorizeDeploymentRequest(req: http.IncomingMessage, deployment
   return null;
 }
 
+export function authorizeConsoleRequest(req: http.IncomingMessage, consoleId?: string): Row | null {
+  const cookies = parseCookies(req.headers.cookie);
+
+  if (!consoleId) {
+    const secret = cookies['relay_console'];
+    const grant = secret
+      ? all('previewGrants').find(
+          (g) => g.hash === hash(secret) && !g.host && Boolean(g.consoleId) && !g.deploymentId && !g.previewId && g.expires > Date.now()
+        )
+      : undefined;
+    const c = grant?.consoleId ? get('consoles', grant.consoleId) : undefined;
+    const u = grant ? get('users', grant.userId) : undefined;
+    if (!c || c.status !== 'running' || typeof c.port !== 'number' || c.port <= 0 || !isAuthorizedForConsoleUser(u, c)) return null;
+    touchConsoleLastUsed(c);
+    return c;
+  }
+
+  const c = get('consoles', consoleId);
+  if (!c || c.status !== 'running' || typeof c.port !== 'number' || c.port <= 0) return null;
+
+  const secret = cookies[`relay_console_${consoleId}`];
+  if (secret) {
+    const g = all('previewGrants').find(
+      (g) =>
+        g.consoleId === consoleId &&
+        !g.deploymentId &&
+        !g.previewId &&
+        g.hash === hash(secret) &&
+        !g.host &&
+        g.expires > Date.now()
+    );
+    const u = g && get('users', g.userId);
+    if (isAuthorizedForConsoleUser(u, c)) {
+      touchConsoleLastUsed(c);
+      return c;
+    }
+  }
+  const rawAuth = req.headers.authorization?.replace(/^Bearer /, '');
+  if (rawAuth) {
+    const d = all('devices').find((d) => d.hash === hash(rawAuth));
+    const u = d && get('users', d.userId);
+    if (isAuthorizedForConsoleUser(u, c)) {
+      touchConsoleLastUsed(c);
+      return c;
+    }
+  }
+  return null;
+}
+
 export function authorizeDeployment(req: http.IncomingMessage, deploymentId: string): Row | null {
   return authorizeDeploymentRequest(req, deploymentId);
 }
 
-export function claimGrant(deploymentId: string | undefined, rawToken: string, isSecure = false): string[] | null {
+export function claimGrant(
+  targetId: string | undefined,
+  rawToken: string,
+  isSecure = false,
+  expectedKind?: 'deployment' | 'console'
+): string[] | null {
   if (!rawToken) return null;
   // The token lookup, authorization check, and consumption must share one
   // SQLite write transaction. Otherwise two server processes can both read an
   // unclaimed grant before either updates it and each issue a valid session.
-  const secret = transaction(() => {
-    const g = all('previewGrants').find(g =>
-      (!deploymentId || g.deploymentId === deploymentId || g.previewId === deploymentId) &&
-      g.hash === hash(rawToken) &&
-      !g.host &&
-      g.expires > Date.now() &&
-      !g.claimed
-    );
+  const claimed = transaction(() => {
+    const now = Date.now();
+    const g = all('previewGrants').find((grant) => {
+      if (grant.host || grant.claimed || grant.expires <= now || grant.hash !== hash(rawToken)) return false;
+      const isConsoleGrant = Boolean(grant.consoleId) && !grant.deploymentId && !grant.previewId;
+      const isDeploymentGrant = Boolean(grant.deploymentId || grant.previewId) && !grant.consoleId;
+      if (expectedKind === 'console') {
+        return isConsoleGrant && (!targetId || grant.consoleId === targetId);
+      }
+      if (expectedKind === 'deployment') {
+        return isDeploymentGrant && (!targetId || grant.deploymentId === targetId || grant.previewId === targetId);
+      }
+      if (targetId) {
+        return isDeploymentGrant && (grant.deploymentId === targetId || grant.previewId === targetId);
+      }
+      return isConsoleGrant || isDeploymentGrant;
+    });
     if (!g) return null;
+
+    if (g.consoleId && !g.deploymentId && !g.previewId) {
+      const c = get('consoles', g.consoleId);
+      const u = get('users', g.userId);
+      if (!c || c.status !== 'running' || typeof c.port !== 'number' || c.port <= 0 || !isAuthorizedForConsoleUser(u, c)) {
+        return null;
+      }
+      const sessionSecret = token();
+      put('previewGrants', { ...g, hash: hash(sessionSecret), claimed: true, expires: Date.now() + 8 * 3600000 });
+      return { kind: 'console' as const, id: c.id, secret: sessionSecret };
+    }
+
     const id = g.deploymentId || g.previewId;
     const p = id && get('deployments', id);
     const u = get('users', g.userId);
     if (!p || p.status !== 'running' || !isAuthorizedForDeploymentUser(u, p)) return null;
     const sessionSecret = token();
     put('previewGrants', { ...g, hash: hash(sessionSecret), claimed: true, expires: Date.now() + 8 * 3600000 });
-    return sessionSecret;
+    return { kind: 'deployment' as const, id: p.id, secret: sessionSecret };
   });
-  if (!secret) return null;
+  if (!claimed) return null;
   const sec = isSecure ? '; Secure' : '';
-  if (deploymentId) {
+  if (claimed.kind === 'console') {
+    if (targetId) {
+      return [
+        `relay_console_${claimed.id}=${claimed.secret}; Path=/; HttpOnly; SameSite=Lax${sec}`,
+        `relay_active_console=${claimed.id}; Path=/; SameSite=Lax${sec}`,
+        `relay_active_deployment=; Path=/; Max-Age=0; SameSite=Lax${sec}`,
+        `relay_active_preview=; Path=/; Max-Age=0; SameSite=Lax${sec}`
+      ];
+    }
     return [
-      `relay_deployment_${deploymentId}=${secret}; Path=/; HttpOnly; SameSite=Lax${sec}`,
-      `relay_preview_${deploymentId}=${secret}; Path=/; HttpOnly; SameSite=Lax${sec}`,
-      `relay_active_deployment=${deploymentId}; Path=/; SameSite=Lax${sec}`,
-      `relay_active_preview=${deploymentId}; Path=/; SameSite=Lax${sec}`
+      `relay_console=${claimed.secret}; HttpOnly; SameSite=Strict; Path=/${sec}`,
+      `relay_deployment=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${sec}`,
+      `relay_preview=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${sec}`
+    ];
+  }
+  if (targetId) {
+    return [
+      `relay_deployment_${claimed.id}=${claimed.secret}; Path=/; HttpOnly; SameSite=Lax${sec}`,
+      `relay_preview_${claimed.id}=${claimed.secret}; Path=/; HttpOnly; SameSite=Lax${sec}`,
+      `relay_active_deployment=${claimed.id}; Path=/; SameSite=Lax${sec}`,
+      `relay_active_preview=${claimed.id}; Path=/; SameSite=Lax${sec}`,
+      `relay_active_console=; Path=/; Max-Age=0; SameSite=Lax${sec}`
     ];
   }
   return [
-    `relay_deployment=${secret}; HttpOnly; SameSite=Strict; Path=/${sec}`,
-    `relay_preview=${secret}; HttpOnly; SameSite=Strict; Path=/${sec}`
+    `relay_deployment=${claimed.secret}; HttpOnly; SameSite=Strict; Path=/${sec}`,
+    `relay_preview=${claimed.secret}; HttpOnly; SameSite=Strict; Path=/${sec}`,
+    `relay_console=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${sec}`
   ];
 }
 
 export function claimGrantToken(deploymentId: string, rawToken: string, isSecure = false): string[] | null {
-  return claimGrant(deploymentId, rawToken, isSecure);
+  return claimGrant(deploymentId, rawToken, isSecure, 'deployment');
 }
 
 export function renderOpenPage(
   deploymentId: string | undefined,
-  kind: 'deployment' | 'preview' = 'deployment',
+  kind: 'deployment' | 'preview' | 'console' = 'deployment',
   nonce: string,
   paths?: { claim: string; target: string }
 ): string {
   if (deploymentId !== undefined && !UUID_REGEX.test(deploymentId)) {
-    throw new Error('Invalid deployment ID');
+    throw new Error(kind === 'console' ? 'Invalid console ID' : 'Invalid deployment ID');
   }
-  const labelName = kind === 'preview' ? 'preview' : 'deployment';
-  const capLabel = kind === 'preview' ? 'Preview' : 'Deployment';
+  const labelName = kind === 'console' ? 'console' : kind === 'preview' ? 'preview' : 'deployment';
+  const capLabel = kind === 'console' ? 'Console' : kind === 'preview' ? 'Preview' : 'Deployment';
   const claimUrl = paths?.claim ?? (deploymentId ? `/${labelName}/${deploymentId}/claim` : '/claim');
   const targetUrl = paths?.target ?? (deploymentId ? `/${labelName}/${deploymentId}/` : '/');
 
@@ -179,7 +283,7 @@ export function renderOpenPage(
 
 export function sendOpenPageResponse(
   res: http.ServerResponse,
-  options: { deploymentId?: string; kind?: 'deployment' | 'preview'; paths?: { claim: string; target: string } }
+  options: { deploymentId?: string; kind?: 'deployment' | 'preview' | 'console'; paths?: { claim: string; target: string } }
 ) {
   const nonce = randomBytes(16).toString('base64');
   const html = renderOpenPage(options.deploymentId, options.kind || 'deployment', nonce, options.paths);
@@ -206,7 +310,8 @@ export async function handleClaimRequest(
   req: http.IncomingMessage,
   res: http.ServerResponse,
   deploymentId: string | undefined,
-  isSecure: boolean
+  isSecure: boolean,
+  expectedKind?: 'deployment' | 'console'
 ) {
   let body = '';
   for await (const chunk of req) {
@@ -217,7 +322,7 @@ export async function handleClaimRequest(
       return;
     }
   }
-  const cookies = claimGrant(deploymentId, body.trim(), isSecure);
+  const cookies = claimGrant(deploymentId, body.trim(), isSecure, expectedKind);
   if (!cookies) {
     res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('Unauthorized or expired');
@@ -227,4 +332,3 @@ export async function handleClaimRequest(
   res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
   res.end('ok');
 }
-

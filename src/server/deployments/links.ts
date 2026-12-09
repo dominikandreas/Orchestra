@@ -1,33 +1,58 @@
 import { tlsCertPath } from '../env.js';
 import { put, token, hash, type Row } from '../store.js';
-import { ISOLATED_PATH_PREFIX, deploymentLabel, previewOriginConfig } from '../preview-origin.js';
+import { ISOLATED_PATH_PREFIX, consoleLabel, deploymentLabel, previewOriginConfig } from '../preview-origin.js';
 import { getPreviewOriginUrl, isSameOriginPreviewAllowed } from './lifecycle.js';
-export function deploymentLink(p: Row, userId: string, baseUrlOrHost: string | (() => string), prefix = 'deployment') {
+
+function buildPreviewLink(
+  kind: 'deployment' | 'console',
+  target: Row,
+  userId: string,
+  baseUrlOrHost: string | (() => string),
+  prefix: string
+): string {
   const iso = previewOriginConfig();
   if (iso.mode === 'invalid') throw Object.assign(Error(iso.error), { statusCode: 400 });
+
+  const makeGrantPayload = (raw: string, host?: string) => ({
+    hash: hash(raw),
+    ...(kind === 'console'
+      ? { consoleId: target.id, projectId: target.projectId }
+      : { previewId: target.id, deploymentId: target.id }),
+    userId,
+    ...(host ? { host } : {}),
+    expires: Date.now() + 10 * 60000
+  });
+
   if (iso.mode === 'origin') {
-    // Per-deployment origin: <label>.<base>. No dashboard-origin link is ever generated.
+    // Per-target origin: <label>.<base>. No dashboard-origin link is ever generated.
     let label: string;
-    try { label = deploymentLabel(p.id); } catch { throw Object.assign(Error('Invalid deployment ID'), { statusCode: 400 }); }
+    try {
+      label = kind === 'console' ? consoleLabel(target.id) : deploymentLabel(target.id);
+    } catch {
+      throw Object.assign(Error(kind === 'console' ? 'Invalid console ID' : 'Invalid deployment ID'), { statusCode: 400 });
+    }
     const dashboard = process.env.ORCHESTRA_BASE_URL || process.env.RELAY_BASE_URL;
     if (dashboard) {
       let dashboardOrigin: string | undefined;
-      try { dashboardOrigin = new URL(dashboard).origin; } catch {}
+      try {
+        dashboardOrigin = new URL(dashboard).origin;
+      } catch {}
       if (dashboardOrigin === iso.baseOrigin) {
         throw Object.assign(Error('ORCHESTRA_PREVIEW_BASE_DOMAIN must not be the Orchestra dashboard origin.'), { statusCode: 400 });
       }
     }
     const host = `${label}.${iso.suffix}`;
     const raw = token();
-    put('previewGrants', { hash: hash(raw), previewId: p.id, deploymentId: p.id, userId, host, expires: Date.now() + 10 * 60000 });
+    put('previewGrants', makeGrantPayload(raw, host));
     return `${iso.scheme}://${host}${ISOLATED_PATH_PREFIX}/open#${raw}`;
   }
 
   const previewUrl = getPreviewOriginUrl();
   const rootRaw = typeof baseUrlOrHost === 'function' ? baseUrlOrHost() : baseUrlOrHost;
-  const root = rootRaw.startsWith('http://') || rootRaw.startsWith('https://')
-    ? rootRaw
-    : `${tlsCertPath() ? 'https' : 'http'}://${rootRaw}`;
+  const root =
+    rootRaw.startsWith('http://') || rootRaw.startsWith('https://')
+      ? rootRaw
+      : `${tlsCertPath() ? 'https' : 'http'}://${rootRaw}`;
   const sameOriginAllowed = isSameOriginPreviewAllowed();
 
   if (previewUrl) {
@@ -50,7 +75,7 @@ export function deploymentLink(p: Row, userId: string, baseUrlOrHost: string | (
       }
     }
     const raw = token();
-    put('previewGrants', { hash: hash(raw), previewId: p.id, deploymentId: p.id, userId, expires: Date.now() + 10 * 60000 });
+    put('previewGrants', makeGrantPayload(raw));
     return `${previewUrl}/open#${raw}`;
   }
 
@@ -62,10 +87,18 @@ export function deploymentLink(p: Row, userId: string, baseUrlOrHost: string | (
   }
 
   const raw = token();
-  put('previewGrants', { hash: hash(raw), previewId: p.id, deploymentId: p.id, userId, expires: Date.now() + 10 * 60000 });
-  return `${root.replace(/\/+$/, '')}/${prefix}/${p.id}/open#${raw}`;
+  put('previewGrants', makeGrantPayload(raw));
+  return `${root.replace(/\/+$/, '')}/${prefix}/${target.id}/open#${raw}`;
 }
+
+export function deploymentLink(p: Row, userId: string, baseUrlOrHost: string | (() => string), prefix = 'deployment') {
+  return buildPreviewLink('deployment', p, userId, baseUrlOrHost, prefix);
+}
+
 export function previewLink(p: Row, userId: string, baseUrlOrHost: string | (() => string)) {
   return deploymentLink(p, userId, baseUrlOrHost, 'preview');
 }
 
+export function consolePreviewLink(c: Row, userId: string, baseUrlOrHost: string | (() => string)) {
+  return buildPreviewLink('console', c, userId, baseUrlOrHost, 'console');
+}

@@ -13,6 +13,21 @@ export type DeploymentOptions = {
   customName?: string | null;
 };
 
+type DeploymentClosedListener = (id: string) => void;
+const deploymentClosedListeners: DeploymentClosedListener[] = [];
+
+export function onDeploymentClosed(listener: DeploymentClosedListener): void {
+  deploymentClosedListeners.push(listener);
+}
+
+function emitDeploymentClosed(id: string): void {
+  for (const listener of deploymentClosedListeners) {
+    try {
+      listener(id);
+    } catch {}
+  }
+}
+
 export const lastUsedSeenAt = new Map<string, number>();
 const lastUsedPersistedAt = new Map<string, number>();
 
@@ -240,6 +255,7 @@ export async function updateDeployment(deploymentId: string, newSha?: string) {
       put('deployments', { id: d.id, sha: currentSha });
     });
 
+    emitDeploymentClosed(d.id);
     if (d.name) {
       await command('docker', ['rm', '-f', d.name]).catch(() => {});
     }
@@ -291,6 +307,7 @@ export async function syncDeployments() {
 }
 
 export async function stopDeployment(id: string) {
+  emitDeploymentClosed(id);
   const p = get('deployments', id);
   if (p?.name) await command('docker', ['rm', '-f', p.name]).catch(() => {});
   clearDeploymentLastUsed(id);
@@ -303,6 +320,7 @@ export async function prepareDeploymentRestart(id: string) {
   const repo = get('repos', p.repoId);
   if (!repo) throw Error('Repository not found');
   const job = p.jobId ? get('jobs', p.jobId) : undefined;
+  emitDeploymentClosed(p.id);
   if (p.name) await command('docker', ['rm', '-f', p.name]).catch(() => {});
   const prepared = await prepareDeploymentStart(
     repo,
@@ -366,6 +384,7 @@ export async function configureDeployment(id: string, config: { branch?: string;
 }
 
 export async function removeDeployment(id: string) {
+  emitDeploymentClosed(id);
   const p = get('deployments', id);
   if (!p) return { ok: true };
   if (p.name) {

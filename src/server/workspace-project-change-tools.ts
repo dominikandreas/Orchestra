@@ -78,7 +78,7 @@ export function createProjectChangeTools(rt: ProjectToolRuntime) {
   return [
     wrapTool(
       'plan_change',
-      'Create a named, reviewable change request before delegating implementation and start its multi-stage subagent workflow (default adaptive research -> implement -> review -> test -> address). Defaults repoId to the mapped/only project repository.',
+      'Create a named, reviewable change request before delegating implementation and start its multi-stage subagent workflow (default adaptive research -> implement -> review -> test -> address). Defaults repoId to the mapped/only project repository. Triage: if root cause file:lines and small fix scope are already known, set initialStage="implement" (mode="fixed" for simple fixes) with call sites + acceptance criteria so implementation starts immediately; otherwise omit initialStage/mode for auto (adaptive research).',
       zodToTypeBox(planChangeSchema),
       async (a) => {
         const { user } = guardFn();

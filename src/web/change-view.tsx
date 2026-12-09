@@ -63,7 +63,7 @@ function ChangePipeline({id,repo,pipeline,open,onChange}:{id:string,repo?:Item,p
  const act=async(stop=false)=>{
   if(busy)return;setBusy(true);setError('');++request.current;
   try{
-   const result=await api(`/changes/${id}/pipeline${stop?'/stop':''}`,'POST',stop?{}:{mode:'adaptive',initialStage:'research',connectionId:chosen?.connectionId,model:chosen?.model,thinkingLevel:thinking??repo?.thinkingLevel??'off'});
+   const result=await api(`/changes/${id}/pipeline${stop?'/stop':''}`,'POST',stop?{}:{connectionId:chosen?.connectionId,model:chosen?.model,thinkingLevel:thinking??repo?.thinkingLevel??'off'});
    ++request.current;setFallback(result.pipeline??result);await onChange();
   }catch(e){setError((e as Error).message);}finally{setBusy(false);}
  };

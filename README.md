@@ -74,6 +74,9 @@ Admins can register this app as a repository from **Settings → System**. Run n
 - `ORCHESTRA_BASE_URL`: public-to-your-devices dashboard origin for invite links.
 - `ORCHESTRA_PREVIEW_PORT` / `ORCHESTRA_PREVIEW_URL`: defaults to `4311` / the dashboard hostname with that port.
 - `ORCHESTRA_TLS_CERT` / `ORCHESTRA_TLS_KEY`: optional PEM paths enabling HTTPS on both listeners. Use a trusted certificate when connecting over an untrusted network. Default private-network installation serves HTTP.
+- `ORCHESTRA_MAX_CONCURRENT_JOBS`: global cap on simultaneously running jobs (default 4).
+- `ORCHESTRA_MAX_MUTATING_PER_REPO`: cap on parallel mutating (implement/address/conflict) jobs per repository; per-changeId exclusion still applies (default 2).
+- `ORCHESTRA_MAX_CONCURRENT_TESTS`: cap on concurrent `test` jobs to bound fork/memory pressure from parallel full-suite runs (default 2).
 
 Legacy `RELAY_*` environment variables remain supported; `ORCHESTRA_*` takes precedence. The service installer migrates the previous `relay-workspace` service to `orchestra-workspace`. Existing database filenames, browser storage keys, Git branch prefixes, and container identifiers are retained for compatibility, so existing installations keep their data and device sign-ins.
 

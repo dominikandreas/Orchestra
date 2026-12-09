@@ -8,5 +8,5 @@ export { ensureOwnerIpc } from './jobs/runtime.js';
 export { visibleAgent, enqueue, signalJob, updateJobSettings, withJobSignalLock, signalJobAuthorized, deliverJobSettingsAuthorized, deliverJobSettingsIfRunning } from './jobs/enqueue.js';
 export { runTests, runJob, stageJobChanges, publishJobBranch, submitChangeForJob, forkJob } from './jobs/execute.js';
 export { jobDiff, structuredJobDiff, readUntrackedDiffFile, structuredJobFileDiff } from './jobs/diff.js';
-export { recoverJobs, resumeInterruptedJobs, isReadOnlyJob, shouldRunPostJobTests, selectQueuedJobsToStart, startQueue, shutdownJobs } from './jobs/scheduler.js';
+export { recoverJobs, resumeInterruptedJobs, isReadOnlyJob, shouldRunPostJobTests, selectQueuedJobsToStart, maxMutatingPerRepo, maxConcurrentTests, startQueue, shutdownJobs } from './jobs/scheduler.js';
 export { scanAutomation, emitAutomation, queueRequestedReview, maybeAutoMerge } from './jobs/automation.js';

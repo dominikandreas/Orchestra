@@ -1,6 +1,7 @@
 import { ModelRuntime, DefaultResourceLoader, SettingsManager, getAgentDir } from '@earendil-works/pi-coding-agent';
 import type { CredentialStore, Credential, Context, Message } from '@earendil-works/pi-ai';
-import { all,get,put,del,encrypt,decrypt,transaction,token,dataDir,admin,waitForStoreCondition,GLOBAL_WORKSPACE_PROJECT_ID } from './store.js';
+import { all,get,put,del,encrypt,decrypt,transaction,token,dataDir,admin,storeReadOnly,waitForStoreCondition,GLOBAL_WORKSPACE_PROJECT_ID } from './store.js';
+import { workerCall, OwnerRequestError } from './owner-client.js';
 import { packageManager, pluginPaths, adminDir } from './admin-control.js';
 import { getAgyBridge } from './agy-bridge.js';
 import { createSeededWorkspaceModelsStore } from './model-catalog.js';
@@ -488,6 +489,93 @@ export function ensureDefaultConnections(){
  }
 }
 
+// Read-only workers (RELAY_STORE_ROLE=readonly with a job capability) must not
+// touch SQLite writers: credential mutations go through the authenticated,
+// job-scoped owner IPC lease ops (see owner-ipc.ts). Reads stay local.
+// The lease preserves serialized read/modify/write semantics without sending
+// callbacks over IPC: acquire (fail-fast 409 while busy, retried with
+// backoff), run the callback locally, commit (stale bases fail so the cycle
+// retries against the fresh credential, mirroring double-checked locking).
+function workerCredentialIpc(): boolean {
+ return storeReadOnly
+  && Boolean(process.env.ORCHESTRA_JOB_ID && process.env.ORCHESTRA_JOB_TOKEN && process.env.ORCHESTRA_OWNER_SOCKET);
+}
+
+function credentialIpcSleep(ms: number, signal?: AbortSignal): Promise<void> {
+ return new Promise<void>((resolve, reject) => {
+  if (signal?.aborted) { reject(signal.reason ?? Error('Aborted')); return; }
+  const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
+  const onAbort = () => { clearTimeout(timer); reject(signal?.reason ?? Error('Aborted')); };
+  signal?.addEventListener('abort', onAbort, { once: true });
+  (timer as any).unref?.();
+ });
+}
+
+function credentialIpcFailure(provider: string, e: unknown): Error {
+ // Fixed id-only message: IPC rejections never carry credential material.
+ return Object.assign(Error('Credential store operation failed for ' + provider), { cause: e });
+}
+
+async function ipcCredentialModify(connectionId: string, provider: string, fn: (current: Credential | undefined) => Promise<Credential | undefined>, options?: { signal?: AbortSignal }): Promise<Credential | undefined> {
+ const signal = options?.signal;
+ const started = Date.now();
+ let backoff = 0, staleRetries = 0;
+ for (;;) {
+  signal?.throwIfAborted();
+  let lease: any;
+  try {
+   lease = await workerCall('credentialLease', { connectionId, providerId: provider });
+  } catch (e) {
+   if (e instanceof OwnerRequestError && e.status === 409 && Date.now() - started < 30000) {
+    await credentialIpcSleep(Math.min(250 * Math.pow(2, backoff++), 2000), signal);
+    continue;
+   }
+   throw credentialIpcFailure(provider, e);
+  }
+  backoff = 0;
+  let next: Credential | undefined;
+  try {
+   next = await fn(lease?.credential ?? undefined);
+  } catch (fnErr) {
+   try { await workerCall('credentialRelease', { connectionId, providerId: provider, leaseId: lease?.leaseId }); } catch {}
+   throw fnErr;
+  }
+  // Once the refresh callback has run, its result is always persisted even if
+  // the caller aborted meanwhile: the provider may already have rotated the
+  // token, so dropping the result could strand the stored credential.
+  try {
+   if (next === undefined) {
+    try { await workerCall('credentialRelease', { connectionId, providerId: provider, leaseId: lease?.leaseId }); } catch {}
+    return lease?.credential ?? undefined;
+   }
+   const res: any = await workerCall('credentialCommit', { connectionId, providerId: provider, leaseId: lease?.leaseId, changed: true, next });
+   return (res?.credential ?? undefined) as Credential | undefined;
+  } catch (e) {
+   if (e instanceof OwnerRequestError && (e.status === 409 || e.status === 410) && staleRetries++ < 3) continue;
+   throw credentialIpcFailure(provider, e);
+  }
+ }
+}
+
+async function ipcCredentialDelete(connectionId: string, provider: string, options?: { signal?: AbortSignal }): Promise<void> {
+ const signal = options?.signal;
+ const started = Date.now();
+ let backoff = 0;
+ for (;;) {
+  signal?.throwIfAborted();
+  try {
+   await workerCall('credentialDelete', { connectionId, providerId: provider });
+   return;
+  } catch (e) {
+   if (e instanceof OwnerRequestError && e.status === 409 && Date.now() - started < 30000) {
+    await credentialIpcSleep(Math.min(250 * Math.pow(2, backoff++), 2000), signal);
+    continue;
+   }
+   throw credentialIpcFailure(provider, e);
+  }
+ }
+}
+
 export function credentialStore(connectionId:string):CredentialStore {
  const read=async()=>{const r=get('connections',connectionId);return r?.secret?decrypt(r.secret) as Credential:undefined;};
  async function exclusive<T>(fn:()=>Promise<T>):Promise<T>{
@@ -506,7 +594,7 @@ export function credentialStore(connectionId:string):CredentialStore {
   if(!held)throw Error('Credential is busy; retry shortly');
   try{return await fn()}finally{if(get('locks',key)?.owner===owner)del('locks',key);}
  }
- return {read:async()=>read(),list:async()=>{const c=await read();const r=get('connections',connectionId);return c&&r?[{providerId:r.provider,type:c.type}]:[];},modify:async(_,fn)=>exclusive(async()=>{const next=await fn(await read());if(next){const r=get('connections',connectionId);if(!r)throw Error('Connection revoked');put('connections',{...r,secret:encrypt(next),status:'connected'});}return next||await read();}),delete:async()=>exclusive(async()=>{const r=get('connections',connectionId);if(r)put('connections',{...r,secret:null,status:'disconnected'});})};
+ return {read:async()=>read(),list:async()=>{const c=await read();const r=get('connections',connectionId);return c&&r?[{providerId:r.provider,type:c.type}]:[];},modify:async(provider,fn,options)=>workerCredentialIpc()?ipcCredentialModify(connectionId,provider,fn,options):exclusive(async()=>{const next=await fn(await read());if(next){const r=get('connections',connectionId);if(!r)throw Error('Connection revoked');put('connections',{...r,secret:encrypt(next),status:'connected'});}return next||await read();}),delete:async(provider,options)=>workerCredentialIpc()?ipcCredentialDelete(connectionId,provider,options):exclusive(async()=>{const r=get('connections',connectionId);if(r)put('connections',{...r,secret:null,status:'disconnected'});})};
 }
 export function bindAgyBridgeConfig<T extends Record<string, any>>(
  name: string,

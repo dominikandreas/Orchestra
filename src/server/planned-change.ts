@@ -7,20 +7,27 @@ import { canonicalConversationId } from './workspace-data.js';
 import { createChange, emitBranchUpdated, git, locked, revision, worktreeBranchName } from './git.js';
 import { projectMetadataPath, readProjectMetadata } from './project-metadata.js';
 import { formatKnowledgeFiles } from './agent-context.js';
-import { startChangePipeline, type PipelineLineage } from './change-pipeline.js';
+import { startChangePipeline, stageModelSchema, type PipelineLineage } from './change-pipeline.js';
 
 const text = z.string().trim().min(1).max(200);
+const stageEnum = z.enum(['research','design','implement','test','review','address']);
 const schema = z.object({
   repoId: text,
   title: text,
   description: z.string().trim().max(10000).optional(),
   target: text.optional(),
+  baseChangeId: text.optional(),
+  stackOnto: text.optional(),
   connectionId: text.optional(),
   model: text.optional(),
   thinkingLevel: z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh']).optional(),
   startPipeline: z.boolean().default(true),
   mode:z.enum(['fixed','adaptive']).optional(),
-  initialStage:z.enum(['research','design','implement','test','review','address']).optional(),
+  initialStage:stageEnum.optional(),
+  autonomy: z.enum(['approve','prepare','auto']).optional(),
+  maxStages: z.number().int().min(2).max(40).optional(),
+  maxRepairCycles: z.number().int().min(0).max(40).optional(),
+  stages: z.partialRecord(stageEnum, stageModelSchema).optional(),
 }).strict();
 
 function access(projectId: string, repoId: string, actorId: string) {
@@ -46,7 +53,21 @@ export async function planProjectChange(projectId: string, input: unknown, user:
     authorize?.();
     const initial = access(projectId, settings.repoId, user.id);
     const { repo, project } = initial;
-    const target = settings.target ?? repo.base ?? 'main';
+    if (settings.baseChangeId && settings.stackOnto && settings.baseChangeId !== settings.stackOnto) throw Error('Specify either baseChangeId or stackOnto, not both');
+    const stackOntoId = settings.baseChangeId ?? settings.stackOnto;
+    if (stackOntoId && settings.target !== undefined) throw Error('Specify either target or baseChangeId/stackOnto, not both');
+    let target: string;
+    if (stackOntoId) {
+      const parent = get('changes', stackOntoId);
+      if (!parent) throw Error('Parent change not found');
+      if (parent.repoId !== settings.repoId) throw Error('Parent change belongs to another repository');
+      const parentRepo = get('repos', parent.repoId);
+      if (!parentRepo || parentRepo.projectId !== projectId) throw Error('Parent change belongs to another repository');
+      if (parent.status !== 'open') throw Error('Parent change is not open');
+      target = parent.source;
+    } else {
+      target = settings.target ?? repo.base ?? 'main';
+    }
     // Require a local branch, not a revision expression or arbitrary commit.
     await git(repo.path, 'check-ref-format', `refs/heads/${target}`);
     const sha = await revision(repo, target);
@@ -98,7 +119,10 @@ export async function planProjectChange(projectId: string, input: unknown, user:
       const pipeline = settings.startPipeline ? startChangePipeline(saved.id, {
         connectionId: settings.connectionId, model: settings.model, thinkingLevel: settings.thinkingLevel,
         mode:settings.mode,initialStage:settings.initialStage,
-        autonomy: fresh.repo.autonomy === 'approve' ? 'approve' : 'prepare', prompt,
+        autonomy: fresh.repo.autonomy === 'approve' ? 'approve' : settings.autonomy ?? 'prepare', prompt,
+        ...(settings.maxStages !== undefined ? { maxStages: settings.maxStages } : {}),
+        ...(settings.maxRepairCycles !== undefined ? { maxRepairCycles: settings.maxRepairCycles } : {}),
+        ...(settings.stages ? { stages: settings.stages } : {}),
       }, fresh.user, lineage) : null;
       emitBranchUpdated(repo.id, source);
       return { ...saved, threadId, pipeline };

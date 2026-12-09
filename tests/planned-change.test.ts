@@ -134,7 +134,8 @@ test('invalid input and targets do not mutate records or branches', async () => 
     { title: '' }, { title: '   ' }, { description: 'x'.repeat(10001) },
     { thinkingLevel: 'unlimited' }, { startPipeline: 'false' }, { source: 'existing' },
     { target: 'missing' }, { target: 'main~0' }, { target: '--all' }, { target: 'main..bad' },
-    { connectionId: '' }, { model: '' }, { autonomy: 'auto' },
+    { connectionId: '' }, { model: '' }, { autonomy: 'sideways' }, { maxStages: 1 }, { maxStages: 41 }, { maxRepairCycles: 41 }, { baseChangeId: '' },
+    { target: 'main', baseChangeId: 'some-id' }, { baseChangeId: 'a', stackOnto: 'b' },
   ]) {
     await assert.rejects(f.plan(extra));
     assert.deepEqual(await snapshot(f.repo), before);
@@ -187,4 +188,33 @@ test('POST route accepts a plan and uses authenticated user with fresh permissio
     assert.equal((await app.inject({ method: 'POST', url, payload: f.input })).statusCode, 400);
     assert.deepEqual(await snapshot(f.repo), before);
   } finally { await app.close(); }
+});
+
+test('stacking, limits, autonomy and per-stage models flow into the pipeline', async () => {
+  const f = await fixture();
+  const parent = await f.plan({ startPipeline: false });
+  const child = await f.plan({
+    startPipeline: true,
+    baseChangeId: parent.id,
+    mode: 'fixed',
+    initialStage: 'implement',
+    autonomy: 'auto',
+    maxStages: 7,
+    maxRepairCycles: 5,
+    stages: { implement: { thinkingLevel: 'high' } },
+  });
+  assert.equal(child.target, parent.source);
+  const p = store.get('changePipelines', child.id)!;
+  assert.equal(p.stage, 'implement');
+  assert.equal(p.mode, 'fixed');
+  assert.equal(p.settings.autonomy, 'auto');
+  assert.equal(p.settings.maxStages, 7);
+  assert.equal(p.maxRepairCycles, 5);
+  assert.deepEqual(p.settings.stages, { implement: { thinkingLevel: 'high' } });
+  const stacked = await f.plan({ stackOnto: parent.id, startPipeline: false });
+  assert.equal(stacked.target, parent.source);
+  store.put('changes', { id: parent.id, status: 'closed' });
+  await assert.rejects(f.plan({ baseChangeId: parent.id, startPipeline: false }), /not open/);
+  const other = await fixture();
+  await assert.rejects(other.plan({ baseChangeId: parent.id, startPipeline: false }), /another repository/);
 });

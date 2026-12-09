@@ -313,10 +313,49 @@ test('plan_change projection is byte-identical (incl. repoId, which only the pro
     title: Type.String(),
     description: Type.Optional(Type.String()),
     target: Type.Optional(Type.String()),
+    baseChangeId: Type.Optional(Type.String()),
+    stackOnto: Type.Optional(Type.String()),
+    connectionId: Type.Optional(Type.String()),
+    model: Type.Optional(Type.String()),
     startPipeline: Type.Optional(Type.Boolean()),
     mode: Type.Optional(Type.Union(PIPELINE_MODES.map((v) => Type.Literal(v)))),
     initialStage: Type.Optional(Type.Union(PIPELINE_STAGES.map((v) => Type.Literal(v)))),
-    thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v))))
+    autonomy: Type.Optional(Type.Union(['approve', 'prepare', 'auto'].map((v) => Type.Literal(v)))),
+    thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v)))),
+    maxStages: Type.Optional(Type.Number()),
+    maxRepairCycles: Type.Optional(Type.Number()),
+    stages: Type.Optional(Type.Object({
+      research: Type.Optional(Type.Object({
+      connectionId: Type.Optional(Type.String()),
+      model: Type.Optional(Type.String()),
+      thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v))))
+    })),
+      design: Type.Optional(Type.Object({
+      connectionId: Type.Optional(Type.String()),
+      model: Type.Optional(Type.String()),
+      thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v))))
+    })),
+      implement: Type.Optional(Type.Object({
+      connectionId: Type.Optional(Type.String()),
+      model: Type.Optional(Type.String()),
+      thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v))))
+    })),
+      test: Type.Optional(Type.Object({
+      connectionId: Type.Optional(Type.String()),
+      model: Type.Optional(Type.String()),
+      thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v))))
+    })),
+      review: Type.Optional(Type.Object({
+      connectionId: Type.Optional(Type.String()),
+      model: Type.Optional(Type.String()),
+      thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v))))
+    })),
+      address: Type.Optional(Type.Object({
+      connectionId: Type.Optional(Type.String()),
+      model: Type.Optional(Type.String()),
+      thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v))))
+    }))
+    }))
   });
   assert.equal(JSON.stringify(wire(zodToTypeBox(planChangeSchema))), JSON.stringify(wire(legacy)));
 });
@@ -395,7 +434,44 @@ test('start_change_pipeline projection is byte-identical', () => {
     mode: Type.Optional(Type.Union(PIPELINE_MODES.map((v) => Type.Literal(v)))),
     initialStage: Type.Optional(Type.Union(PIPELINE_STAGES.map((v) => Type.Literal(v)))),
     prompt: Type.Optional(Type.String()),
-    thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v))))
+    connectionId: Type.Optional(Type.String()),
+    model: Type.Optional(Type.String()),
+    autonomy: Type.Optional(Type.Union(['approve', 'prepare', 'auto'].map((v) => Type.Literal(v)))),
+    thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v)))),
+    maxStages: Type.Optional(Type.Number()),
+    maxRepairCycles: Type.Optional(Type.Number()),
+    stages: Type.Optional(Type.Object({
+      research: Type.Optional(Type.Object({
+      connectionId: Type.Optional(Type.String()),
+      model: Type.Optional(Type.String()),
+      thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v))))
+    })),
+      design: Type.Optional(Type.Object({
+      connectionId: Type.Optional(Type.String()),
+      model: Type.Optional(Type.String()),
+      thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v))))
+    })),
+      implement: Type.Optional(Type.Object({
+      connectionId: Type.Optional(Type.String()),
+      model: Type.Optional(Type.String()),
+      thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v))))
+    })),
+      test: Type.Optional(Type.Object({
+      connectionId: Type.Optional(Type.String()),
+      model: Type.Optional(Type.String()),
+      thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v))))
+    })),
+      review: Type.Optional(Type.Object({
+      connectionId: Type.Optional(Type.String()),
+      model: Type.Optional(Type.String()),
+      thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v))))
+    })),
+      address: Type.Optional(Type.Object({
+      connectionId: Type.Optional(Type.String()),
+      model: Type.Optional(Type.String()),
+      thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v))))
+    }))
+    }))
   });
   assert.equal(JSON.stringify(wire(zodToTypeBox(startChangePipelineSchema))), JSON.stringify(wire(legacy)));
 });

@@ -12,7 +12,7 @@ export { PIPELINE_STAGES,PIPELINE_DECISIONS,adaptiveStagePrompt } from './pipeli
 export type { PipelineStage,PipelineDecision } from './pipeline-stages.js';
 const stageEnum = z.enum(PIPELINE_STAGES);
 const thinkingEnum = z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh']);
-const stageModelSchema = z.object({
+export const stageModelSchema = z.object({
   connectionId: z.string().min(1).max(200).nullable().optional(),
   model: z.string().min(1).max(200).nullable().optional(),
   thinkingLevel: thinkingEnum.nullable().optional(),
@@ -73,6 +73,7 @@ const settingsSchema = z.object({
   mode: z.enum(['fixed', 'adaptive']).optional(),
   initialStage: stageEnum.optional(),
   maxStages: z.number().int().min(2).max(40).optional(),
+  maxRepairCycles: z.number().int().min(0).max(40).optional(),
   stages: z.partialRecord(stageEnum, stageModelSchema).optional(),
 }).strict();
 const activeStatuses = ['queued', 'running', 'awaiting_approval'];
@@ -116,7 +117,7 @@ export function startChangePipeline(changeId: string, input: unknown, user: Row,
       id: changeId, changeId, repoId: repo.id, projectId: repo.projectId,
       authorId: user.id, runId: randomUUID(), settings,
       status: 'running', stage: settings.initialStage || (settings.mode === 'adaptive' ? 'research' : 'design'),
-      mode: settings.mode || 'fixed', stageCount: 0, decisions: [], repairCycles: 0, maxRepairCycles: 3,
+      mode: settings.mode || 'fixed', stageCount: 0, decisions: [], repairCycles: 0, maxRepairCycles: settings.maxRepairCycles ?? 3,
       currentJobId: null, reason: null, evidence: old?.evidence || [],
       workspaceSessionId: lineage?.workspaceSessionId ?? null,
       workspaceTurnId: lineage?.workspaceTurnId ?? null,

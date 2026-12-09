@@ -27,15 +27,37 @@ export const startJobSchema = z.strictObject({
   thinkingLevel: z.enum(THINKING_LEVELS).optional()
 });
 
+const toolStageModelSchema = z.object({
+  connectionId: z.string().min(1).max(200).optional(),
+  model: z.string().min(1).max(200).optional(),
+  thinkingLevel: z.enum(THINKING_LEVELS).optional(),
+});
+const toolStagesSchema = z.object({
+  research: toolStageModelSchema.optional(),
+  design: toolStageModelSchema.optional(),
+  implement: toolStageModelSchema.optional(),
+  test: toolStageModelSchema.optional(),
+  review: toolStageModelSchema.optional(),
+  address: toolStageModelSchema.optional(),
+});
+
 export const planChangeSchema = z.object({
   repoId: z.string().optional(),
   title: z.string().trim().min(1).max(200),
   description: z.string().trim().max(10000).optional(),
   target: z.string().trim().min(1).max(200).optional(),
+  baseChangeId: z.string().trim().min(1).max(200).optional(),
+  stackOnto: z.string().trim().min(1).max(200).optional(),
+  connectionId: z.string().trim().min(1).max(200).optional(),
+  model: z.string().trim().min(1).max(200).optional(),
   startPipeline: z.boolean().default(true),
-  mode: z.enum(PIPELINE_MODES).default('adaptive'),
+  mode: z.enum(PIPELINE_MODES).optional(),
   initialStage: z.enum(PIPELINE_STAGES).optional(),
-  thinkingLevel: z.enum(THINKING_LEVELS).optional()
+  autonomy: z.enum(['approve', 'prepare', 'auto']).optional(),
+  thinkingLevel: z.enum(THINKING_LEVELS).optional(),
+  maxStages: z.number().int().min(2).max(40).optional(),
+  maxRepairCycles: z.number().int().min(0).max(40).optional(),
+  stages: toolStagesSchema.optional()
 });
 
 export const startChangePipelineSchema = z.object({
@@ -43,7 +65,13 @@ export const startChangePipelineSchema = z.object({
   mode: z.enum(PIPELINE_MODES).optional(),
   initialStage: z.enum(PIPELINE_STAGES).optional(),
   prompt: z.string().optional(),
-  thinkingLevel: z.enum(THINKING_LEVELS).optional()
+  connectionId: z.string().trim().min(1).max(200).optional(),
+  model: z.string().trim().min(1).max(200).optional(),
+  autonomy: z.enum(['approve', 'prepare', 'auto']).optional(),
+  thinkingLevel: z.enum(THINKING_LEVELS).optional(),
+  maxStages: z.number().int().min(2).max(40).optional(),
+  maxRepairCycles: z.number().int().min(0).max(40).optional(),
+  stages: toolStagesSchema.optional()
 });
 
 export function createProjectChangeTools(rt: ProjectToolRuntime) {
@@ -78,15 +106,18 @@ export function createProjectChangeTools(rt: ProjectToolRuntime) {
   return [
     wrapTool(
       'plan_change',
-      'Create a named, reviewable change request before delegating implementation and start its multi-stage subagent workflow (default adaptive research -> implement -> review -> test -> address). Defaults repoId to the mapped/only project repository.',
+      'Create a named, reviewable change request before delegating implementation and start its multi-stage subagent workflow. Triage: when the root cause file:lines and a small fix scope are already known, set initialStage="implement" and include call sites plus acceptance criteria in the description so implementation can start immediately; otherwise omit initialStage and mode for backend auto. Mode "fixed" runs design -> implement -> review -> test automatically, mode "adaptive" lets each stage agent pick the next stage. Target defaults to repo.base/main (a branch name, never a revision expression); pass baseChangeId (alias stackOnto) to stack onto an open change of the same repository, using the parent change source branch as target. When an open change already covers the same area (see project_state), continue it with start_job(changeId) instead of opening a parallel change. Pipeline-wide connectionId/model/thinkingLevel plus per-stage stages overrides (e.g. stages:{research:{connectionId,model,thinkingLevel}, implement:{...}}), autonomy approve/prepare/auto, maxStages 2-40 and maxRepairCycles 0-40 are all settable and validated. Defaults repoId to the mapped/only project repository.',
       zodToTypeBox(planChangeSchema),
       async (a) => {
         const { user } = guardFn();
         const repo = resolveProjectRepo(a.repoId);
         assertNonSelfOrAdmin(repo, 'changes', user);
         const payload = planChangeSchema.parse(a || {});
+        const stackOntoId = payload.baseChangeId ?? payload.stackOnto;
+        const pipelineConnectionId = payload.connectionId ?? selection.connectionId;
+        const pipelineModel = payload.model ?? selection.model;
 
-        if (payload.startPipeline && (!selection.connectionId || !usable(selection.connectionId, user.id, repo.projectId))) {
+        if (payload.startPipeline && (!pipelineConnectionId || !usable(pipelineConnectionId, user.id, repo.projectId))) {
           throw Error('Selected model provider connection is unavailable for pipeline execution');
         }
         const change = await planProjectChange(
@@ -96,12 +127,17 @@ export function createProjectChangeTools(rt: ProjectToolRuntime) {
             title: payload.title,
             ...(payload.description ? { description: payload.description } : {}),
             ...(payload.target ? { target: payload.target } : {}),
-            ...(selection.connectionId ? { connectionId: selection.connectionId } : {}),
-            ...(selection.model ? { model: selection.model } : {}),
+            ...(stackOntoId ? { baseChangeId: stackOntoId } : {}),
+            ...(pipelineConnectionId ? { connectionId: pipelineConnectionId } : {}),
+            ...(pipelineModel ? { model: pipelineModel } : {}),
             thinkingLevel: payload.thinkingLevel || selection.thinkingLevel || repo.thinkingLevel || 'off',
             startPipeline: payload.startPipeline,
-            mode: payload.mode,
-            ...(payload.initialStage ? { initialStage: payload.initialStage } : {})
+            ...(payload.mode ? { mode: payload.mode } : {}),
+            ...(payload.initialStage ? { initialStage: payload.initialStage } : {}),
+            ...(payload.autonomy ? { autonomy: payload.autonomy } : {}),
+            ...(payload.maxStages !== undefined ? { maxStages: payload.maxStages } : {}),
+            ...(payload.maxRepairCycles !== undefined ? { maxRepairCycles: payload.maxRepairCycles } : {}),
+            ...(payload.stages ? { stages: payload.stages } : {})
           },
           user,
           () => {
@@ -124,7 +160,7 @@ export function createProjectChangeTools(rt: ProjectToolRuntime) {
     ),
     wrapTool(
       'start_change_pipeline',
-      'Start a bounded subagent pipeline (research/design -> implement -> review -> test -> address) for an existing open project change.',
+      'Start a bounded subagent pipeline (research/design -> implement -> review -> test -> address) for an existing open project change. Omit mode/initialStage for backend auto (fixed starts at design, adaptive at research); fixed runs design -> implement -> review -> test automatically while adaptive lets each stage agent pick the next stage. Accepts the same pipeline-wide connectionId/model/thinkingLevel, per-stage stages overrides, autonomy approve/prepare/auto, maxStages 2-40 and maxRepairCycles 0-40 controls as plan_change.',
       zodToTypeBox(startChangePipelineSchema),
       (raw) => {
         const { user } = guardFn();
@@ -137,11 +173,15 @@ export function createProjectChangeTools(rt: ProjectToolRuntime) {
         const saved = startChangePipeline(
           change.id,
           {
-            mode: a.mode || 'adaptive',
+            ...(a.mode ? { mode: a.mode } : {}),
             ...(a.initialStage ? { initialStage: a.initialStage } : {}),
             ...(a.prompt ? { prompt: a.prompt } : {}),
-            ...(selection.connectionId ? { connectionId: selection.connectionId } : {}),
-            ...(selection.model ? { model: selection.model } : {}),
+            ...((a.connectionId ?? selection.connectionId) ? { connectionId: (a.connectionId ?? selection.connectionId)! } : {}),
+            ...((a.model ?? selection.model) ? { model: (a.model ?? selection.model)! } : {}),
+            ...(a.autonomy ? { autonomy: a.autonomy } : {}),
+            ...(a.maxStages !== undefined ? { maxStages: a.maxStages } : {}),
+            ...(a.maxRepairCycles !== undefined ? { maxRepairCycles: a.maxRepairCycles } : {}),
+            ...(a.stages ? { stages: a.stages } : {}),
             thinkingLevel: a.thinkingLevel || selection.thinkingLevel || repo.thinkingLevel || 'off'
           },
           user,

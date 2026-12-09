@@ -459,7 +459,7 @@ export default function (pi) {
       allowCommands: false,
     });
     let finished: any;
-    for (let n = 0; n < 300; n++) {
+    for (let n = 0; n < 900; n++) {
       finished = s.get('workspaceTurns', turn.id);
       if (finished && !['queued', 'running'].includes(finished.status)) break;
       await new Promise((r) => setTimeout(r, 20));

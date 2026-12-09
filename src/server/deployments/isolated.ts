@@ -2,35 +2,86 @@ import http from 'node:http';
 import { tlsCertPath, tlsKeyPath } from '../env.js';
 import https from 'node:https';
 import { readFileSync } from 'node:fs';
+import { touchConsoleLastUsed } from '../consoles.js';
 import { all, get, put, token, hash, transaction, type Row } from '../store.js';
-import { ISOLATED_PATH_PREFIX, cookieValues, crossOriginRequestBlocked, isServiceWorkerScriptRequest, isolatedCookieName, isolatedSessionCookie, isolatedWebSocketOriginValid, previewOriginConfig, resolvePreviewHost, type PreviewOriginConfig, type ResolvedPreviewHost } from '../preview-origin.js';
+import {
+  ISOLATED_PATH_PREFIX,
+  cookieValues,
+  crossOriginRequestBlocked,
+  isServiceWorkerScriptRequest,
+  isolatedCookieName,
+  isolatedSessionCookie,
+  isolatedWebSocketOriginValid,
+  previewOriginConfig,
+  resolvePreviewHost,
+  type PreviewOriginConfig,
+  type ResolvedPreviewHost
+} from '../preview-origin.js';
 import { lastUsedSeenAt, stopDeployment, touchDeploymentLastUsed } from './lifecycle.js';
-import { isAuthorizedForDeploymentUser, authorizeDeploymentRequest, sendOpenPageResponse, sendPlainError, handleClaimRequest } from './auth.js';
+import {
+  authorizeConsoleRequest,
+  authorizeDeploymentRequest,
+  handleClaimRequest,
+  isAuthorizedForConsoleUser,
+  isAuthorizedForDeploymentUser,
+  parseCookies,
+  sendOpenPageResponse,
+  sendPlainError
+} from './auth.js';
 import { createDeploymentProxy, validDeploymentWebSocketOrigin } from './ingress.js';
+
 type IsolatedConfig = Extract<PreviewOriginConfig, { mode: 'origin' }>;
-type IsolatedHost = Extract<ResolvedPreviewHost, { kind: 'deployment' }>;
+type IsolatedHost = Extract<ResolvedPreviewHost, { kind: 'deployment' | 'console' }>;
 type DeploymentProxy = ReturnType<typeof createDeploymentProxy>;
 
 /**
- * Session authorization for a deployment origin. Only the fresh-namespace cookie for
- * this exact label is considered; legacy relay_* cookies, Authorization headers and
- * grants bound to another host are never accepted.
+ * Session authorization for a deployment or console origin. Only the fresh-namespace cookie
+ * for this exact label is considered; legacy relay_* cookies, Authorization headers and
+ * grants bound to another host or target kind are never accepted.
  */
 function authorizeIsolatedRequest(req: http.IncomingMessage, cfg: IsolatedConfig, h: IsolatedHost): Row | null {
   const secrets = cookieValues(req.headers.cookie, isolatedCookieName(h.label, cfg.secure));
   if (!secrets.length) return null;
+
+  if (h.kind === 'console') {
+    const c = get('consoles', h.id);
+    if (!c || c.status !== 'running' || typeof c.port !== 'number' || c.port <= 0) return null;
+    const grants = all('previewGrants');
+    const now = Date.now();
+    for (const secret of secrets) {
+      const digest = hash(secret);
+      const g = grants.find(
+        (grant) =>
+          grant.hash === digest &&
+          grant.claimed === true &&
+          grant.host === h.host &&
+          grant.consoleId === h.id &&
+          !grant.deploymentId &&
+          !grant.previewId &&
+          grant.expires > now
+      );
+      if (g && isAuthorizedForConsoleUser(get('users', g.userId), c)) {
+        touchConsoleLastUsed(c);
+        return c;
+      }
+    }
+    return null;
+  }
+
   const p = get('deployments', h.id);
   if (!p || p.status !== 'running') return null;
   const grants = all('previewGrants');
   const now = Date.now();
   for (const secret of secrets) {
     const digest = hash(secret);
-    const g = grants.find(g =>
-      g.hash === digest &&
-      g.claimed === true &&
-      g.host === h.host &&
-      (g.deploymentId || g.previewId) === h.id &&
-      g.expires > now
+    const g = grants.find(
+      (grant) =>
+        grant.hash === digest &&
+        grant.claimed === true &&
+        grant.host === h.host &&
+        (grant.deploymentId || grant.previewId) === h.id &&
+        !grant.consoleId &&
+        grant.expires > now
     );
     if (g && isAuthorizedForDeploymentUser(get('users', g.userId), p)) {
       touchDeploymentLastUsed(p);
@@ -44,12 +95,41 @@ function authorizeIsolatedRequest(req: http.IncomingMessage, cfg: IsolatedConfig
 function claimIsolatedGrant(cfg: IsolatedConfig, h: IsolatedHost, rawToken: string): string[] | null {
   if (!rawToken) return null;
   const secret = transaction(() => {
-    const g = all('previewGrants').find(g =>
-      (g.deploymentId || g.previewId) === h.id &&
-      g.host === h.host &&
-      g.hash === hash(rawToken) &&
-      g.expires > Date.now() &&
-      !g.claimed
+    if (h.kind === 'console') {
+      const g = all('previewGrants').find(
+        (grant) =>
+          grant.consoleId === h.id &&
+          !grant.deploymentId &&
+          !grant.previewId &&
+          grant.host === h.host &&
+          grant.hash === hash(rawToken) &&
+          grant.expires > Date.now() &&
+          !grant.claimed
+      );
+      if (!g) return null;
+      const c = get('consoles', h.id);
+      if (
+        !c ||
+        c.status !== 'running' ||
+        typeof c.port !== 'number' ||
+        c.port <= 0 ||
+        !isAuthorizedForConsoleUser(get('users', g.userId), c)
+      ) {
+        return null;
+      }
+      const sessionSecret = token();
+      put('previewGrants', { ...g, hash: hash(sessionSecret), claimed: true, expires: Date.now() + 8 * 3600000 });
+      return sessionSecret;
+    }
+
+    const g = all('previewGrants').find(
+      (grant) =>
+        (grant.deploymentId || grant.previewId) === h.id &&
+        !grant.consoleId &&
+        grant.host === h.host &&
+        grant.hash === hash(rawToken) &&
+        grant.expires > Date.now() &&
+        !grant.claimed
     );
     if (!g) return null;
     const p = get('deployments', h.id);
@@ -85,7 +165,7 @@ async function handleIsolatedRequest(
     sendIsolatedError(res, 421, 'No deployment is served from this host.', { 'Clear-Site-Data': '"cookies", "storage"' });
     return;
   }
-  if (h.kind !== 'deployment') {
+  if (h.kind !== 'deployment' && h.kind !== 'console') {
     sendIsolatedError(res, 421, 'Unknown preview host.');
     return;
   }
@@ -93,8 +173,9 @@ async function handleIsolatedRequest(
     sendIsolatedError(res, 403, 'Service workers are not allowed');
     return;
   }
-  if (!get('deployments', h.id)) {
-    sendIsolatedError(res, 404, 'Deployment not found');
+  const existing = get(h.kind === 'console' ? 'consoles' : 'deployments', h.id);
+  if (!existing) {
+    sendIsolatedError(res, 404, h.kind === 'console' ? 'Console not found' : 'Deployment not found');
     return;
   }
   const pathname = (req.url || '/').split(/[?#]/)[0];
@@ -102,7 +183,7 @@ async function handleIsolatedRequest(
   if (pathname === ISOLATED_PATH_PREFIX || pathname.startsWith(`${ISOLATED_PATH_PREFIX}/`)) {
     if (pathname === `${ISOLATED_PATH_PREFIX}/open` && (req.method === 'GET' || req.method === 'HEAD')) {
       sendOpenPageResponse(res, {
-        kind: 'preview',
+        kind: h.kind === 'console' ? 'console' : 'preview',
         paths: { claim: `${ISOLATED_PATH_PREFIX}/claim`, target: '/' }
       });
       return;
@@ -141,12 +222,18 @@ async function handleIsolatedRequest(
     sendIsolatedError(res, 403, blocked);
     return;
   }
-  const p = authorizeIsolatedRequest(req, cfg, h);
-  if (!p) {
-    sendIsolatedError(res, 401, 'Open this deployment from the link generated by Orchestra.');
+  const target = authorizeIsolatedRequest(req, cfg, h);
+  if (!target) {
+    sendIsolatedError(
+      res,
+      401,
+      h.kind === 'console'
+        ? 'Open this console from the link generated by Orchestra.'
+        : 'Open this deployment from the link generated by Orchestra.'
+    );
     return;
   }
-  proxy.web(req, res, p.port, { isSecure: cfg.secure, isolated: true });
+  proxy.web(req, res, target.port, { isSecure: cfg.secure, isolated: true });
 }
 
 function handleIsolatedUpgrade(
@@ -157,12 +244,21 @@ function handleIsolatedUpgrade(
   cfg: IsolatedConfig
 ) {
   const h = resolvePreviewHost(req.headers.host, cfg);
-  if (h.kind !== 'deployment' || !isolatedWebSocketOriginValid(req, h.origin)) { socket.destroy(); return; }
+  if ((h.kind !== 'deployment' && h.kind !== 'console') || !isolatedWebSocketOriginValid(req, h.origin)) {
+    socket.destroy();
+    return;
+  }
   const pathname = (req.url || '/').split(/[?#]/)[0];
-  if (pathname === ISOLATED_PATH_PREFIX || pathname.startsWith(`${ISOLATED_PATH_PREFIX}/`)) { socket.destroy(); return; }
-  const p = authorizeIsolatedRequest(req, cfg, h);
-  if (!p) { socket.destroy(); return; }
-  proxy.ws(req, socket, head, p.port, { isSecure: cfg.secure, isolated: true });
+  if (pathname === ISOLATED_PATH_PREFIX || pathname.startsWith(`${ISOLATED_PATH_PREFIX}/`)) {
+    socket.destroy();
+    return;
+  }
+  const target = authorizeIsolatedRequest(req, cfg, h);
+  if (!target) {
+    socket.destroy();
+    return;
+  }
+  proxy.ws(req, socket, head, target.port, { isSecure: cfg.secure, isolated: true });
 }
 
 export function serveDeployments(host: string) {
@@ -190,7 +286,8 @@ export function serveDeployments(host: string) {
       await handleClaimRequest(req, res, undefined, isSecure);
       return;
     }
-    const p = authorizeDeploymentRequest(req);
+    const cookies = parseCookies(req.headers.cookie);
+    const p = cookies['relay_console'] ? authorizeConsoleRequest(req) : authorizeDeploymentRequest(req);
     if (!p) {
       res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Open this deployment from Orchestra.');
@@ -206,10 +303,20 @@ export function serveDeployments(host: string) {
 
   server.on('upgrade', (req, socket, head) => {
     const iso = previewOriginConfig();
-    if (iso.mode === 'invalid') { socket.destroy(); return; }
-    if (iso.mode === 'origin') { handleIsolatedUpgrade(req, socket, head, proxy, iso); return; }
-    if (!validDeploymentWebSocketOrigin(req, true)) { socket.destroy(); return; }
-    const p = authorizeDeploymentRequest(req);
+    if (iso.mode === 'invalid') {
+      socket.destroy();
+      return;
+    }
+    if (iso.mode === 'origin') {
+      handleIsolatedUpgrade(req, socket, head, proxy, iso);
+      return;
+    }
+    if (!validDeploymentWebSocketOrigin(req, true)) {
+      socket.destroy();
+      return;
+    }
+    const cookies = parseCookies(req.headers.cookie);
+    const p = cookies['relay_console'] ? authorizeConsoleRequest(req) : authorizeDeploymentRequest(req);
     if (!p) {
       socket.destroy();
       return;
@@ -240,5 +347,3 @@ export function serveDeployments(host: string) {
 
   return server;
 }
-
-// Migrated to the data-migration registry; re-exported for existing callers.

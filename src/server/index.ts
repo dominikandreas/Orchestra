@@ -3,6 +3,7 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { shutdownAdminActions } from './admin-control.js';
 import { createApp } from './app.js';
+import { startConsoleSweeper } from './consoles.js';
 import { shutdownExternalOperations } from './external.js';
 import { startQueue, shutdownJobs } from './jobs.js';
 import { startMaintenanceScheduler, waitForMaintenance } from './maintenance.js';
@@ -36,6 +37,7 @@ resumeInterruptedWorkspaceTurns();
 const stopSelfAutomation = startSelfAutomation();
 const stopMaintenance = startMaintenanceScheduler();
 const stopModelCatalog = startModelCatalogScheduler();
+const stopConsoleSweeper = startConsoleSweeper();
 
 const url = process.env.ORCHESTRA_BASE_URL || process.env.RELAY_BASE_URL || `${tlsCertPath() ? 'https' : 'http'}://localhost:${port}`;
 console.log(`Orchestra is running at ${url}`);
@@ -55,6 +57,7 @@ const shutdown = async () => {
   stopSelfAutomation();
   stopMaintenance();
   stopModelCatalog();
+  stopConsoleSweeper();
   shutdownExternalOperations();
   await Promise.allSettled([
     shutdownWorkspace(),

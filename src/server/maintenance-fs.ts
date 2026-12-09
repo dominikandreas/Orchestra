@@ -2,6 +2,7 @@ import { existsSync, lstatSync, readdirSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { all, dataDir, del, get, put } from './store.js';
+import { removeConsole } from './consoles.js';
 import { removeDeployment } from './deployments.js';
 import { sanitizeCacheKey } from './docker.js';
 import { detachWorktreesOnBranch, emitBranchUpdated, git, locked, worktreeBranchName } from './git.js';
@@ -140,11 +141,13 @@ export async function pruneOrphanDirsPass(
   const referencedJobIds = new Set(all('jobs').map((j) => j.id));
   const referencedReleaseIds = new Set(all('releases').map((r) => r.id));
   const referencedDeployIds = new Set(all('deployments').map((d) => d.id));
+  const referencedConsoleIds = new Set(all('consoles').map((c) => c.id));
   const referencedPaths = normalizePathSet([
     ...protectedPaths,
     ...all('jobs').map((j) => j.path),
     ...all('releases').map((r) => r.path),
-    ...all('deployments').map((d) => d.path)
+    ...all('deployments').map((d) => d.path),
+    ...all('consoles').map((c) => c.path)
   ]);
 
   const removeIfOld = async (dirPath: string): Promise<boolean> => {
@@ -175,6 +178,7 @@ export async function pruneOrphanDirsPass(
       if (referencedJobIds.has(name)) continue;
       if (name.startsWith('release-') && referencedReleaseIds.has(name.slice('release-'.length))) continue;
       if (name.startsWith('deploy-') && referencedDeployIds.has(name.slice('deploy-'.length))) continue;
+      if (name.startsWith('console-') && referencedConsoleIds.has(name.slice('console-'.length))) continue;
       if (name.startsWith('test-')) {
         const runningMatch = [...activeJobIds].some((jid) => name.startsWith(`test-${jid}-`));
         if (runningMatch) continue;
@@ -288,6 +292,25 @@ export async function pruneDeploymentsPass(
   }
 }
 
+export async function pruneConsolesPass(
+  policy: MaintenancePolicy,
+  nowMs: number,
+  dryRun: boolean,
+  counts: MaintenanceCounts
+): Promise<void> {
+  const cutoffMs = policy.stoppedConsoleHours * HOUR_MS;
+  const targets = all('consoles').filter((c) => ['stopped', 'failed'].includes(c.status));
+  for (const con of targets) {
+    if (nowMs - rowTimestampMs(con, nowMs) < cutoffMs) continue;
+    const bytes = con.path && existsSync(con.path) ? (await measurePathStats(con.path)).bytes : 0;
+    if (!dryRun) {
+      await removeConsole(con.id).catch((e) => counts.errors.push(`console ${con.id}: ${String(e)}`));
+    }
+    counts.consolesPruned++;
+    counts.fsBytesReclaimed += bytes;
+  }
+}
+
 export async function pruneReleasesPass(
   policy: MaintenancePolicy,
   protectedIds: Set<string>,
@@ -377,7 +400,8 @@ export async function pruneGitReposPass(
     if (!repo.path || !existsSync(repo.path)) continue;
     const isRepoBusy = () =>
       all('jobs').some((j) => j.repoId === repo.id && (RUNNING_JOB_STATUSES.has(j.status) || Boolean(j.restartPending))) ||
-      all('releases').some((r) => r.repoId === repo.id && r.status === 'building');
+      all('releases').some((r) => r.repoId === repo.id && r.status === 'building') ||
+      all('consoles').some((c) => c.repoId === repo.id && c.status === 'starting');
     if (isRepoBusy()) continue;
 
     await locked(repo.id, async () => {

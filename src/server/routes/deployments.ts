@@ -28,6 +28,7 @@ import { enqueue } from '../jobs.js';
 import { makeEtag, sendNotModifiedIfMatch } from '../protocol.js';
 import { audit, canOperate, canProject, get, put, redact, storeRevision } from '../store.js';
 import { httpError } from '../http-error.js';
+import { issueTerminalTicket } from '../terminal.js';
 import { id, str, type AppContext } from './context.js';
 
 export function registerDeploymentRoutes(app: FastifyInstance, ctx: AppContext): void {
@@ -137,6 +138,27 @@ export function registerDeploymentRoutes(app: FastifyInstance, ctx: AppContext):
   };
   app.post('/api/deployments/cleanup', handleDeploymentCleanup);
   app.post('/api/previews/cleanup', handleDeploymentCleanup);
+
+  const handleDeploymentTerminalTicket = (req: any) => {
+    const p = getDeploymentEntity(req, req.params.id, true);
+    if (p.status !== 'running' || !p.name) {
+      throw httpError(400, 'Deployment is not running');
+    }
+    const issued = issueTerminalTicket({
+      targetKind: 'deployment',
+      targetId: p.id,
+      userId: ctx.user(req).id,
+      deviceId: req.device.id
+    });
+    const prefix = req.url?.startsWith('/api/previews/') ? 'previews' : 'deployments';
+    return {
+      ticket: issued.ticket,
+      expiresAt: issued.expiresAt,
+      wsPath: `/api/${prefix}/${p.id}/terminal`
+    };
+  };
+  app.post('/api/deployments/:id/terminal-ticket', handleDeploymentTerminalTicket);
+  app.post('/api/previews/:id/terminal-ticket', handleDeploymentTerminalTicket);
 
   // External host integrations are deliberately separate from app releases and previews.
   app.post('/api/external-deployments', (req) => {

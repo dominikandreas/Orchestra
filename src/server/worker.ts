@@ -10,6 +10,7 @@ import { protectExtensionProviderRegistrations,runtime,usable,isCliProvider,isCl
 import { attachAgyBridge,createAgyToolBridge,type AgyToolSpec,type AgyTurnBridge } from './agy-bridge.js';
 import { loadRuleTemplate } from './assistant-rules.js';
 import { startSandbox,stopSandbox,dockerExec } from './docker.js';
+import { defaultSandboxImage } from './sandbox-image.js';
 import { proposeAction } from './admin-control.js';
 import { workerCall } from './owner-client.js';
 // Worker mutations are routed through the owner IPC when this process was spawned
@@ -83,7 +84,7 @@ try {
   isCliJob=true;
   checkConnection(true);
  }
- await startSandbox(container,job.path,repo.image,['review','test'].includes(job.kind)||!!job.deploymentId,{cacheKey:repo.self?'self':repo.id});send('notice','Isolated workspace ready');
+ const sandboxImage=repo.image||defaultSandboxImage();const sandboxInfo=await startSandbox(container,job.path,sandboxImage,['review','test'].includes(job.kind)||!!job.deploymentId,{cacheKey:repo.self?'self':repo.id});send('sandbox_info',{image:sandboxImage,imageId:sandboxInfo?.imageId});send('notice','Isolated workspace ready');
  checkConnection(isCliJob);
  const resources=(job.deploymentId||job.kind==='test')?[]:all('resources').filter(x=>(!x.projectId||x.projectId===repo.projectId)&&x.active);
  const {promptSection,skillSection,indexedSkills}=formatPromptsAndSkills(resources,{hasSkillTool:!job.deploymentId&&job.kind!=='test',includeSkillsInlineMaxChars:1200,totalSkillBudgetChars:3600});

@@ -17,6 +17,7 @@ export interface MaintenancePolicy {
   releaseWorktreeDays: number;
   releaseRecordRetentionDays: number;
   stoppedDeploymentHours: number;
+  stoppedConsoleHours: number;
   jobRecordRetentionDays: number;
   auditRetentionDays: number;
   operationalLogRetentionDays: number;
@@ -38,6 +39,7 @@ export const DEFAULT_MAINTENANCE_POLICY: MaintenancePolicy = {
   releaseWorktreeDays: 3,
   releaseRecordRetentionDays: 30,
   stoppedDeploymentHours: 24,
+  stoppedConsoleHours: 24,
   jobRecordRetentionDays: 30,
   auditRetentionDays: 90,
   operationalLogRetentionDays: 30,
@@ -59,6 +61,7 @@ export const maintenancePolicySchema = z.object({
   releaseWorktreeDays: z.number().min(0).max(3650).optional(),
   releaseRecordRetentionDays: z.number().min(1).max(3650).optional(),
   stoppedDeploymentHours: z.number().min(0).max(8760).optional(),
+  stoppedConsoleHours: z.number().min(0).max(8760).optional(),
   jobRecordRetentionDays: z.number().min(1).max(3650).optional(),
   auditRetentionDays: z.number().min(1).max(3650).optional(),
   operationalLogRetentionDays: z.number().min(1).max(3650).optional(),
@@ -76,6 +79,7 @@ export interface MaintenanceCounts {
   releasesWorktreesPruned: number;
   releasesRecordsPruned: number;
   deploymentsPruned: number;
+  consolesPruned: number;
   previewGrantsPurged: number;
   invitesPurged: number;
   approvalsPurged: number;
@@ -119,6 +123,7 @@ export interface MaintenanceStatus {
     branchesPruned: number;
     releasesPruned: number;
     deploymentsPruned: number;
+    consolesPruned: number;
     jobsPurged: number;
     recordsPurged: number;
     eventsCompacted: number;
@@ -183,6 +188,7 @@ export function emptyCounts(dbBytesBefore = 0): MaintenanceCounts {
     releasesWorktreesPruned: 0,
     releasesRecordsPruned: 0,
     deploymentsPruned: 0,
+    consolesPruned: 0,
     previewGrantsPurged: 0,
     invitesPurged: 0,
     approvalsPurged: 0,
@@ -228,6 +234,7 @@ export function emptyStatus(running = false, nextRunAt: string | null = null): M
       branchesPruned: 0,
       releasesPruned: 0,
       deploymentsPruned: 0,
+      consolesPruned: 0,
       jobsPurged: 0,
       recordsPurged: 0,
       eventsCompacted: 0,
@@ -379,6 +386,7 @@ export function hasActiveExecution(): boolean {
   if (all('workspaceTurns').some((t) => ['queued', 'running'].includes(t.status))) return true;
   if (all('releases').some((r) => r.status === 'building')) return true;
   if (all('externalOperations').some((op) => op.status === 'running')) return true;
+  if (all('consoles').some((c) => c.status === 'starting')) return true;
   return false;
 }
 

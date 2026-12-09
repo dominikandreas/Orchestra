@@ -322,6 +322,7 @@ export async function pruneDbRecordsPass(
   // 5. Purge old terminal/archived jobs past jobRecordRetentionDays
   const protectedJobIds = new Set<string>();
   for (const d of all('deployments')) if (d.jobId) protectedJobIds.add(d.jobId);
+  for (const c of all('consoles')) if (c.jobId) protectedJobIds.add(c.jobId);
   for (const ext of all('externalDeployments')) if (ext.jobId) protectedJobIds.add(ext.jobId);
   for (const p of all('changePipelines')) if (p.currentJobId) protectedJobIds.add(p.currentJobId);
 

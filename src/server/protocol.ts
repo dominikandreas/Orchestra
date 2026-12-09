@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import { get, canProject, admin, GLOBAL_WORKSPACE_PROJECT_ID, type Row } from './store.js';
+import { get, canOperate, canProject, admin, GLOBAL_WORKSPACE_PROJECT_ID, type Row } from './store.js';
 
 export const SUMMARY_PROMPT_LIMIT = 300;
 export const SUMMARY_RESOURCE_PREVIEW_LIMIT = 300;
@@ -512,6 +512,10 @@ export function isChangeVisibleToUser(ev: any, userId: string): Row | undefined 
  }
  if (WORKSPACE_SCOPED_KINDS.has(ev.kind)) {
   if (!ev.projectId || !hasProjectAccess(ev.projectId)) return undefined;
+  return u;
+ }
+ if (ev.kind === 'consoles') {
+  if (!ev.projectId || !get('projects', ev.projectId) || !canOperate(u, ev.projectId)) return undefined;
   return u;
  }
  if (ev.kind === 'workspaceMigrations') {

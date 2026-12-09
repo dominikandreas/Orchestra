@@ -1,4 +1,5 @@
 import { recoverAdminActions } from './admin-control.js';
+import { clearConsoleLastUsed } from './consoles.js';
 import { clearDeploymentLastUsed } from './deployments.js';
 import { DATA_MIGRATIONS } from './data-migrations.js';
 import { stopSandbox } from './docker.js';
@@ -78,6 +79,34 @@ export async function recoverStartupState(options?: StartupRecoveryOptions): Pro
         if (!alive) {
           put('deployments', { id: d.id, status: 'stopped', error: 'Deployment container stopped during restart' });
           clearDeploymentLastUsed(d.id);
+        }
+      })
+    );
+  }
+
+  const startingConsoles = all('consoles').filter((c) => c.status === 'starting');
+  if (startingConsoles.length > 0) {
+    await Promise.allSettled(
+      startingConsoles.map(async (c) => {
+        await Promise.allSettled([
+          stopSandbox(`relay-console-${c.id}`).catch(() => {}),
+          ...(c.name ? [stopSandbox(c.name).catch(() => {})] : [])
+        ]);
+        put('consoles', { id: c.id, status: 'failed', port: null, error: 'Console startup interrupted' });
+        clearConsoleLastUsed(c.id);
+      })
+    );
+  }
+
+  const runningConsoles = all('consoles').filter((c) => c.status === 'running');
+  if (runningConsoles.length > 0) {
+    const inspectRunning = options?.inspectContainerRunning || defaultInspectContainerRunning;
+    await Promise.allSettled(
+      runningConsoles.map(async (c) => {
+        const alive = await inspectRunning(c.name || '');
+        if (!alive) {
+          put('consoles', { id: c.id, status: 'stopped', port: null, error: 'Console container stopped during restart' });
+          clearConsoleLastUsed(c.id);
         }
       })
     );

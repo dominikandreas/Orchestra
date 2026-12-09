@@ -3,7 +3,17 @@ import { tlsCertPath } from '../env.js';
 import httpProxy from 'http-proxy';
 import { isServiceWorkerScriptRequest, previewOriginConfig } from '../preview-origin.js';
 import { UUID_REGEX, getPreviewOriginUrl, isSameOriginPreviewAllowed, SAME_ORIGIN_BLOCKED_MESSAGE, SAME_ORIGIN_RETIRED_MESSAGE } from './lifecycle.js';
-import { parseCookies, stripOrchestraCookies, authorizeDeployment, claimGrant, sendOpenPageResponse, sendPlainError, handleClaimRequest } from './auth.js';
+import {
+  authorizeConsoleRequest,
+  authorizeDeployment,
+  claimGrant,
+  handleClaimRequest,
+  parseCookies,
+  sendOpenPageResponse,
+  sendPlainError,
+  stripOrchestraCookies
+} from './auth.js';
+
 export function createDeploymentProxy() {
   const proxy = httpProxy.createProxyServer({ ws: true });
   // Requests proxied for a per-deployment origin (scripts allowed; own origin only).
@@ -90,6 +100,7 @@ const ORCHESTRA_DASHBOARD_PAGES = new Set([
   '/work',
   '/jobs',
   '/previews',
+  '/consoles',
   '/home',
   '/chat',
   '/project',
@@ -120,7 +131,9 @@ function getRefererPath(req: http.IncomingMessage): string {
     const referer = new URL(req.headers.referer || '');
     if (!validRequestOrigin(req, referer.origin, false)) return '';
     return referer.pathname;
-  } catch { return ''; }
+  } catch {
+    return '';
+  }
 }
 
 // Browsers send Origin on WebSocket upgrades. Never use a client-supplied Host
@@ -143,7 +156,9 @@ function validRequestOrigin(req: http.IncomingMessage, origin: string, isolated:
     const scheme = tlsCertPath() ? 'https:' : 'http:';
     const expected = new URL(`${scheme}//${host}`);
     return parsed.origin === expected.origin;
-  } catch { return false; }
+  } catch {
+    return false;
+  }
 }
 
 export function registerDeploymentIngress(app: any) {
@@ -158,15 +173,17 @@ export function registerDeploymentIngress(app: any) {
     const url = req.url || rawReq.url || '/';
     const isSecure = Boolean(tlsCertPath() || req.headers['x-forwarded-proto'] === 'https');
 
-    const match = url.match(/^\/(?:deployment|preview)\/([^/?#]+)(?:([/?#].*)|$)/);
+    const match = url.match(/^\/(deployment|preview|console)\/([^/?#]+)(?:([/?#].*)|$)/);
     if (match) {
-      const deploymentId = match[1];
-      const rest = match[2] || '';
-      const prefix = url.startsWith('/deployment') ? '/deployment' : '/preview';
+      const kindPrefix = match[1] as 'deployment' | 'preview' | 'console';
+      const targetId = match[2];
+      const rest = match[3] || '';
+      const prefix = `/${kindPrefix}`;
+      const expectedKind = kindPrefix === 'console' ? 'console' : 'deployment';
 
-      if (!UUID_REGEX.test(deploymentId)) {
+      if (!UUID_REGEX.test(targetId)) {
         reply.hijack();
-        sendPlainError(rawRes, 400, 'Invalid deployment ID');
+        sendPlainError(rawRes, 400, expectedKind === 'console' ? 'Invalid console ID' : 'Invalid deployment ID');
         return;
       }
 
@@ -184,15 +201,15 @@ export function registerDeploymentIngress(app: any) {
       if (rest === '/open' || rest.startsWith('/open?')) {
         reply.hijack();
         sendOpenPageResponse(rawRes, {
-          deploymentId,
-          kind: prefix === '/preview' ? 'preview' : 'deployment'
+          deploymentId: targetId,
+          kind: kindPrefix
         });
         return;
       }
 
       if (rest === '/claim' && req.method === 'POST') {
         reply.hijack();
-        await handleClaimRequest(rawReq, rawRes, deploymentId, isSecure);
+        await handleClaimRequest(rawReq, rawRes, targetId, isSecure, expectedKind);
         return;
       }
 
@@ -201,12 +218,12 @@ export function registerDeploymentIngress(app: any) {
         const params = new URLSearchParams(url.slice(qIdx + 1));
         const directToken = params.get('token') || params.get('grant');
         if (directToken) {
-          const cookies = claimGrant(deploymentId, directToken, isSecure);
+          const cookies = claimGrant(targetId, directToken, isSecure, expectedKind);
           if (cookies) {
             params.delete('token');
             params.delete('grant');
             const rem = params.toString();
-            const clean = `${prefix}/${deploymentId}/${rem ? `?${rem}` : ''}`;
+            const clean = `${prefix}/${targetId}/${rem ? `?${rem}` : ''}`;
             reply.hijack();
             rawRes.setHeader('Set-Cookie', cookies);
             rawRes.writeHead(302, { Location: clean });
@@ -218,16 +235,18 @@ export function registerDeploymentIngress(app: any) {
 
       if (!rest) {
         reply.hijack();
-        rawRes.writeHead(302, { Location: `${prefix}/${deploymentId}/` });
+        rawRes.writeHead(302, { Location: `${prefix}/${targetId}/` });
         rawRes.end();
         return;
       }
 
-      const p = authorizeDeployment(rawReq, deploymentId);
+      const p = expectedKind === 'console' ? authorizeConsoleRequest(rawReq, targetId) : authorizeDeployment(rawReq, targetId);
       if (!p) {
         reply.hijack();
         rawRes.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8' });
-        rawRes.end('<title>Unauthorized</title><p style="font-family:sans-serif;padding:24px;color:#c9d1d9;background:#0d1117">Access denied. Open this deployment from the Orchestra dashboard.</p>');
+        rawRes.end(
+          `<title>Unauthorized</title><p style="font-family:sans-serif;padding:24px;color:#c9d1d9;background:#0d1117">Access denied. Open this ${expectedKind} from the Orchestra dashboard.</p>`
+        );
         return;
       }
 
@@ -238,42 +257,44 @@ export function registerDeploymentIngress(app: any) {
       rawReq.url = targetPath;
       proxy.web(rawReq, rawRes, p.port, {
         isSecure,
-        forwardedPrefix: `${prefix}/${deploymentId}`
+        forwardedPrefix: `${prefix}/${targetId}`
       });
       return;
     }
 
     if (!url.startsWith('/api/') && !dashboardIngressRetired()) {
       const refPath = getRefererPath(rawReq);
-      const refMatch = refPath.match(/\/(?:deployment|preview)\/([^/?#]+)/);
+      const refMatch = refPath.match(/\/(deployment|preview|console)\/([^/?#]+)/);
       const cookies = parseCookies(rawReq.headers.cookie);
 
-      // Determine deployment ID:
-      // 1. Direct referer containing /deployment/:id or /preview/:id
-      // 2. Active deployment cookie (relay_active_deployment / relay_active_preview).
-      // Do not infer identity from a process-global path cache: unrelated users
-      // and deployments commonly request the same asset paths.
-      let deploymentId = refMatch ? refMatch[1] : undefined;
-      if (!deploymentId) {
-        deploymentId = cookies['relay_active_deployment'] || cookies['relay_active_preview'];
+      let targetKind: 'deployment' | 'console' = 'deployment';
+      let targetId: string | undefined;
+      if (refMatch) {
+        targetKind = refMatch[1] === 'console' ? 'console' : 'deployment';
+        targetId = refMatch[2];
+      } else if (cookies['relay_active_console']) {
+        targetKind = 'console';
+        targetId = cookies['relay_active_console'];
+      } else {
+        targetId = cookies['relay_active_deployment'] || cookies['relay_active_preview'];
       }
 
-      if (deploymentId && UUID_REGEX.test(deploymentId)) {
+      if (targetId && UUID_REGEX.test(targetId)) {
         const isOrchestraDashboard = isOrchestraDashboardPath(url);
         const refIsOrchestraDashboard = refPath ? isOrchestraDashboardPath(refPath) : false;
         const isOrchestraAsset = url.startsWith('/assets/') && (refIsOrchestraDashboard || !refPath);
 
-        // Only proxy if this is NOT an internal Orchestra dashboard navigation or bundle asset request
         if (!isOrchestraDashboard && !isOrchestraAsset) {
+          const authFn = () => (targetKind === 'console' ? authorizeConsoleRequest(rawReq, targetId) : authorizeDeployment(rawReq, targetId));
           if (!isSameOriginPreviewAllowed()) {
-            if (refMatch || authorizeDeployment(rawReq, deploymentId)) {
+            if (refMatch || authFn()) {
               reply.hijack();
               sendPlainError(rawRes, 403, SAME_ORIGIN_BLOCKED_MESSAGE);
               return;
             }
             return;
           }
-          const p = authorizeDeployment(rawReq, deploymentId);
+          const p = authFn();
           if (p) {
             reply.hijack();
             proxy.web(rawReq, rawRes, p.port, { isSecure });
@@ -286,6 +307,10 @@ export function registerDeploymentIngress(app: any) {
 
   if (app.server) {
     app.server.on('upgrade', (req: http.IncomingMessage, socket: any, head: Buffer) => {
+      const reqPathname = (req.url || '/').split('?')[0];
+      if (/^\/api\/(?:consoles|deployments|previews)\/[^/?#]+\/terminal$/.test(reqPathname)) {
+        return;
+      }
       if (dashboardIngressRetired()) {
         socket.write(`HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n${SAME_ORIGIN_RETIRED_MESSAGE}\n`);
         socket.destroy();
@@ -296,26 +321,39 @@ export function registerDeploymentIngress(app: any) {
         socket.destroy();
         return;
       }
-      if (!validDeploymentWebSocketOrigin(req, false)) { socket.destroy(); return; }
-      let deploymentId: string | undefined;
-      const match = req.url?.match(/^\/(?:deployment|preview)\/([^/?#]+)(?:[/?#]|$)/);
-      if (match) {
-        deploymentId = match[1];
-        const prefix = req.url!.startsWith('/deployment') ? '/deployment' : '/preview';
-        req.url = req.url!.slice(`${prefix}/${deploymentId}`.length) || '/';
-      } else {
-        const refMatch = getRefererPath(req).match(/\/(?:deployment|preview)\/([^/?#]+)/);
-        if (refMatch) deploymentId = refMatch[1];
-        if (!deploymentId) {
-          const cookies = parseCookies(req.headers.cookie);
-          deploymentId = cookies['relay_active_deployment'] || cookies['relay_active_preview'];
-        }
-      }
-      if (!deploymentId || !UUID_REGEX.test(deploymentId)) {
+      if (!validDeploymentWebSocketOrigin(req, false)) {
         socket.destroy();
         return;
       }
-      const p = authorizeDeployment(req, deploymentId);
+      let targetKind: 'deployment' | 'console' = 'deployment';
+      let targetId: string | undefined;
+      const match = req.url?.match(/^\/(deployment|preview|console)\/([^/?#]+)(?:[/?#]|$)/);
+      if (match) {
+        const kindPrefix = match[1];
+        targetKind = kindPrefix === 'console' ? 'console' : 'deployment';
+        targetId = match[2];
+        const prefix = `/${kindPrefix}`;
+        req.url = req.url!.slice(`${prefix}/${targetId}`.length) || '/';
+      } else {
+        const refMatch = getRefererPath(req).match(/\/(deployment|preview|console)\/([^/?#]+)/);
+        if (refMatch) {
+          targetKind = refMatch[1] === 'console' ? 'console' : 'deployment';
+          targetId = refMatch[2];
+        } else {
+          const cookies = parseCookies(req.headers.cookie);
+          if (cookies['relay_active_console']) {
+            targetKind = 'console';
+            targetId = cookies['relay_active_console'];
+          } else {
+            targetId = cookies['relay_active_deployment'] || cookies['relay_active_preview'];
+          }
+        }
+      }
+      if (!targetId || !UUID_REGEX.test(targetId)) {
+        socket.destroy();
+        return;
+      }
+      const p = targetKind === 'console' ? authorizeConsoleRequest(req, targetId) : authorizeDeployment(req, targetId);
       if (!p) {
         socket.destroy();
         return;
@@ -329,8 +367,3 @@ export function registerDeploymentIngress(app: any) {
     proxy.close();
   });
 }
-
-// ---------------------------------------------------------------------------
-// Per-deployment origins (ORCHESTRA_PREVIEW_BASE_DOMAIN / ORCHESTRA_PREVIEW_BASE_URL)
-// ---------------------------------------------------------------------------
-

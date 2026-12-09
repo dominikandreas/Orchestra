@@ -48,6 +48,8 @@ export interface ApiJob extends ApiRow {
   deploymentId?: string;
   path?: string;
   worktreePruned?: boolean;
+  image?: string;
+  imageId?: string;
   error?: string;
   [key: string]: unknown;
 }
@@ -74,6 +76,30 @@ export interface ApiRepo extends ApiRow {
   model?: string;
   thinkingLevel?: ThinkingLevel;
   authorId?: string;
+  [key: string]: unknown;
+}
+
+export interface ApiConsole extends ApiRow {
+  projectId?: string;
+  repoId?: string;
+  changeId?: string;
+  jobId?: string;
+  userId?: string;
+  branch?: string;
+  sha?: string;
+  customName?: string | null;
+  name?: string;
+  path?: string;
+  image?: string;
+  imageId?: string;
+  networkMode?: 'bridge' | 'none' | string;
+  publishPort?: number | null;
+  port?: number | null;
+  lifetimeMinutes?: number;
+  lastUsed?: number;
+  status?: 'starting' | 'running' | 'stopped' | 'failed' | string;
+  error?: string | null;
+  lastCreatedChangeId?: string | null;
   [key: string]: unknown;
 }
 

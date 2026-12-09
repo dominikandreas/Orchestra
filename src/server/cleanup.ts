@@ -3,6 +3,7 @@ import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { all, del, deleteEventsForJob, get, put, dataDir, type Row } from './store.js';
 import { detachWorktreesOnBranch, git, locked, worktreeBranchName } from './git.js';
+import { removeConsole } from './consoles.js';
 import { removeDeployment } from './deployments.js';
 import { sanitizeCacheKey, stopSandbox } from './docker.js';
 import { memoryRoot } from './workspace-data.js';
@@ -175,6 +176,13 @@ export async function deleteChangeCascade(change: Row): Promise<void> {
   for (const j of all('jobs').filter((x) => x.changeId === change.id)) {
     put('jobs', { id: j.id, changeId: null });
   }
+  for (const con of all('consoles').filter((x) => x.lastCreatedChangeId === change.id || x.changeId === change.id)) {
+    put('consoles', {
+      id: con.id,
+      ...(con.lastCreatedChangeId === change.id ? { lastCreatedChangeId: null } : {}),
+      ...(con.changeId === change.id ? { changeId: null } : {})
+    });
+  }
   pruneWatchTargets('pipelineIds', change.id);
 
   const repo = change.repoId ? get('repos', change.repoId) : undefined;
@@ -218,6 +226,9 @@ async function deleteExternalDeploymentCascade(ext: Row): Promise<void> {
 export async function deleteRepoCascade(repo: Row): Promise<void> {
   for (const dep of all('deployments').filter((d) => d.repoId === repo.id)) {
     await removeDeployment(dep.id).catch(() => {});
+  }
+  for (const con of all('consoles').filter((c) => c.repoId === repo.id)) {
+    await removeConsole(con.id).catch(() => {});
   }
   for (const ext of all('externalDeployments').filter((x) => x.repoId === repo.id)) {
     await deleteExternalDeploymentCascade(ext);
@@ -310,9 +321,19 @@ export async function deleteProjectCascade(project: Row): Promise<void> {
   for (const dep of all('deployments').filter((d) => d.projectId === project.id)) {
     await removeDeployment(dep.id).catch(() => {});
   }
+  for (const con of all('consoles').filter((c) => c.projectId === project.id)) {
+    await removeConsole(con.id).catch(() => {});
+  }
   for (const g of all('previewGrants')) {
     const dep = g.deploymentId ? get('deployments', g.deploymentId) : undefined;
-    if (g.projectId === project.id || (!dep && g.deploymentProjectId === project.id)) del('previewGrants', g.id);
+    const con = g.consoleId ? get('consoles', g.consoleId) : undefined;
+    if (
+      g.projectId === project.id ||
+      (!dep && g.deploymentProjectId === project.id) ||
+      (!con && g.consoleProjectId === project.id)
+    ) {
+      del('previewGrants', g.id);
+    }
   }
   for (const ext of all('externalDeployments').filter((x) => x.projectId === project.id)) {
     await deleteExternalDeploymentCascade(ext);

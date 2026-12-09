@@ -18,11 +18,12 @@
 import { connect, createServer, type Server, type Socket } from 'node:net';
 import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { all, canOperate, del, event, get, issueInvite, put, transaction } from './store.js';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { all, canOperate, decrypt, del, encrypt, event, get, issueInvite, put, transaction } from './store.js';
 import { proposeAction } from './admin-control.js';
 import { saveConnectionDraft } from './external.js';
 import { revokeJobCapability, verifyJobCapability } from './owner-caps.js';
+import { usable } from './providers.js';
 import { MAX_IPC_LINE, CLI_TOKEN_FILE } from './owner-client.js';
 
 export { CLI_TOKEN_FILE };
@@ -33,16 +34,153 @@ function safeEqual(a: string, b: string): boolean {
   return ab.length === bb.length && timingSafeEqual(ab, bb);
 }
 
-type JobOp = 'ping' | 'putResource' | 'putWorkflow' | 'proposeHostAction' | 'proposeConnectionDraft' | 'jobEvent';
-const JOB_OPS: ReadonlySet<string> = new Set<JobOp>(['ping', 'putResource', 'putWorkflow', 'proposeHostAction', 'proposeConnectionDraft', 'jobEvent']);
+type JobOp = 'ping' | 'putResource' | 'putWorkflow' | 'proposeHostAction' | 'proposeConnectionDraft' | 'jobEvent' | 'credentialLease' | 'credentialCommit' | 'credentialRelease' | 'credentialDelete';
+const JOB_OPS: ReadonlySet<string> = new Set<JobOp>(['ping', 'putResource', 'putWorkflow', 'proposeHostAction', 'proposeConnectionDraft', 'jobEvent', 'credentialLease', 'credentialCommit', 'credentialRelease', 'credentialDelete']);
 type CliOp = 'ping' | 'invite' | 'recover' | 'revokeDevice' | 'listUsers';
 const CLI_OPS: ReadonlySet<string> = new Set<CliOp>(['ping', 'invite', 'recover', 'revokeDevice', 'listUsers']);
 
 const JOB_EVENT_TYPES: ReadonlySet<string> = new Set(['notice', 'action_proposed', 'warning']);
 
-function jobOp(capJobId: string, op: string, args: any): unknown {
+// Worker credential mutations (OAuth refresh persistence, login/logout) run
+// through a lease so a read-only worker never writes SQLite directly, while
+// serialized read/modify/write semantics are preserved without sending
+// callbacks over IPC:
+//   1. credentialLease — the owner takes the per-connection lock and returns
+//      the current credential plus a single-use lease token (fail-fast 409
+//      while another lease is live; the worker retries with backoff).
+//   2. The worker runs its modify callback locally (including any network
+//      refresh) against the leased base credential.
+//   3. credentialCommit — the owner verifies the lease is still live and the
+//      base is unchanged (a newer credential is never overwritten), persists
+//      the update, and releases the lock. A changed base fails with 409/410
+//      so the worker retries from a fresh lease; its callback then observes
+//      the fresh credential, mirroring double-checked locking.
+// credentialRelease drops a lease without writing; credentialDelete serializes
+// a logout against live leases. Leases expire so crashed workers cannot wedge
+// a connection. Every rejection carries a fixed message with ids only — never
+// credential material.
+const CREDENTIAL_LEASE_TTL_MS = 120000;
+const credentialLockKey = (connectionId: string) => `credential:${connectionId}`;
+const credentialBaseHash = (secret: unknown) => !secret ? '' : createHash('sha256').update(String(secret), 'utf8').digest('hex');
+
+function credentialScope(cap: JobCapability, args: any): { connection: any } {
+ const connectionId = String(args?.connectionId || '');
+ const providerId = String(args?.providerId || '');
+ if (!connectionId || connectionId.length > 200) throw Object.assign(Error('Connection required'), { statusCode: 400 });
+ // Bound to the capability's own connection: a worker cannot touch any other connection.
+ if (!cap.connectionId || connectionId !== cap.connectionId) throw Object.assign(Error('Stale or cross-job request rejected'), { statusCode: 403 });
+ const job = get('jobs', cap.jobId);
+ if (!job || job.connectionId !== connectionId) throw Object.assign(Error('Stale or cross-job request rejected'), { statusCode: 403 });
+ const jobAuthor = get('users', job.authorId);
+ if (!jobAuthor || jobAuthor.disabled || !job.projectId || !get('projects', job.projectId) || !canOperate(jobAuthor, job.projectId)) {
+  throw Object.assign(Error('Job owner access was revoked'), { statusCode: 403 });
+ }
+ // Live connection access: a revoked, unshared or disconnected connection stops worker writes.
+ const connection = usable(connectionId, job.authorId, job.projectId);
+ if (!connection) throw Object.assign(Error('Connection is missing or access was revoked'), { statusCode: 403 });
+ if (!providerId || providerId !== connection.provider) throw Object.assign(Error('Credential provider mismatch'), { statusCode: 403 });
+ return { connection };
+}
+
+function credentialLease(cap: JobCapability, args: any): unknown {
+ const { connection } = credentialScope(cap, args);
+ return transaction(() => {
+  const key = credentialLockKey(connection.id);
+  const live = get('locks', key);
+  if (live && Number(live.expires) > Date.now()) throw Object.assign(Error('Credential is busy; retry shortly'), { statusCode: 409 });
+  const leaseId = randomBytes(16).toString('hex');
+  const secret = connection.secret ? String(connection.secret) : '';
+  put('locks', { id: key, owner: leaseId, expires: Date.now() + CREDENTIAL_LEASE_TTL_MS, jobId: cap.jobId, baseHash: credentialBaseHash(secret) });
+  let credential: unknown = null;
+  try {
+   credential = secret ? decrypt(secret) : null;
+  } catch {
+   throw Object.assign(Error('Credential store is unavailable'), { statusCode: 500 });
+  }
+  return { leaseId, expiresAt: Date.now() + CREDENTIAL_LEASE_TTL_MS, credential };
+ });
+}
+
+function isStorableCredential(v: unknown): boolean {
+ if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+ const t = (v as any).type;
+ return t === 'api_key' || t === 'oauth';
+}
+
+function credentialCommit(cap: JobCapability, args: any): unknown {
+ const { connection } = credentialScope(cap, args);
+ const leaseId = String(args?.leaseId || '');
+ const changed = args?.changed === true;
+ const next = args?.next ?? null;
+ if (!leaseId) throw Object.assign(Error('Credential lease expired or revoked; retry the operation'), { statusCode: 410 });
+ if (changed && !isStorableCredential(next)) throw Object.assign(Error('Credential update is invalid'), { statusCode: 400 });
+ return transaction(() => {
+  const key = credentialLockKey(connection.id);
+  const lock = get('locks', key);
+  if (!lock || lock.owner !== leaseId || lock.jobId !== cap.jobId || Number(lock.expires) <= Date.now()) {
+   throw Object.assign(Error('Credential lease expired or revoked; retry the operation'), { statusCode: 410 });
+  }
+  const current = get('connections', connection.id);
+  if (!current) throw Object.assign(Error('Connection revoked'), { statusCode: 410 });
+  const currentSecret = current.secret ? String(current.secret) : '';
+  if (credentialBaseHash(currentSecret) !== String(lock.baseHash || '')) {
+   throw Object.assign(Error('Credential changed since lease; retry the operation'), { statusCode: 409 });
+  }
+  let currentCredential: unknown = null;
+  try {
+   currentCredential = currentSecret ? decrypt(currentSecret) : null;
+  } catch {
+   throw Object.assign(Error('Credential store is unavailable'), { statusCode: 500 });
+  }
+  if (changed && next) {
+   // Never overwrite a newer credential: an OAuth result must extend expiry
+   // beyond what is stored; any concurrent change already failed above.
+   const cc: any = currentCredential;
+   const nx: any = next;
+   if (cc?.type === 'oauth' && nx?.type === 'oauth' && Number(cc.expires) > Number(nx.expires)) {
+    throw Object.assign(Error('Credential changed since lease; retry the operation'), { statusCode: 409 });
+   }
+   put('connections', { ...current, secret: encrypt(next), status: 'connected' });
+  }
+  if (get('locks', key)?.owner === leaseId) del('locks', key);
+  return { credential: changed && next ? next : currentCredential, changed: Boolean(changed && next) };
+ });
+}
+
+function credentialRelease(cap: JobCapability, args: any): unknown {
+ const { connection } = credentialScope(cap, args);
+ const leaseId = String(args?.leaseId || '');
+ if (!leaseId) return { ok: true };
+ return transaction(() => {
+  const key = credentialLockKey(connection.id);
+  const lock = get('locks', key);
+  // Only the lease holder may release; anything else is a no-op so a worker
+  // whose lease expired (or was never granted) cannot disturb the new holder.
+  if (lock && lock.owner === leaseId && lock.jobId === cap.jobId) del('locks', key);
+  return { ok: true };
+ });
+}
+
+function credentialDelete(cap: JobCapability, args: any): unknown {
+ const { connection } = credentialScope(cap, args);
+ return transaction(() => {
+  const live = get('locks', credentialLockKey(connection.id));
+  if (live && Number(live.expires) > Date.now()) throw Object.assign(Error('Credential is busy; retry shortly'), { statusCode: 409 });
+  const current = get('connections', connection.id);
+  if (!current) throw Object.assign(Error('Connection revoked'), { statusCode: 410 });
+  put('connections', { ...current, secret: null, status: 'disconnected' });
+  return { ok: true };
+ });
+}
+
+function jobOp(cap: JobCapability, op: string, args: any): unknown {
   if (!JOB_OPS.has(op)) throw Object.assign(Error(`Unknown job op: ${op}`), { statusCode: 400 });
-  if (op === 'ping') return { ok: true, jobId: capJobId };
+  if (op === 'ping') return { ok: true, jobId: cap.jobId };
+ if (op === 'credentialLease') return credentialLease(cap, args);
+ if (op === 'credentialCommit') return credentialCommit(cap, args);
+ if (op === 'credentialRelease') return credentialRelease(cap, args);
+ if (op === 'credentialDelete') return credentialDelete(cap, args);
+ const capJobId = cap.jobId;
   const job = get('jobs', capJobId);
   if (!job) throw Object.assign(Error('Job not found'), { statusCode: 404 });
   // The capability identifies the execution; live access is re-validated here so
@@ -196,7 +334,7 @@ export async function startOwnerIpc(socketPath: string, cliToken: string): Promi
             if (!cap || cap.jobId !== auth.jobId) {
               throw Object.assign(Error('Stale or cross-job request rejected'), { statusCode: 403 });
             }
-            const result = jobOp(cap.jobId, op, msg?.args);
+            const result = jobOp(cap, op, msg?.args);
             sock.write(JSON.stringify({ id, ok: true, result }) + '\n');
           } else if (auth.kind === 'cli') {
             if (typeof auth.token !== 'string' || !safeEqual(auth.token, cliToken)) {

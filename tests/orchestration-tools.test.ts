@@ -332,16 +332,28 @@ test('selectQueuedJobsToStart enforces per-change exclusion, per-repo mutating c
   [],
  );
 
- // Per-repo mutating cap (default 2): two running mutating jobs block a third on another change.
+ // Per-repo mutating cap defaults to the global cap (4 here): two running mutating jobs
+ // still admit a third on another change; four running block a fifth.
  const twoRunning = [m('a', 'c1'), m('b', 'c2', 'r1', 'implement', '2026-01-01T00:00:02Z')];
  assert.deepEqual(
   jobs.selectQueuedJobsToStart(twoRunning, [m('c', 'c3', 'r1', 'implement', '2026-01-01T00:00:03Z')], 4).map((j) => j.id),
+  ['c'],
+ );
+ const fourRunning = [...twoRunning, m('c', 'c3', 'r1', 'implement', '2026-01-01T00:00:03Z'), m('d', 'c4', 'r1', 'implement', '2026-01-01T00:00:04Z')];
+ // NOTE: maxConcurrent=6 here so the block comes from the per-repo cap (4), not the global cap.
+ assert.deepEqual(
+  jobs.selectQueuedJobsToStart(fourRunning, [m('e', 'c5', 'r1', 'implement', '2026-01-01T00:00:05Z')], 6).map((j) => j.id),
   [],
  );
- // Explicitly raising the cap admits it; other repos are unaffected by r1 saturation.
+ // Explicit env-style override still wins: lowering the cap re-serializes earlier.
  assert.deepEqual(
-  jobs.selectQueuedJobsToStart(twoRunning, [m('c', 'c3', 'r1', 'implement', '2026-01-01T00:00:03Z')], 4, { maxMutatingPerRepo: 3 }).map((j) => j.id),
-  ['c'],
+  jobs.selectQueuedJobsToStart(twoRunning, [m('c', 'c3', 'r1', 'implement', '2026-01-01T00:00:03Z')], 4, { maxMutatingPerRepo: 2 }).map((j) => j.id),
+  [],
+ );
+ // Explicitly raising the cap admits it beyond the default; other repos are unaffected by r1 saturation.
+ assert.deepEqual(
+  jobs.selectQueuedJobsToStart(fourRunning, [m('e', 'c5', 'r1', 'implement', '2026-01-01T00:00:05Z')], 6, { maxMutatingPerRepo: 5 }).map((j) => j.id),
+  ['e'],
  );
  assert.deepEqual(
   jobs.selectQueuedJobsToStart(twoRunning, [m('other', 'c9', 'r2', 'implement', '2026-01-01T00:00:03Z')], 4).map((j) => j.id),
@@ -365,6 +377,26 @@ test('selectQueuedJobsToStart enforces per-change exclusion, per-repo mutating c
   jobs.selectQueuedJobsToStart([m('a', 'c1')], [m('b', 'c2', 'r1', 'implement', '2026-01-01T00:00:02Z')], 1).map((j) => j.id),
   [],
  );
+});
+
+test('maxMutatingPerRepo defaults to the global concurrent-jobs cap unless overridden', () => {
+ const savedGlobal = process.env.ORCHESTRA_MAX_CONCURRENT_JOBS;
+ const savedOverride = process.env.ORCHESTRA_MAX_MUTATING_PER_REPO;
+ const savedRelay = process.env.RELAY_MAX_MUTATING_PER_REPO;
+ try {
+  delete process.env.ORCHESTRA_MAX_MUTATING_PER_REPO;
+  delete process.env.RELAY_MAX_MUTATING_PER_REPO;
+  delete process.env.ORCHESTRA_MAX_CONCURRENT_JOBS;
+  assert.equal(jobs.maxMutatingPerRepo(), 4);
+  process.env.ORCHESTRA_MAX_CONCURRENT_JOBS = '6';
+  assert.equal(jobs.maxMutatingPerRepo(), 6);
+  process.env.ORCHESTRA_MAX_MUTATING_PER_REPO = '2';
+  assert.equal(jobs.maxMutatingPerRepo(), 2);
+ } finally {
+  if(savedGlobal === undefined) delete process.env.ORCHESTRA_MAX_CONCURRENT_JOBS; else process.env.ORCHESTRA_MAX_CONCURRENT_JOBS = savedGlobal;
+  if(savedOverride === undefined) delete process.env.ORCHESTRA_MAX_MUTATING_PER_REPO; else process.env.ORCHESTRA_MAX_MUTATING_PER_REPO = savedOverride;
+  if(savedRelay === undefined) delete process.env.RELAY_MAX_MUTATING_PER_REPO; else process.env.RELAY_MAX_MUTATING_PER_REPO = savedRelay;
+ }
 });
 
 test('docker startSandbox mounts per-scope bun-cache and npm-cache only for writable sandboxes', async () => {

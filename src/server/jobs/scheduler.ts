@@ -105,7 +105,9 @@ export function shouldRunPostJobTests(job:Row):boolean{
  return !job.pipelineId&&!job.deploymentId&&job.kind!=='review'&&job.kind!=='test';
 }
 export function maxMutatingPerRepo():number{
- return Math.max(1,Number(process.env.ORCHESTRA_MAX_MUTATING_PER_REPO??process.env.RELAY_MAX_MUTATING_PER_REPO)||2);
+ const override=Number(process.env.ORCHESTRA_MAX_MUTATING_PER_REPO??process.env.RELAY_MAX_MUTATING_PER_REPO);
+ if(override)return Math.max(1,override);
+ return Math.max(1,Number(process.env.ORCHESTRA_MAX_CONCURRENT_JOBS)||4);
 }
 export function maxConcurrentTests():number{
  return Math.max(1,Number(process.env.ORCHESTRA_MAX_CONCURRENT_TESTS??process.env.RELAY_MAX_CONCURRENT_TESTS)||2);

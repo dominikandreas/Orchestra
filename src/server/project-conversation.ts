@@ -22,11 +22,12 @@ import {
 import {
   access,
   canonicalConversationId,
+  canonicalConversationTitle,
   ensureCanonicalConversationSession,
   scoped
 } from './workspace-data.js';
 
-export { canonicalConversationId, ensureCanonicalConversationSession };
+export { canonicalConversationId, canonicalConversationTitle, ensureCanonicalConversationSession };
 import {
   cancelSession,
   sessionPublic,
@@ -43,7 +44,12 @@ export const projectMessageSchema = z.object({
 
 const IGNORED_STREAM_EVENTS = new Set(['usage', 'status', 'session', 'user', 'context']);
 
-/** A canonical conversation belongs to a project or change, shared across operators and backed by workspaceSessions. */
+/**
+ * A canonical conversation belongs to a project or change, shared across operators and backed by workspaceSessions.
+ * Reads (write=false) never create the backing row: they return the persisted session when one exists and a
+ * transient, non-persisted stub otherwise, so merely viewing a change/project conversation (or its ETag) does not
+ * add a row to CHATS. Writes (write=true, first user message) lazily create the canonical session.
+ */
 export function projectConversationSession(
   userId: string,
   deviceId: string,
@@ -53,7 +59,36 @@ export function projectConversationSession(
 ): Row {
   access(userId, deviceId, projectId, write);
   if (changeId) scoped('changes', changeId, projectId);
-  return ensureCanonicalConversationSession(projectId, changeId, userId);
+  if (write) return ensureCanonicalConversationSession(projectId, changeId, userId);
+  return peekProjectConversationSession(projectId, changeId);
+}
+
+/** Sentinel timestamps for the transient peek stub: fixed so repeated reads of a
+ * virgin conversation return a stable body under the stable missing-row ETag. */
+export const PEEK_STUB_TIMESTAMP = '1970-01-01T00:00:00.000Z';
+
+/** Read-only lookup of the canonical session: returns the persisted row, or a transient stub when none exists. */
+export function peekProjectConversationSession(projectId: string, changeId?: string): Row {
+  const id = canonicalConversationId(projectId, changeId);
+  const existing = get('workspaceSessions', id);
+  if (existing) return existing;
+  const conversationScope = changeId ? 'change' : 'project';
+  return {
+    created: PEEK_STUB_TIMESTAMP,
+    updated: PEEK_STUB_TIMESTAMP,
+    id,
+    projectId,
+    ...(changeId ? { changeId } : {}),
+    conversationScope,
+    agentId: 'orchestra',
+    agentName: 'Orchestra',
+    identity: 'You are Orchestra, the Project Assistant orchestrating subagents, reviews, merges, and deployments.',
+    title: canonicalConversationTitle(projectId, changeId),
+    mode: 'host',
+    permissionMode: 'manual',
+    status: 'idle',
+    thinkingLevel: 'off'
+  } as Row;
 }
 
 export function projectConversationTag(
@@ -63,7 +98,12 @@ export function projectConversationTag(
   changeId?: string,
   view?: string
 ): string {
-  const session = projectConversationSession(userId, deviceId, projectId, changeId, false);
+  access(userId, deviceId, projectId, false);
+  if (changeId) scoped('changes', changeId, projectId);
+  const session = peekProjectConversationSession(projectId, changeId);
+  const persisted = get('workspaceSessions', session.id);
+  // A missing row means a virgin conversation: synthesize a stable ETag without creating the row.
+  if (!persisted) return makeEtag('proj-conv', view || 'full', session.id, 'empty');
   const turns = all('workspaceTurns').filter((t) => t.sessionId === session.id);
   const latestSeq = maxEventSeq(session.id);
   return makeEtag(
@@ -93,7 +133,9 @@ export function projectConversation(
   changeId?: string,
   options: { summary?: boolean } = {}
 ) {
-  const stored = projectConversationSession(userId, deviceId, projectId, changeId, false);
+  access(userId, deviceId, projectId, false);
+  if (changeId) scoped('changes', changeId, projectId);
+  const stored = peekProjectConversationSession(projectId, changeId);
   const pub = sessionPublic(stored);
   const turns = all('workspaceTurns')
     .filter((t) => t.sessionId === stored.id)
@@ -235,7 +277,14 @@ export async function stopProjectConversationTurn(
   projectId: string,
   changeId?: string
 ) {
-  const session = projectConversationSession(userId, deviceId, projectId, changeId, true);
+  // Stop requires write access even when the canonical row was never created: a
+  // read-only operator stopping a virgin conversation must still get a 403, not a
+  // silent {ok:true}. The row itself is never created here (get-only lookup below).
+  access(userId, deviceId, projectId, true);
+  if (changeId) scoped('changes', changeId, projectId);
+  const session = get('workspaceSessions', canonicalConversationId(projectId, changeId));
+  // Stopping a conversation that was never started is a no-op: never create a row on the way out.
+  if (!session) return { ok: true };
   await cancelSession(userId, deviceId, session.id, false);
   return { ok: true };
 }
@@ -269,13 +318,15 @@ export function registerProjectConversationRoutes(app: FastifyInstance) {
 
     app.get(path + '/events', (req: any, reply) => {
       const s = scope(req);
-      const session = projectConversationSession(s.userId, s.deviceId, s.projectId, s.changeId, false);
+      // Resolve the deterministic canonical id without creating the row: merely
+      // subscribing to a change conversation must not add a row to CHATS.
+      const sessionId = canonicalConversationId(s.projectId, s.changeId);
 
       const isAuthorized = () => {
         try {
           access(s.userId, s.deviceId, s.projectId, false);
           if (s.changeId) scoped('changes', s.changeId, s.projectId);
-          return Boolean(get('workspaceSessions', session.id));
+          return true;
         } catch {
           return false;
         }
@@ -289,13 +340,13 @@ export function registerProjectConversationRoutes(app: FastifyInstance) {
         }
         if (!ev || IGNORED_STREAM_EVENTS.has(ev.type)) return;
         const activeTurn = all('workspaceTurns')
-          .filter((t) => t.sessionId === session.id)
+          .filter((t) => t.sessionId === sessionId)
           .sort((a, b) => String(b.created || '').localeCompare(String(a.created || '')))[0];
         const runId = eventTurnId(ev) || activeTurn?.id;
         sse.send(
           {
             runId,
-            sessionId: session.id,
+            sessionId: sessionId,
             seq: ev.seq,
             job: ev.job,
             type: ev.type,
@@ -320,12 +371,12 @@ export function registerProjectConversationRoutes(app: FastifyInstance) {
             return;
           }
         }
-        if (ev.kind === 'workspaceSessions' && ev.id === session.id) {
-          sse.send({ revision: ev.revision, kind: ev.kind, id: ev.id, sessionId: session.id }, 'conversation_update', ev.revision);
+        if (ev.kind === 'workspaceSessions' && ev.id === sessionId) {
+          sse.send({ revision: ev.revision, kind: ev.kind, id: ev.id, sessionId: sessionId }, 'conversation_update', ev.revision);
         } else if (ev.kind === 'workspaceTurns') {
           const turnSessionId = ev.sessionId || get('workspaceTurns', ev.id)?.sessionId;
-          if (turnSessionId === session.id) {
-            sse.send({ revision: ev.revision, kind: ev.kind, id: ev.id, sessionId: session.id }, 'conversation_update', ev.revision);
+          if (turnSessionId === sessionId) {
+            sse.send({ revision: ev.revision, kind: ev.kind, id: ev.id, sessionId: sessionId }, 'conversation_update', ev.revision);
           }
         }
       };
@@ -334,15 +385,15 @@ export function registerProjectConversationRoutes(app: FastifyInstance) {
         reply,
         20000,
         () => {
-          eventBus.off(`event:${session.id}`, onSessionEvent);
+          eventBus.off(`event:${sessionId}`, onSessionEvent);
           eventBus.off('change', onChange);
         },
         isAuthorized
       );
 
-      eventBus.on(`event:${session.id}`, onSessionEvent);
+      eventBus.on(`event:${sessionId}`, onSessionEvent);
       eventBus.on('change', onChange);
-      sse.send({ threadId: session.id, sessionId: session.id }, 'ready');
+      sse.send({ threadId: sessionId, sessionId: sessionId }, 'ready');
     });
 
     app.post(path, (req: any) => {

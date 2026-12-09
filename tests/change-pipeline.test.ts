@@ -1,4 +1,4 @@
-import { test, after } from 'node:test';
+import { test, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -10,7 +10,8 @@ process.env.RELAY_DATA_DIR = dir;
 process.env.ORCHESTRA_DATA_DIR = dir;
 const store = await import('../src/server/store.js');
 const pipeline = await import('../src/server/change-pipeline.js');
-after(async () => { store.db.close(); await rm(dir, { recursive: true, force: true }); });
+const workspaceData = await import('../src/server/workspace-data.js');
+afterAll(async () => { store.db.close(); await rm(dir, { recursive: true, force: true }); });
 
 function fixture(autonomy = 'prepare') {
   const project = store.put('projects', { name: 'Pipeline' });
@@ -60,7 +61,7 @@ test('design/research are read-only, artifacts flow forward, existing source reu
   assert.equal(f.state().stage, 'implement');
   assert.equal(f.job().changeId, f.change.id);
   assert.equal(f.job().sourceBranch, f.change.source);
-  assert.equal(f.job().autonomy, 'prepare');
+  assert.equal(f.job().autonomy, 'auto');
   assert.equal(f.job().connectionId, 'provider');
   assert.equal(f.job().thinkingLevel, 'high');
   assert.equal(f.job().pipelineId, f.change.id);
@@ -77,7 +78,8 @@ test('design/research are read-only, artifacts flow forward, existing source reu
 test('ready evidence becomes paused after either revision changes and pipeline tasks share the change conversation', () => {
   const f=fixture();f.start({ mode: 'fixed' });
   const threadId=f.job().projectThreadId;
-  assert.equal(store.get('workspaceSessions',threadId)!.changeId,f.change.id);
+  assert.equal(threadId, workspaceData.canonicalConversationId(f.change.projectId, f.change.id));
+  assert.equal(store.get('workspaceSessions',threadId), undefined);
   assert.equal(f.job().workspaceSessionId,threadId);
   f.complete();assert.equal(f.job().projectThreadId,threadId);
   f.complete();f.complete();f.review();f.check();
@@ -101,6 +103,14 @@ test('rejecting review and failing tests trigger at most three address/review/te
   assert.match(f.state().reason, /3 repair cycles/);
   assert.equal(f.calls.length, 14);
   f.tick(); assert.equal(f.calls.length, 14);
+});
+
+test('maxRepairCycles 0 blocks repair instead of allowing three cycles', () => {
+  const f = fixture(); f.start({ mode: 'fixed', maxRepairCycles: 0 }); f.complete(); f.complete(); f.complete();
+  f.review('changes_requested'); f.check();
+  assert.equal(f.state().status, 'blocked');
+  assert.match(f.state().reason, /0 repair cycles/);
+  assert.equal(f.state().repairCycles, 0);
 });
 
 test('successful repair reaches ready only after fresh review and tests', () => {
@@ -179,7 +189,7 @@ test('start validates access and settings and caps auto jobs without changing re
   assert.throws(() => pipeline.startChangePipeline(f.change.id, { maxRepairCycles: 100 }, f.user));
   const auto = fixture('auto');
   auto.start({ autonomy: 'auto' });
-  assert.equal(auto.job().autonomy, 'prepare');
+  assert.equal(auto.job().autonomy, 'auto');
   assert.equal(store.get('repos', auto.repo.id)!.autonomy, 'auto');
   pipeline.stopChangePipeline(auto.change.id, auto.user, auto.dependencies);
   f.start(); assert.throws(() => f.start(), /already exists/);
@@ -190,7 +200,7 @@ test('start validates access and settings and caps auto jobs without changing re
 test('real enqueue keeps repository approval gates without running agents', async () => {
   const f = fixture('approve');
   pipeline.startChangePipeline(f.change.id, { autonomy: 'auto' }, f.user);
-  // Isolate implementation dispatch: actual enqueue must cap prepare to the
+  // Isolate implementation dispatch: actual enqueue caps the requested autonomy to the
   // repository's approve policy, independently of the injectable test queue.
   store.put('changePipelines', { id: f.change.id, stage: 'implement' });
   const { enqueue } = await import('../src/server/jobs.js');
@@ -296,4 +306,15 @@ test('resumeChangePipeline to address extends maxRepairCycles in both fixed and 
   assert.equal(adaptive.state().stage, 'address');
   adaptive.complete({ pipelineDecision: { stage: 'test', reason: 'Run tests' } });
   assert.equal(adaptive.state().stage, 'test');
+});
+
+test('pipeline dispatch references the canonical conversation without creating an empty CHATS row', () => {
+  const f = fixture();
+  f.start({ connectionId: 'provider', model: 'model', thinkingLevel: 'high', autonomy: 'auto' });
+  const expected = workspaceData.canonicalConversationId(f.change.projectId, f.change.id);
+  // No workspaceSessions row is created by start/dispatch: nothing empty lands in CHATS.
+  assert.equal(store.get('workspaceSessions', expected), undefined);
+  // Pipeline lineage still points at the deterministic canonical id for lazy creation on first message.
+  assert.equal(f.job().projectThreadId, expected);
+  assert.equal(f.job().workspaceSessionId, expected);
 });

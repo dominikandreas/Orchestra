@@ -1,11 +1,11 @@
-import {test,before,after} from 'node:test';
+import {test,beforeAll,afterAll} from 'bun:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,writeFile,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {DatabaseSync} from 'node:sqlite';
+import {Database} from 'bun:sqlite';
 const dir=await mkdtemp(join(tmpdir(),'external-test-'));process.env.RELAY_DATA_DIR=join(dir,'data');process.env.ORCHESTRA_DATA_DIR=process.env.RELAY_DATA_DIR;
 const store=await import('../src/server/store.js'),git=await import('../src/server/git.js'),external=await import('../src/server/external.js');
 const {createApp}=await import('../src/server/app.js');
@@ -19,8 +19,8 @@ const draft=(d:any,s=spec())=>external.saveConnectionDraft(d.id,s,owner.user);
 const approve=(d:any,c:any)=>external.approveConnection(d.id,c.digest,owner.user);
 const link=()=>store.put('externalDeployments',{projectId:project.id,repoId:repo.id,name:'Fixture',status:'authoring',policy:'manual'});
 async function finish(id:string){for(let i=0;i<400;i++){const o=store.get('externalOperations',id)!;if(!['ready','running'].includes(o.status))return o;await new Promise(r=>setTimeout(r,50))}throw Error('Fixture operation did not finish')}
-before(async()=>{app=await createApp();owner=identity('owner');project=store.put('projects',{name:'External'});viewer=identity('viewer',[project.id]);operator=identity('operator',[project.id]);outsider=identity('operator');await git.command('git',['init','-b','main',source]);await git.git(source,'config','user.name','Tests');await git.git(source,'config','user.email','test@example.com');await writeFile(join(source,'file'),'initial');await git.git(source,'add','.');await git.git(source,'commit','-m','initial');repo=await git.importRepository(source,'Fixture',project.id);sha=await git.git(repo.path,'rev-parse','HEAD');});
-after(async()=>{external.shutdownExternalOperations();await app.close();await rm(dir,{recursive:true,force:true})});
+beforeAll(async()=>{app=await createApp();owner=identity('owner');project=store.put('projects',{name:'External'});viewer=identity('viewer',[project.id]);operator=identity('operator',[project.id]);outsider=identity('operator');await git.command('git',['init','-b','main',source]);await git.git(source,'config','user.name','Tests');await git.git(source,'config','user.email','test@example.com');await writeFile(join(source,'file'),'initial');await git.git(source,'add','.');await git.git(source,'commit','-m','initial');repo=await git.importRepository(source,'Fixture',project.id);sha=await git.git(repo.path,'rev-parse','HEAD');});
+afterAll(async()=>{external.shutdownExternalOperations();await app.close();await rm(dir,{recursive:true,force:true})});
 test('prompt onboarding is admin-only, durable, tracked, and never executes host code',async()=>{
  const payload={repoId:repo.id,name:'Existing service',prompt:'Link only. No restart. Inspect an existing host service.'};
  for(const who of [viewer,operator,outsider])assert.equal((await request('POST','/api/external-deployments',who,payload)).statusCode,403);
@@ -30,7 +30,7 @@ test('prompt onboarding is admin-only, durable, tracked, and never executes host
  assert.equal((await request('POST',`/api/jobs/${j.id}/action`,operator,{action:'resume'})).statusCode,403);
  assert.equal((await request('POST','/api/jobs',owner,{repoId:repo.id,kind:'deployment_connection',title:'Bypass',prompt:'No'})).statusCode,400);
  store.put('jobs',{id:j.id,status:'running'});const c=external.saveConnectionDraft(d.id,spec(),owner.user,j.id);assert.equal(c.jobId,j.id);assert.equal(store.all('externalOperations').length,0);
- const db=new DatabaseSync(join(dir,'data','relay.sqlite'));const row=db.prepare('SELECT data FROM records WHERE kind=? AND id=?').get('externalConnections',c.id) as any;assert.equal(JSON.parse(row.data).digest,c.digest);db.close();
+ const db=new Database(join(dir,'data','relay.sqlite'));const row=db.prepare('SELECT data FROM records WHERE kind=? AND id=?').get('externalConnections',c.id) as any;assert.equal(JSON.parse(row.data).digest,c.digest);db.close();
  store.put('jobs',{id:j.id,status:'cancelled'});assert.throws(()=>external.saveConnectionDraft(d.id,spec(),owner.user,j.id),/no longer current/);
  const state=(await request('GET','/api/state',viewer)).json();assert.ok(state.externalDeployments.some((x:any)=>x.id===d.id));assert.equal((await request('GET','/api/state',outsider)).json().externalDeployments.length,0);
 });

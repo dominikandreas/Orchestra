@@ -21,6 +21,9 @@ function ChangePipeline({id,repo,pipeline,open,onChange}:{id:string,repo?:Item,p
  const [fallback,setFallback]=useState<Item|null>(null);
  const [selection,setSelection]=useState('');
  const [thinking,setThinking]=useState<string|null>(null);
+ const [pipeMode,setPipeMode]=useState('');
+ const [pipeStage,setPipeStage]=useState('');
+ const [pipeAutonomy,setPipeAutonomy]=useState('');
  const [busy,setBusy]=useState(false),[error,setError]=useState('');
  const request=useRef(0);
  const [evidenceDetails,setEvidenceDetails]=useState<Record<string,{loading?:boolean;result?:string;error?:string}>>({});
@@ -63,7 +66,7 @@ function ChangePipeline({id,repo,pipeline,open,onChange}:{id:string,repo?:Item,p
  const act=async(stop=false)=>{
   if(busy)return;setBusy(true);setError('');++request.current;
   try{
-   const result=await api(`/changes/${id}/pipeline${stop?'/stop':''}`,'POST',stop?{}:{connectionId:chosen?.connectionId,model:chosen?.model,thinkingLevel:thinking??repo?.thinkingLevel??'off'});
+   const result=await api(`/changes/${id}/pipeline${stop?'/stop':''}`,'POST',stop?{}:{...(pipeMode?{mode:pipeMode}:{}),...(pipeStage?{initialStage:pipeStage}:{}),...(pipeAutonomy?{autonomy:pipeAutonomy}:{}),connectionId:chosen?.connectionId,model:chosen?.model,thinkingLevel:thinking??repo?.thinkingLevel??'off'});
    ++request.current;setFallback(result.pipeline??result);await onChange();
   }catch(e){setError((e as Error).message);}finally{setBusy(false);}
  };
@@ -80,6 +83,9 @@ function ChangePipeline({id,repo,pipeline,open,onChange}:{id:string,repo?:Item,p
   {canEdit&&open&&<div className="change-pipeline-controls">
    <label>Pipeline model <select aria-label="Pipeline model" value={chosen?.value||''} disabled={busy} onChange={e=>setSelection(e.target.value)}>{!choices.length&&<option value="">Connect a model provider</option>}{choices.map(c=><option key={c.value} value={c.value}>{c.label} · {c.hint}</option>)}</select></label>
    <label>Thinking <select aria-label="Pipeline thinking level" value={thinking??repo?.thinkingLevel??'off'} disabled={busy} onChange={e=>setThinking(e.target.value)}>{thinkingLevels.map(t=><option key={t} value={t}>{t}</option>)}</select></label>
+   <label>Mode <select aria-label="Pipeline mode" value={pipeMode} disabled={busy} onChange={e=>setPipeMode(e.target.value)}><option value="">Auto (backend default)</option><option value="fixed">Fixed</option><option value="adaptive">Adaptive</option></select></label>
+   <label>Start stage <select aria-label="Pipeline start stage" value={pipeStage} disabled={busy} onChange={e=>setPipeStage(e.target.value)}><option value="">Auto (backend default)</option>{['research','design','implement','test','review','address'].map(st=><option key={st} value={st}>{st}</option>)}</select></label>
+   <label>Autonomy <select aria-label="Pipeline autonomy" value={pipeAutonomy} disabled={busy} onChange={e=>setPipeAutonomy(e.target.value)}><option value="">Repository default</option><option value="approve">Approve</option><option value="prepare">Prepare</option><option value="auto">Auto</option></select></label>
    {!p||['stopped','ready'].includes(p.status)?<button type="button" className="btn btn-primary btn-sm" disabled={busy||!chosen} onClick={()=>void act()}>{busy?<Spinner/>:null}{p?'Restart pipeline':'Start pipeline'}</button>:<button type="button" className="btn btn-sm" disabled={busy} onClick={()=>void act(true)}>Stop pipeline</button>}
   </div>}
   <ErrorNote>{error}</ErrorNote>

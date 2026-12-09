@@ -1,4 +1,4 @@
-import { DatabaseSync } from 'node:sqlite';
+import { Database } from 'bun:sqlite';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { resolveDataDir } from '../data-dir.js';
@@ -27,7 +27,7 @@ export class StoreReadOnlyError extends Error {
 }
 export function assertWritable(op: string) { if (storeReadOnly) throw new StoreReadOnlyError(op); }
 
-export const db = new DatabaseSync(join(dataDir, 'relay.sqlite'), storeReadOnly ? { readOnly: true } : {});
+export const db = new Database(join(dataDir, 'relay.sqlite'), storeReadOnly ? { readonly: true } : {});
 // Concurrent first opens can make journal_mode return SQLITE_BUSY immediately,
 // even with a busy handler. Retry only busy errors and only idempotent startup
 // statements; never retry arbitrary transactions or hide other SQLite errors.

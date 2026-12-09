@@ -1,4 +1,4 @@
-import {test,before,after} from 'node:test';
+import {test,beforeAll,afterAll} from 'bun:test';
 import assert from 'node:assert/strict';
 import {writeFile,readFile,mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -14,7 +14,7 @@ const {createApp}=await import('../src/server/app.js');
 let app:any,owner:any,otherProject:any,project:any,repo:any,conn:any;
 let ownerToken:string,operatorToken:string,viewerToken:string,otherToken:string;
 
-before(async()=>{
+beforeAll(async()=>{
  app=await createApp();
  const ownerInv=store.issueInvite(undefined,'owner');
  const ownerRedeem=store.redeemInvite(ownerInv.token,'Owner');
@@ -55,7 +55,7 @@ before(async()=>{
  repo=store.get('repos',repo.id)!;
 });
 
-after(async()=>{
+afterAll(async()=>{
  await app.close();
  await cleanupTempRoot(dir,store.db);
 });

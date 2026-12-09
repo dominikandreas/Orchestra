@@ -1,4 +1,4 @@
-import { test, after } from 'node:test';
+import { test, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, mkdir, rm, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -10,7 +10,7 @@ const store=await import('../src/server/store.js');
 const d=await import('../src/server/structured-diff.js');
 const m=await import('../src/server/project-metadata.js');
 const {gitOutput}=await import('../src/server/git-process.js');
-after(async()=>{store.db.close();await rm(root,{recursive:true,force:true});});
+afterAll(async()=>{store.db.close();await rm(root,{recursive:true,force:true});});
 async function repository(name:string){
  const path=join(root,name);await mkdir(path);
  await g.git(path,'init','-b','main');await g.git(path,'config','user.name','Test');await g.git(path,'config','user.email','test@localhost');
@@ -179,10 +179,10 @@ test('reentrant transaction uses SAVEPOINTs, defers change events until outermos
 });
 
 test('device and redaction caches observe writes from another SQLite connection', async () => {
- const { DatabaseSync } = await import('node:sqlite');
+ const { Database } = await import('bun:sqlite');
  const device = store.put('devices', { hash: 'cross-process-hash', userId: 'cache-user' });
  assert.ok(store.findDeviceByHash('cross-process-hash'));
- const other = new DatabaseSync(join(store.dataDir, 'relay.sqlite'));
+ const other = new Database(join(store.dataDir, 'relay.sqlite'));
  try {
   other.prepare('DELETE FROM records WHERE kind=? AND id=?').run('devices', device.id);
   assert.equal(store.findDeviceByHash('cross-process-hash'), undefined);

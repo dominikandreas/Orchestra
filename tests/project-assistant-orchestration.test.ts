@@ -1,4 +1,4 @@
-import { test, before, after } from 'node:test';
+import { test, beforeAll, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -166,7 +166,7 @@ function toolInvoke(tools: any[]) {
   };
 }
 
-before(async () => {
+beforeAll(async () => {
   await new Promise<void>((resolve) => {
     server.listen(0, '127.0.0.1', resolve);
   });
@@ -305,7 +305,7 @@ esac
   await app.ready();
 });
 
-after(async () => {
+afterAll(async () => {
   process.env.PATH = originalPath;
   await app.close();
   await new Promise<void>((r) => server.close(() => r()));

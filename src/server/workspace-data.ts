@@ -660,6 +660,15 @@ export function canonicalConversationId(projectId: string, changeId?: string): s
  return hash(JSON.stringify(['project-conversation', projectId, changeId || null]));
 }
 
+export function canonicalConversationTitle(_projectId: string, changeId?: string): string {
+ if (!changeId) return 'Project conversation';
+ try {
+  const title = String(get('changes', changeId)?.title || '').trim();
+  if (title) return title;
+ } catch {}
+ return 'Change conversation';
+}
+
 export function ensureCanonicalConversationSession(
  projectId: string,
  changeId?: string,
@@ -668,6 +677,7 @@ export function ensureCanonicalConversationSession(
  const id = canonicalConversationId(projectId, changeId);
  const existing = get('workspaceSessions', id);
  const conversationScope = changeId ? 'change' : 'project';
+ const title = canonicalConversationTitle(projectId, changeId);
  if (existing) {
   const patch: Record<string, any> = {};
   if (existing.conversationScope !== conversationScope) patch.conversationScope = conversationScope;
@@ -676,6 +686,8 @@ export function ensureCanonicalConversationSession(
   if (!existing.agentName) patch.agentName = 'Orchestra';
   if (!existing.mode) patch.mode = 'host';
   if (!existing.permissionMode) patch.permissionMode = 'manual';
+  // Never surface the generic placeholder when the change title is known.
+  if (changeId && (!existing.title || existing.title === 'Change conversation') && existing.title !== title) patch.title = title;
   if (Object.keys(patch).length > 0) {
    return put('workspaceSessions', { id: existing.id, ...patch });
   }
@@ -689,7 +701,7 @@ export function ensureCanonicalConversationSession(
   agentId: 'orchestra',
   agentName: 'Orchestra',
   identity: 'You are Orchestra, the Project Assistant orchestrating subagents, reviews, merges, and deployments.',
-  title: changeId ? 'Change conversation' : 'Project conversation',
+  title,
   mode: 'host',
   permissionMode: 'manual',
   ...(authorId ? { authorId } : {}),

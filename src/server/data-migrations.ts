@@ -250,6 +250,51 @@ export interface DataMigration {
   run: () => void | Promise<void>;
 }
 
+/**
+ * One-time idempotent cleanup of empty canonical change conversations: deletes
+ * workspaceSessions rows with conversationScope='change' that have no turns and no
+ * events, unless pinned or live (running/queued). Also backfills generic
+ * 'Change conversation' titles with the owning change title when known.
+ * Safe to re-run; rows with turns, events, pins, or live status are never touched.
+ */
+export function cleanupEmptyCanonicalChangeConversations(): { removed: number; retitled: number } {
+  let removed = 0;
+  let retitled = 0;
+  // Index turns and live approvals once instead of scanning per session (O(S*T) -> O(S+T)).
+  const turnSessionIds = new Set(all('workspaceTurns').map((t) => t.sessionId));
+  const now = Date.now();
+  const approvalSessionIds = new Set(
+    all('workspaceApprovals')
+      .filter((a) => a.status === 'pending' && (!a.expires || a.expires > now))
+      .map((a) => a.sessionId)
+  );
+  for (const session of all('workspaceSessions')) {
+    if (session.conversationScope !== 'change') continue;
+    if (session.pinned) continue;
+    if (session.status === 'running' || session.status === 'queued') continue;
+    const changeId = session.changeId ? String(session.changeId) : undefined;
+    const changeTitle = changeId ? String(get('changes', changeId)?.title || '').trim() : '';
+    const hasTurns = turnSessionIds.has(session.id);
+    // Approvals imply operator-visible work even without turns: never delete those rows.
+    const hasPendingApproval = approvalSessionIds.has(session.id);
+    const hasEvents = !hasTurns && !hasPendingApproval ? allEvents(session.id).length > 0 : true;
+    if (!hasTurns && !hasEvents && !hasPendingApproval) {
+      // No turns and no stream events: an empty eager row. Never delete a session the
+      // change view still references through a live pipeline lineage — but lineage stores
+      // only the deterministic id, which survives deletion and is recreated lazily on POST.
+      deleteEventsForJob(session.id);
+      del('workspaceSessions', session.id);
+      removed++;
+      continue;
+    }
+    if (changeTitle && (!session.title || session.title === 'Change conversation') && session.title !== changeTitle) {
+      put('workspaceSessions', { id: session.id, title: changeTitle });
+      retitled++;
+    }
+  }
+  return { removed, retitled };
+}
+
 /** Startup data migrations, applied in order by recoverStartupState. */
 export const DATA_MIGRATIONS: readonly DataMigration[] = [
   {
@@ -261,5 +306,10 @@ export const DATA_MIGRATIONS: readonly DataMigration[] = [
     id: 'legacy-project-conversations',
     description: 'Move legacy project threads/runs/messages onto canonical workspace sessions/turns',
     run: () => migrateLegacyProjectConversations()
+  },
+  {
+    id: 'empty-canonical-change-conversations',
+    description: "Remove empty canonical change conversations and backfill generic 'Change conversation' titles",
+    run: () => cleanupEmptyCanonicalChangeConversations()
   }
 ];

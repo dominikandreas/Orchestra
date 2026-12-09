@@ -124,8 +124,10 @@ export function enrichWorkspaceSessions(
   }
 
   const latestTurnBySession = new Map<string, string>();
+  const turnCountBySession = new Map<string, number>();
   for (const turn of all("workspaceTurns")) {
     if (!sessionIds.has(turn.sessionId)) continue;
+    turnCountBySession.set(turn.sessionId, (turnCountBySession.get(turn.sessionId) || 0) + 1);
     const ts = maxTimestamp(turn.updated, turn.created);
     const prev = latestTurnBySession.get(turn.sessionId);
     if (ts && (!prev || ts > prev)) {
@@ -136,6 +138,10 @@ export function enrichWorkspaceSessions(
   const latestEventBySession = latestEventTimestamps(rawSessions.map((s) => s.id));
   const sessions = rawSessions.map((s) => ({
     ...sessionPublic(s),
+    ...(s.conversationScope ? { conversationScope: s.conversationScope } : {}),
+    ...(s.changeId ? { changeId: s.changeId } : {}),
+    turnCount: turnCountBySession.get(s.id) || 0,
+    hasTurns: (turnCountBySession.get(s.id) || 0) > 0,
     pendingApprovalCount: pendingBySession.get(s.id) || 0,
     lastActivity: maxTimestamp(
       s.updated,
@@ -163,6 +169,10 @@ export function summarizeWorkspaceSession(s: Record<string, any>) {
     status: s.status,
     pinned: Boolean(s.pinned),
     archived: Boolean(s.archived),
+    ...(s.conversationScope ? { conversationScope: s.conversationScope } : {}),
+    ...(s.changeId ? { changeId: s.changeId } : {}),
+    ...(typeof s.turnCount === 'number' ? { turnCount: s.turnCount } : {}),
+    ...(typeof s.hasTurns === 'boolean' ? { hasTurns: s.hasTurns } : {}),
     pendingApprovalCount: s.pendingApprovalCount || 0,
     lastActivity: s.lastActivity || s.updated || s.created || "",
     created: s.created,

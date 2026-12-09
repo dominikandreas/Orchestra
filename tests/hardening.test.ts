@@ -1,4 +1,4 @@
-import { after, before, test } from 'node:test';
+import { afterAll, beforeAll, test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -39,7 +39,7 @@ const viewerToken = viewerSetup.token;
 const sourceRepo = join(root, 'source-repo');
 let repo: any;
 
-before(async () => {
+beforeAll(async () => {
   await git.command('git', ['init', '-b', 'main', sourceRepo]);
   await git.git(sourceRepo, 'config', 'user.name', 'Hardening Test');
   await git.git(sourceRepo, 'config', 'user.email', 'hardening@example.invalid');
@@ -49,7 +49,7 @@ before(async () => {
   repo = await git.importRepository(sourceRepo, 'Main Repo', project.id, 'main');
 });
 
-after(async () => {
+afterAll(async () => {
   await jobs.shutdownJobs();
   await control.shutdownAdminActions();
   await app.close();

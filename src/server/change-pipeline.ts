@@ -5,14 +5,15 @@ import { randomUUID } from 'node:crypto';
 import { enqueue, signalJob } from './jobs.js';
 import { DEFAULT_CHECK_LOG_TAIL, formatPipelineContext, truncateText } from './agent-context.js';
 import { all, get, put, admin, transaction, canOperate, canProject, type Row } from './store.js';
-import { ensureCanonicalConversationSession } from './workspace-data.js';
+import { canonicalConversationId } from './workspace-data.js';
 
 import { PIPELINE_STAGES,PIPELINE_DECISIONS,adaptiveStagePrompt,type PipelineStage,type PipelineDecision } from './pipeline-stages.js';
 export { PIPELINE_STAGES,PIPELINE_DECISIONS,adaptiveStagePrompt } from './pipeline-stages.js';
+export { RECOMMENDED_PIPELINE_MODEL } from './model-catalog.js';
 export type { PipelineStage,PipelineDecision } from './pipeline-stages.js';
 const stageEnum = z.enum(PIPELINE_STAGES);
 const thinkingEnum = z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh']);
-const stageModelSchema = z.object({
+export const stageModelSchema = z.object({
   connectionId: z.string().min(1).max(200).nullable().optional(),
   model: z.string().min(1).max(200).nullable().optional(),
   thinkingLevel: thinkingEnum.nullable().optional(),
@@ -73,6 +74,7 @@ const settingsSchema = z.object({
   mode: z.enum(['fixed', 'adaptive']).optional(),
   initialStage: stageEnum.optional(),
   maxStages: z.number().int().min(2).max(40).optional(),
+  maxRepairCycles: z.number().int().min(0).max(40).optional(),
   stages: z.partialRecord(stageEnum, stageModelSchema).optional(),
 }).strict();
 const activeStatuses = ['queued', 'running', 'awaiting_approval'];
@@ -100,8 +102,9 @@ function access(changeId: string, user: Row, write = true) {
 function pause(p: Row, reason: string, status = 'paused') {
   return put('changePipelines', { id: p.id, status, reason });
 }
-// Jobs are capped at prepare; maybeAutoMerge also excludes changes with a
-// persisted changePipelines record, including after the pipeline reaches ready.
+// Repository policy caps autonomy in enqueue (min(requested, repo)); pipeline changes
+// never auto-merge (maybeAutoMerge excludes persisted changePipelines records,
+// including after the pipeline reaches ready).
 export function startChangePipeline(changeId: string, input: unknown, user: Row, lineage?: PipelineLineage) {
   const settings = settingsSchema.parse(input ?? {});
   return transaction(() => {
@@ -122,7 +125,7 @@ export function startChangePipeline(changeId: string, input: unknown, user: Row,
       id: changeId, changeId, repoId: repo.id, projectId: repo.projectId,
       authorId: user.id, runId: randomUUID(), settings: { ...settings, mode },
       status: 'running', stage: settings.initialStage || (mode === 'adaptive' ? 'research' : 'design'),
-      mode, stageCount: 0, decisions: [], repairCycles: 0, maxRepairCycles: 3,
+      mode, stageCount: 0, decisions: [], repairCycles: 0, maxRepairCycles: settings.maxRepairCycles ?? 3,
       currentJobId: null, reason: null, evidence: old?.evidence || [],
       workspaceSessionId: lineage?.workspaceSessionId ?? null,
       workspaceTurnId: lineage?.workspaceTurnId ?? null,
@@ -166,12 +169,13 @@ function dispatch(p: Row, change: Row, user: Row, dependencies: PipelineDependen
     sourceBranch: change.source, targetBranch: readOnly ? change.source : change.target,
     connectionId: selected.connectionId, model: selected.model,
     thinkingLevel: selected.thinkingLevel,
-    autonomy: p.settings.autonomy === 'approve' ? 'approve' : 'prepare',
+    autonomy: p.settings.autonomy ?? 'prepare',
     tools: ['workspace'], mcpServers: [],
     prompt: `${instructions[stage]}${adaptive ? `\n${adaptiveStagePrompt(stage)}` : ''}${p.nextPrompt ? `\nCoordinator note for this stage: ${p.nextPrompt}` : ''}\nChange: ${change.title}\nSource: ${change.source} (${change.sourceSha}); target: ${change.target} (${change.targetSha}).${request ? `\nRequest: ${request}` : ''}${priorContext ? `\nPrior stage artifacts and evidence:\n${priorContext}` : ''}`,
   }, user);
-  const session = ensureCanonicalConversationSession(p.projectId, change.id, user.id);
-  const threadId = session.id;
+  // Reference the deterministic canonical conversation id for pipeline lineage without
+  // creating the workspaceSessions row: dispatching a stage must not add empty CHATS entries.
+  const threadId = canonicalConversationId(p.projectId, change.id);
   put('jobs', {
     id: job.id,
     projectThreadId: threadId,
@@ -185,7 +189,7 @@ function dispatch(p: Row, change: Row, user: Row, dependencies: PipelineDependen
     pipelineRepairCycle: p.repairCycles,
     pipelineMode: p.mode || 'fixed'
   });
-  return put('changePipelines', { id: p.id, currentJobId: job.id, reason: null, nextPrompt: null, stageCount: (p.stageCount || 0) + 1 });
+  return put('changePipelines', { id: p.id, currentJobId: job.id, reason: null, nextPrompt: null, stageCount: (p.stageCount ?? 0) + 1 });
 }
 function currentEvidence(kind: string, job: Row, change: Row) {
   return all(kind).filter(e => e.jobId === job.id && e.changeId === change.id &&
@@ -206,7 +210,7 @@ function step(id: string, dependencies: PipelineDependencies) {
   if (!user || user.disabled || !repo || !canOperate(user, repo.projectId)) return pause(p, 'Job owner access was revoked');
   if (!change || change.status !== 'open') return pause(p, 'Change request is closed or missing');
   if (change.conflict === true) return pause(p, 'Actual merge conflict requires human resolution');
-  if (!p.currentJobId && (p.stageCount||0)>=(p.settings?.maxStages||16))return pause(p,'Stage budget exhausted','blocked');
+  if (!p.currentJobId && (p.stageCount ?? 0)>=(p.settings?.maxStages ?? 16))return pause(p,'Stage budget exhausted','blocked');
   if (!p.currentJobId) return dispatch(p, change, user, dependencies);
   const job = get('jobs', p.currentJobId);
   if (!job) return pause(p, 'Current job is missing');
@@ -262,9 +266,9 @@ function step(id: string, dependencies: PipelineDependencies) {
       if (p.reviewPassed && job.status === 'completed' && checks.every(c => c.status === 'passed'))
         return put('changePipelines', { id: p.id, status: 'ready', reason: null, currentJobId: null, finished: new Date().toISOString() });
       if (!checks.every(c => ['passed', 'failed'].includes(c.status))) return pause(p, 'Tests did not finish', 'blocked');
-      const maxRepairCycles = p.maxRepairCycles || 3;
-      if ((p.repairCycles || 0) >= maxRepairCycles) return pause(p, `Maximum of ${maxRepairCycles} repair cycles exhausted`, 'blocked');
-      p = put('changePipelines', { id: p.id, repairCycles: p.repairCycles + 1, reviewPassed: false });
+      const maxRepairCycles = p.maxRepairCycles ?? 3;
+      if ((p.repairCycles ?? 0) >= maxRepairCycles) return pause(p, `Maximum of ${maxRepairCycles} repair cycles exhausted`, 'blocked');
+      p = put('changePipelines', { id: p.id, repairCycles: (p.repairCycles ?? 0) + 1, reviewPassed: false });
       next = 'address';
       break;
     }
@@ -332,10 +336,10 @@ function adaptiveStep(p: Row, job: Row, change: Row, repo: Row, user: Row, revie
   }
   if (stage === 'review') p = put('changePipelines', { id: p.id, reviewPassed: reviews.every(r => r.verdict === 'approved'), reviewSourceSha: change.sourceSha, reviewTargetSha: change.targetSha });
   p = put('changePipelines', { id: p.id, decisions: [...(p.decisions || []), { from: stage, to: next, reason, chosenBy, jobId: job.id, at: new Date().toISOString() }] });
-  if ((p.stageCount || 0) >= (p.settings?.maxStages || 16)) return pause(p, `Maximum of ${p.settings?.maxStages || 16} stages reached`, 'blocked');
+  if ((p.stageCount ?? 0) >= (p.settings?.maxStages ?? 16)) return pause(p, `Maximum of ${p.settings?.maxStages ?? 16} stages reached`, 'blocked');
   if (next === 'address') {
-    if (p.repairCycles >= (p.maxRepairCycles || 3)) return pause(p, `Maximum of ${p.maxRepairCycles || 3} repair cycles exhausted`, 'blocked');
-    p = put('changePipelines', { id: p.id, repairCycles: p.repairCycles + 1, reviewPassed: false });
+    if ((p.repairCycles ?? 0) >= (p.maxRepairCycles ?? 3)) return pause(p, `Maximum of ${p.maxRepairCycles ?? 3} repair cycles exhausted`, 'blocked');
+    p = put('changePipelines', { id: p.id, repairCycles: (p.repairCycles ?? 0) + 1, reviewPassed: false });
   }
   p = put('changePipelines', { id: p.id, stage: next, currentJobId: null });
   return dispatch(p, change, user, dependencies);
@@ -350,13 +354,13 @@ export function resumeChangePipeline(changeId: string, input: unknown, user: Row
     if (change.status !== 'open') throw Object.assign(Error('Change request is closed'), { statusCode: 400 });
     if (!['paused', 'blocked', 'finished', 'ready'].includes(p.status)) throw Error('Only a paused, blocked, finished or ready pipeline can be resumed');
     if (p.currentJobId && activeStatuses.includes(get('jobs', p.currentJobId)?.status)) throw Error('The current pipeline task is still active');
-    const currentMaxStages = p.settings?.maxStages || 16;
-    const nextSettings = (p.stageCount || 0) >= currentMaxStages
-      ? { ...(p.settings || {}), maxStages: Math.max(currentMaxStages, p.stageCount || 0) + 8 }
+    const currentMaxStages = p.settings?.maxStages ?? 16;
+    const nextSettings = (p.stageCount ?? 0) >= currentMaxStages
+      ? { ...(p.settings || {}), maxStages: Math.max(currentMaxStages, p.stageCount ?? 0) + 8 }
       : p.settings;
-    const currentMaxRepairCycles = p.maxRepairCycles || 3;
-    const nextMaxRepairCycles = body.stage === 'address' && (p.repairCycles || 0) >= currentMaxRepairCycles
-      ? Math.max(currentMaxRepairCycles, p.repairCycles || 0) + 2
+    const currentMaxRepairCycles = p.maxRepairCycles ?? 3;
+    const nextMaxRepairCycles = body.stage === 'address' && (p.repairCycles ?? 0) >= currentMaxRepairCycles
+      ? Math.max(currentMaxRepairCycles, p.repairCycles ?? 0) + 2
       : currentMaxRepairCycles;
     return put('changePipelines', {
       id: p.id,

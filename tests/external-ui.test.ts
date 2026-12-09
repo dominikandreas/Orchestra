@@ -1,4 +1,4 @@
-import {test} from 'node:test';
+import {test} from 'bun:test';
 import assert from 'node:assert/strict';
 import React from 'react';
 import {ExternalDeployments} from '../src/web/external-deployments.js';

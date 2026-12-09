@@ -6,7 +6,7 @@
  * the hand-written TypeBox schemas it replaced EXACTLY, so model-visible tool schemas
  * do not drift during the M2 single-source-of-truth migration.
  */
-import { test, after } from 'node:test';
+import { test, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import { Type } from 'typebox';
 import { z } from 'zod';
@@ -28,7 +28,7 @@ const { requestAdminActionSchema, verifyDockerTestsSchema } = await import('../s
 const { draftPluginSchema } = await import('../src/server/admin-control.js');
 const { draftSchema } = await import('../src/server/external.js');
 
-after(async () => {
+afterAll(async () => {
   await cleanupTempRoot(root, store.db);
 });
 
@@ -313,10 +313,49 @@ test('plan_change projection is byte-identical (incl. repoId, which only the pro
     title: Type.String(),
     description: Type.Optional(Type.String()),
     target: Type.Optional(Type.String()),
+    baseChangeId: Type.Optional(Type.String()),
+    stackOnto: Type.Optional(Type.String()),
+    connectionId: Type.Optional(Type.String()),
+    model: Type.Optional(Type.String()),
     startPipeline: Type.Optional(Type.Boolean()),
     mode: Type.Optional(Type.Union(PIPELINE_MODES.map((v) => Type.Literal(v)))),
     initialStage: Type.Optional(Type.Union(PIPELINE_STAGES.map((v) => Type.Literal(v)))),
-    thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v))))
+    autonomy: Type.Optional(Type.Union(['approve', 'prepare', 'auto'].map((v) => Type.Literal(v)))),
+    thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v)))),
+    maxStages: Type.Optional(Type.Number()),
+    maxRepairCycles: Type.Optional(Type.Number()),
+    stages: Type.Optional(Type.Object({
+      research: Type.Optional(Type.Object({
+      connectionId: Type.Optional(Type.String()),
+      model: Type.Optional(Type.String()),
+      thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v))))
+    })),
+      design: Type.Optional(Type.Object({
+      connectionId: Type.Optional(Type.String()),
+      model: Type.Optional(Type.String()),
+      thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v))))
+    })),
+      implement: Type.Optional(Type.Object({
+      connectionId: Type.Optional(Type.String()),
+      model: Type.Optional(Type.String()),
+      thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v))))
+    })),
+      test: Type.Optional(Type.Object({
+      connectionId: Type.Optional(Type.String()),
+      model: Type.Optional(Type.String()),
+      thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v))))
+    })),
+      review: Type.Optional(Type.Object({
+      connectionId: Type.Optional(Type.String()),
+      model: Type.Optional(Type.String()),
+      thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v))))
+    })),
+      address: Type.Optional(Type.Object({
+      connectionId: Type.Optional(Type.String()),
+      model: Type.Optional(Type.String()),
+      thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v))))
+    }))
+    }))
   });
   assert.equal(JSON.stringify(wire(zodToTypeBox(planChangeSchema))), JSON.stringify(wire(legacy)));
 });
@@ -395,7 +434,44 @@ test('start_change_pipeline projection is byte-identical', () => {
     mode: Type.Optional(Type.Union(PIPELINE_MODES.map((v) => Type.Literal(v)))),
     initialStage: Type.Optional(Type.Union(PIPELINE_STAGES.map((v) => Type.Literal(v)))),
     prompt: Type.Optional(Type.String()),
-    thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v))))
+    connectionId: Type.Optional(Type.String()),
+    model: Type.Optional(Type.String()),
+    autonomy: Type.Optional(Type.Union(['approve', 'prepare', 'auto'].map((v) => Type.Literal(v)))),
+    thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v)))),
+    maxStages: Type.Optional(Type.Number()),
+    maxRepairCycles: Type.Optional(Type.Number()),
+    stages: Type.Optional(Type.Object({
+      research: Type.Optional(Type.Object({
+      connectionId: Type.Optional(Type.String()),
+      model: Type.Optional(Type.String()),
+      thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v))))
+    })),
+      design: Type.Optional(Type.Object({
+      connectionId: Type.Optional(Type.String()),
+      model: Type.Optional(Type.String()),
+      thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v))))
+    })),
+      implement: Type.Optional(Type.Object({
+      connectionId: Type.Optional(Type.String()),
+      model: Type.Optional(Type.String()),
+      thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v))))
+    })),
+      test: Type.Optional(Type.Object({
+      connectionId: Type.Optional(Type.String()),
+      model: Type.Optional(Type.String()),
+      thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v))))
+    })),
+      review: Type.Optional(Type.Object({
+      connectionId: Type.Optional(Type.String()),
+      model: Type.Optional(Type.String()),
+      thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v))))
+    })),
+      address: Type.Optional(Type.Object({
+      connectionId: Type.Optional(Type.String()),
+      model: Type.Optional(Type.String()),
+      thinkingLevel: Type.Optional(Type.Union(THINKING_LEVELS.map((v) => Type.Literal(v))))
+    }))
+    }))
   });
   assert.equal(JSON.stringify(wire(zodToTypeBox(startChangePipelineSchema))), JSON.stringify(wire(legacy)));
 });
@@ -450,12 +526,15 @@ test('request_admin_action, draft_pi_extension, and verify_docker_tests projecti
   assert.equal(JSON.stringify(wire(zodToTypeBox(verifyDockerTestsSchema))), JSON.stringify(wire(legacyDockerTests)));
 });
 
-test('plan_change triage defaults: omitted mode/initialStage resolves to adaptive research', () => {
-  // Pins the triage-copy contract ("omit initialStage/mode for auto (adaptive
-  // research)"): the tool entry point defaults mode to adaptive and leaves the
-  // starting stage unset so the backend resolves research.
+test('plan_change triage: omitted mode/initialStage left for backend auto (adaptive research)', () => {
+  // Pins the triage-copy contract ("otherwise omit initialStage and mode for
+  // backend auto (adaptive research)"): the tool schema leaves both unset and
+  // startChangePipeline resolves omitted mode to adaptive with research first
+  // (pinned end-to-end by the change-pipeline route test). The schema must
+  // stay default-free here — the byte-identical projection test above pins
+  // the wire shape.
   const parsed = planChangeSchema.parse({ title: 'Fix leak' });
-  assert.equal(parsed.mode, 'adaptive');
+  assert.equal(parsed.mode, undefined);
   assert.equal(parsed.initialStage, undefined);
   // Explicit triage for a known fix still parses through untouched.
   const triage = planChangeSchema.parse({ title: 'Fix leak', mode: 'fixed', initialStage: 'implement' });

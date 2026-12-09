@@ -9,7 +9,7 @@ import {
   SlidersHorizontal,
   Wrench
 } from 'lucide-react';
-import { PIPELINE_STAGES, type PipelineStage } from '../../shared/constants';
+import { PIPELINE_STAGES, RECOMMENDED_PIPELINE_MODEL, type PipelineStage } from '../../shared/constants';
 import { api as defaultApi, cx, thinkingLabel, thinkingLevels, type Item } from '../lib';
 import { ErrorNote, Spinner, useWorkspace } from '../ui';
 import { buildModelChoices } from '../composer';
@@ -176,7 +176,7 @@ export function PipelineDefaults({ apiFn = defaultApi }: { apiFn?: ApiFn }) {
             {dirty && <span className="tag tag-accent">Unsaved changes</span>}
           </h3>
           <p>
-            Configure per-stage model and thinking defaults for adaptive and fixed change pipelines. Unavailable explicit models block the stage instead of silently substituting.
+            Configure per-stage model and thinking defaults for adaptive and fixed change pipelines. Unavailable explicit models block the stage instead of silently substituting. Recommended: {RECOMMENDED_PIPELINE_MODEL.provider} / {RECOMMENDED_PIPELINE_MODEL.model} (validated against the refreshed catalog).
           </p>
         </div>
         <div className="toolbar-actions">

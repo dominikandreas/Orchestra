@@ -41,6 +41,7 @@ import {
 } from './lib';
 import {
   isChangeNeedingAttention,
+  isEmptyCanonicalChangeConversation,
   itemBelongsToProject,
   pickMostActiveProject,
   sortProjectsByActivity,
@@ -208,9 +209,10 @@ export function UnifiedSidebar({
   );
   const systemNav = useMemo(() => buildSystemNav({ page, entityId }), [page, entityId]);
 
-  // All-projects recent & pinned non-archived conversations
+  // All-projects recent & pinned non-archived conversations (empty canonical change
+  // conversations are hidden: the change view owns that thread until the first message)
   const allRecentConversations = useMemo(() => {
-    return sortWorkspaceSessions(workspaceSessions.filter((s) => !s.archived));
+    return sortWorkspaceSessions(workspaceSessions.filter((s) => !s.archived && !isEmptyCanonicalChangeConversation(s)));
   }, [workspaceSessions]);
 
   const visibleAllConversations = showAllConvs
@@ -232,6 +234,7 @@ export function UnifiedSidebar({
     const q = treeSearch.trim().toLowerCase();
     return projectSessions.filter((s) => {
       if (!showArchived && s.archived) return false;
+      if (!showArchived && isEmptyCanonicalChangeConversation(s)) return false;
       if (treeFilter === 'active' && !activeStatuses.includes(s.status) && !(s.pendingApprovalCount > 0)) {
         return false;
       }

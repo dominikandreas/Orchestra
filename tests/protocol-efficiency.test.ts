@@ -1,4 +1,4 @@
-import { test, before, after } from 'node:test';
+import { test, beforeAll, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -139,7 +139,7 @@ function openSseUntil(
  return { ready, done, abort: () => controller.abort() };
 }
 
-before(async () => {
+beforeAll(async () => {
  app = await createApp();
  await app.listen({ host: '127.0.0.1', port: 0 });
  const addr = app.server.address() as any;
@@ -164,7 +164,7 @@ before(async () => {
  changeA = await git.createChange(repoA, 'relay/feature-a', 'main', 'Feature A', operatorA.user.id);
 });
 
-after(async () => {
+afterAll(async () => {
  await app?.close();
  await rm(root, { recursive: true, force: true });
 });
@@ -783,10 +783,10 @@ test('idle streams close after authorization changes from another process', asyn
     const reader = response.body!.getReader();
     assert.equal((await reader.read()).done, false); // ready sent before external commit
     if (revoke === 'device') {
-     execFileSync(process.execPath, ['-e', `const {DatabaseSync}=require('node:sqlite'); const db=new DatabaseSync(process.argv[1]); db.prepare('DELETE FROM records WHERE kind=? AND id=?').run('devices',process.argv[2]); db.close()`, join(store.dataDir, 'relay.sqlite'), device.id]);
+     execFileSync(process.execPath, ['-e', `const {Database}=require('bun:sqlite'); const db=new Database(process.argv[1]); db.prepare('DELETE FROM records WHERE kind=? AND id=?').run('devices',process.argv[2]); db.close()`, join(store.dataDir, 'relay.sqlite'), device.id]);
     } else {
      const disabled = { ...identity.user, disabled: true };
-     execFileSync(process.execPath, ['-e', `const {DatabaseSync}=require('node:sqlite'); const db=new DatabaseSync(process.argv[1]); db.prepare('UPDATE records SET data=? WHERE kind=? AND id=?').run(process.argv[2],'users',process.argv[3]); db.close()`, join(store.dataDir, 'relay.sqlite'), JSON.stringify(disabled), identity.user.id]);
+     execFileSync(process.execPath, ['-e', `const {Database}=require('bun:sqlite'); const db=new Database(process.argv[1]); db.prepare('UPDATE records SET data=? WHERE kind=? AND id=?').run(process.argv[2],'users',process.argv[3]); db.close()`, join(store.dataDir, 'relay.sqlite'), JSON.stringify(disabled), identity.user.id]);
     }
     let result = await reader.read();
     while (!result.done) result = await reader.read();
@@ -840,11 +840,11 @@ test('actual CLI revocation closes both streams before subsequent local delivery
 });
 
 test('state validators observe commits from another SQLite connection even after cache refresh', async () => {
- const { DatabaseSync } = await import('node:sqlite');
+ const { Database } = await import('bun:sqlite');
  const first = await req('GET', '/api/state?view=summary');
  assert.equal(first.statusCode, 200);
  const etag = first.headers.etag as string;
- const db = new DatabaseSync(join(process.env.RELAY_DATA_DIR!, 'relay.sqlite'));
+ const db = new Database(join(process.env.RELAY_DATA_DIR!, 'relay.sqlite'));
  try {
   const row = { ...projectA, name: 'External project update' };
   db.prepare('UPDATE records SET data=? WHERE kind=? AND id=?').run(JSON.stringify(row), 'projects', projectA.id);
@@ -865,7 +865,7 @@ test('job SSE drains external events in sequence before local events and while i
  const stream = openSseUntil(`/api/jobs/${job.id}/events`, inviteAdmin.token,
   evs => evs.filter(e => e.event === 'message' && e.data?.type === 'notice').length >= 3, 6000);
  await stream.ready;
- const insertExternal = (text: string) => execFileSync(process.execPath, ['-e', `const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(process.argv[1]);db.prepare('INSERT INTO events(job,type,data,created) VALUES(?,?,?,?)').run(process.argv[2],'notice',JSON.stringify(process.argv[3]),new Date().toISOString());db.close()`, join(store.dataDir, 'relay.sqlite'), job.id, text]);
+ const insertExternal = (text: string) => execFileSync(process.execPath, ['-e', `const {Database}=require('bun:sqlite');const db=new Database(process.argv[1]);db.prepare('INSERT INTO events(job,type,data,created) VALUES(?,?,?,?)').run(process.argv[2],'notice',JSON.stringify(process.argv[3]),new Date().toISOString());db.close()`, join(store.dataDir, 'relay.sqlite'), job.id, text]);
  insertExternal('external-first');
  store.event(job.id, 'notice', 'local-second');
  insertExternal('external-idle');
@@ -906,7 +906,7 @@ test('repository source projection fails closed for ambiguous URL forms without 
 
 test('job SSE observes cross-process job and check record changes', async () => {
  const job = store.put('jobs', { projectId: projectA.id, repoId: repoA.id, status: 'queued', kind: 'review' });
- const writeExternal = (kind: string, value: any) => execFileSync(process.execPath, ['-e', `const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(process.argv[1]);const row=JSON.parse(process.argv[3]);db.prepare('INSERT OR REPLACE INTO records(kind,id,data) VALUES(?,?,?)').run(process.argv[2],row.id,JSON.stringify(row));db.close()`, join(store.dataDir, 'relay.sqlite'), kind, JSON.stringify(value)]);
+ const writeExternal = (kind: string, value: any) => execFileSync(process.execPath, ['-e', `const {Database}=require('bun:sqlite');const db=new Database(process.argv[1]);const row=JSON.parse(process.argv[3]);db.prepare('INSERT OR REPLACE INTO records(kind,id,data) VALUES(?,?,?)').run(process.argv[2],row.id,JSON.stringify(row));db.close()`, join(store.dataDir, 'relay.sqlite'), kind, JSON.stringify(value)]);
  let updates = 0;
  const events = await readSseUntil(`/api/jobs/${job.id}/events`, operatorA.token,
   evs => evs.filter(e => e.event === 'job_update').length >= 2, 7000,
@@ -921,7 +921,7 @@ test('job SSE observes cross-process job and check record changes', async () => 
 test('general SSE observes external visible job updates without reporting unrelated jobs', async () => {
  const visible = store.put('jobs', { projectId: projectA.id, repoId: repoA.id, status: 'queued', kind: 'review' });
  const hidden = store.put('jobs', { projectId: projectB.id, status: 'queued', kind: 'review' });
- const writeExternal = (row: any) => execFileSync(process.execPath, ['-e', `const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(process.argv[1]);const row=JSON.parse(process.argv[2]);db.prepare('UPDATE records SET data=? WHERE kind=? AND id=?').run(JSON.stringify(row),'jobs',row.id);db.close()`, join(store.dataDir, 'relay.sqlite'), JSON.stringify(row)]);
+ const writeExternal = (row: any) => execFileSync(process.execPath, ['-e', `const {Database}=require('bun:sqlite');const db=new Database(process.argv[1]);const row=JSON.parse(process.argv[2]);db.prepare('UPDATE records SET data=? WHERE kind=? AND id=?').run(JSON.stringify(row),'jobs',row.id);db.close()`, join(store.dataDir, 'relay.sqlite'), JSON.stringify(row)]);
  const events = await readSseUntil('/api/stream', operatorA.token,
   evs => evs.some(e => e.event === 'invalidate' && e.data?.ids?.includes(visible.id)), 7000,
   ev => {
@@ -937,7 +937,7 @@ test('general SSE observes external visible job updates without reporting unrela
 
 test('general SSE observes external workflow and resource drafts only in visible projects', async () => {
  const rows = ['resources', 'workflows'].map(kind => ({ kind, visible: { id: `visible-${kind}-${Date.now()}`, projectId: projectA.id }, hidden: { id: `hidden-${kind}-${Date.now()}`, projectId: projectB.id } }));
- const writeExternal = () => execFileSync(process.execPath, ['-e', `const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(process.argv[1]);for(const x of JSON.parse(process.argv[2]))for(const row of [x.visible,x.hidden])db.prepare('INSERT INTO records(kind,id,data) VALUES(?,?,?)').run(x.kind,row.id,JSON.stringify(row));db.close()`, join(store.dataDir, 'relay.sqlite'), JSON.stringify(rows)]);
+ const writeExternal = () => execFileSync(process.execPath, ['-e', `const {Database}=require('bun:sqlite');const db=new Database(process.argv[1]);for(const x of JSON.parse(process.argv[2]))for(const row of [x.visible,x.hidden])db.prepare('INSERT INTO records(kind,id,data) VALUES(?,?,?)').run(x.kind,row.id,JSON.stringify(row));db.close()`, join(store.dataDir, 'relay.sqlite'), JSON.stringify(rows)]);
  const events = await readSseUntil('/api/stream', operatorA.token,
   evs => rows.every(x => evs.some(e => e.event === 'invalidate' && e.data?.ids?.includes(x.visible.id))), 7000,
   ev => { if (ev.event === 'ready') writeExternal(); });

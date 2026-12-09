@@ -1,4 +1,4 @@
-import { test, before, after } from 'node:test';
+import { test, beforeAll, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile, readFile, rm, realpath, symlink } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -71,7 +71,7 @@ async function until<T>(predicate: () => T | undefined | null | false, timeoutMs
  throw Error('Timed out waiting for condition');
 }
 
-before(async () => {
+beforeAll(async () => {
  owner = s.put('users', { name: 'Owner', role: 'owner' });
  ownerDevice = s.put('devices', { userId: owner.id });
  project = s.put('projects', { name: 'Main Project' });
@@ -120,7 +120,7 @@ before(async () => {
  });
 });
 
-after(async () => {
+afterAll(async () => {
  if (prevOrchestraInstallation === undefined) delete process.env.ORCHESTRA_INSTALLATION;
  else process.env.ORCHESTRA_INSTALLATION = prevOrchestraInstallation;
  await workspaceRuntime.shutdownWorkspace();
@@ -267,7 +267,7 @@ test('repo_tree, repo_file, repo_search, and repo_commits work read-only and enf
  await assert.rejects(() => callAdmin('repo_search', { repoId: repo.id, query: 'x', ref: 'HEAD:src' }), /Invalid ref/);
 
  // Project coordinator scoping
- const pThread = conv.projectConversationSession(operator.id, operatorDevice.id, project.id);
+ const pThread = conv.projectConversationSession(operator.id, operatorDevice.id, project.id, undefined, true);
  const pRun = s.put('workspaceTurns', { sessionId: pThread.id, projectId: project.id, authorId: operator.id, deviceId: operatorDevice.id, connectionId: connection.id, model: 'fixture', allowEdits: false, allowCommands: false, status: 'running' });
  const pTools = workspaceRuntime.workspaceTools(pRun, undefined, new AbortController().signal);
  const callProj = async (name: string, args: any) => JSON.parse((await pTools.find((t) => t.name === name)!.execute('p', args)).content[0].text);
@@ -402,7 +402,7 @@ test('merge_change enforces gates without force-merge audit; release watch resum
  await g.command('git', ['init', '-b', 'main', selfInstall]);
  await g.git(selfInstall, 'config', 'user.name', 'Test');
  await g.git(selfInstall, 'config', 'user.email', 'test@example.invalid');
- await writeFile(join(selfInstall, 'tests', 'mini.test.ts'), `import { test } from 'node:test';\nimport assert from 'node:assert/strict';\ntest('mini ok', () => assert.equal(1 + 1, 2));\n`);
+ await writeFile(join(selfInstall, 'tests', 'mini.test.ts'), `import { test } from 'bun:test';\nimport assert from 'node:assert/strict';\ntest('mini ok', () => assert.equal(1 + 1, 2));\n`);
  await g.git(selfInstall, 'add', '.');
  await g.git(selfInstall, 'commit', '-m', 'Self baseline');
  const baseSha = await g.git(selfInstall, 'rev-parse', 'HEAD');
@@ -463,7 +463,7 @@ test('merge_change enforces gates without force-merge audit; release watch resum
  await assert.rejects(() => selfMod.runDockerVerification('act-unknown', { sha: '0'.repeat(40), suite: 'docker', timeout: 30 }));
 
  // YOLO mode verify_docker_tests with dynamic suite='docker' detection
- await writeFile(join(selfWt, 'tests', 'docker-gated.test.ts'), `import { test } from 'node:test';\nimport assert from 'node:assert/strict';\ntest('docker flag enabled', () => assert.equal(process.env.ORCHESTRA_DOCKER_TEST, '1'));\n`);
+ await writeFile(join(selfWt, 'tests', 'docker-gated.test.ts'), `import { test } from 'bun:test';\nimport assert from 'node:assert/strict';\ntest('docker flag enabled', () => assert.equal(process.env.ORCHESTRA_DOCKER_TEST, '1'));\n`);
  await g.git(selfWt, 'add', '.');
  await g.git(selfWt, 'commit', '-m', 'Add docker-gated test');
  const dockerTestSha = await g.git(selfWt, 'rev-parse', 'HEAD');
@@ -487,7 +487,7 @@ test('merge_change enforces gates without force-merge audit; release watch resum
  s.put('workspaceTurns', { id: run.id, status: 'completed' });
 
  // Project agent cannot watch releaseIds
- const pThread = conv.projectConversationSession(operator.id, operatorDevice.id, project.id);
+ const pThread = conv.projectConversationSession(operator.id, operatorDevice.id, project.id, undefined, true);
  const pRun = s.put('workspaceTurns', { sessionId: pThread.id, projectId: project.id, authorId: operator.id, deviceId: operatorDevice.id, connectionId: connection.id, model: 'fixture', allowEdits: false, allowCommands: false, status: 'running' });
  const pTools = workspaceRuntime.workspaceTools(pRun, undefined, new AbortController().signal);
  await assert.rejects(() => pTools.find((t: any) => t.name === 'watch_jobs')!.execute('pw', { releaseIds: [badRel.id], resumeMessage: 'No' }), /not available to project agents/);

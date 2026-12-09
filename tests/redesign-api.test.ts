@@ -1,4 +1,4 @@
-import {test,before,after} from 'node:test';
+import {test,beforeAll,afterAll} from 'bun:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -27,7 +27,7 @@ const request=(method:string,path:string,who=operator,payload?:unknown)=>app.inj
 const ok=(r:any)=>{assert.equal(r.statusCode,200,r.body);return r.json();};
 const refused=(r:any)=>assert.ok(r.statusCode>=400&&r.statusCode<500,`${r.statusCode}: ${r.body}`);
 const detail=async()=>ok(await request('GET',`/changes/${change.id}`));
-before(async()=>{
+beforeAll(async()=>{
  const source=join(root,'source');await g.command('git',['init','-b','main',source]);
  await g.git(source,'config','user.name','Regression fixture');await g.git(source,'config','user.email','test@example.invalid');
  await writeFile(join(source,'hello.ts'),'export const greeting = "before";\nexport const keep = true;\n');
@@ -41,7 +41,7 @@ before(async()=>{
  change=await g.createChange(repo,'candidate','main','Regression change',operator.user.id);
  app=await createApp();await app.ready();
 });
-after(async()=>{await app?.close();s.db.close();await rm(root,{recursive:true,force:true});});
+afterAll(async()=>{await app?.close();s.db.close();await rm(root,{recursive:true,force:true});});
 
 test('knowledge works without a code repository, versions writes and enforces project/operator access',async()=>{
  const path=`/projects/${project.id}/knowledge`;

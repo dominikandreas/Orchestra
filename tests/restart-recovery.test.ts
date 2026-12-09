@@ -1,4 +1,4 @@
-import { test, before, after } from 'node:test';
+import { test, beforeAll, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import type http from 'node:http';
 import { existsSync } from 'node:fs';
@@ -103,7 +103,7 @@ function releaseHeld() {
   heldResponses.clear();
 }
 
-before(async () => {
+beforeAll(async () => {
   owner = s.put('users', { name: 'Ada Owner', role: 'owner' });
   device = s.put('devices', { userId: owner.id });
   project = s.put('projects', { name: 'Restart Project' });
@@ -140,7 +140,7 @@ before(async () => {
   });
 });
 
-after(async () => {
+afterAll(async () => {
   releaseHeld();
   await workspaceRuntime.shutdownWorkspace();
   await jobs.shutdownJobs();
@@ -388,7 +388,7 @@ test('Project Coordinator automatically continues interrupted turns and enforces
   // Revoked operator must NOT auto-resume.
   const revokedOp = s.put('users', { name: 'Revoked Op', role: 'operator', projects: [] });
   const revokedDev = s.put('devices', { userId: revokedOp.id });
-  const tRevoked = convApi.projectConversationSession(operator.id, opDevice.id, project.id);
+  const tRevoked = convApi.projectConversationSession(operator.id, opDevice.id, project.id, undefined, true);
   const rRevoked = s.put('workspaceTurns', {
     sessionId: tRevoked.id,
     projectId: project.id,
@@ -405,7 +405,7 @@ test('Project Coordinator automatically continues interrupted turns and enforces
 
   // Pre-prompt crash in Project Coordinator replays original user message cleanly.
   const chPre = s.put('changes', { repoId: repo.id, projectId: project.id, title: 'Coord pre-prompt', status: 'open', authorId: operator.id });
-  const chThread = convApi.projectConversationSession(operator.id, opDevice.id, project.id, chPre.id);
+  const chThread = convApi.projectConversationSession(operator.id, opDevice.id, project.id, chPre.id, true);
   const chRun = s.put('workspaceTurns', {
     sessionId: chThread.id,
     projectId: project.id,
@@ -667,8 +667,7 @@ test('Workspace Chat automatically continues interrupted turns and never resumes
   assert.ok(qEvents.some((e: any) => e.type === 'result' && e.data?.turnId === resumedQueued[0].id && e.data?.text?.includes('Queued workspace prompt before shutdown')));
 });
 
-test('Real Docker worker job interrupted by shutdownJobs resumes cleanly after restart', {
-  skip: (process.env.ORCHESTRA_DOCKER_TEST || process.env.RELAY_DOCKER_TEST) !== '1',
+test.if((process.env.ORCHESTRA_DOCKER_TEST || process.env.RELAY_DOCKER_TEST) === '1')('Real Docker worker job interrupted by shutdownJobs resumes cleanly after restart', {
   timeout: 120000
 }, async () => {
   let heldJobRes: http.ServerResponse | null = null;

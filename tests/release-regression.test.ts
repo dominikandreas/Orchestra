@@ -1,6 +1,6 @@
 // Release-review reproductions. Uses only disposable data/Git repositories.
 // Assertions describe the required safe behavior; failures reproduce release bugs.
-import { test, after } from 'node:test';
+import { test, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -22,7 +22,7 @@ const workspaceRuntime = await import('../src/server/workspace-runtime.js');
 const control = await import('../src/server/admin-control.js');
 const { createApp } = await import('../src/server/app.js');
 
-after(async () => { await control.waitForAdminActions(); s.db.close(); await rm(root, { recursive: true, force: true }); });
+afterAll(async () => { await control.waitForAdminActions(); s.db.close(); await rm(root, { recursive: true, force: true }); });
 async function until(predicate: () => boolean | Promise<boolean>) {
   for (let i = 0; i < 2000; i++) { if (await predicate()) return; await new Promise(r => setTimeout(r, 10)); }
   throw Error('Fixture wait timed out');
@@ -92,7 +92,7 @@ test('a queued coordinator knowledge write must not persist after membership rev
   const dev = s.put('devices', { userId: user.id });
   const c = connection(user);
   const knowledge = await metadata.projectKnowledge(project);
-  const thread = coordinator.projectConversationSession(user.id, dev.id, project.id);
+  const thread = coordinator.projectConversationSession(user.id, dev.id, project.id, undefined, true);
   const run = s.put('workspaceTurns', { sessionId: thread.id, authorId: user.id, deviceId: dev.id, projectId: project.id, connectionId: c.id, model: 'fixture', allowEdits: false, allowCommands: false, status: 'running' });
   let unlock!: () => void; let entered!: () => void;
   const enteredPromise = new Promise<void>(r => { entered = r; });
@@ -122,7 +122,7 @@ test('lazy knowledge initialization must be readable by concurrent first callers
 test('stopping a coordinator while plan_change waits must not create a new executing pipeline', async () => {
   const { project, repo, user, device } = await fixture('cancelled-planner');
   const c = connection(user);
-  const thread = coordinator.projectConversationSession(user.id, device.id, project.id);
+  const thread = coordinator.projectConversationSession(user.id, device.id, project.id, undefined, true);
   const run = s.put('workspaceTurns', { sessionId: thread.id, authorId: user.id, deviceId: device.id, projectId: project.id, connectionId: c.id, model: 'fixture', allowEdits: false, allowCommands: false, status: 'running' });
   let unlock!: () => void; let entered!: () => void;
   const enteredPromise = new Promise<void>(r => { entered = r; });
@@ -163,8 +163,8 @@ test('project operators must not get arbitrary host execution by creating an MCP
   } finally { await app.close(); }
 });
 
-test('SIGTERM shutdown must not publish an unfinished task as completed', {
-  skip: (process.env.ORCHESTRA_DOCKER_TEST || process.env.RELAY_DOCKER_TEST) !== '1', timeout: 60000,
+test.if((process.env.ORCHESTRA_DOCKER_TEST || process.env.RELAY_DOCKER_TEST) === '1')('SIGTERM shutdown must not publish an unfinished task as completed', {
+  timeout: 60000,
 }, async () => {
   const { project, repo, user } = await fixture('shutdown-publication');
   let waitingForModel = false;

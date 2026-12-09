@@ -1,4 +1,4 @@
-import { test, after } from 'node:test';
+import { test, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -12,7 +12,7 @@ const store = await import('../src/server/store.js');
 const lineage = await import('../src/server/agent-job-lineage.js');
 const { resolveWatchTargets, evaluateTargets } = await import('../src/server/agent-job-targets.js');
 
-after(async () => {
+afterAll(async () => {
   store.db.close();
   await rm(root, { recursive: true, force: true });
 });

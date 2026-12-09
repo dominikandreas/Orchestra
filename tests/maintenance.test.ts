@@ -1,4 +1,4 @@
-import { test, before, after } from 'node:test';
+import { test, beforeAll, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import { existsSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { mkdtemp, mkdir, rm, writeFile, symlink } from 'node:fs/promises';
@@ -54,7 +54,7 @@ function backdateRecord(kind: string, id: string, iso: string) {
   store.db.prepare('INSERT OR REPLACE INTO records(kind, id, data) VALUES(?, ?, ?)').run(kind, id, JSON.stringify(updated));
 }
 
-before(async () => {
+beforeAll(async () => {
   app = await createApp();
   const invOwner = store.issueInvite(undefined, 'owner');
   const resOwner = store.redeemInvite(invOwner.token, 'MaintOwner');
@@ -78,7 +78,7 @@ before(async () => {
   repo = await git.importRepository(originDir, 'MaintRepo', project.id);
 });
 
-after(async () => {
+afterAll(async () => {
   externalMod.shutdownExternalOperations();
   await waitForMaintenance();
   await app.close();

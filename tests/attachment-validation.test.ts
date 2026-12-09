@@ -1,11 +1,11 @@
-import { test, after } from 'node:test';
+import { test, afterAll } from 'bun:test';
 import { strict as assert } from 'node:assert';
 import { createTempRoot, cleanupTempRoot } from './helpers/temp-dir.js';
 
 const { root } = await createTempRoot('orchestra-attachment-val-');
 const { attachmentSchema, imageSchema } = await import('../src/server/routes/context.js');
 const store = await import('../src/server/store.js');
-after(async () => { await cleanupTempRoot(root, store.db); });
+afterAll(async () => { await cleanupTempRoot(root, store.db); });
 import { z } from 'zod';
 
 test('attachment MIME and byte bounds apply to text representations', () => {

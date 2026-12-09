@@ -13,6 +13,51 @@ import { SystemSettingsPanel } from '../self-workflow';
 import { AdminActionCard } from '../workspace/AdminActionCard';
 import { startRestartWatch } from '../workspace/restart-watch';
 
+function ModelCatalogPanel(props:{onProviders:(p:Item[])=>void}){
+ const ws=useWorkspace();
+ const notify=(ws as Item).notify as ((m:string,k?:string)=>void)|undefined;
+ const isAdmin=(ws as Item).isAdmin as boolean;
+ const [status,setStatus]=useState<Item|null>(null);
+ const [busy,setBusy]=useState(false);
+ useEffect(()=>{
+  let alive=true;
+  api('/model-catalog/status').then(v=>{if(alive)setStatus(v);}).catch(()=>{});
+  return ()=>{alive=false;};
+ },[]);
+ const refreshNow=async(force:boolean)=>{
+  setBusy(true);
+  try{
+   const next=await api('/model-catalog/refresh','POST',{force});
+   setStatus(next);
+   try{props.onProviders(await api('/providers'));}catch{}
+   if(notify)notify(force?'Model catalog refresh requested':'Model catalog refreshed');
+  }catch(e){ if(notify)notify((e as Error).message,'bad'); }
+  finally{ setBusy(false); }
+ };
+ if(!status)return null;
+ const when=status.lastSuccessAt?new Date(status.lastSuccessAt).toLocaleString():'never';
+ return (
+  <section className="card padded" aria-label="Model catalog freshness">
+   <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:8,flexWrap:'wrap'}}> 
+    <div>
+     <strong>Model catalog</strong>
+     <div className="muted-meta" style={{fontSize:12}}>
+      Source {status.source||'pi.dev'} {' · '} last success {when}{' · '}{status.modelCount||0} models across {status.providerCount||0} providers
+      {status.stale?' · stale':''}{status.refreshing?' · refreshing…':''}{status.offline?' · offline':''}
+     </div>
+     {status.lastError?<div style={{fontSize:12,color:'var(--danger,#c00)'}}>Last error: {String(status.lastError).slice(0,300)}</div>:null}
+    </div>
+    {isAdmin&&(
+     <div className="toolbar-actions">
+      <button type="button" className="btn btn-sm" disabled={busy} onClick={()=>void refreshNow(false)}><RotateCw size={14}/><span>{busy?'Working…':'Refresh'}</span></button>
+      <button type="button" className="btn btn-sm" disabled={busy} onClick={()=>void refreshNow(true)} title="Bypass caches and refetch every provider">Force</button>
+     </div>
+    )}
+   </div>
+  </section>
+ );
+}
+
 function ProviderLoginModal({connection,provider,isNew=false,onClose}:{connection:Item,provider?:Item,isNew?:boolean,onClose:()=>void}){
  const {refresh}=useWorkspace();
  const [loginState,setLoginState]=useState<Item>({status:'idle'});
@@ -472,6 +517,7 @@ export function SettingsPage({initialTab,onTriggerReload,reloading}:{initialTab?
      </section>
 
      <div className="section-bar">
+      <ModelCatalogPanel onProviders={setProviders}/>
       <h2 className="section-title">Available Providers ({providers.length})</h2>
      </div>
      <div className="card-grid">

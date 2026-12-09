@@ -105,6 +105,14 @@ test('rejecting review and failing tests trigger at most three address/review/te
   f.tick(); assert.equal(f.calls.length, 14);
 });
 
+test('maxRepairCycles 0 blocks repair instead of allowing three cycles', () => {
+  const f = fixture(); f.start({ maxRepairCycles: 0 }); f.complete(); f.complete(); f.complete();
+  f.review('changes_requested'); f.check();
+  assert.equal(f.state().status, 'blocked');
+  assert.match(f.state().reason, /0 repair cycles/);
+  assert.equal(f.state().repairCycles, 0);
+});
+
 test('successful repair reaches ready only after fresh review and tests', () => {
   const f = fixture(); f.start(); f.complete(); f.complete(); f.complete();
   f.review(); f.check('failed');

@@ -182,7 +182,7 @@ function dispatch(p: Row, change: Row, user: Row, dependencies: PipelineDependen
     pipelineRepairCycle: p.repairCycles,
     pipelineMode: p.mode || 'fixed'
   });
-  return put('changePipelines', { id: p.id, currentJobId: job.id, reason: null, nextPrompt: null, stageCount: (p.stageCount || 0) + 1 });
+  return put('changePipelines', { id: p.id, currentJobId: job.id, reason: null, nextPrompt: null, stageCount: (p.stageCount ?? 0) + 1 });
 }
 function currentEvidence(kind: string, job: Row, change: Row) {
   return all(kind).filter(e => e.jobId === job.id && e.changeId === change.id &&
@@ -203,7 +203,7 @@ function step(id: string, dependencies: PipelineDependencies) {
   if (!user || user.disabled || !repo || !canOperate(user, repo.projectId)) return pause(p, 'Job owner access was revoked');
   if (!change || change.status !== 'open') return pause(p, 'Change request is closed or missing');
   if (change.conflict === true) return pause(p, 'Actual merge conflict requires human resolution');
-  if (!p.currentJobId && (p.stageCount||0)>=(p.settings?.maxStages||16))return pause(p,'Stage budget exhausted','blocked');
+  if (!p.currentJobId && (p.stageCount ?? 0)>=(p.settings?.maxStages ?? 16))return pause(p,'Stage budget exhausted','blocked');
   if (!p.currentJobId) return dispatch(p, change, user, dependencies);
   const job = get('jobs', p.currentJobId);
   if (!job) return pause(p, 'Current job is missing');
@@ -259,9 +259,9 @@ function step(id: string, dependencies: PipelineDependencies) {
       if (p.reviewPassed && job.status === 'completed' && checks.every(c => c.status === 'passed'))
         return put('changePipelines', { id: p.id, status: 'ready', reason: null, currentJobId: null, finished: new Date().toISOString() });
       if (!checks.every(c => ['passed', 'failed'].includes(c.status))) return pause(p, 'Tests did not finish', 'blocked');
-      const maxRepairCycles = p.maxRepairCycles || 3;
-      if ((p.repairCycles || 0) >= maxRepairCycles) return pause(p, `Maximum of ${maxRepairCycles} repair cycles exhausted`, 'blocked');
-      p = put('changePipelines', { id: p.id, repairCycles: p.repairCycles + 1, reviewPassed: false });
+      const maxRepairCycles = p.maxRepairCycles ?? 3;
+      if ((p.repairCycles ?? 0) >= maxRepairCycles) return pause(p, `Maximum of ${maxRepairCycles} repair cycles exhausted`, 'blocked');
+      p = put('changePipelines', { id: p.id, repairCycles: (p.repairCycles ?? 0) + 1, reviewPassed: false });
       next = 'address';
       break;
     }
@@ -329,10 +329,10 @@ function adaptiveStep(p: Row, job: Row, change: Row, repo: Row, user: Row, revie
   }
   if (stage === 'review') p = put('changePipelines', { id: p.id, reviewPassed: reviews.every(r => r.verdict === 'approved'), reviewSourceSha: change.sourceSha, reviewTargetSha: change.targetSha });
   p = put('changePipelines', { id: p.id, decisions: [...(p.decisions || []), { from: stage, to: next, reason, chosenBy, jobId: job.id, at: new Date().toISOString() }] });
-  if ((p.stageCount || 0) >= (p.settings?.maxStages || 16)) return pause(p, `Maximum of ${p.settings?.maxStages || 16} stages reached`, 'blocked');
+  if ((p.stageCount ?? 0) >= (p.settings?.maxStages ?? 16)) return pause(p, `Maximum of ${p.settings?.maxStages ?? 16} stages reached`, 'blocked');
   if (next === 'address') {
-    if (p.repairCycles >= (p.maxRepairCycles || 3)) return pause(p, `Maximum of ${p.maxRepairCycles || 3} repair cycles exhausted`, 'blocked');
-    p = put('changePipelines', { id: p.id, repairCycles: p.repairCycles + 1, reviewPassed: false });
+    if ((p.repairCycles ?? 0) >= (p.maxRepairCycles ?? 3)) return pause(p, `Maximum of ${p.maxRepairCycles ?? 3} repair cycles exhausted`, 'blocked');
+    p = put('changePipelines', { id: p.id, repairCycles: (p.repairCycles ?? 0) + 1, reviewPassed: false });
   }
   p = put('changePipelines', { id: p.id, stage: next, currentJobId: null });
   return dispatch(p, change, user, dependencies);
@@ -347,13 +347,13 @@ export function resumeChangePipeline(changeId: string, input: unknown, user: Row
     if (change.status !== 'open') throw Object.assign(Error('Change request is closed'), { statusCode: 400 });
     if (!['paused', 'blocked', 'finished', 'ready'].includes(p.status)) throw Error('Only a paused, blocked, finished or ready pipeline can be resumed');
     if (p.currentJobId && activeStatuses.includes(get('jobs', p.currentJobId)?.status)) throw Error('The current pipeline task is still active');
-    const currentMaxStages = p.settings?.maxStages || 16;
-    const nextSettings = (p.stageCount || 0) >= currentMaxStages
-      ? { ...(p.settings || {}), maxStages: Math.max(currentMaxStages, p.stageCount || 0) + 8 }
+    const currentMaxStages = p.settings?.maxStages ?? 16;
+    const nextSettings = (p.stageCount ?? 0) >= currentMaxStages
+      ? { ...(p.settings || {}), maxStages: Math.max(currentMaxStages, p.stageCount ?? 0) + 8 }
       : p.settings;
-    const currentMaxRepairCycles = p.maxRepairCycles || 3;
-    const nextMaxRepairCycles = body.stage === 'address' && (p.repairCycles || 0) >= currentMaxRepairCycles
-      ? Math.max(currentMaxRepairCycles, p.repairCycles || 0) + 2
+    const currentMaxRepairCycles = p.maxRepairCycles ?? 3;
+    const nextMaxRepairCycles = body.stage === 'address' && (p.repairCycles ?? 0) >= currentMaxRepairCycles
+      ? Math.max(currentMaxRepairCycles, p.repairCycles ?? 0) + 2
       : currentMaxRepairCycles;
     return put('changePipelines', {
       id: p.id,

@@ -131,6 +131,8 @@ export function createProjectChangeTools(rt: ProjectToolRuntime) {
         const repo = resolveProjectRepo(a.repoId);
         assertNonSelfOrAdmin(repo, 'changes', user);
         const payload = planChangeSchema.parse(a || {});
+        if (payload.baseChangeId && payload.stackOnto && payload.baseChangeId !== payload.stackOnto) throw Error("Specify either baseChangeId or stackOnto, not both");
+        if ((payload.baseChangeId ?? payload.stackOnto) && payload.target !== undefined) throw Error("Specify either target or baseChangeId/stackOnto, not both");
         const stackOntoId = payload.baseChangeId ?? payload.stackOnto;
         const pipelineConnectionId = payload.connectionId ?? selection.connectionId;
         const pipelineModel = payload.model ?? selection.model;

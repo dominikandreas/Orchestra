@@ -1,4 +1,4 @@
-import {test,after} from 'node:test';
+import {test,afterAll} from 'bun:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -8,7 +8,7 @@ process.env.RELAY_DATA_DIR=join(root,'data');process.env.ORCHESTRA_DATA_DIR=proc
 const {git,createChange,createWorktree,revision}=await import('../src/server/git.js');
 const {publishJobBranch,submitChangeForJob,stageJobChanges,runJob}=await import('../src/server/jobs.js');
 const s=await import('../src/server/store.js');
-after(async()=>{s.db.close();await rm(root,{recursive:true,force:true});});
+afterAll(async()=>{s.db.close();await rm(root,{recursive:true,force:true});});
 async function fixture(name:string){
  const path=join(root,name);await mkdir(path);await git(path,'init','-b','main');
  await git(path,'config','user.name','Test');await git(path,'config','user.email','test@localhost');

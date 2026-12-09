@@ -1,4 +1,4 @@
-import { test, after, afterEach } from 'node:test';
+import { test, afterAll, afterEach } from 'bun:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -14,7 +14,7 @@ const planner = await import('../src/server/planned-change.js');
 const pipelines = await import('../src/server/change-pipeline.js');
 const metadata = await import('../src/server/project-metadata.js');
 afterEach(() => { for (const p of store.all('changePipelines')) store.del('changePipelines', p.id); });
-after(async () => { store.db.close(); await rm(dir, { recursive: true, force: true }); });
+afterAll(async () => { store.db.close(); await rm(dir, { recursive: true, force: true }); });
 
 async function fixture(autonomy = 'prepare') {
   const project = store.put('projects', { name: 'Calendar', description: 'Scheduling for teams' });

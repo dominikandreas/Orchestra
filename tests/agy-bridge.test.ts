@@ -1,4 +1,4 @@
-import { test, before, after } from 'node:test';
+import { test, beforeAll, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -28,7 +28,7 @@ let operatorUser: any;
 let project: any;
 let release: any;
 
-before(() => {
+beforeAll(() => {
   const adminInvite = s.issueInvite(undefined, 'owner');
   adminUser = s.redeemInvite(adminInvite.token, 'Bridge Owner').user;
   adminDevice = s.put('devices', { userId: adminUser.id });
@@ -47,7 +47,7 @@ before(() => {
   });
 });
 
-after(async () => {
+afterAll(async () => {
   await shutdownWorkspace();
   s.db.close();
   await rm(dataRoot, { recursive: true, force: true }).catch(() => {});
@@ -459,7 +459,7 @@ export default function (pi) {
       allowCommands: false,
     });
     let finished: any;
-    for (let n = 0; n < 300; n++) {
+    for (let n = 0; n < 900; n++) {
       finished = s.get('workspaceTurns', turn.id);
       if (finished && !['queued', 'running'].includes(finished.status)) break;
       await new Promise((r) => setTimeout(r, 20));
@@ -567,7 +567,7 @@ import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { Database } from 'bun:sqlite';
 
 let streamCount = 0;
 
@@ -614,7 +614,7 @@ export default function (pi) {
         const mcpPath = join(cwd, '.agents', 'plugins', 'orchestra', 'mcp_config.json');
         const rulesPath = join(cwd, '.agents', 'plugins', 'orchestra', 'rules', 'AGENTS.md');
         if (${JSON.stringify(Boolean(opts.demoteUserId))}) {
-          const db = new DatabaseSync(${JSON.stringify(dbPath)});
+          const db = new Database(${JSON.stringify(dbPath)});
           const row = db.prepare("SELECT data FROM records WHERE kind = 'users' AND id = ?").get(${JSON.stringify(opts.demoteUserId || '')});
           if (row) {
             const parsed = JSON.parse(row.data);
@@ -624,7 +624,7 @@ export default function (pi) {
           db.close();
         }
         if (${JSON.stringify(Boolean(opts.disconnectConnectionId))}) {
-          const db = new DatabaseSync(${JSON.stringify(dbPath)});
+          const db = new Database(${JSON.stringify(dbPath)});
           const row = db.prepare("SELECT data FROM records WHERE kind = 'connections' AND id = ?").get(${JSON.stringify(opts.disconnectConnectionId || '')});
           if (row) {
             const parsed = JSON.parse(row.data);
@@ -846,8 +846,8 @@ test('isolated worker fails closed when CLI job author is disabled or demoted be
     const midDemoteScript = join(dataRoot, 'worker-mid-demote.mjs');
     await writeFile(
       midDemoteScript,
-      `import { DatabaseSync } from 'node:sqlite';
-const db = new DatabaseSync(${JSON.stringify(dbPath)});
+      `import { Database } from 'bun:sqlite';
+const db = new Database(${JSON.stringify(dbPath)});
 const row = db.prepare("SELECT data FROM records WHERE kind = 'users' AND id = ?").get(${JSON.stringify(midUser.id)});
 const parsed = JSON.parse(row.data);
 parsed.role = 'operator';
@@ -1095,8 +1095,8 @@ test('isolated worker fails closed when connection is disconnected between start
   const disconnectScript = join(dataRoot, 'worker-midsetup-disconnect.mjs');
   await writeFile(
     disconnectScript,
-    `import { DatabaseSync } from 'node:sqlite';
-const db = new DatabaseSync(${JSON.stringify(dbPath)});
+    `import { Database } from 'bun:sqlite';
+const db = new Database(${JSON.stringify(dbPath)});
 const row = db.prepare("SELECT data FROM records WHERE kind = 'connections' AND id = ?").get(${JSON.stringify(conn.id)});
 const parsed = JSON.parse(row.data);
 parsed.status = 'disconnected';

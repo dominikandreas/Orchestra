@@ -1,4 +1,4 @@
-import { test, after } from 'node:test';
+import { test, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -14,7 +14,7 @@ const secret = 'sensitive-test-token-value';
 store.put('connections', { provider: 'openai', secret: store.encrypt({ key: secret }) });
 app.get('/error-test-unexpected', () => { throw Error(`failed with ${secret}`); });
 app.get('/error-test-explicit', () => { throw Object.assign(Error(`invalid ${secret}`), { statusCode: 400 }); });
-after(async () => { await app.close(); store.db.close(); await rm(root, { recursive: true, force: true }); });
+afterAll(async () => { await app.close(); store.db.close(); await rm(root, { recursive: true, force: true }); });
 
 test('error boundary hides unexpected failures and redacts explicit client errors', async () => {
   const unexpected = await app.inject({ method: 'GET', url: '/error-test-unexpected' });

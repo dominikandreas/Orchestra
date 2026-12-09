@@ -1,6 +1,6 @@
 // Release-review reproductions. Uses only disposable data/Git repositories.
 // Assertions describe the required safe behavior; failures reproduce release bugs.
-import { test, after } from 'node:test';
+import { test, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -22,7 +22,7 @@ const workspaceRuntime = await import('../src/server/workspace-runtime.js');
 const control = await import('../src/server/admin-control.js');
 const { createApp } = await import('../src/server/app.js');
 
-after(async () => { await control.waitForAdminActions(); s.db.close(); await rm(root, { recursive: true, force: true }); });
+afterAll(async () => { await control.waitForAdminActions(); s.db.close(); await rm(root, { recursive: true, force: true }); });
 async function until(predicate: () => boolean | Promise<boolean>) {
   for (let i = 0; i < 2000; i++) { if (await predicate()) return; await new Promise(r => setTimeout(r, 10)); }
   throw Error('Fixture wait timed out');
@@ -163,8 +163,8 @@ test('project operators must not get arbitrary host execution by creating an MCP
   } finally { await app.close(); }
 });
 
-test('SIGTERM shutdown must not publish an unfinished task as completed', {
-  skip: (process.env.ORCHESTRA_DOCKER_TEST || process.env.RELAY_DOCKER_TEST) !== '1', timeout: 60000,
+test.if((process.env.ORCHESTRA_DOCKER_TEST || process.env.RELAY_DOCKER_TEST) === '1')('SIGTERM shutdown must not publish an unfinished task as completed', {
+  timeout: 60000,
 }, async () => {
   const { project, repo, user } = await fixture('shutdown-publication');
   let waitingForModel = false;

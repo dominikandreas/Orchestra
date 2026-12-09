@@ -1,4 +1,4 @@
-import { test, before, after } from 'node:test';
+import { test, beforeAll, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import { createTempRoot, cleanupTempRoot } from './helpers/temp-dir.js';
 
@@ -13,7 +13,7 @@ let memberToken: string;
 let projA: any;
 let projB: any;
 
-before(async () => {
+beforeAll(async () => {
   app = await createApp();
   await app.ready();
 
@@ -36,7 +36,7 @@ before(async () => {
   });
 });
 
-after(async () => {
+afterAll(async () => {
   await app.close();
   await cleanupTempRoot(dir, store.db);
 });

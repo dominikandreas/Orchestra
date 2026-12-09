@@ -1,4 +1,4 @@
-import {test,before,after} from 'node:test';
+import {test,beforeAll,afterAll} from 'bun:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
@@ -34,7 +34,7 @@ async function withEnv<T>(overrides:Record<string,string|undefined>,fn:()=>Promi
  }
 }
 
-before(async()=>{
+beforeAll(async()=>{
  // Setup mock upstream container app (HTTP + WebSocket upgrade)
  await new Promise<void>((resolve)=>{
   mockAppServer=http.createServer((req,res)=>{
@@ -90,7 +90,7 @@ before(async()=>{
  repo=store.put('repos',{name:'test-repo',projectId:project.id,base:'main',port:mockAppPort});
 });
 
-after(async()=>{
+afterAll(async()=>{
  await app.close();
  await new Promise<void>(resolve=>mockAppServer.close(()=>resolve()));
  await cleanupTempRoot(dir,store.db);

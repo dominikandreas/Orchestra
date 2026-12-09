@@ -1,9 +1,9 @@
-import test, { after } from 'node:test';
+import { test, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { Database } from 'bun:sqlite';
 import { currentSchemaVersion, runSchemaMigrations, SCHEMA_MIGRATIONS } from '../src/server/migrations.js';
 import { createTempRoot, cleanupTempRoot } from './helpers/temp-dir.js';
 
@@ -11,20 +11,20 @@ const { root: suiteRoot } = await createTempRoot('orchestra-schema-migrations-')
 const { DATA_MIGRATIONS } = await import('../src/server/data-migrations.js');
 const store = await import('../src/server/store.js');
 
-after(async () => {
+afterAll(async () => {
   await cleanupTempRoot(suiteRoot, store.db);
 });
 
 const LEGACY_V1_DDL =
   'CREATE TABLE IF NOT EXISTS records(kind TEXT NOT NULL,id TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(kind,id)); CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,job TEXT NOT NULL,type TEXT NOT NULL,data TEXT NOT NULL,created TEXT NOT NULL); CREATE INDEX IF NOT EXISTS events_job ON events(job,seq); CREATE INDEX IF NOT EXISTS events_job_type ON events(job,type); PRAGMA user_version=1;';
 
-function tempDb(): { db: DatabaseSync; file: string } {
+function tempDb(): { db: Database; file: string } {
   const dir = mkdtempSync(join(tmpdir(), 'relay-migrations-'));
   const file = join(dir, 'test.sqlite');
-  return { db: new DatabaseSync(file), file };
+  return { db: new Database(file), file };
 }
 
-function indexNames(db: DatabaseSync): string[] {
+function indexNames(db: Database): string[] {
   return (db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='events'").all() as { name: string }[])
     .map((r) => r.name);
 }

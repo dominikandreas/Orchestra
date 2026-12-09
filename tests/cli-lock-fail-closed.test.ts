@@ -1,4 +1,4 @@
-import { test, after, before } from 'node:test';
+import { test, afterAll, beforeAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -39,13 +39,13 @@ function runCli(...args: string[]): { ok: boolean; output: string } {
 
 let holder: { release(): void } | null = null;
 
-before(async () => {
+beforeAll(async () => {
   // Baseline records the CLI must not touch while locked.
   const owner = store.put('users', { name: 'CLI Owner', role: 'owner' });
   store.put('devices', { id: 'cli-victim-device', userId: owner.id, name: 'victim' });
 });
 
-after(async () => {
+afterAll(async () => {
   try { holder?.release(); } catch {}
   try { store.db.close(); } catch {}
   await cleanupTempRoot(root, null);

@@ -1,4 +1,4 @@
-import {test,before,after} from 'node:test';
+import {test,beforeAll,afterAll} from 'bun:test';
 import assert from 'node:assert/strict';
 import {readFile,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -9,8 +9,8 @@ process.env.NODE_ENV='test';
 const {root:dir}=await createTempRoot('relay-test-');
 const store=await import('../src/server/store.js');const git=await import('../src/server/git.js');const {createApp}=await import('../src/server/app.js');const {enqueue}=await import('../src/server/jobs.js');
 let app:any,owner:any,project:any,repo:any,ownerToken:string,viewerToken:string,otherToken:string;
-before(async()=>{app=await createApp();const inv=store.issueInvite(undefined,'owner');const r=store.redeemInvite(inv.token,'Owner');owner=r.user;ownerToken=r.token;project=store.put('projects',{name:'Test'});const v=store.issueInvite(undefined,'viewer',[project.id]);viewerToken=store.redeemInvite(v.token,'Viewer').token;otherToken=store.redeemInvite(store.issueInvite(undefined,'operator',[]).token,'Other').token;({repo}=await createGitRepoFixture({dir:join(dir,'source'),projectId:project.id,name:'Test repo',userName:'Tests',userEmail:'tests@example.com',files:{'hello.txt':'original\n'},uncommittedFiles:{'dirty.txt':'do not touch'},commitMessage:'initial',gitModule:git}));});
-after(async()=>{await app.close();await cleanupTempRoot(dir,store.db);});
+beforeAll(async()=>{app=await createApp();const inv=store.issueInvite(undefined,'owner');const r=store.redeemInvite(inv.token,'Owner');owner=r.user;ownerToken=r.token;project=store.put('projects',{name:'Test'});const v=store.issueInvite(undefined,'viewer',[project.id]);viewerToken=store.redeemInvite(v.token,'Viewer').token;otherToken=store.redeemInvite(store.issueInvite(undefined,'operator',[]).token,'Other').token;({repo}=await createGitRepoFixture({dir:join(dir,'source'),projectId:project.id,name:'Test repo',userName:'Tests',userEmail:'tests@example.com',files:{'hello.txt':'original\n'},uncommittedFiles:{'dirty.txt':'do not touch'},commitMessage:'initial',gitModule:git}));});
+afterAll(async()=>{await app.close();await cleanupTempRoot(dir,store.db);});
 const request=(method:string,url:string,token?:string,payload?:any)=>app.inject({method,url,headers:token?{authorization:`Bearer ${token}`}:{},payload});
 test('device invitations are single-use, expiring, and tokens hashed',()=>{const i=store.issueInvite(undefined,'viewer');const r=store.redeemInvite(i.token,'A');assert.throws(()=>store.redeemInvite(i.token,'A'));assert.ok(!JSON.stringify(store.all('devices')).includes(r.token));const expired=store.issueInvite(undefined,'viewer',[],-1);assert.throws(()=>store.redeemInvite(expired.token,'Expired'));});
 test('API requires auth and enforces project roles',async()=>{assert.equal((await request('GET','/api/state')).statusCode,401);assert.equal((await request('POST','/api/projects',viewerToken,{name:'No'})).statusCode,403);const r=await request('GET','/api/state',otherToken);assert.equal(r.json().repos.length,0);assert.equal((await request('GET',`/api/repos/${repo.id}/inspect`,otherToken)).statusCode,403);assert.equal((await request('POST','/api/jobs',viewerToken,{repoId:repo.id,title:'No',prompt:'No',kind:'implement'})).statusCode,403);});

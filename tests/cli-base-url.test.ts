@@ -1,4 +1,4 @@
-import { test, after } from 'node:test';
+import { test, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
@@ -28,7 +28,7 @@ function runCli(env: Record<string, string>): string {
   }));
 }
 
-after(async () => { await cleanupTempRoot(root, null); });
+afterAll(async () => { await cleanupTempRoot(root, null); });
 
 test('CLI invite link honors ORCHESTRA_BASE_URL alone', () => {
   const out = runCli({ ORCHESTRA_BASE_URL: 'https://orchestra.example.test' });

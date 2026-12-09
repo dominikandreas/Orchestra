@@ -1,4 +1,4 @@
-import {test,before,after} from 'node:test';
+import {test,beforeAll,afterAll} from 'bun:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
@@ -43,7 +43,7 @@ async function withEnv<T>(overrides:Record<string,string|undefined>,fn:()=>Promi
   }
 }
 
-before(async()=>{
+beforeAll(async()=>{
   await new Promise<void>((resolve)=>{
     mockServer=http.createServer((req,res)=>{
       if(req.url==='/'){
@@ -107,7 +107,7 @@ esac
   });
 });
 
-after(async()=>{
+afterAll(async()=>{
   process.env.PATH=origPath;
   await app.close();
   await new Promise<void>(resolve=>mockServer.close(()=>resolve()));

@@ -1,4 +1,4 @@
-import { after, before, test } from 'node:test';
+import { afterAll, beforeAll, test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { chmod, lstat, mkdir, mkdtemp, readFile, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -12,7 +12,7 @@ let gitProc: typeof import('../src/server/git-process.js');
 let dockerMod: typeof import('../src/server/docker.js');
 let appMod: typeof import('../src/server/app.js');
 
-before(async () => {
+beforeAll(async () => {
  ({ root: suiteRoot } = await createTempRoot('orchestra-sandbox-git-'));
  store = await import('../src/server/store.js');
  gitMod = await import('../src/server/git.js');
@@ -21,11 +21,11 @@ before(async () => {
  appMod = await import('../src/server/app.js');
 });
 
-after(async () => {
+afterAll(async () => {
  await cleanupTempRoot(suiteRoot, store?.db);
 });
 
-test('Docker hides linked and non-linked Git metadata', { skip: process.env.ORCHESTRA_DOCKER_TEST !== '1' }, async () => {
+test.if(process.env.ORCHESTRA_DOCKER_TEST === '1')('Docker hides linked and non-linked Git metadata', async () => {
  const root = await mkdtemp(join(suiteRoot, 'git-layout-'));
  const name = 'orchestra-git-layout-' + process.pid;
  try {
@@ -378,6 +378,10 @@ test('startSandbox always masks /workspace/.git (dir, file, missing) and rejects
       assert.doesNotMatch(line, /source=[^, ]*\/\.git(,| )/, 'host .git path must never be a mount source');
       const masks = line.match(/target=\/workspace\/\.git|--tmpfs \/workspace\/\.git/g) || [];
       assert.equal(masks.length, 1, 'exactly one .git mask per sandbox');
+      assert.ok(line.includes('--init'), 'sandbox must run with --init to reap zombies');
+      assert.ok(line.includes('--pids-limit=1024'), 'sandbox must allow 1024 pids for parallel bun forks');
+      assert.ok(line.includes('--memory=4g'), 'sandbox must allow 4g memory');
+      assert.ok(line.includes('--cpus=2'), 'sandbox must keep --cpus=2');
       if (line.includes('--name mask-dir ')) { kinds.dir++; assert.match(line, /--tmpfs \/workspace\/\.git:ro,noexec,nosuid,nodev/); }
       if (line.includes('--name mask-file ')) { kinds.file++; assert.match(line, /type=bind,source=\/dev\/null,target=\/workspace\/\.git,readonly/); }
       if (line.includes('--name mask-missing ')) { kinds.missing++; assert.match(line, /--tmpfs \/workspace\/\.git:ro,noexec,nosuid,nodev/); }

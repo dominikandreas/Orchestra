@@ -1,4 +1,4 @@
-import { test, before, after } from 'node:test';
+import { test, beforeAll, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { createTempRoot, cleanupTempRoot } from './helpers/temp-dir.js';
@@ -123,7 +123,7 @@ async function until<T>(predicate: () => T | undefined | null | false, timeoutMs
  throw Error('Timed out waiting for condition');
 }
 
-before(async () => {
+beforeAll(async () => {
  owner = s.put('users', { name: 'Admin Owner', role: 'owner' });
  ownerDevice = s.put('devices', { userId: owner.id });
  project = s.put('projects', { name: 'Alpha Project' });
@@ -163,7 +163,7 @@ before(async () => {
  });
 });
 
-after(async () => {
+afterAll(async () => {
  await workspaceRuntime.shutdownWorkspace();
  await control.waitForAdminActions();
  await mockAi.close();

@@ -1,4 +1,4 @@
-import { test, after } from 'node:test';
+import { test, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -11,7 +11,7 @@ process.env.ORCHESTRA_DATA_DIR = dir;
 const store = await import('../src/server/store.js');
 const pipeline = await import('../src/server/change-pipeline.js');
 const workspaceData = await import('../src/server/workspace-data.js');
-after(async () => { store.db.close(); await rm(dir, { recursive: true, force: true }); });
+afterAll(async () => { store.db.close(); await rm(dir, { recursive: true, force: true }); });
 
 function fixture(autonomy = 'prepare') {
   const project = store.put('projects', { name: 'Pipeline' });

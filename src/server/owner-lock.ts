@@ -1,4 +1,4 @@
-import { DatabaseSync } from 'node:sqlite';
+import { Database } from 'bun:sqlite';
 import { mkdirSync, writeFileSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { isSqliteBusyError } from './store/sqlite-errors.js';
@@ -33,7 +33,7 @@ export const OWNER_INFO_FILE = 'owner.json';
 export function tryAcquireOwnerLock(dataDir: string, role = 'server'): OwnerLock | null {
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const path = join(dataDir, OWNER_LOCK_FILE);
-  const lockDb = new DatabaseSync(path);
+  const lockDb = new Database(path);
   try {
     lockDb.exec('PRAGMA busy_timeout=0');
     lockDb.exec('BEGIN EXCLUSIVE');

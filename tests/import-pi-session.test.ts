@@ -1,4 +1,4 @@
-import { test, after } from 'node:test';
+import { test, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, rm, readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -13,7 +13,7 @@ process.env.ORCHESTRA_DATA_DIR = dataDir;
 const store = await import('../src/server/store.js');
 const { importPiSession } = (await import('../scripts/import-pi-session.mjs' as string)) as any;
 
-after(async () => {
+afterAll(async () => {
   store.db.close();
   await rm(root, { recursive: true, force: true });
 });

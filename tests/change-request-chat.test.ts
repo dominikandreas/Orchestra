@@ -1,4 +1,4 @@
-import {test,before,after} from 'node:test';
+import {test,beforeAll,afterAll} from 'bun:test';
 import assert from 'node:assert/strict';
 import {writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -14,7 +14,7 @@ await import('../src/server/jobs.js');
 
 let app:any,owner:any,project:any,repo:any,ownerToken:string;
 
-before(async()=>{
+beforeAll(async()=>{
   app=await createApp();
   const inv=store.issueInvite(undefined,'owner');
   const r=store.redeemInvite(inv.token,'Owner');
@@ -24,7 +24,7 @@ before(async()=>{
   ({repo}=await createGitRepoFixture({dir:join(dir,'source'),projectId:project.id,name:'Chat Repo',userName:'Tests',userEmail:'tests@example.com',files:{'README.md':'# Initial\n'},commitMessage:'initial commit',gitModule:git}));
 });
 
-after(async()=>{
+afterAll(async()=>{
   await app.close();
   await cleanupTempRoot(dir,store.db);
 });

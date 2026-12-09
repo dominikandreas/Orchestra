@@ -1,4 +1,4 @@
-import { test, before, after } from 'node:test';
+import { test, beforeAll, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -33,7 +33,7 @@ async function waitTurn(id: string) {
   throw Error(`Turn timed out: ${id}`);
 }
 
-before(async () => {
+beforeAll(async () => {
   app = await createApp();
   owner = s.put('users', { name: 'Owner', role: 'owner', projects: [] });
   ownerToken = s.token();
@@ -71,7 +71,7 @@ before(async () => {
   await app.ready();
 });
 
-after(async () => {
+afterAll(async () => {
   process.env.PATH = originalPath;
   w.resetSandboxAvailabilityCacheForTest();
   await w.shutdownWorkspace().catch(() => {});

@@ -1,4 +1,4 @@
-import { test, before, after } from 'node:test';
+import { test, beforeAll, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, rm, symlink } from 'node:fs/promises';
 import { existsSync, realpathSync } from 'node:fs';
@@ -56,7 +56,7 @@ const refused = (res: any) => {
   return res.json();
 };
 
-before(async () => {
+beforeAll(async () => {
   sourceDir = join(root, 'source-a');
   await mkdir(join(sourceDir, 'packages', 'app'), { recursive: true });
   await mkdir(join(sourceDir, 'packages', 'web'), { recursive: true });
@@ -104,7 +104,7 @@ before(async () => {
   await app.ready();
 });
 
-after(async () => {
+afterAll(async () => {
   await app?.close();
   s.db.close();
   await rm(root, { recursive: true, force: true });

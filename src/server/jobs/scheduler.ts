@@ -104,17 +104,34 @@ export function isReadOnlyJob(job:Row):boolean{
 export function shouldRunPostJobTests(job:Row):boolean{
  return !job.pipelineId&&!job.deploymentId&&job.kind!=='review'&&job.kind!=='test';
 }
+export function maxMutatingPerRepo():number{
+ const override=Number(process.env.ORCHESTRA_MAX_MUTATING_PER_REPO??process.env.RELAY_MAX_MUTATING_PER_REPO);
+ if(override)return Math.max(1,override);
+ return Math.max(1,Number(process.env.ORCHESTRA_MAX_CONCURRENT_JOBS)||4);
+}
+export function maxConcurrentTests():number{
+ return Math.max(1,Number(process.env.ORCHESTRA_MAX_CONCURRENT_TESTS??process.env.RELAY_MAX_CONCURRENT_TESTS)||2);
+}
+export interface QueueCaps{
+ maxMutatingPerRepo?:number;
+ maxConcurrentTests?:number;
+}
 export function selectQueuedJobsToStart(
  activeJobs:Row[],
  queuedJobs:Row[],
- maxConcurrent=Math.max(1,Number(process.env.ORCHESTRA_MAX_CONCURRENT_JOBS)||4)
+ maxConcurrent=Math.max(1,Number(process.env.ORCHESTRA_MAX_CONCURRENT_JOBS)||4),
+ caps:QueueCaps={}
 ):Row[]{
- const runningMutatingRepos=new Set<string>();
+ const perRepoCap=caps.maxMutatingPerRepo??maxMutatingPerRepo();
+ const testCap=caps.maxConcurrentTests??maxConcurrentTests();
+ const runningMutatingPerRepo=new Map<string,number>();
  const runningMutatingChanges=new Set<string>();
  const runningReadOnlyChanges=new Set<string>();
+ let runningTests=0;
  for(const activeJob of activeJobs){
+  if(activeJob.kind==='test')runningTests++;
   if(!isReadOnlyJob(activeJob)){
-   if(activeJob.repoId)runningMutatingRepos.add(activeJob.repoId);
+   if(activeJob.repoId)runningMutatingPerRepo.set(activeJob.repoId,(runningMutatingPerRepo.get(activeJob.repoId)??0)+1);
    if(activeJob.changeId)runningMutatingChanges.add(activeJob.changeId);
   }else if(activeJob.changeId){
    runningReadOnlyChanges.add(activeJob.changeId);
@@ -129,11 +146,13 @@ export function selectQueuedJobsToStart(
   if(totalActive>=maxConcurrent)break;
   if(isReadOnlyJob(j)){
    if(j.changeId&&runningMutatingChanges.has(j.changeId))continue;
+   if(j.kind==='test'&&runningTests>=testCap)continue;
    if(j.changeId)runningReadOnlyChanges.add(j.changeId);
+   if(j.kind==='test')runningTests++;
   }else{
-   if(j.repoId&&runningMutatingRepos.has(j.repoId))continue;
    if(j.changeId&&(runningMutatingChanges.has(j.changeId)||runningReadOnlyChanges.has(j.changeId)))continue;
-   if(j.repoId)runningMutatingRepos.add(j.repoId);
+   if(j.repoId&&(runningMutatingPerRepo.get(j.repoId)??0)>=perRepoCap)continue;
+   if(j.repoId)runningMutatingPerRepo.set(j.repoId,(runningMutatingPerRepo.get(j.repoId)??0)+1);
    if(j.changeId)runningMutatingChanges.add(j.changeId);
   }
   chosen.push(j);

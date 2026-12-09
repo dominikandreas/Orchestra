@@ -53,12 +53,16 @@ export async function planProjectChange(projectId: string, input: unknown, user:
     authorize?.();
     const initial = access(projectId, settings.repoId, user.id);
     const { repo, project } = initial;
+    if (settings.baseChangeId && settings.stackOnto && settings.baseChangeId !== settings.stackOnto) throw Error('Specify either baseChangeId or stackOnto, not both');
     const stackOntoId = settings.baseChangeId ?? settings.stackOnto;
+    if (stackOntoId && settings.target !== undefined) throw Error('Specify either target or baseChangeId/stackOnto, not both');
     let target: string;
     if (stackOntoId) {
       const parent = get('changes', stackOntoId);
       if (!parent) throw Error('Parent change not found');
       if (parent.repoId !== settings.repoId) throw Error('Parent change belongs to another repository');
+      const parentRepo = get('repos', parent.repoId);
+      if (!parentRepo || parentRepo.projectId !== projectId) throw Error('Parent change belongs to another repository');
       if (parent.status !== 'open') throw Error('Parent change is not open');
       target = parent.source;
     } else {

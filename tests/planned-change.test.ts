@@ -135,6 +135,7 @@ test('invalid input and targets do not mutate records or branches', async () => 
     { thinkingLevel: 'unlimited' }, { startPipeline: 'false' }, { source: 'existing' },
     { target: 'missing' }, { target: 'main~0' }, { target: '--all' }, { target: 'main..bad' },
     { connectionId: '' }, { model: '' }, { autonomy: 'sideways' }, { maxStages: 1 }, { maxStages: 41 }, { maxRepairCycles: 41 }, { baseChangeId: '' },
+    { target: 'main', baseChangeId: 'some-id' }, { baseChangeId: 'a', stackOnto: 'b' },
   ]) {
     await assert.rejects(f.plan(extra));
     assert.deepEqual(await snapshot(f.repo), before);

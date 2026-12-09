@@ -101,8 +101,9 @@ function access(changeId: string, user: Row, write = true) {
 function pause(p: Row, reason: string, status = 'paused') {
   return put('changePipelines', { id: p.id, status, reason });
 }
-// Jobs are capped at prepare; maybeAutoMerge also excludes changes with a
-// persisted changePipelines record, including after the pipeline reaches ready.
+// Repository policy caps autonomy in enqueue (min(requested, repo)); pipeline changes
+// never auto-merge (maybeAutoMerge excludes persisted changePipelines records,
+// including after the pipeline reaches ready).
 export function startChangePipeline(changeId: string, input: unknown, user: Row, lineage?: PipelineLineage) {
   const settings = settingsSchema.parse(input ?? {});
   return transaction(() => {
@@ -161,7 +162,7 @@ function dispatch(p: Row, change: Row, user: Row, dependencies: PipelineDependen
     sourceBranch: change.source, targetBranch: readOnly ? change.source : change.target,
     connectionId: selected.connectionId, model: selected.model,
     thinkingLevel: selected.thinkingLevel,
-    autonomy: p.settings.autonomy === 'approve' ? 'approve' : 'prepare',
+    autonomy: p.settings.autonomy ?? 'prepare',
     tools: ['workspace'], mcpServers: [],
     prompt: `${instructions[stage]}${adaptive ? `\n${adaptiveStagePrompt(stage)}` : ''}${p.nextPrompt ? `\nCoordinator note for this stage: ${p.nextPrompt}` : ''}\nChange: ${change.title}\nSource: ${change.source} (${change.sourceSha}); target: ${change.target} (${change.targetSha}).${request ? `\nRequest: ${request}` : ''}${priorContext ? `\nPrior stage artifacts and evidence:\n${priorContext}` : ''}`,
   }, user);

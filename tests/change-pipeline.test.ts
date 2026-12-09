@@ -61,7 +61,7 @@ test('design/research are read-only, artifacts flow forward, existing source reu
   assert.equal(f.state().stage, 'implement');
   assert.equal(f.job().changeId, f.change.id);
   assert.equal(f.job().sourceBranch, f.change.source);
-  assert.equal(f.job().autonomy, 'prepare');
+  assert.equal(f.job().autonomy, 'auto');
   assert.equal(f.job().connectionId, 'provider');
   assert.equal(f.job().thinkingLevel, 'high');
   assert.equal(f.job().pipelineId, f.change.id);
@@ -181,7 +181,7 @@ test('start validates access and settings and caps auto jobs without changing re
   assert.throws(() => pipeline.startChangePipeline(f.change.id, { maxRepairCycles: 100 }, f.user));
   const auto = fixture('auto');
   auto.start({ autonomy: 'auto' });
-  assert.equal(auto.job().autonomy, 'prepare');
+  assert.equal(auto.job().autonomy, 'auto');
   assert.equal(store.get('repos', auto.repo.id)!.autonomy, 'auto');
   pipeline.stopChangePipeline(auto.change.id, auto.user, auto.dependencies);
   f.start(); assert.throws(() => f.start(), /already exists/);
@@ -192,7 +192,7 @@ test('start validates access and settings and caps auto jobs without changing re
 test('real enqueue keeps repository approval gates without running agents', async () => {
   const f = fixture('approve');
   pipeline.startChangePipeline(f.change.id, { autonomy: 'auto' }, f.user);
-  // Isolate implementation dispatch: actual enqueue must cap prepare to the
+  // Isolate implementation dispatch: actual enqueue caps the requested autonomy to the
   // repository's approve policy, independently of the injectable test queue.
   store.put('changePipelines', { id: f.change.id, stage: 'implement' });
   const { enqueue } = await import('../src/server/jobs.js');

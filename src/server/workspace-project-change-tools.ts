@@ -41,6 +41,24 @@ const toolStagesSchema = z.object({
   address: toolStageModelSchema.optional(),
 });
 
+function assertStageConnectionsUsable(
+  stages: Record<string, { connectionId?: string; model?: string } | undefined> | undefined,
+  user: Row,
+  projectId: string,
+): void {
+  if (!stages) return;
+  for (const [stage, entry] of Object.entries(stages)) {
+    if (!entry) continue;
+    if (Boolean(entry.connectionId) !== Boolean(entry.model)) {
+      throw Error('Stage ' + stage + ': set both connection and model, or inherit both');
+    }
+    const connectionId = entry.connectionId;
+    if (connectionId && !usable(connectionId, user.id, projectId)) {
+      throw Error('Stage ' + stage + ' model provider connection is unavailable for pipeline execution');
+    }
+  }
+}
+
 export const planChangeSchema = z.object({
   repoId: z.string().optional(),
   title: z.string().trim().min(1).max(200),
@@ -106,7 +124,7 @@ export function createProjectChangeTools(rt: ProjectToolRuntime) {
   return [
     wrapTool(
       'plan_change',
-      'Create a named, reviewable change request before delegating implementation and start its multi-stage subagent workflow. Triage: when the root cause file:lines and a small fix scope are already known, set initialStage="implement" and include call sites plus acceptance criteria in the description so implementation can start immediately; otherwise omit initialStage and mode for backend auto. Mode "fixed" runs design -> implement -> review -> test automatically, mode "adaptive" lets each stage agent pick the next stage. Target defaults to repo.base/main (a branch name, never a revision expression); pass baseChangeId (alias stackOnto) to stack onto an open change of the same repository, using the parent change source branch as target. When an open change already covers the same area (see project_state), continue it with start_job(changeId) instead of opening a parallel change. Pipeline-wide connectionId/model/thinkingLevel plus per-stage stages overrides (e.g. stages:{research:{connectionId,model,thinkingLevel}, implement:{...}}), autonomy approve/prepare/auto, maxStages 2-40 and maxRepairCycles 0-40 are all settable and validated. Defaults repoId to the mapped/only project repository.',
+      'Create a named, reviewable change request before delegating implementation and start its multi-stage subagent workflow. Triage: when the root cause file:lines and a small fix scope are already known, set initialStage="implement" and include call sites plus acceptance criteria in the description so implementation can start immediately; otherwise omit initialStage and mode for backend auto. Mode "fixed" runs design -> implement -> review -> test automatically, mode "adaptive" lets each stage agent pick the next stage. Target defaults to repo.base/main (a branch name, never a revision expression); pass baseChangeId (alias stackOnto) to stack onto an open change of the same repository, using the parent change source branch as target (baseChangeId/stackOnto and target are mutually exclusive). When an open change already covers the same area (see project_state), continue it with start_job(changeId) instead of opening a parallel change. Pipeline-wide connectionId/model/thinkingLevel plus per-stage stages overrides (e.g. stages:{research:{connectionId,model,thinkingLevel}, implement:{...}}), autonomy approve/prepare/auto, maxStages 2-40 and maxRepairCycles 0-40 are all settable and validated (per-stage connectionId entries are pre-validated with the same availability check as the pipeline-wide connection). Defaults repoId to the mapped/only project repository.',
       zodToTypeBox(planChangeSchema),
       async (a) => {
         const { user } = guardFn();
@@ -120,6 +138,7 @@ export function createProjectChangeTools(rt: ProjectToolRuntime) {
         if (payload.startPipeline && (!pipelineConnectionId || !usable(pipelineConnectionId, user.id, repo.projectId))) {
           throw Error('Selected model provider connection is unavailable for pipeline execution');
         }
+        if (payload.startPipeline) assertStageConnectionsUsable(payload.stages, user, repo.projectId);
         const change = await planProjectChange(
           repo.projectId,
           {
@@ -160,7 +179,7 @@ export function createProjectChangeTools(rt: ProjectToolRuntime) {
     ),
     wrapTool(
       'start_change_pipeline',
-      'Start a bounded subagent pipeline (research/design -> implement -> review -> test -> address) for an existing open project change. Omit mode/initialStage for backend auto (fixed starts at design, adaptive at research); fixed runs design -> implement -> review -> test automatically while adaptive lets each stage agent pick the next stage. Accepts the same pipeline-wide connectionId/model/thinkingLevel, per-stage stages overrides, autonomy approve/prepare/auto, maxStages 2-40 and maxRepairCycles 0-40 controls as plan_change.',
+      'Start a bounded subagent pipeline (research/design -> implement -> review -> test -> address) for an existing open project change. Omit mode/initialStage for backend auto (fixed starts at design, adaptive at research); fixed runs design -> implement -> review -> test automatically while adaptive lets each stage agent pick the next stage. Accepts the same pipeline-wide connectionId/model/thinkingLevel, per-stage stages overrides (per-stage connectionId entries are pre-validated with the same availability check as the pipeline-wide connection), autonomy approve/prepare/auto, maxStages 2-40 and maxRepairCycles 0-40 controls as plan_change.',
       zodToTypeBox(startChangePipelineSchema),
       (raw) => {
         const { user } = guardFn();
@@ -170,6 +189,7 @@ export function createProjectChangeTools(rt: ProjectToolRuntime) {
         const change = resolveScopedChange(targetChangeId);
         const repo = resolveScopedRepo(change.repoId);
         assertNonSelfOrAdmin(repo, 'pipelines', user);
+        assertStageConnectionsUsable(a.stages, user, repo.projectId);
         const saved = startChangePipeline(
           change.id,
           {

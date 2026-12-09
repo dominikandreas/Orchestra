@@ -6,6 +6,7 @@ import { createApp } from './app.js';
 import { shutdownExternalOperations } from './external.js';
 import { startQueue, shutdownJobs } from './jobs.js';
 import { startMaintenanceScheduler, waitForMaintenance } from './maintenance.js';
+import { startModelCatalogScheduler } from './model-catalog.js';
 import { serveDeployments } from './deployments.js';
 import { startSelfAutomation } from './self-automation.js';
 import { recoverStartupState } from './startup.js';
@@ -34,6 +35,7 @@ startQueue();
 resumeInterruptedWorkspaceTurns();
 const stopSelfAutomation = startSelfAutomation();
 const stopMaintenance = startMaintenanceScheduler();
+const stopModelCatalog = startModelCatalogScheduler();
 
 const url = process.env.ORCHESTRA_BASE_URL || process.env.RELAY_BASE_URL || `${tlsCertPath() ? 'https' : 'http'}://localhost:${port}`;
 console.log(`Orchestra is running at ${url}`);
@@ -52,6 +54,7 @@ const shutdown = async () => {
   shuttingDown = true;
   stopSelfAutomation();
   stopMaintenance();
+  stopModelCatalog();
   shutdownExternalOperations();
   await Promise.allSettled([
     shutdownWorkspace(),

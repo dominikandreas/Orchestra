@@ -1,4 +1,4 @@
-import { test, before, after } from 'node:test';
+import { test, beforeAll, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import { createTempRoot, cleanupTempRoot } from './helpers/temp-dir.js';
 
@@ -17,13 +17,13 @@ const operatorA = store.redeemInvite(store.issueInvite(undefined, 'operator', [p
 let app: Awaited<ReturnType<typeof createApp>>;
 let baseUrl = '';
 
-before(async () => {
+beforeAll(async () => {
   app = await createApp();
   await app.listen({ host: '127.0.0.1', port: 0 });
   baseUrl = `http://127.0.0.1:${(app.server.address() as any).port}`;
 });
 
-after(async () => {
+afterAll(async () => {
   await app?.close();
   try { store.db.close(); } catch {}
   await cleanupTempRoot(root, store.db);

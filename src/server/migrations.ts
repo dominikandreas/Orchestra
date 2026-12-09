@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { Database } from 'bun:sqlite';
 
 /**
  * Versioned SQLite schema migrations.
@@ -37,7 +37,7 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
   }
 ];
 
-export function currentSchemaVersion(db: DatabaseSync): number {
+export function currentSchemaVersion(db: Database): number {
   const row = db.prepare('PRAGMA user_version').get() as { user_version?: number } | undefined;
   return Number(row?.user_version ?? 0);
 }
@@ -49,7 +49,7 @@ export function currentSchemaVersion(db: DatabaseSync): number {
  * in store.ts already skips migrations for them, and this guard is
  * defense-in-depth: it returns the current version untouched.
  */
-export function runSchemaMigrations(db: DatabaseSync, opts: { readOnly: boolean }): number {
+export function runSchemaMigrations(db: Database, opts: { readOnly: boolean }): number {
   if (opts.readOnly) return currentSchemaVersion(db);
   const current = currentSchemaVersion(db);
   for (const migration of SCHEMA_MIGRATIONS) {

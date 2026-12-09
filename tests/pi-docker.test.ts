@@ -1,4 +1,4 @@
-import {test} from 'node:test';
+import {test} from 'bun:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -6,7 +6,7 @@ import {createTempRoot,cleanupTempRoot} from './helpers/temp-dir.js';
 import {createGitRepoFixture} from './helpers/git-fixture.js';
 import {startOpenAISseMock} from './helpers/openai-sse-mock.js';
 
-test('real Pi worker executes a tool in Docker, records events, creates a change and runs tests',{skip:(process.env.ORCHESTRA_DOCKER_TEST||process.env.RELAY_DOCKER_TEST)!=='1',timeout:120000},async()=>{
+test.if((process.env.ORCHESTRA_DOCKER_TEST||process.env.RELAY_DOCKER_TEST)==='1')('real Pi worker executes a tool in Docker, records events, creates a change and runs tests',{timeout:120000},async()=>{
  const {root}=await createTempRoot('relay-pi-');
  const s=await import('../src/server/store.js'),g=await import('../src/server/git.js'),jobs=await import('../src/server/jobs.js');
  let requests=0;

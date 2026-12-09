@@ -1,9 +1,9 @@
-import { test, describe, after, afterEach } from 'node:test';
+import { test, describe, afterAll, afterEach } from 'bun:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { Database } from 'bun:sqlite';
 
 // Regression tests for the Phase 2 performance work:
 //  - D1 records cache in store.ts (put/del invalidation, copy semantics,
@@ -21,7 +21,7 @@ const store = await import('../src/server/store.js');
 const { resolveDataDir } = await import('../src/server/data-dir.js');
 const { tlsCertPath, tlsKeyPath } = await import('../src/server/env.js');
 
-after(async () => {
+afterAll(async () => {
   store.db.close();
   await rm(root, { recursive: true, force: true });
 });
@@ -61,7 +61,7 @@ describe('D1 records cache', () => {
     assert.equal(store.all('cacheProbeExt').length, 0);
     const revBefore = store.storeRevision();
 
-    const other = new DatabaseSync(join(root, 'relay.sqlite'));
+    const other = new Database(join(root, 'relay.sqlite'));
     try {
       other.exec(
         `INSERT OR REPLACE INTO records(kind, id, data) VALUES('cacheProbeExt', 'e1', '{"id":"e1","v":7}')`

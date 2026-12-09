@@ -1,4 +1,4 @@
-import { test, before, after } from 'node:test';
+import { test, beforeAll, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import type http from 'node:http';
 import { existsSync } from 'node:fs';
@@ -103,7 +103,7 @@ function releaseHeld() {
   heldResponses.clear();
 }
 
-before(async () => {
+beforeAll(async () => {
   owner = s.put('users', { name: 'Ada Owner', role: 'owner' });
   device = s.put('devices', { userId: owner.id });
   project = s.put('projects', { name: 'Restart Project' });
@@ -140,7 +140,7 @@ before(async () => {
   });
 });
 
-after(async () => {
+afterAll(async () => {
   releaseHeld();
   await workspaceRuntime.shutdownWorkspace();
   await jobs.shutdownJobs();
@@ -667,8 +667,7 @@ test('Workspace Chat automatically continues interrupted turns and never resumes
   assert.ok(qEvents.some((e: any) => e.type === 'result' && e.data?.turnId === resumedQueued[0].id && e.data?.text?.includes('Queued workspace prompt before shutdown')));
 });
 
-test('Real Docker worker job interrupted by shutdownJobs resumes cleanly after restart', {
-  skip: (process.env.ORCHESTRA_DOCKER_TEST || process.env.RELAY_DOCKER_TEST) !== '1',
+test.if((process.env.ORCHESTRA_DOCKER_TEST || process.env.RELAY_DOCKER_TEST) === '1')('Real Docker worker job interrupted by shutdownJobs resumes cleanly after restart', {
   timeout: 120000
 }, async () => {
   let heldJobRes: http.ServerResponse | null = null;

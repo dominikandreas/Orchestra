@@ -1,4 +1,4 @@
-import { test, before, after } from 'node:test';
+import { test, beforeAll, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -53,7 +53,7 @@ async function waitWorkspaceTurn(turnId: string) {
  throw Error('Workspace turn timed out');
 }
 
-before(async () => {
+beforeAll(async () => {
  owner = s.put('users', { name: 'Ada Admin', role: 'owner' });
  device = s.put('devices', { userId: owner.id });
  project = s.put('projects', { name: 'Primary Project', description: 'Core platform' });
@@ -78,7 +78,7 @@ before(async () => {
  });
 });
 
-after(async () => {
+afterAll(async () => {
  await workspaceRuntime.shutdownWorkspace();
  await control.waitForAdminActions();
  await mockAi.close();

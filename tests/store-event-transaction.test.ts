@@ -1,4 +1,4 @@
-import { test, after } from 'node:test';
+import { test, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -8,7 +8,7 @@ const root = await mkdtemp(join(tmpdir(), 'orchestra-event-tx-'));
 process.env.RELAY_DATA_DIR = root;
 process.env.ORCHESTRA_DATA_DIR = root;
 const store = await import('../src/server/store.js');
-after(async () => { store.db.close(); await rm(root, { recursive: true, force: true }); });
+afterAll(async () => { store.db.close(); await rm(root, { recursive: true, force: true }); });
 
 test('job event notifications only follow commit and nested rollbacks discard notifications', () => {
  const seen: string[] = [];

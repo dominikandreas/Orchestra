@@ -1,4 +1,4 @@
-import { test, after, before } from 'node:test';
+import { test, afterAll, beforeAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -25,12 +25,12 @@ let socketPath: string;
 let stopIpc: (() => Promise<void>) | undefined;
 const cliToken = `test-cli-token-${Date.now()}`;
 
-before(async () => {
+beforeAll(async () => {
   socketPath = clientMod.ownerSocketPath(store.dataDir);
   stopIpc = (await ipcMod.startOwnerIpc(socketPath, cliToken)).stop;
 });
 
-after(async () => {
+afterAll(async () => {
   await stopIpc?.().catch(() => {});
   capsMod.revokeAllJobCapabilities();
   try { store.db.close(); } catch {}

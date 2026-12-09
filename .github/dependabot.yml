@@ -1,0 +1,17 @@
+version: 2
+updates:
+  - package-ecosystem: "bun"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    allow:
+      - dependency-name: "@earendil-works/*"
+    labels:
+      - "dependencies"
+      - "pi-sdk"
+    commit-message:
+      prefix: "chore(deps)"
+    # Reviewed SDK updates only: catalog freshness itself is handled at
+    # runtime by the model-catalog service (docs/model-catalog.md), so these
+    # PRs must pass review + tests and must never auto-merge silently.
+    open-pull-requests-limit: 5

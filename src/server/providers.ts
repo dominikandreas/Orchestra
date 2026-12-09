@@ -3,6 +3,7 @@ import type { CredentialStore, Credential, Context, Message } from '@earendil-wo
 import { all,get,put,del,encrypt,decrypt,transaction,token,dataDir,admin,waitForStoreCondition,GLOBAL_WORKSPACE_PROJECT_ID } from './store.js';
 import { packageManager, pluginPaths, adminDir } from './admin-control.js';
 import { getAgyBridge } from './agy-bridge.js';
+import { createSeededWorkspaceModelsStore } from './model-catalog.js';
 import { join, resolve } from 'node:path';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
@@ -539,6 +540,9 @@ export function bindAgyBridgeConfig<T extends Record<string, any>>(
 export async function runtime(id?:string){
  const modelsPath = resolveModelsPath();
  const r=await ModelRuntime.create({credentials:id?credentialStore(id):{read:async()=>undefined,list:async()=>[],modify:async(_,fn)=>fn(undefined),delete:async()=>{}},modelsPath,refreshOnCreate:false});
+ // Restore the persisted pi.dev overlay (local file only, no network) so every
+ // caller sees the same centrally refreshed metadata. Never blocks requests.
+ try{await r.refresh({allowNetwork:false});}catch{}
  const extensionProviders=await getExtensionProviders();
  for(const reg of extensionProviders){
   try{
@@ -628,7 +632,9 @@ export async function workspaceModelRuntime(id:string){
    modify:async(_,fn)=>fn(undefined),
    delete:async()=>{}
   };
-  const r=await ModelRuntime.create({credentials,modelsPath:null,refreshOnCreate:false});
+  const workspaceStore=await createSeededWorkspaceModelsStore();
+  const r=await ModelRuntime.create({credentials,modelsPath:null,modelsStore:workspaceStore,refreshOnCreate:false});
+  try{await r.refresh({allowNetwork:false});}catch{}
   const extensionProviders=await getExtensionProviders();
   for(const reg of extensionProviders){
    if(reg.name==='agy'&&reg.config?.baseUrl==='cli:agy'&&reg.config?.api==='agy-runner'){
@@ -654,7 +660,9 @@ export async function workspaceModelRuntime(id:string){
   return credential;
  }};
  await credentials.read(c.provider);
- const r=await ModelRuntime.create({credentials,modelsPath:null,refreshOnCreate:false});
+ const workspaceStoreNet=await createSeededWorkspaceModelsStore();
+ const r=await ModelRuntime.create({credentials,modelsPath:null,modelsStore:workspaceStoreNet,refreshOnCreate:false});
+ try{await r.refresh({allowNetwork:false});}catch{}
  if(c.config){
   if(c.config.baseUrl&&!/^https?:\/\//.test(c.config.baseUrl))throw Error('Workspace requires a network model provider; executable transports are unavailable');
   r.registerProvider(c.provider,c.config);

@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { hasHostConfiguredAuth, isCliProvider, runtime, safeConnection } from '../providers.js';
+import { getModelCatalogStatus, refreshModelCatalog } from '../model-catalog.js';
 import { httpError } from '../http-error.js';
 import { admin, del, get, installationDeviceId, put, redact } from '../store.js';
 import { id, isHttpUrl, str, type AppContext } from './context.js';
@@ -35,6 +36,14 @@ export function registerProviderRoutes(app: FastifyInstance, ctx: AppContext): v
       }
     }
   };
+
+  app.get('/api/model-catalog/status', async () => getModelCatalogStatus());
+
+  app.post('/api/model-catalog/refresh', async (req: any) => {
+    ctx.needAdmin(req);
+    const body = (req.body || {}) as { force?: boolean };
+    return refreshModelCatalog({ force: body.force === true, reason: 'manual' });
+  });
 
   app.get('/api/providers', async (req: any) => {
     const r = await runtime();

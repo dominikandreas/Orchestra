@@ -9,6 +9,7 @@ import { ensureCanonicalConversationSession } from './workspace-data.js';
 
 import { PIPELINE_STAGES,PIPELINE_DECISIONS,adaptiveStagePrompt,type PipelineStage,type PipelineDecision } from './pipeline-stages.js';
 export { PIPELINE_STAGES,PIPELINE_DECISIONS,adaptiveStagePrompt } from './pipeline-stages.js';
+export { RECOMMENDED_PIPELINE_MODEL } from './model-catalog.js';
 export type { PipelineStage,PipelineDecision } from './pipeline-stages.js';
 const stageEnum = z.enum(PIPELINE_STAGES);
 const thinkingEnum = z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh']);

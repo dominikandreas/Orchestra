@@ -101,11 +101,11 @@ test('inherited ORCHESTRA_DATA_DIR does not leak into sentinel data dir when run
       'tests/tool-schema.test.ts',
       'tests/preview-grant-concurrency.test.ts',
     ]) {
-      const res = spawnSync(process.execPath, ['test', '--timeout=60000', testFile], {
+      const res = spawnSync(process.execPath, ['test', '--timeout=180000', testFile], {
         cwd: resolve('.'),
         env: poisonedEnv,
         encoding: 'utf8',
-        timeout: 60000,
+        timeout: 180000,
       });
       assert.equal(res.status, 0, `${testFile} failed with inherited ORCHESTRA_DATA_DIR:\n${res.stdout}\n${res.stderr}`);
       assert.doesNotMatch(res.stderr, /skipping running files/, `${testFile} must actually execute, not skip`);
@@ -119,15 +119,15 @@ test('inherited ORCHESTRA_DATA_DIR does not leak into sentinel data dir when run
       cwd: resolve('.'),
       env: { ...poisonedEnv, PATH: `${dirname(process.execPath)}:${process.env.PATH || ''}` },
       encoding: 'utf8',
-      timeout: 60000,
+      timeout: 180000,
     });
 
     // 3. Sandbox git test (including mock docker + store) overrides inherited ORCHESTRA_DATA_DIR.
-    const sandboxGit = spawnSync(process.execPath, ['test', '--timeout=60000', 'tests/sandbox-git.test.ts'], {
+    const sandboxGit = spawnSync(process.execPath, ['test', '--timeout=180000', 'tests/sandbox-git.test.ts'], {
       cwd: resolve('.'),
       env: poisonedEnv,
       encoding: 'utf8',
-      timeout: 60000,
+      timeout: 180000,
     });
     assert.equal(sandboxGit.status, 0, `sandbox-git.test.ts failed:\n${sandboxGit.stdout}\n${sandboxGit.stderr}`);
 

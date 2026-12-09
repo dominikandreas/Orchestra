@@ -7,6 +7,7 @@ import { command } from './git.js';
 
 export type SandboxOptions = {
  cacheKey?: string;
+ // Retained for self-release semantics; execution caps are now unified for all sandboxes.
  releaseChecks?: boolean;
 };
 
@@ -375,8 +376,9 @@ async function startSandboxLocked(name: string, workspace: string, image: string
  const args = [
   'run', '-d', '--name', name, '--label', 'relay.managed=true',
   '--cap-drop=ALL', '--security-opt=no-new-privileges',
-  ...(options.releaseChecks ? ['--init', '--pids-limit=1024'] : ['--pids-limit=256']),
-  '--memory=2g', '--cpus=2',
+  // --init reaps zombies (sleep infinity as PID 1 never reaps); 1024 pids + 4g headroom for parallel bun forks.
+  '--init', '--pids-limit=1024',
+  '--memory=4g', '--cpus=2',
   '--user', `${uid}:${gid}`,
   '--mount', `type=bind,source=${workspace},target=/workspace${readOnly ? ',readonly' : ''}`,
   ...(expectedKind === 'tmpfs'

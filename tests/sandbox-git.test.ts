@@ -378,6 +378,10 @@ test('startSandbox always masks /workspace/.git (dir, file, missing) and rejects
       assert.doesNotMatch(line, /source=[^, ]*\/\.git(,| )/, 'host .git path must never be a mount source');
       const masks = line.match(/target=\/workspace\/\.git|--tmpfs \/workspace\/\.git/g) || [];
       assert.equal(masks.length, 1, 'exactly one .git mask per sandbox');
+      assert.ok(line.includes('--init'), 'sandbox must run with --init to reap zombies');
+      assert.ok(line.includes('--pids-limit=1024'), 'sandbox must allow 1024 pids for parallel bun forks');
+      assert.ok(line.includes('--memory=4g'), 'sandbox must allow 4g memory');
+      assert.ok(line.includes('--cpus=2'), 'sandbox must keep --cpus=2');
       if (line.includes('--name mask-dir ')) { kinds.dir++; assert.match(line, /--tmpfs \/workspace\/\.git:ro,noexec,nosuid,nodev/); }
       if (line.includes('--name mask-file ')) { kinds.file++; assert.match(line, /type=bind,source=\/dev\/null,target=\/workspace\/\.git,readonly/); }
       if (line.includes('--name mask-missing ')) { kinds.missing++; assert.match(line, /--tmpfs \/workspace\/\.git:ro,noexec,nosuid,nodev/); }

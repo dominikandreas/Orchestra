@@ -271,7 +271,7 @@ test('project coordinator compacts project_state, inspect_change, and indexes pr
   version: 1
  });
 
- const thread = conv.projectConversationSession(owner.id, device.id, project.id);
+ const thread = conv.projectConversationSession(owner.id, device.id, project.id, undefined, true);
  const run = s.put('workspaceTurns', { sessionId: thread.id, projectId: project.id, authorId: owner.id, deviceId: device.id, connectionId: connection.id, model: 'fixture', allowEdits: false, allowCommands: false, status: 'running' });
  const tools = workspaceRuntime.workspaceTools(run, undefined, new AbortController().signal);
  const callTool = async (name: string, args: any = {}) => JSON.parse((await tools.find((t: any) => t.name === name)!.execute('p', args)).content[0].text);

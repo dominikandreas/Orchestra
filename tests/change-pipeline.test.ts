@@ -10,6 +10,7 @@ process.env.RELAY_DATA_DIR = dir;
 process.env.ORCHESTRA_DATA_DIR = dir;
 const store = await import('../src/server/store.js');
 const pipeline = await import('../src/server/change-pipeline.js');
+const workspaceData = await import('../src/server/workspace-data.js');
 afterAll(async () => { store.db.close(); await rm(dir, { recursive: true, force: true }); });
 
 function fixture(autonomy = 'prepare') {
@@ -77,7 +78,8 @@ test('design/research are read-only, artifacts flow forward, existing source reu
 test('ready evidence becomes paused after either revision changes and pipeline tasks share the change conversation', () => {
   const f=fixture();f.start();
   const threadId=f.job().projectThreadId;
-  assert.equal(store.get('workspaceSessions',threadId)!.changeId,f.change.id);
+  assert.equal(threadId, workspaceData.canonicalConversationId(f.change.projectId, f.change.id));
+  assert.equal(store.get('workspaceSessions',threadId), undefined);
   assert.equal(f.job().workspaceSessionId,threadId);
   f.complete();assert.equal(f.job().projectThreadId,threadId);
   f.complete();f.complete();f.review();f.check();
@@ -288,4 +290,15 @@ test('resumeChangePipeline to address extends maxRepairCycles in both fixed and 
   assert.equal(adaptive.state().stage, 'address');
   adaptive.complete({ pipelineDecision: { stage: 'test', reason: 'Run tests' } });
   assert.equal(adaptive.state().stage, 'test');
+});
+
+test('pipeline dispatch references the canonical conversation without creating an empty CHATS row', () => {
+  const f = fixture();
+  f.start({ connectionId: 'provider', model: 'model', thinkingLevel: 'high', autonomy: 'auto' });
+  const expected = workspaceData.canonicalConversationId(f.change.projectId, f.change.id);
+  // No workspaceSessions row is created by start/dispatch: nothing empty lands in CHATS.
+  assert.equal(store.get('workspaceSessions', expected), undefined);
+  // Pipeline lineage still points at the deterministic canonical id for lazy creation on first message.
+  assert.equal(f.job().projectThreadId, expected);
+  assert.equal(f.job().workspaceSessionId, expected);
 });

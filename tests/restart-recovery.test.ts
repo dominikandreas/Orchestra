@@ -388,7 +388,7 @@ test('Project Coordinator automatically continues interrupted turns and enforces
   // Revoked operator must NOT auto-resume.
   const revokedOp = s.put('users', { name: 'Revoked Op', role: 'operator', projects: [] });
   const revokedDev = s.put('devices', { userId: revokedOp.id });
-  const tRevoked = convApi.projectConversationSession(operator.id, opDevice.id, project.id);
+  const tRevoked = convApi.projectConversationSession(operator.id, opDevice.id, project.id, undefined, true);
   const rRevoked = s.put('workspaceTurns', {
     sessionId: tRevoked.id,
     projectId: project.id,
@@ -405,7 +405,7 @@ test('Project Coordinator automatically continues interrupted turns and enforces
 
   // Pre-prompt crash in Project Coordinator replays original user message cleanly.
   const chPre = s.put('changes', { repoId: repo.id, projectId: project.id, title: 'Coord pre-prompt', status: 'open', authorId: operator.id });
-  const chThread = convApi.projectConversationSession(operator.id, opDevice.id, project.id, chPre.id);
+  const chThread = convApi.projectConversationSession(operator.id, opDevice.id, project.id, chPre.id, true);
   const chRun = s.put('workspaceTurns', {
     sessionId: chThread.id,
     projectId: project.id,

@@ -49,6 +49,10 @@ export interface WorkspaceSession {
   mode: ExecutionMode | string;
   permissionMode?: 'manual' | 'yolo' | string;
   status: string;
+  conversationScope?: 'change' | 'project' | string;
+  changeId?: string;
+  turnCount?: number;
+  hasTurns?: boolean;
   connectionId?: string;
   model?: string;
   thinkingLevel?: ThinkingLevel | string;

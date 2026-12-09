@@ -31,6 +31,7 @@ import {
 import {
   getProjectLastActivity,
   isChangeNeedingAttention,
+  isEmptyCanonicalChangeConversation,
   itemBelongsToProject,
   pickMostActiveProject,
   quickStartConversation,
@@ -227,7 +228,7 @@ export function HomePage({
 
   // Continue Working: up to 6 recent/pinned non-archived conversations across all projects
   const continueSessions = useMemo(
-    () => sortWorkspaceSessions(workspaceSessions.filter((s) => !s.archived)).slice(0, 6),
+    () => sortWorkspaceSessions(workspaceSessions.filter((s) => !s.archived && !isEmptyCanonicalChangeConversation(s))).slice(0, 6),
     [workspaceSessions]
   );
 

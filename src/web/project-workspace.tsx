@@ -34,6 +34,7 @@ import {
 import {
   getProjectLastActivity,
   isChangeNeedingAttention,
+  isEmptyCanonicalChangeConversation,
   itemBelongsToProject,
   quickStartConversation,
   sortProjectsByActivity,
@@ -420,7 +421,7 @@ function SingleProjectWorkspace({
   }, [workspaceData.scopes]);
 
   const nonArchivedSessions = useMemo(
-    () => sortWorkspaceSessions((workspaceData.sessions || []).filter((s) => !s.archived)),
+    () => sortWorkspaceSessions((workspaceData.sessions || []).filter((s) => !s.archived && !isEmptyCanonicalChangeConversation(s))),
     [workspaceData.sessions]
   );
   const activeChatsCount = useMemo(

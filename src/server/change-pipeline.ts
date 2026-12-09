@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { enqueue, signalJob } from './jobs.js';
 import { DEFAULT_CHECK_LOG_TAIL, formatPipelineContext, truncateText } from './agent-context.js';
 import { all, get, put, admin, transaction, canOperate, canProject, type Row } from './store.js';
-import { ensureCanonicalConversationSession } from './workspace-data.js';
+import { canonicalConversationId } from './workspace-data.js';
 
 import { PIPELINE_STAGES,PIPELINE_DECISIONS,adaptiveStagePrompt,type PipelineStage,type PipelineDecision } from './pipeline-stages.js';
 export { PIPELINE_STAGES,PIPELINE_DECISIONS,adaptiveStagePrompt } from './pipeline-stages.js';
@@ -164,8 +164,9 @@ function dispatch(p: Row, change: Row, user: Row, dependencies: PipelineDependen
     tools: ['workspace'], mcpServers: [],
     prompt: `${instructions[stage]}${adaptive ? `\n${adaptiveStagePrompt(stage)}` : ''}${p.nextPrompt ? `\nCoordinator note for this stage: ${p.nextPrompt}` : ''}\nChange: ${change.title}\nSource: ${change.source} (${change.sourceSha}); target: ${change.target} (${change.targetSha}).${request ? `\nRequest: ${request}` : ''}${priorContext ? `\nPrior stage artifacts and evidence:\n${priorContext}` : ''}`,
   }, user);
-  const session = ensureCanonicalConversationSession(p.projectId, change.id, user.id);
-  const threadId = session.id;
+  // Reference the deterministic canonical conversation id for pipeline lineage without
+  // creating the workspaceSessions row: dispatching a stage must not add empty CHATS entries.
+  const threadId = canonicalConversationId(p.projectId, change.id);
   put('jobs', {
     id: job.id,
     projectThreadId: threadId,

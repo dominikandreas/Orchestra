@@ -92,7 +92,7 @@ test('a queued coordinator knowledge write must not persist after membership rev
   const dev = s.put('devices', { userId: user.id });
   const c = connection(user);
   const knowledge = await metadata.projectKnowledge(project);
-  const thread = coordinator.projectConversationSession(user.id, dev.id, project.id);
+  const thread = coordinator.projectConversationSession(user.id, dev.id, project.id, undefined, true);
   const run = s.put('workspaceTurns', { sessionId: thread.id, authorId: user.id, deviceId: dev.id, projectId: project.id, connectionId: c.id, model: 'fixture', allowEdits: false, allowCommands: false, status: 'running' });
   let unlock!: () => void; let entered!: () => void;
   const enteredPromise = new Promise<void>(r => { entered = r; });
@@ -122,7 +122,7 @@ test('lazy knowledge initialization must be readable by concurrent first callers
 test('stopping a coordinator while plan_change waits must not create a new executing pipeline', async () => {
   const { project, repo, user, device } = await fixture('cancelled-planner');
   const c = connection(user);
-  const thread = coordinator.projectConversationSession(user.id, device.id, project.id);
+  const thread = coordinator.projectConversationSession(user.id, device.id, project.id, undefined, true);
   const run = s.put('workspaceTurns', { sessionId: thread.id, authorId: user.id, deviceId: device.id, projectId: project.id, connectionId: c.id, model: 'fixture', allowEdits: false, allowCommands: false, status: 'running' });
   let unlock!: () => void; let entered!: () => void;
   const enteredPromise = new Promise<void>(r => { entered = r; });

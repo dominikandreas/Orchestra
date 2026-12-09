@@ -100,12 +100,12 @@ test('schema migrations: eventsByType query plan remains valid after the v2 inde
   }
 });
 
-test('migrations registry: SCHEMA_MIGRATIONS is ascending and DATA_MIGRATIONS lists both startup data migrations', () => {
+test('migrations registry: SCHEMA_MIGRATIONS is ascending and DATA_MIGRATIONS lists all startup data migrations', () => {
   const versions = SCHEMA_MIGRATIONS.map((m) => m.version);
   assert.deepEqual(versions, [...versions].sort((a, b) => a - b));
   assert.equal(new Set(versions).size, versions.length);
   for (const m of SCHEMA_MIGRATIONS) assert.ok(m.description && m.statements.length > 0);
-  assert.deepEqual(DATA_MIGRATIONS.map((m) => m.id), ['previews-to-deployments', 'legacy-project-conversations']);
+  assert.deepEqual(DATA_MIGRATIONS.map((m) => m.id), ['previews-to-deployments', 'legacy-project-conversations', 'empty-canonical-change-conversations']);
 });
 
 test('store startup applies migrations: fresh store database is at user_version 2', () => {

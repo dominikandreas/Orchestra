@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { z } from 'zod';
 import { canOperate, del, get, put, transaction, type Row } from './store.js';
-import { ensureCanonicalConversationSession } from './workspace-data.js';
+import { canonicalConversationId } from './workspace-data.js';
 import { createChange, emitBranchUpdated, git, locked, revision, worktreeBranchName } from './git.js';
 import { projectMetadataPath, readProjectMetadata } from './project-metadata.js';
 import { formatKnowledgeFiles } from './agent-context.js';
@@ -85,12 +85,14 @@ export async function planProjectChange(projectId: string, input: unknown, user:
       authorize?.();
       const fresh = access(projectId, settings.repoId, user.id);
       if (fresh.repo.path !== repo.path) throw Error('Repository changed during planning');
-      const { saved, session } = transaction(() => {
+      // Lazily reference the deterministic canonical conversation id without creating the
+      // workspaceSessions row: the row is created on the first user message (POST .../conversation),
+      // so creating a change never adds an empty entry to CHATS.
+      const { saved } = transaction(() => {
         const saved = put('changes', { id: change!.id, description: settings.description || '' });
-        const session = ensureCanonicalConversationSession(projectId, saved.id, fresh.user.id);
-        return { saved, session };
+        return { saved };
       });
-      threadId = session.id;
+      threadId = canonicalConversationId(projectId, saved.id);
       // startChangePipeline owns its transaction. Do not wrap it in another one,
       // and do not poll/dispatch here: a missing provider can block the queue later.
       const pipeline = settings.startPipeline ? startChangePipeline(saved.id, {

@@ -45,8 +45,8 @@ test('plans without code changes: unique meaningful source, pinned empty diff, s
   assert.equal(c.description, f.input.description);
   assert.equal(c.status, 'open');
   assert.equal(c.threadId, store.hash(JSON.stringify(['project-conversation', f.project.id, c.id])));
-  assert.equal(store.get('workspaceSessions', c.threadId)!.changeId, c.id);
-  assert.equal(store.get('workspaceSessions', c.threadId)!.conversationScope, 'change');
+  // Lazy creation: planning (or pipeline dispatch) must not add an empty CHATS row.
+  assert.equal(store.get('workspaceSessions', c.threadId), undefined);
   assert.ok(c.pipeline);
   assert.equal(c.pipeline.stage, 'design');
   assert.equal(c.pipeline.currentJobId, null);

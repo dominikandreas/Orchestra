@@ -152,6 +152,16 @@ test('project and change conversations are canonical workspace sessions across o
   assert.equal(c1.json().session.conversationScope, 'change');
   assert.equal(c1.json().session.changeId, change.id);
   assert.notEqual(first.json().thread.id, c1.json().thread.id);
+  // Lazy creation: reads (GET conversation, tag/ETag, SSE subscription) never create rows.
+  assert.equal(s.all('workspaceSessions').length, 0);
+  // The first write lazily creates the canonical rows, titled after the change.
+  const createdChange = conv.projectConversationSession(operator.id, devicesByUser.get(operator.id).id, project.id, change.id, true);
+  assert.equal(s.get('workspaceSessions', createdChange.id)?.conversationScope, 'change');
+  assert.equal(s.get('workspaceSessions', createdChange.id)?.changeId, change.id);
+  assert.equal(s.get('workspaceSessions', createdChange.id)?.title, 'Scoped change');
+  assert.equal(createdChange.id, c1.json().thread.id);
+  const createdProject = conv.projectConversationSession(operator.id, devicesByUser.get(operator.id).id, project.id, undefined, true);
+  assert.equal(createdProject.id, first.json().thread.id);
   assert.equal(s.all('workspaceSessions').length, 2);
   assert.equal((await request('GET', `/projects/${project.id}/conversation`, viewer)).statusCode, 200);
   assert.equal((await request('POST', `/projects/${project.id}/conversation`, viewer, body('not allowed'))).statusCode, 403);
@@ -160,6 +170,29 @@ test('project and change conversations are canonical workspace sessions across o
   assert.throws(() => conv.projectConversationSession(operator.id, devicesByUser.get(operator.id).id, project.id, otherChange.id), /outside project|access/i);
   const anonymous = await app.inject({ url: `/api/projects/${project.id}/conversation` });
   assert.equal(anonymous.statusCode, 401);
+});
+
+test('stop on a virgin canonical conversation is a no-op without creating a row, and stays write-guarded', async () => {
+  const fresh = s.put('changes', { projectId: project.id, repoId: repo.id, status: 'open', title: 'Fresh stop target', source: 'feat/fresh', target: 'main' });
+  const before = s.all('workspaceSessions').length;
+  // Resolving the deterministic id (as the SSE events route does) creates no row.
+  assert.equal(s.get('workspaceSessions', conv.canonicalConversationId(project.id, fresh.id)), undefined);
+  // An operator with write access stops nothing and still creates no row.
+  const noop = await conv.stopProjectConversationTurn(operator.id, devicesByUser.get(operator.id).id, project.id, fresh.id);
+  assert.deepEqual(noop, { ok: true });
+  assert.equal(s.get('workspaceSessions', conv.canonicalConversationId(project.id, fresh.id)), undefined);
+  assert.equal(s.all('workspaceSessions').length, before);
+  // A read-only viewer stopping the same virgin conversation is refused, not silently ok.
+  assert.equal((await request('POST', `/changes/${fresh.id}/conversation/stop`, viewer, {})).statusCode, 403);
+  assert.equal(s.get('workspaceSessions', conv.canonicalConversationId(project.id, fresh.id)), undefined);
+  // Peek stubs are stable: identical bodies across reads (no per-GET timestamp churn).
+  const tagA = conv.projectConversationTag(operator.id, devicesByUser.get(operator.id).id, project.id, fresh.id);
+  const bodyA = conv.projectConversation(operator.id, devicesByUser.get(operator.id).id, project.id, fresh.id);
+  const tagB = conv.projectConversationTag(operator.id, devicesByUser.get(operator.id).id, project.id, fresh.id);
+  const bodyB = conv.projectConversation(operator.id, devicesByUser.get(operator.id).id, project.id, fresh.id);
+  assert.equal(tagA, tagB);
+  assert.deepEqual(bodyA.thread, bodyB.thread);
+  s.del('changes', fresh.id);
 });
 
 test('real persistent workspace session delegates through enqueue with default changeId and restores context', async () => {
@@ -207,7 +240,7 @@ test('real persistent workspace session delegates through enqueue with default c
 });
 
 test('tools cannot inspect, steer or delegate outside the project; permissions and provider scope are rechecked', async () => {
-  const session = conv.projectConversationSession(operator.id, devicesByUser.get(operator.id).id, project.id);
+  const session = conv.projectConversationSession(operator.id, devicesByUser.get(operator.id).id, project.id, undefined, true);
   const run = s.put('workspaceTurns', {
     sessionId: session.id,
     projectId: project.id,
@@ -248,7 +281,7 @@ test('tools cannot inspect, steer or delegate outside the project; permissions a
 });
 
 test('change-scoped sessions default omitted changeId in inspect_change and start_change_pipeline', async () => {
-  const changeSession = conv.projectConversationSession(operator.id, devicesByUser.get(operator.id).id, project.id, change.id);
+  const changeSession = conv.projectConversationSession(operator.id, devicesByUser.get(operator.id).id, project.id, change.id, true);
   const run = s.put('workspaceTurns', {
     sessionId: changeSession.id,
     projectId: project.id,
@@ -277,7 +310,7 @@ test('POST rejects foreign project-shared connections; only project operators ca
     (await request('POST', `/projects/${project.id}/conversation`, operator, { ...body('No provider access'), connectionId: foreign.id })).statusCode,
     400
   );
-  const session = conv.projectConversationSession(operator.id, devicesByUser.get(operator.id).id, project.id);
+  const session = conv.projectConversationSession(operator.id, devicesByUser.get(operator.id).id, project.id, undefined, true);
   const run = s.put('workspaceTurns', {
     sessionId: session.id,
     projectId: project.id,
@@ -303,7 +336,7 @@ test('POST rejects foreign project-shared connections; only project operators ca
 test('coordinator knowledge saves are audited, project-scoped and reject revoked writes waiting on the lock', async () => {
   const m = await import('../src/server/project-metadata.js');
   const g = await import('../src/server/git.js');
-  const session = conv.projectConversationSession(operator.id, devicesByUser.get(operator.id).id, project.id);
+  const session = conv.projectConversationSession(operator.id, devicesByUser.get(operator.id).id, project.id, undefined, true);
   const run = s.put('workspaceTurns', {
     sessionId: session.id,
     projectId: project.id,

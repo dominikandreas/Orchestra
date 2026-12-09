@@ -315,7 +315,7 @@ test('createAgyToolBridge preserves toolGuidance ahead of oversized systemPrompt
 test('workspaceTools rejects agy for operators', async () => {
   const opDevice = s.put('devices', { userId: operatorUser.id });
   const opConn = s.put('connections', { name: 'Op Agy', provider: 'agy', ownerId: operatorUser.id, status: 'connected' });
-  const thread = projectConversationSession(operatorUser.id, opDevice.id, project.id);
+  const thread = projectConversationSession(operatorUser.id, opDevice.id, project.id, undefined, true);
   const run = s.put('workspaceTurns', {
     sessionId: thread.id,
     projectId: project.id,

@@ -190,3 +190,60 @@ test('GET /api/state returns visibility-filtered, redacted, sorted workspaceSess
   const refreshedIds = afterEvent.json().workspaceSessions.map((s: any) => s.id);
   assert.equal(refreshedIds[0], sAlphaNewer.id, 'Newest event timestamp promotes session to top');
 });
+
+test('workspace session summaries expose canonical scope/turn counts and cleanup removes empty change rows', async () => {
+  const ws = await import('../src/server/workspace.js');
+  const mig = await import('../src/server/data-migrations.js');
+  const activity = await import('../src/web/activity.js');
+
+  const proj = store.put('projects', { name: 'Cleanupville' });
+  const chg = store.put('changes', { projectId: proj.id, title: 'Rewire the trellis', status: 'open' });
+
+  const emptyChange = store.put('workspaceSessions', {
+    projectId: proj.id, changeId: chg.id, conversationScope: 'change',
+    title: 'Change conversation', agentName: 'Orchestra', mode: 'host', status: 'idle'
+  });
+  const pinnedEmpty = store.put('workspaceSessions', {
+    projectId: proj.id, changeId: chg.id, conversationScope: 'change',
+    title: 'Change conversation', agentName: 'Orchestra', mode: 'host', status: 'idle', pinned: true
+  });
+  const liveEmpty = store.put('workspaceSessions', {
+    projectId: proj.id, changeId: chg.id, conversationScope: 'change',
+    title: 'Change conversation', agentName: 'Orchestra', mode: 'host', status: 'running'
+  });
+  const withTurns = store.put('workspaceSessions', {
+    projectId: proj.id, changeId: chg.id, conversationScope: 'change',
+    title: 'Change conversation', agentName: 'Orchestra', mode: 'host', status: 'idle'
+  });
+  store.put('workspaceTurns', { sessionId: withTurns.id, projectId: proj.id, status: 'completed', message: 'hello' });
+  const plain = store.put('workspaceSessions', {
+    projectId: proj.id, title: 'Ordinary chat', agentName: 'Ada', mode: 'host', status: 'idle'
+  });
+
+  // Summary enrichment: scope/changeId/turn counts flow to the sidebar payload.
+  const { sessions } = ws.enrichWorkspaceSessions(store.all('workspaceSessions').filter((r: any) => r.projectId === proj.id));
+  const byId = new Map(sessions.map((x: any) => [x.id, ws.summarizeWorkspaceSession(x)]));
+  assert.equal(byId.get(emptyChange.id)!?.conversationScope, 'change');
+  assert.equal(byId.get(emptyChange.id)!?.changeId, chg.id);
+  assert.equal(byId.get(emptyChange.id)!?.turnCount, 0);
+  assert.equal(byId.get(emptyChange.id)!?.hasTurns, false);
+  assert.equal(byId.get(withTurns.id)!?.turnCount, 1);
+  assert.equal(byId.get(withTurns.id)!?.hasTurns, true);
+  assert.equal(byId.get(plain.id)!?.conversationScope, undefined);
+
+  // Sidebar helper hides only the empty canonical change row.
+  assert.equal(activity.isEmptyCanonicalChangeConversation(byId.get(emptyChange.id)!), true);
+  assert.equal(activity.isEmptyCanonicalChangeConversation(byId.get(pinnedEmpty.id)!), false);
+  assert.equal(activity.isEmptyCanonicalChangeConversation(byId.get(liveEmpty.id)!), false);
+  assert.equal(activity.isEmptyCanonicalChangeConversation(byId.get(withTurns.id)!), false);
+  assert.equal(activity.isEmptyCanonicalChangeConversation(byId.get(plain.id)!), false);
+
+  // Migration removes the empty row, retitles the dusty generic row with turns, keeps the rest.
+  const result = mig.cleanupEmptyCanonicalChangeConversations();
+  assert.equal(result.removed, 1);
+  assert.equal(store.get('workspaceSessions', emptyChange.id), undefined);
+  assert.ok(store.get('workspaceSessions', pinnedEmpty.id));
+  assert.ok(store.get('workspaceSessions', liveEmpty.id));
+  assert.equal(store.get('workspaceSessions', withTurns.id)?.title, 'Rewire the trellis');
+  assert.equal(store.get('workspaceSessions', plain.id)?.title, 'Ordinary chat');
+});

@@ -1,4 +1,4 @@
-import { GLOBAL_WORKSPACE_PROJECT_ID, type Item } from './lib';
+import { activeStatuses, GLOBAL_WORKSPACE_PROJECT_ID, type Item } from './lib';
 import { isValidThinkingLevel, readStoredModelPref } from './workspace/utils';
 
 const pendingQuickPrompts = new Map<string, string>();
@@ -99,6 +99,22 @@ export function isChangeNeedingAttention(change: Item): boolean {
       change.pipelineStatus === 'awaiting_approval' ||
       change.needsAttention
   );
+}
+
+/**
+ * Belt-and-braces filter for sidebar CHATS: hide canonical change conversations that have no
+ * turns/messages yet (eager legacy rows, races). Pinned sessions, live sessions, and any session
+ * with turns (or with unknown turn state, e.g. older cached payloads) stay visible. Rows without a
+ * backing workspaceSessions record never exist client-side thanks to lazy creation, so this only
+ * covers rows that already exist server-side.
+ */
+export function isEmptyCanonicalChangeConversation(s: Item): boolean {
+  if (!s || s.conversationScope !== 'change') return false;
+  if (s.pinned) return false;
+  if (typeof s.status === 'string' && activeStatuses.includes(s.status)) return false;
+  if (typeof s.turnCount === 'number') return s.turnCount === 0;
+  if (typeof s.hasTurns === 'boolean') return !s.hasTurns;
+  return false;
 }
 
 export function sortWorkspaceSessions(list: Item[]): Item[] {

@@ -335,7 +335,7 @@ test('project coordinator tools enforce strict project scoping, wait_for_jobs, r
  const foreignWorkflow = s.put('workflows', { projectId: otherProject.id, repoId: otherRepo.id, name: 'Foreign wf', trigger: 'schedule', enabled: true, intervalMinutes: 5, nextRun: Date.now() });
  const foreignSubagent = workspaceRuntime.createSession(outsider.id, s.put('devices', { userId: outsider.id }).id, otherProject.id, { title: 'Foreign subagent' });
 
- const thread = conv.projectConversationSession(operator.id, operatorDevice.id, project.id);
+ const thread = conv.projectConversationSession(operator.id, operatorDevice.id, project.id, undefined, true);
  const run = s.put('workspaceTurns', { sessionId: thread.id, projectId: project.id, authorId: operator.id, deviceId: operatorDevice.id, connectionId: connection.id, model: 'fixture', allowEdits: false, allowCommands: false, status: 'running' });
  const tools = workspaceRuntime.workspaceTools(run, undefined, new AbortController().signal);
  const invoke = async (name: string, args: any = {}) => JSON.parse((await tools.find((t: any) => t.name === name)!.execute('p', args)).content[0].text);
@@ -485,7 +485,7 @@ test('watch_jobs resumes Project Coordinator for scheduled workflows, pipelines,
  });
  s.put('jobs', { repoId: repo.id, projectId: project.id, authorId: operator.id, workflowId: wf.id, status: 'completed', title: 'Old run' });
 
- const wfThread = conv.projectConversationSession(operator.id, operatorDevice.id, project.id);
+ const wfThread = conv.projectConversationSession(operator.id, operatorDevice.id, project.id, undefined, true);
  const wfRun = s.put('workspaceTurns', { sessionId: wfThread.id, projectId: project.id, authorId: operator.id, deviceId: operatorDevice.id, connectionId: connection.id, model: 'fixture', allowEdits: false, allowCommands: false, status: 'running' });
  const wfTools = workspaceRuntime.workspaceTools(wfRun, undefined, new AbortController().signal);
  const invokeWf = (name: string, args: any) => wfTools.find((t: any) => t.name === name)!.execute('wf', args);
@@ -518,7 +518,7 @@ test('watch_jobs resumes Project Coordinator for scheduled workflows, pipelines,
  const sub = workspaceRuntime.createSession(owner.id, ownerDevice.id, project.id, { title: 'Watched subagent' });
  const subTurn = s.put('workspaceTurns', { sessionId: sub.id, projectId: project.id, status: 'running' });
 
- const chThread = conv.projectConversationSession(operator.id, operatorDevice.id, project.id, ch.id);
+ const chThread = conv.projectConversationSession(operator.id, operatorDevice.id, project.id, ch.id, true);
  const chRun = s.put('workspaceTurns', { sessionId: chThread.id, projectId: project.id, authorId: operator.id, deviceId: operatorDevice.id, connectionId: connection.id, model: 'fixture', allowEdits: false, allowCommands: false, status: 'running' });
  const chTools = workspaceRuntime.workspaceTools(chRun, undefined, new AbortController().signal);
  const chWatch = JSON.parse((await chTools.find((t: any) => t.name === 'watch_jobs')!.execute('cw', {
@@ -542,7 +542,7 @@ test('watch_jobs resumes Project Coordinator for scheduled workflows, pipelines,
  assert.ok(chResumed);
 
  // 3. Revoked membership must fail watch instead of running turn
- const revokedThread = conv.projectConversationSession(operator.id, operatorDevice.id, project.id);
+ const revokedThread = conv.projectConversationSession(operator.id, operatorDevice.id, project.id, undefined, true);
  const revokedRun = s.put('workspaceTurns', { sessionId: revokedThread.id, projectId: project.id, authorId: operator.id, deviceId: operatorDevice.id, connectionId: connection.id, model: 'fixture', allowEdits: false, allowCommands: false, status: 'running' });
  const revokedJob = s.put('jobs', { repoId: repo.id, projectId: project.id, authorId: operator.id, status: 'running', title: 'Revoke check' });
  const revWatch = JSON.parse((await workspaceRuntime.workspaceTools(revokedRun, undefined, new AbortController().signal)
@@ -633,7 +633,7 @@ test('resumeAgentJob wakes linked paused/blocked pipeline atomically, buildJobCo
   const { PIPELINE_STAGES } = await import('../src/server/pipeline-stages.js');
 
   // 1. PIPELINE_STAGES canonical order in resume_pipeline schema
-  const thread = conv.projectConversationSession(owner.id, ownerDevice.id, project.id);
+  const thread = conv.projectConversationSession(owner.id, ownerDevice.id, project.id, undefined, true);
   const run = s.put('workspaceTurns', { sessionId: thread.id, projectId: project.id, authorId: owner.id, deviceId: ownerDevice.id, status: 'running' });
   const tools = createAgentJobTools(
     { kind: 'workspace', projectId: project.id, threadId: thread.id, runId: run.id, userId: owner.id, deviceId: ownerDevice.id },
@@ -712,7 +712,7 @@ test('resumeAgentJob wakes linked paused/blocked pipeline atomically, buildJobCo
 test('processWatches does not strand watches as triggered when startResumedTurn throws transient or permanent errors', async () => {
   const { registerWatchHandler, processWatches } = await import('../src/server/agent-jobs.js');
   const watchChange = s.put('changes', { repoId: repo.id, projectId: project.id, title: 'Watch error change', source: 'feat/w', target: 'main', sourceSha: 's1', targetSha: 't1', status: 'open' });
-  const thread = conv.projectConversationSession(owner.id, ownerDevice.id, project.id, watchChange.id);
+  const thread = conv.projectConversationSession(owner.id, ownerDevice.id, project.id, watchChange.id, true);
   const jobDone = s.put('jobs', { repoId: repo.id, projectId: project.id, authorId: owner.id, status: 'completed', title: 'Done' });
 
   let mode: 'restart' | 'ok' | 'fatal' = 'restart';

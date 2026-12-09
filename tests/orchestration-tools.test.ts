@@ -267,7 +267,7 @@ test('repo_tree, repo_file, repo_search, and repo_commits work read-only and enf
  await assert.rejects(() => callAdmin('repo_search', { repoId: repo.id, query: 'x', ref: 'HEAD:src' }), /Invalid ref/);
 
  // Project coordinator scoping
- const pThread = conv.projectConversationSession(operator.id, operatorDevice.id, project.id);
+ const pThread = conv.projectConversationSession(operator.id, operatorDevice.id, project.id, undefined, true);
  const pRun = s.put('workspaceTurns', { sessionId: pThread.id, projectId: project.id, authorId: operator.id, deviceId: operatorDevice.id, connectionId: connection.id, model: 'fixture', allowEdits: false, allowCommands: false, status: 'running' });
  const pTools = workspaceRuntime.workspaceTools(pRun, undefined, new AbortController().signal);
  const callProj = async (name: string, args: any) => JSON.parse((await pTools.find((t) => t.name === name)!.execute('p', args)).content[0].text);
@@ -487,7 +487,7 @@ test('merge_change enforces gates without force-merge audit; release watch resum
  s.put('workspaceTurns', { id: run.id, status: 'completed' });
 
  // Project agent cannot watch releaseIds
- const pThread = conv.projectConversationSession(operator.id, operatorDevice.id, project.id);
+ const pThread = conv.projectConversationSession(operator.id, operatorDevice.id, project.id, undefined, true);
  const pRun = s.put('workspaceTurns', { sessionId: pThread.id, projectId: project.id, authorId: operator.id, deviceId: operatorDevice.id, connectionId: connection.id, model: 'fixture', allowEdits: false, allowCommands: false, status: 'running' });
  const pTools = workspaceRuntime.workspaceTools(pRun, undefined, new AbortController().signal);
  await assert.rejects(() => pTools.find((t: any) => t.name === 'watch_jobs')!.execute('pw', { releaseIds: [badRel.id], resumeMessage: 'No' }), /not available to project agents/);

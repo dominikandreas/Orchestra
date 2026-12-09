@@ -46,7 +46,7 @@ function fixture(autonomy = 'prepare') {
 
 test('design/research are read-only, artifacts flow forward, existing source reused, ready never merges', () => {
   const f = fixture();
-  f.start({ connectionId: 'provider', model: 'model', thinkingLevel: 'high', autonomy: 'auto' });
+  f.start({ mode: 'fixed', connectionId: 'provider', model: 'model', thinkingLevel: 'high', autonomy: 'auto' });
   assert.equal(f.job().kind, 'review');
   assert.equal(f.job().changeId, undefined);
   assert.equal(f.job().targetBranch, f.change.source);
@@ -75,7 +75,7 @@ test('design/research are read-only, artifacts flow forward, existing source reu
 });
 
 test('ready evidence becomes paused after either revision changes and pipeline tasks share the change conversation', () => {
-  const f=fixture();f.start();
+  const f=fixture();f.start({ mode: 'fixed' });
   const threadId=f.job().projectThreadId;
   assert.equal(store.get('workspaceSessions',threadId)!.changeId,f.change.id);
   assert.equal(f.job().workspaceSessionId,threadId);
@@ -88,7 +88,7 @@ test('ready evidence becomes paused after either revision changes and pipeline t
 });
 
 test('rejecting review and failing tests trigger at most three address/review/test cycles', () => {
-  const f = fixture(); f.start(); f.complete(); f.complete(); f.complete();
+  const f = fixture(); f.start({ mode: 'fixed' }); f.complete(); f.complete(); f.complete();
   f.review('changes_requested'); f.check();
   for (let cycle = 1; cycle <= 3; cycle++) {
     assert.equal(f.state().stage, 'address');
@@ -104,7 +104,7 @@ test('rejecting review and failing tests trigger at most three address/review/te
 });
 
 test('successful repair reaches ready only after fresh review and tests', () => {
-  const f = fixture(); f.start(); f.complete(); f.complete(); f.complete();
+  const f = fixture(); f.start({ mode: 'fixed' }); f.complete(); f.complete(); f.complete();
   f.review(); f.check('failed');
   f.complete(); f.review(); f.check();
   assert.equal(f.state().status, 'ready');
@@ -112,7 +112,7 @@ test('successful repair reaches ready only after fresh review and tests', () => 
 });
 
 test('polling persisted pointers is idempotent across queue waits and restart-style calls', () => {
-  const f = fixture('approve'); f.start();
+  const f = fixture('approve'); f.start({ mode: 'fixed' });
   const firstId = f.state().currentJobId;
   for (let i = 0; i < 5; i++) pipeline.advanceChangePipelines(f.dependencies);
   assert.equal(f.state().currentJobId, firstId);
@@ -128,13 +128,13 @@ test('polling persisted pointers is idempotent across queue waits and restart-st
 
 test('blocked/cancelled/interrupted tasks pause, and actual conflicts do not dispatch repair', () => {
   for (const status of ['blocked', 'cancelled', 'interrupted']) {
-    const f = fixture(); f.start();
+    const f = fixture(); f.start({ mode: 'fixed' });
     store.put('jobs', { id: f.job().id, status });
     f.tick(); assert.equal(f.state().status, 'paused');
     assert.match(f.state().reason, new RegExp(status));
     assert.equal(f.calls.length, 1);
   }
-  const f = fixture(); f.start();
+  const f = fixture(); f.start({ mode: 'fixed' });
   store.put('changes', { id: f.change.id, conflict: true });
   f.tick(); assert.equal(f.state().status, 'paused');
   assert.match(f.state().reason, /Actual merge conflict/);
@@ -143,7 +143,7 @@ test('blocked/cancelled/interrupted tasks pause, and actual conflicts do not dis
 
 test('tests not configured, not run, missing review and stale evidence cannot be ready', () => {
   for (const mode of ['unconfigured', 'not_run', 'missing', 'stale', 'drift']) {
-    const f = fixture(); f.start(); f.complete(); f.complete(); f.complete();
+    const f = fixture(); f.start({ mode: 'fixed' }); f.complete(); f.complete(); f.complete();
     if (mode === 'missing') {
       f.complete(); assert.equal(f.state().status, 'paused'); continue;
     }
@@ -211,7 +211,11 @@ test('routes expose persistent pipeline, enforce write access, and stop cancels 
   try {
     const url = `/api/changes/${f.change.id}/pipeline`;
     assert.equal((await app.inject({ method: 'POST', url, payload: {}, headers: { 'x-viewer': 'yes' } })).statusCode, 403);
-    assert.equal((await app.inject({ method: 'POST', url, payload: { model: 'test' } })).statusCode, 200);
+    const created = await app.inject({ method: 'POST', url, payload: { model: 'test' } });
+    assert.equal(created.statusCode, 200);
+    // Omitted mode/initialStage resolves to adaptive research (the UI omission contract).
+    assert.equal(created.json().mode, 'adaptive');
+    assert.equal(created.json().stage, 'research');
     f.tick();
     const id = f.job().id;
     const read = await app.inject({ method: 'GET', url, headers: { 'x-viewer': 'yes' } });
@@ -221,6 +225,10 @@ test('routes expose persistent pipeline, enforce write access, and stop cancels 
     assert.equal(store.get('jobs', id)!.status, 'cancelled');
     f.tick(); assert.equal(f.calls.length, 1);
     assert.equal((await app.inject({ method: 'POST', url: `${url}/stop` })).json().status, 'stopped');
+    const restarted = await app.inject({ method: 'POST', url, payload: { mode: 'fixed' } });
+    assert.equal(restarted.statusCode, 200);
+    assert.equal(restarted.json().mode, 'fixed');
+    assert.equal(restarted.json().stage, 'design');
   } finally { await app.close(); }
 });
 
@@ -261,7 +269,7 @@ test('resumeChangePipeline extends maxStages when stage budget was exhausted', (
 test('resumeChangePipeline to address extends maxRepairCycles in both fixed and adaptive modes', () => {
   // Fixed mode
   const fixed = fixture();
-  fixed.start();
+  fixed.start({ mode: 'fixed' });
   store.put('changePipelines', { id: fixed.change.id, status: 'blocked', stage: 'test', currentJobId: null, repairCycles: 3, maxRepairCycles: 3, reason: 'Maximum of 3 repair cycles exhausted' });
   const resumedFixed = pipeline.resumeChangePipeline(fixed.change.id, { stage: 'address', prompt: 'One more repair' }, fixed.user);
   assert.ok((resumedFixed.maxRepairCycles || 0) > 3);

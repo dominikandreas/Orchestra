@@ -449,3 +449,16 @@ test('request_admin_action, draft_pi_extension, and verify_docker_tests projecti
   assert.equal(JSON.stringify(wire(zodToTypeBox(draftPluginSchema))), JSON.stringify(wire(legacyDraftPlugin)));
   assert.equal(JSON.stringify(wire(zodToTypeBox(verifyDockerTestsSchema))), JSON.stringify(wire(legacyDockerTests)));
 });
+
+test('plan_change triage defaults: omitted mode/initialStage resolves to adaptive research', () => {
+  // Pins the triage-copy contract ("omit initialStage/mode for auto (adaptive
+  // research)"): the tool entry point defaults mode to adaptive and leaves the
+  // starting stage unset so the backend resolves research.
+  const parsed = planChangeSchema.parse({ title: 'Fix leak' });
+  assert.equal(parsed.mode, 'adaptive');
+  assert.equal(parsed.initialStage, undefined);
+  // Explicit triage for a known fix still parses through untouched.
+  const triage = planChangeSchema.parse({ title: 'Fix leak', mode: 'fixed', initialStage: 'implement' });
+  assert.equal(triage.mode, 'fixed');
+  assert.equal(triage.initialStage, 'implement');
+});

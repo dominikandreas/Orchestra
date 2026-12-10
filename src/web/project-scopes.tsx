@@ -14,6 +14,7 @@ import {
   Settings2,
   Shield,
   Sparkles,
+  Terminal,
   Trash2,
   X
 } from 'lucide-react';
@@ -27,7 +28,7 @@ import {
   type Item
 } from './lib';
 import { Confirm, CopyButton, ErrorNote, Spinner, Status, useWorkspace } from './ui';
-import { NewDeploymentModal } from './pages';
+import { NewConsoleModal, NewDeploymentModal } from './pages';
 import type { WorkspaceScope, WorkspaceSession } from './workspace/types';
 
 const PROTECTED_SEGMENTS = new Set(['.git', '.ssh', '.aws', '.env']);
@@ -154,14 +155,24 @@ export function RepositoriesSection({
                       </button>
                     )}
                     {canEdit && r.status === 'ready' && (
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => modal(<NewDeploymentModal defaultRepoId={r.id} onClose={close} />)}
-                      >
-                        <Rocket size={12} />
-                        <span>Deploy</span>
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => modal(<NewDeploymentModal defaultRepoId={r.id} onClose={close} />)}
+                        >
+                          <Rocket size={12} />
+                          <span>Deploy</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => modal(<NewConsoleModal defaultRepoId={r.id} onClose={close} />)}
+                        >
+                          <Terminal size={12} />
+                          <span>Console</span>
+                        </button>
+                      </>
                     )}
                     {isAdmin && onConfigureRepo && (
                       <button type="button" className="btn btn-sm" onClick={() => onConfigureRepo(r)}>

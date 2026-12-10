@@ -13,6 +13,7 @@ import '@fontsource-variable/inter';
 import '@fontsource-variable/manrope';
 import '@fontsource-variable/jetbrains-mono';
 import 'katex/dist/katex.min.css';
+import '@xterm/xterm/css/xterm.css';
 import './style.css';
 import './workspace/workspace.css';
 import './self-workflow.css';
@@ -48,6 +49,7 @@ const ChangesPage = lazy(() => import('./pages/changes-page').then((x) => ({ def
 const AgentsPage = lazy(() => import('./pages/agents-page').then((x) => ({ default: x.AgentsPage })));
 const AutomationsPage = lazy(() => import('./pages/automations-page').then((x) => ({ default: x.AutomationsPage })));
 const DeploymentsPage = lazy(() => import('./pages/deployments-page').then((x) => ({ default: x.DeploymentsPage })));
+const ConsolesPage = lazy(() => import('./pages/consoles-page').then((x) => ({ default: x.ConsolesPage })));
 const RepositoriesPage = lazy(() => import('./pages/repositories-page').then((x) => ({ default: x.RepositoriesPage })));
 const SettingsPage = lazy(() => import('./pages/settings-page').then((x) => ({ default: x.SettingsPage })));
 const WelcomeScreen = lazy(() => import('./pages/welcome').then((x) => ({ default: x.WelcomeScreen })));
@@ -56,6 +58,7 @@ const NewSessionModal = lazy(() => import('./pages/modals').then((x) => ({ defau
 const AgentModal = lazy(() => import('./pages/modals').then((x) => ({ default: x.AgentModal })));
 const WorkflowModal = lazy(() => import('./pages/modals').then((x) => ({ default: x.WorkflowModal })));
 const NewDeploymentModal = lazy(() => import('./pages/modals').then((x) => ({ default: x.NewDeploymentModal })));
+const NewConsoleModal = lazy(() => import('./pages/modals').then((x) => ({ default: x.NewConsoleModal })));
 const NewRepoModal = lazy(() => import('./pages/modals').then((x) => ({ default: x.NewRepoModal })));
 const ConfigureRepoModal = lazy(() => import('./pages/modals').then((x) => ({ default: x.ConfigureRepoModal })));
 const ProjectModal = lazy(() => import('./pages/modals').then((x) => ({ default: x.ProjectModal })));
@@ -75,6 +78,7 @@ const STATE_KINDS = new Set([
   'adminPlugins',
   'deployments',
   'previews',
+  'consoles',
   'externalDeployments',
   'resources',
   'mcpServers',
@@ -96,6 +100,7 @@ export function App() {
     connections: [],
     deployments: [],
     previews: [],
+    consoles: [],
     resources: [],
     agents: [],
     mcpServers: [],
@@ -267,10 +272,14 @@ export function App() {
         navigate(nextPage, nextId, explicitProject, restQuery);
         return;
       }
-      if ((nextPage === 'sessions' || nextPage === 'changes') && nextId) {
-        const target = (nextPage === 'sessions' ? state.jobs : state.changes)?.find(
-          (j: Item) => j.id === nextId
-        );
+      if ((nextPage === 'sessions' || nextPage === 'changes' || nextPage === 'consoles') && nextId) {
+        const list =
+          nextPage === 'sessions'
+            ? state.jobs
+            : nextPage === 'changes'
+              ? state.changes
+              : state.consoles;
+        const target = list?.find((j: Item) => j.id === nextId);
         if (
           target &&
           target.projectId &&
@@ -283,7 +292,7 @@ export function App() {
       }
       navigate(nextPage, nextId, projectRef.current, restQuery);
     },
-    [navigate, state.jobs, state.changes]
+    [navigate, state.jobs, state.changes, state.consoles]
   );
 
   const setProject = useCallback(
@@ -338,7 +347,9 @@ export function App() {
         ? 'Task Run'
         : page === 'changes'
           ? 'Change Request'
-          : label(page)
+          : page === 'consoles'
+            ? 'Console'
+            : label(page)
       : page === 'home'
         ? 'Orchestra'
         : `${label(page)} · Orchestra`;
@@ -445,6 +456,7 @@ export function App() {
         onNewAgent={() => setModalNode(<AgentModal onClose={close} />)}
         onNewWorkflow={() => setModalNode(<WorkflowModal onClose={close} />)}
         onNewDeployment={() => setModalNode(<NewDeploymentModal onClose={close} />)}
+        onNewConsole={() => setModalNode(<NewConsoleModal onClose={close} />)}
         onNewRepo={() => openNewRepo()}
       />
     );
@@ -601,7 +613,7 @@ export function App() {
         <main
           className={cx(
             'workspace-main',
-            (page === 'chat' || (page === 'sessions' && entityId)) && 'workspace-main-fill'
+            (page === 'chat' || (page === 'sessions' && entityId) || (page === 'consoles' && entityId)) && 'workspace-main-fill'
           )}
         >
           <header className="topbar-compact">
@@ -738,6 +750,8 @@ export function App() {
                 />
               ) : page === 'automations' ? (
                 <AutomationsPage />
+              ) : page === 'consoles' ? (
+                <ConsolesPage consoleId={entityId} />
               ) : page === 'deployments' ? (
                 <DeploymentsPage
                   initialCategory={

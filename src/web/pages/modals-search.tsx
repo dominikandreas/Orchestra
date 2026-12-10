@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { Plus, GitPullRequest, FolderGit2, Bot, Zap, Rocket, Search, ArrowRight, Layers, MessageSquare, RotateCw, Settings2, Sparkles, SlidersHorizontal } from 'lucide-react';
+import { Plus, GitPullRequest, FolderGit2, Bot, Zap, Rocket, Search, ArrowRight, Layers, MessageSquare, RotateCw, Settings2, Sparkles, SlidersHorizontal, Terminal } from 'lucide-react';
+import { NewConsoleModal } from './modals-console';
 import { api, ago, cx, GLOBAL_WORKSPACE_PROJECT_ID, type Item } from '../lib';
 import { Status, Dot, Modal, useWorkspace } from '../ui';
 export function SearchCommandModal({
@@ -10,6 +11,7 @@ export function SearchCommandModal({
  onNewAgent,
  onNewWorkflow,
  onNewDeployment,
+ onNewConsole,
  onNewRepo
 }:{
  onClose:()=>void,
@@ -19,9 +21,10 @@ export function SearchCommandModal({
  onNewAgent:()=>void,
  onNewWorkflow:()=>void,
  onNewDeployment:()=>void,
+ onNewConsole?:()=>void,
  onNewRepo:()=>void
 }){
- const {state,go,theme,setTheme,canEdit,isAdmin}=useWorkspace();
+ const {state,go,modal,close,theme,setTheme,canEdit,isAdmin}=useWorkspace();
  const [q,setQ]=useState('');
  const [results,setResults]=useState<{sessions:Item[],changes:Item[],workspaceSessions?:Item[]}|null>(null);
  const [loading,setLoading]=useState(false);
@@ -46,7 +49,7 @@ export function SearchCommandModal({
   return ()=>{cancelled=true;clearTimeout(timer);};
  },[q]);
 
- const findRepoName=(repoId:string)=>state.repos.find((r:Item)=>r.id===repoId)?.name||'';
+ const findRepoName=React.useCallback((repoId:string)=>(state.repos||[]).find((r:Item)=>r.id===repoId)?.name||'',[state.repos]);
  const findProjectName=(projectId:string)=>projectId===GLOBAL_WORKSPACE_PROJECT_ID?'Global Admin':state.projects.find((p:Item)=>p.id===projectId)?.name||'';
 
  const workspaceConversations=useMemo(()=>{
@@ -65,6 +68,14 @@ export function SearchCommandModal({
  const quickSessions=useMemo(()=>results
   ?results.sessions
   :[...state.jobs].sort((a:Item,b:Item)=>(b.updated||b.created).localeCompare(a.updated||a.created)).slice(0,5),[results,state.jobs]);
+ const quickConsoles=useMemo(()=>{
+  if(!canEdit)return [];
+  const trimmed=q.trim().toLowerCase();
+  return [...(state.consoles||[])]
+   .filter((c:Item)=>!trimmed||[c.customName,c.branch,findRepoName(c.repoId),c.status,c.image,c.id].filter(Boolean).some(v=>String(v).toLowerCase().includes(trimmed)))
+   .sort((a:Item,b:Item)=>String(b.updated||b.created||'').localeCompare(String(a.updated||a.created||'')))
+   .slice(0,trimmed.length>=2?6:4);
+ },[canEdit,state.consoles,findRepoName,q]);
  const quickChanges=useMemo(()=>results
   ?results.changes
   :[...state.changes].sort((a:Item,b:Item)=>(b.updated||b.created).localeCompare(a.updated||a.created)).slice(0,4),[results,state.changes]);
@@ -76,6 +87,7 @@ export function SearchCommandModal({
    {id:'new-agent',label:'New identity',icon:Bot,action:()=>{onClose();onNewAgent();}},
    {id:'new-workflow',label:'New automation',icon:Zap,action:()=>{onClose();onNewWorkflow();}},
    {id:'new-deployment',label:'Start deployment',icon:Rocket,action:()=>{onClose();onNewDeployment();}},
+   {id:'new-console',label:'New console',icon:Terminal,action:()=>{onClose();if(onNewConsole)onNewConsole();else modal(<NewConsoleModal onClose={close}/>);}},
    ...(isAdmin?[{id:'new-repo',label:'Connect repository',icon:FolderGit2,action:()=>{onClose();onNewRepo();}}]:[])
   ]:[]),
   {id:'go-workspace',label:'Go to Workspace',icon:MessageSquare,action:()=>{onClose();go('home');}},
@@ -86,8 +98,9 @@ export function SearchCommandModal({
   {id:'go-sessions',label:'Go to Legacy Sessions',icon:Sparkles,action:()=>{onClose();go('sessions');}},
   {id:'go-changes',label:'Go to Change Requests',icon:GitPullRequest,action:()=>{onClose();go('changes');}},
   {id:'go-deployments',label:'Go to Deployments',icon:Rocket,action:()=>{onClose();go('deployments');}},
+  ...(canEdit?[{id:'go-consoles',label:'Go to Consoles',icon:Terminal,action:()=>{onClose();go('consoles');}}]:[]),
   {id:'toggle-theme',label:`Switch to ${theme==='light'?'dark':'light'} theme`,icon:SlidersHorizontal,action:()=>{setTheme(theme==='light'?'dark':'light');onClose();}}
- ].filter(c=>!q.trim()||c.label.toLowerCase().includes(q.trim().toLowerCase())).slice(0,6),[canEdit,isAdmin,q,theme,onClose,onNewConversation,onNewSession,onNewAgent,onNewWorkflow,onNewDeployment,onNewRepo,go,setTheme]);
+ ].filter(c=>!q.trim()||c.label.toLowerCase().includes(q.trim().toLowerCase())).slice(0,6),[canEdit,isAdmin,q,theme,onClose,onNewConversation,onNewSession,onNewAgent,onNewWorkflow,onNewDeployment,onNewConsole,onNewRepo,go,modal,close,setTheme]);
 
  const flatActions=useMemo(()=>{
   const actions:Array<()=>void>=[];
@@ -99,10 +112,11 @@ export function SearchCommandModal({
    });
   }
   for(const cmd of commands)actions.push(cmd.action);
+  for(const c of quickConsoles)actions.push(()=>{onClose();go('consoles',c.id);});
   for(const s of quickSessions)actions.push(()=>{onClose();go('sessions',s.id);});
   for(const c of quickChanges)actions.push(()=>{onClose();go('changes',c.id);});
   return actions;
- },[workspaceConversations,commands,quickSessions,quickChanges,onClose,onOpenWorkspaceSession,go]);
+ },[workspaceConversations,commands,quickConsoles,quickSessions,quickChanges,onClose,onOpenWorkspaceSession,go]);
 
  useEffect(()=>{
   setActiveIdx(0);
@@ -227,6 +241,38 @@ export function SearchCommandModal({
      </div>
     )}
 
+    {quickConsoles.length>0&&(
+     <div className="palette-group" role="group" aria-labelledby="cmdk-grp-consoles">
+      <div id="cmdk-grp-consoles" className="palette-group-title">{results?'Matching Consoles':'Consoles'}</div>
+      {quickConsoles.map((c:Item)=>{
+       const idx=cursor++;
+       return (
+        <button
+         key={c.id}
+         id={`cmdk-opt-${idx}`}
+         type="button"
+         tabIndex={-1}
+         role="option"
+         aria-selected={activeIdx===idx}
+         data-palette-idx={idx}
+         className={cx('palette-row',activeIdx===idx&&'active')}
+         onMouseEnter={()=>setActiveIdx(idx)}
+         onClick={()=>{onClose();go('consoles',c.id);}}
+        >
+         <Terminal size={14}/>
+         <div className="palette-row-main">
+          <div className="palette-row-title">
+           <strong>{c.customName||findRepoName(c.repoId)||'Console'}</strong>
+           <span className="muted-meta">{findRepoName(c.repoId)}{c.branch?` · ${c.branch}`:''}</span>
+          </div>
+         </div>
+         <Status value={c.status}/>
+        </button>
+       );
+      })}
+     </div>
+    )}
+
     {quickSessions.length>0&&(
      <div className="palette-group" role="group" aria-labelledby="cmdk-grp-sessions">
       <div id="cmdk-grp-sessions" className="palette-group-title">{results?'Matching Legacy Sessions':'Recent Legacy Sessions'}</div>
@@ -293,7 +339,7 @@ export function SearchCommandModal({
      </div>
     )}
 
-    {results&&!workspaceConversations.length&&!quickSessions.length&&!quickChanges.length&&!commands.length&&(
+    {results&&!workspaceConversations.length&&!quickConsoles.length&&!quickSessions.length&&!quickChanges.length&&!commands.length&&(
      <div className="empty-inline">No matching conversations, sessions or change requests for “{q}”.</div>
     )}
    </div>

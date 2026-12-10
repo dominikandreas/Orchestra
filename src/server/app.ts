@@ -27,6 +27,29 @@ import { registerWorkspaceRoutes } from './workspace.js';
 
 const gzipAsync = promisify(gzip);
 
+function dashboardWsConnectSrc(req: any): string {
+  const configured = process.env.ORCHESTRA_BASE_URL || process.env.RELAY_BASE_URL;
+  if (configured) {
+    try {
+      const parsed = new URL(configured);
+      if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && !parsed.username && !parsed.password && parsed.host) {
+        const wsProto = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+        return `${wsProto}//${parsed.host}`;
+      }
+    } catch {}
+    return '';
+  }
+  const host = req.headers?.host;
+  if (typeof host === 'string' && /^(?:localhost|127\.0\.0\.1|\[::1\])(?::(?:[1-9]\d{0,4}))?$/i.test(host)) {
+    const port = host.match(/:(\d+)$/)?.[1];
+    if (!port || Number(port) <= 65535) {
+      const wsProto = tlsCertPath() || req.protocol === 'https' ? 'wss:' : 'ws:';
+      return `${wsProto}//${host}`;
+    }
+  }
+  return '';
+}
+
 export async function createApp() {
   const app = Fastify({
     logger: false,
@@ -62,7 +85,10 @@ export async function createApp() {
       .header('X-Frame-Options', 'DENY')
       .header(
         'Content-Security-Policy',
-        "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self' blob:; frame-ancestors 'none'"
+        (() => {
+          const wsSrc = dashboardWsConnectSrc(req);
+          return `default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self' blob:${wsSrc ? ` ${wsSrc}` : ''}; frame-ancestors 'none'`;
+        })()
       );
     if (req.method === 'HEAD' || reply.statusCode === 304 || reply.hasHeader('content-encoding')) return payload;
     const accept = String(req.headers['accept-encoding'] || '');

@@ -433,6 +433,13 @@ export async function removeConsole(id: string): Promise<{ ok: true; id?: string
   const c = get('consoles', id);
   if (!c) return { ok: true };
   emitConsoleClosed(id);
+  clearConsoleLastUsed(id);
+  // Delete DB row and grants before awaiting container/worktree teardown so concurrent
+  // startConsole/restartConsole checks never observe a half-deleted row and write status="failed".
+  del('consoles', id);
+  for (const g of all('previewGrants').filter((grant) => grant.consoleId === id)) {
+    del('previewGrants', g.id);
+  }
   if (c.name) {
     await stopSandbox(c.name);
   }
@@ -440,11 +447,6 @@ export async function removeConsole(id: string): Promise<{ ok: true; id?: string
   const fallbackWt = join(dataDir, 'worktrees', `console-${id}`);
   const wtPath = c.path || (existsSync(fallbackWt) ? fallbackWt : undefined);
   await cleanupConsoleWorktree(repo, wtPath);
-  clearConsoleLastUsed(id);
-  del('consoles', id);
-  for (const g of all('previewGrants').filter((grant) => grant.consoleId === id)) {
-    del('previewGrants', g.id);
-  }
   return { ok: true, id };
 }
 

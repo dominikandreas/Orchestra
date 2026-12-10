@@ -1,7 +1,7 @@
 import {requestOptions} from './request';
 export type Item=Record<string,any>;
 // Shared wire DTOs (types only; zero runtime weight in the web bundle).
-export type { ApiRow, ApiJob, ApiChange, ApiRepo, ApiDeployment, ApiSession, ApiTurn, ApiApproval, ApiMcpServer, ApiProject, ApiWorkflow, ApiAgent, ApiUser, ApiDevice, ApiPipelineDecision } from '../shared/api-types';
+export type { ApiRow, ApiJob, ApiChange, ApiRepo, ApiConsole, ApiDeployment, ApiSession, ApiTurn, ApiApproval, ApiMcpServer, ApiProject, ApiWorkflow, ApiAgent, ApiUser, ApiDevice, ApiPipelineDecision } from '../shared/api-types';
 import { GLOBAL_WORKSPACE_PROJECT_ID, THINKING_LEVELS, type ThinkingLevel } from '../shared/constants';
 export { GLOBAL_WORKSPACE_PROJECT_ID, THINKING_LEVELS, type ThinkingLevel };
 export function realProjectId(project?:string|null):string{
@@ -151,6 +151,7 @@ export function ago(s?:string|number){
 export const label=(s?:string)=>s?s.replaceAll('_',' ').replace(/^\w/,x=>x.toUpperCase()):'';
 export const cx=(...c:any[])=>c.filter(Boolean).join(' ');
 export const short=(sha?:string)=>sha?sha.slice(0,7):'';
+export const shortDigest=(digest?:string)=>!digest?'':digest.startsWith('sha256:')?`sha256:${digest.slice(7,19)}`:digest.slice(0,12);
 
 export const thinkingLevels=THINKING_LEVELS;
 export const thinkingLabel:Record<string,string>={off:'Off',minimal:'Minimal',low:'Low',medium:'Medium',high:'High',xhigh:'Max'};
@@ -222,7 +223,7 @@ export const imagePayload=(images:Item[])=>images.map(img=>{
 });
 
 export const lifetimeOptions = [
-  { value: 30, label: '30 minutes idle (default)' },
+  { value: 30, label: '30 minutes idle' },
   { value: 60, label: '1 hour idle' },
   { value: 360, label: '6 hours idle' },
   { value: 1440, label: '24 hours idle' },
@@ -230,10 +231,16 @@ export const lifetimeOptions = [
   { value: 0, label: '♾️ Infinite (never auto-stops)' },
 ];
 
-export function formatLifetime(minutes?: number) {
-  if (minutes === 0) return 'Infinite';
-  if (!minutes || minutes === 30) return '30m idle';
-  if (minutes < 60) return `${minutes}m idle`;
-  if (minutes < 1440) return `${Math.round(minutes / 60)}h idle`;
-  return `${Math.round(minutes / 1440)}d idle`;
+export function lifetimeOptionsFor(defaultMinutes = 30) {
+  return lifetimeOptions.map((opt) =>
+    opt.value === defaultMinutes ? { ...opt, label: `${opt.label} (default)` } : opt
+  );
+}
+
+export function formatLifetime(minutes?: number, defaultMinutes = 30) {
+  const effective = minutes === undefined || minutes === null ? defaultMinutes : minutes;
+  if (effective === 0) return 'Infinite';
+  if (effective < 60) return `${effective}m idle`;
+  if (effective < 1440) return `${Math.round(effective / 60)}h idle`;
+  return `${Math.round(effective / 1440)}d idle`;
 }

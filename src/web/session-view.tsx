@@ -4,7 +4,7 @@ import {
  Check,AlertCircle,Square,Play,Rocket,Archive,Pencil,Terminal,
  FileCode2,CheckCheck,SlidersHorizontal,Brain,Layers,Loader2,Copy
 } from 'lucide-react';
-import {api,ago,short,kindLabel,thinkingLevels,thinkingLabel,modelsFor,cx,subscribeSse,type Item} from './lib';
+import {api,ago,short,shortDigest,kindLabel,thinkingLevels,thinkingLabel,modelsFor,cx,subscribeSse,type Item} from './lib';
 import {Status,Dot,Tabs,Modal,Field,Spinner,Empty,ErrorNote,useWorkspace} from './ui';
 import {Markdown} from './markdown';
 import {MessageAttachments} from './attachments';
@@ -12,6 +12,7 @@ import {isSubagent,SubagentCard,getSubagentActivityText,parseSubagentInfo,format
 import {SessionComposer} from './composer';
 import {useChatScroll} from './chat-scroll';
 import { ThinkingBlock, DiffBlock, SessionToolList } from './session-view-blocks';
+import { NewConsoleModal } from './pages/modals-console';
 export { ThinkingBlock, DiffBlock };
 
 export function SwitchModelModal({item,onClose,onSaved}:{item:Item,onClose:()=>void,onSaved:(model:string,resumed:boolean)=>Promise<void>}){
@@ -112,7 +113,7 @@ export function SwitchModelModal({item,onClose,onSaved}:{item:Item,onClose:()=>v
 
 
 export function SessionView({id}:{id:string}){
- const {state,go,notify,refresh,run,canEdit,isAdmin}=useWorkspace();
+ const {state,go,notify,refresh,run,modal,close,canEdit,isAdmin}=useWorkspace();
  const [item,setItem]=useState<Item|null>(null);
  const [events,setEvents]=useState<any[]>([]);
  const [tab,setTab]=useState('conversation');
@@ -570,6 +571,11 @@ export function SessionView({id}:{id:string}){
       <span className="crumb-repo">{repo?.name||'Repository'}</span>
       <span className="tag">{kindLabel(item.kind)}</span>
       {agent&&<span className="tag tag-accent" title={agent.description||agent.instructions}><Bot size={11}/>{agent.name}</span>}
+      {(item.image||item.imageId)&&(
+       <span className="tag" title={item.imageId?`${item.image||''} (${item.imageId})`:item.image}>
+        {item.image||'Sandbox image'}{item.imageId?` · ${shortDigest(item.imageId)}`:''}
+       </span>
+      )}
       <Status value={item.status}/>
       <span className="muted-meta">{ago(item.created)}</span>
      </div>
@@ -609,6 +615,17 @@ export function SessionView({id}:{id:string}){
          <Rocket size={13}/>
          <span>Deploy</span>
         </button>
+        {item.repoId&&(
+         <button
+          type="button"
+          className="btn btn-sm"
+          onClick={()=>modal(<NewConsoleModal defaultRepoId={item.repoId} defaultJobId={item.id} defaultBranch={(item.sourceBranch&&item.sourceBranch!=='auto')?item.sourceBranch:repo?.base} defaultSha={item.sourceSha} onClose={close}/>)}
+          title="Open an interactive console pinned to this task run"
+         >
+          <Terminal size={13}/>
+          <span>Open console</span>
+         </button>
+        )}
         <button
          type="button"
          className="btn btn-sm"

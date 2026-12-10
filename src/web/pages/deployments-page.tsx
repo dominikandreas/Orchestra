@@ -1,13 +1,13 @@
 import React from 'react';
 import { useState, useEffect } from 'react';
 import {
-  Plus, GitBranch, Rocket, ExternalLink, Terminal,
+  Plus, GitBranch, Rocket, ExternalLink, Terminal, SquareTerminal,
   RotateCw, Square, Trash2, Clock, SlidersHorizontal, Search
 } from 'lucide-react';
 import { api, ago, short, formatLifetime, realProjectId, type Item } from '../lib';
 import { Status, Dot, Empty, PageHeader, Modal, Tabs, Confirm, useWorkspace } from '../ui';
 import { ExternalDeployments } from '../external-deployments';
-import { NewDeploymentModal, ConfigureDeploymentModal } from './modals';
+import { NewDeploymentModal, ConfigureDeploymentModal, DeploymentTerminalModal } from './modals';
 
 export function DeploymentsPage({initialCategory}:{initialCategory?:'containers'|'external'}={}){
  const {state,project,modal,close,run,refresh,notify,canEdit,isAdmin,go}=useWorkspace();
@@ -95,6 +95,16 @@ export function DeploymentsPage({initialCategory}:{initialCategory?:'containers'
        })}
       >
        <span>Open</span><ExternalLink size={12}/>
+      </button>
+     )}
+     {canEdit&&running&&(
+      <button
+       type="button"
+       className="btn btn-sm"
+       title="Open live container shell"
+       onClick={()=>modal(<DeploymentTerminalModal deployment={d} repoName={repo?.name} onClose={close}/>)}
+      >
+       <SquareTerminal size={13}/><span>Shell</span>
       </button>
      )}
      <button

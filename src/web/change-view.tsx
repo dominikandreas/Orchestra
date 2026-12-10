@@ -1,10 +1,11 @@
 import React,{useState,useEffect,useCallback,useRef} from 'react';
 import {
  ArrowLeft,ArrowRight,GitBranch,GitMerge,Sparkles,
- Play,Code2,RefreshCw,Check,Shield,X,Trash2,Rocket,RotateCw,CheckCheck,AlertCircle
+ Play,Code2,RefreshCw,Check,Shield,X,Trash2,Rocket,RotateCw,CheckCheck,AlertCircle,Terminal
 } from 'lucide-react';
 import {api,ago,short,label,kindLabel,imagePayload,thinkingLevels,onInvalidate,type Item} from './lib';
-import {Status,Tabs,Modal,Field,Spinner,Empty,ErrorNote,Confirm,useWorkspace,useSubmit} from './ui';
+import {Dot,Status,Tabs,Modal,Field,Spinner,Empty,ErrorNote,Confirm,useWorkspace,useSubmit} from './ui';
+import {NewConsoleModal} from './pages/modals-console';
 import {Markdown} from './markdown';
 import {useAttachmentState,AttachmentInput,MessageAttachments} from './attachments';
 import {VoiceButton} from './voice';
@@ -102,7 +103,7 @@ function ChangeWorkspace({
  onTriggerReload:()=>void,
  reloading:boolean
 }){
- const {me,state,go,notify,refresh,run,canEdit,isAdmin}=useWorkspace();
+ const {me,state,go,notify,refresh,run,modal,close,canEdit,isAdmin}=useWorkspace();
  const [item,setItem]=useState<Item|null>(null);
  const [tab,setTab]=useState('discussion');
  const generation=useRef(0);
@@ -183,6 +184,7 @@ function ChangeWorkspace({
 
  const repo=state.repos.find((r:Item)=>r.id===item.repoId);
  const linkedJobs=(state.jobs||[]).filter((j:Item)=>j.changeId===id);
+ const linkedConsoles=(state.consoles||[]).filter((c:Item)=>c.changeId===id);
  const runningJob=linkedJobs.find((j:Item)=>j.status==='running');
 
  const currentReviews=(item.reviews||[]).filter((r:Item)=>r.sourceSha===item.sourceSha&&r.targetSha===item.targetSha);
@@ -221,6 +223,16 @@ function ChangeWorkspace({
      </div>
 
      <div className="session-actions">
+      {canEdit&&(
+       <button
+        type="button"
+        className="btn btn-sm"
+        onClick={()=>modal(<NewConsoleModal defaultRepoId={item.repoId} defaultChangeId={id} defaultBranch={item.source} defaultSha={item.sourceSha} onClose={close}/>)}
+       >
+        <Terminal size={13}/>
+        <span>Open console</span>
+       </button>
+      )}
       {canEdit&&item.status==='open'&&<button type="button" className="btn btn-sm btn-primary" disabled={needsReview||needsTests||Boolean(item.conflict)||Boolean(item.mergeCheckError)} title="Merge uses current repository gates; branch revisions are verified by the server" onClick={()=>void run(async()=>{await api(`/changes/${id}/merge`,'POST',{});await load();},'Merged')}><GitMerge size={13}/>Merge</button>}
       <details className="change-actions-menu"><summary className="btn btn-sm">More actions</summary><div className="change-actions-popover">
       {canEdit&&item.status==='open'&&(
@@ -296,6 +308,17 @@ function ChangeWorkspace({
 
     <div className="session-title-bar">
      <h1 className="session-title">{item.title}</h1>
+     {canEdit&&linkedConsoles.length>0&&(
+      <div className="session-lineage">
+       {linkedConsoles.map((c:Item)=>(
+        <button key={c.id} type="button" className="lineage-chip" onClick={()=>go('consoles',c.id)} title="Open console">
+         <Terminal size={11}/>
+         <span>{c.customName||`Console (${c.branch||item.source||'detached'})`}</span>
+         <Dot status={c.status}/>
+        </button>
+       ))}
+      </div>
+     )}
     </div>
 
     {runningJob&&(

@@ -24,6 +24,7 @@ import {
   Search,
   Settings2,
   Sun,
+  Terminal,
   Trash2,
   X,
   Zap
@@ -63,13 +64,17 @@ export function buildPrimaryNav(opts: {
   entityId: string | null;
   project: string;
   isStudioView?: boolean;
+  canEdit?: boolean;
 }): PrimaryNavItem[] {
-  const { page } = opts;
+  const { page, canEdit } = opts;
   return [
     { id: 'home', name: 'Home', icon: Home, active: page === 'home' },
     { id: 'changes', name: 'Changes', icon: GitPullRequest, active: page === 'changes' },
     { id: 'sessions', name: 'Task Runs', icon: Activity, active: page === 'sessions' },
     { id: 'deployments', name: 'Deployments', icon: Rocket, active: page === 'deployments' },
+    ...(canEdit !== false
+      ? [{ id: 'consoles', name: 'Consoles', icon: Terminal, active: page === 'consoles' }]
+      : []),
     { id: 'automations', name: 'Automations', icon: Zap, active: page === 'automations' }
   ];
 }
@@ -140,6 +145,7 @@ export function UnifiedSidebar({
   const jobs: Item[] = useMemo(() => state.jobs || [], [state.jobs]);
   const changes: Item[] = useMemo(() => state.changes || [], [state.changes]);
   const deployments: Item[] = useMemo(() => state.deployments || state.previews || [], [state.deployments, state.previews]);
+  const consoles: Item[] = useMemo(() => state.consoles || [], [state.consoles]);
   const workspaceSessions: Item[] = useMemo(() => state.workspaceSessions || [], [state.workspaceSessions]);
 
   const sortedProjects = useMemo(() => sortProjectsByActivity(projects, state), [projects, state]);
@@ -202,10 +208,14 @@ export function UnifiedSidebar({
     () => deployments.filter((d) => d.status === 'running').length,
     [deployments]
   );
+  const activeConsolesCount = useMemo(
+    () => consoles.filter((c) => ['running', 'starting'].includes(c.status)).length,
+    [consoles]
+  );
 
   const primaryNav = useMemo(
-    () => buildPrimaryNav({ page, entityId, project }),
-    [page, entityId, project]
+    () => buildPrimaryNav({ page, entityId, project, canEdit }),
+    [page, entityId, project, canEdit]
   );
   const systemNav = useMemo(() => buildSystemNav({ page, entityId }), [page, entityId]);
 
@@ -534,7 +544,9 @@ export function UnifiedSidebar({
                   ? activeTaskRunsCount
                   : n.id === 'deployments' && runningDeploymentsCount > 0
                     ? runningDeploymentsCount
-                    : null;
+                    : n.id === 'consoles' && activeConsolesCount > 0
+                      ? activeConsolesCount
+                      : null;
             const showWarnDot = n.id === 'changes' && openChangesAttention;
             return (
               <button
@@ -554,7 +566,7 @@ export function UnifiedSidebar({
                   />
                 )}
                 {badge !== null && (
-                  <span className={cx('nav-badge', n.id === 'sessions' && 'tone-live')}>
+                  <span className={cx('nav-badge', (n.id === 'sessions' || n.id === 'consoles') && 'tone-live')}>
                     {badge}
                   </span>
                 )}

@@ -6,3 +6,4 @@ export { McpServerModal, WorkflowModal } from './modals-infra';
 export { NewDeploymentModal, ConfigureDeploymentModal } from './modals-deployment';
 export { NewRepoModal, ConfigureRepoModal, ProjectModal } from './modals-repo';
 export { SearchCommandModal } from './modals-search';
+export { NewConsoleModal, ConfigureConsoleModal, CreateChangeFromConsoleModal, DeploymentTerminalModal } from './modals-console';

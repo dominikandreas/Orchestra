@@ -251,7 +251,7 @@
 .pw-work-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
 
 /* Bottom Context Strip */
-.pw-context-strip{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.pw-context-strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}
 .pw-context-card{display:flex;flex-direction:column;gap:10px;padding:14px 16px;border-radius:var(--radius-lg);border:1px solid var(--line);background:var(--bg-elevated);min-width:0}
 .pw-context-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .pw-context-head h3{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:650;color:var(--text)}

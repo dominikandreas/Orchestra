@@ -2,13 +2,13 @@ import React from 'react';
 import { useState } from 'react';
 import {
   Plus, Sparkles, GitBranch, FolderGit2, Rocket, Settings2,
-  RotateCw, Play, Shield, Clock, AlertCircle
+  RotateCw, Play, Shield, Clock, AlertCircle, Terminal
 } from 'lucide-react';
 import {
   api, ago, cx, autonomyLabel, repoSourceMeta, thinkingLabel, realProjectId, type Item
 } from '../lib';
 import { Status, Empty, PageHeader, CopyButton, useWorkspace } from '../ui';
-import { NewDeploymentModal, ProjectModal } from './modals';
+import { NewConsoleModal, NewDeploymentModal, ProjectModal } from './modals';
 
 export function RepositoriesPage({
  onNewRepo,
@@ -109,9 +109,14 @@ export function RepositoriesPage({
           </button>
          )}
          {canEdit&&r.status==='ready'&&(
-          <button type="button" className="btn btn-sm" onClick={()=>modal(<NewDeploymentModal defaultRepoId={r.id} onClose={close}/>)}>
-           <Rocket size={12}/><span>Deploy</span>
-          </button>
+          <>
+           <button type="button" className="btn btn-sm" onClick={()=>modal(<NewDeploymentModal defaultRepoId={r.id} onClose={close}/>)}>
+            <Rocket size={12}/><span>Deploy</span>
+           </button>
+           <button type="button" className="btn btn-sm" onClick={()=>modal(<NewConsoleModal defaultRepoId={r.id} onClose={close}/>)}>
+            <Terminal size={12}/><span>Console</span>
+           </button>
+          </>
          )}
          {isAdmin&&(
           <button type="button" className="btn btn-sm" onClick={()=>onConfigureRepo(r)}>

@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { register } from 'node:module';
 import React from 'react';
-import { Activity, GitPullRequest, Home, Rocket, Zap } from 'lucide-react';
+import { Activity, GitPullRequest, Home, Rocket, Terminal, Zap } from 'lucide-react';
 import { mountWithJsdom } from './helpers/jsdom-react.js';
 
 register(
@@ -14,14 +14,15 @@ register(
     )
 );
 
-test('buildPrimaryNav exposes Home, Changes, Task Runs, Deployments, and Automations with expected active state', async () => {
+test('buildPrimaryNav exposes Home, Changes, Task Runs, Deployments, Consoles (when canEdit !== false), and Automations with expected active state', async () => {
   const { buildPrimaryNav, buildSystemNav } = await import('../src/web/main.js');
 
   const onHome = buildPrimaryNav({ page: 'home', entityId: null, project: 'all' });
   assert.deepEqual(
     onHome.map((i) => i.id),
-    ['home', 'changes', 'sessions', 'deployments', 'automations']
+    ['home', 'changes', 'sessions', 'deployments', 'consoles', 'automations']
   );
+  assert.equal(onHome.find((i) => i.id === 'consoles')?.icon, Terminal);
   assert.equal(onHome.find((i) => i.id === 'home')?.icon, Home);
   assert.equal(onHome.find((i) => i.id === 'home')?.active, true);
   assert.equal(onHome.find((i) => i.id === 'changes')?.icon, GitPullRequest);
@@ -32,6 +33,15 @@ test('buildPrimaryNav exposes Home, Changes, Task Runs, Deployments, and Automat
   const onChangeDetail = buildPrimaryNav({ page: 'changes', entityId: 'chg-1', project: 'all' });
   assert.equal(onChangeDetail.find((i) => i.id === 'changes')?.active, true);
   assert.equal(onChangeDetail.find((i) => i.id === 'home')?.active, false);
+
+  const onConsoles = buildPrimaryNav({ page: 'consoles', entityId: 'con-1', project: 'all' });
+  assert.equal(onConsoles.find((i) => i.id === 'consoles')?.active, true);
+
+  const forViewer = buildPrimaryNav({ page: 'home', entityId: null, project: 'all', canEdit: false });
+  assert.deepEqual(
+    forViewer.map((i) => i.id),
+    ['home', 'changes', 'sessions', 'deployments', 'automations']
+  );
 
   const onAutomations = buildPrimaryNav({ page: 'automations', entityId: null, project: 'all' });
   assert.equal(onAutomations.find((i) => i.id === 'automations')?.active, true);
@@ -101,6 +111,11 @@ test('App renders unified single sidebar (no icon rail, no project dropdown, no 
           ],
           connections: [],
           deployments: [{ id: 'd1', projectId: 'p-active', repoId: 'r1', status: 'running' }],
+          consoles: [
+            { id: 'c1', projectId: 'p-active', repoId: 'r1', status: 'running' },
+            { id: 'c2', projectId: 'p-active', repoId: 'r1', status: 'starting' },
+            { id: 'c3', projectId: 'p-active', repoId: 'r1', status: 'stopped' }
+          ],
           previews: [],
           resources: [],
           agents: [],
@@ -197,6 +212,12 @@ test('App renders unified single sidebar (no icon rail, no project dropdown, no 
     assert.ok(changesBtn);
     assert.ok(changesBtn.querySelector('.sb-attention-dot'), 'Changes should show amber attention indicator for conflict');
     assert.equal(changesBtn.querySelector('.nav-badge')?.textContent?.trim(), '1');
+
+    const consolesBtn = [...sidebar.querySelectorAll('.nav-item')].find((b) =>
+      b.textContent?.includes('Consoles')
+    ) as HTMLButtonElement;
+    assert.ok(consolesBtn);
+    assert.equal(consolesBtn.querySelector('.nav-badge.tone-live')?.textContent?.trim(), '2');
 
     // Projects list sorted by real activity: Active Project BEFORE Older Project
     const projectNames = [...sidebar.querySelectorAll('.sb-project-name')].map((el) => el.textContent?.trim());

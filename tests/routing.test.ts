@@ -49,6 +49,8 @@ test('SPA catch-all serves index.html for UI routes and 404 for missing API rout
     '/sessions/job-456',
     '/agents',
     '/automations',
+    '/consoles',
+    '/consoles/con-123',
     '/deployments',
     '/previews',
     '/settings'
@@ -112,6 +114,17 @@ test('src/web/routes.ts parseRoute and buildUrl handle all routes, aliases, quer
     query: {}
   });
   assert.equal(buildUrl('repositories', 'repo-1', 'p1'), '/repositories/repo-1?project=p1');
+
+  // Consoles list and detail (and /console singular must NOT alias to /consoles)
+  assert.deepEqual(parseRoute('/consoles'), { page: 'consoles', id: null, project: 'all', query: {} });
+  assert.deepEqual(parseRoute('/consoles/con-1', '?project=p1'), {
+    page: 'consoles',
+    id: 'con-1',
+    project: 'p1',
+    query: {}
+  });
+  assert.equal(buildUrl('consoles', 'con-1', 'p1'), '/consoles/con-1?project=p1');
+  assert.deepEqual(parseRoute('/console/con-1'), { page: 'home', id: null, project: 'all', query: {} });
 
   // Deployments and previews / external-deployments aliases
   assert.deepEqual(parseRoute('/deployments'), { page: 'deployments', id: null, project: 'all', query: {} });

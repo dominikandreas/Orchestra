@@ -1,6 +1,6 @@
 // Pure route helpers shared by the app shell and tests. No DOM access.
 export type Route={page:string,id:string|null,project:string,query:Record<string,string>};
-export const pages=['home','chat','project','sessions','changes','automations','agents','deployments','repositories','settings'] as const;
+export const pages=['home','chat','project','sessions','changes','consoles','automations','agents','deployments','repositories','settings'] as const;
 const aliases:Record<string,string>={'':'home',overview:'home',projects:'project',work:'sessions',jobs:'sessions',previews:'deployments','external-deployments':'deployments'};
 
 export function parseRoute(pathname:string,search=''):Route{
@@ -13,7 +13,7 @@ export function parseRoute(pathname:string,search=''):Route{
  const page=aliases[first]??first;
  if(first==='external-deployments'&&!query.category&&!query.tab){query.category='external';}
  if(!(pages as readonly string[]).includes(page))return {page:'home',id:null,project,query};
- const id=second&&['chat','project','sessions','changes','settings','repositories'].includes(page)?decodeURIComponent(second):null;
+ const id=second&&['chat','project','sessions','changes','consoles','settings','repositories'].includes(page)?decodeURIComponent(second):null;
  return {page,id,project,query};
 }
 

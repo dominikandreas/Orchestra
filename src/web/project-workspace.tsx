@@ -17,6 +17,7 @@ import {
   Settings2,
   ShieldAlert,
   Sparkles,
+  Terminal,
   Zap
 } from 'lucide-react';
 import {
@@ -44,7 +45,7 @@ import { agentTone } from './workspace/utils';
 import { Dot, Status, useWorkspace } from './ui';
 import { ProjectConversation } from './project-conversation';
 import { PlannedChangeButton } from './planned-change';
-import { ProjectModal } from './pages';
+import { NewConsoleModal, ProjectModal } from './pages';
 import { RepositoriesSection, SubprojectsSection } from './project-scopes';
 import { UnifiedKnowledgePanel, restoreKnowledgeDrafts, type Drafts } from './project-knowledge';
 import { WorkspaceProjectPayload } from './workspace/types';
@@ -286,7 +287,7 @@ function SingleProjectWorkspace({
   onOpenWorkspace?: (projectId: string, scopeId?: string) => void;
   onOpenChat?: (sessionId: string, projectId: string) => void;
 }) {
-  const { setProject, go, canEdit, isAdmin, modal, close, notify, refresh } = useWorkspace();
+  const { state, setProject, go, canEdit, isAdmin, modal, close, notify, refresh } = useWorkspace();
   const [activeTab, setActiveTab] = useState<ProjectTab>('overview');
   const [explorerRepoId, setExplorerRepoId] = useState('');
   const [workspaceData, setWorkspaceData] = useState<WorkspaceProjectPayload>({
@@ -436,6 +437,14 @@ function SingleProjectWorkspace({
     () => projectDeployments.filter((d) => d.status === 'running'),
     [projectDeployments]
   );
+  const readyProjectRepos = useMemo(
+    () => projectRepos.filter((r) => r.status === 'ready'),
+    [projectRepos]
+  );
+  const projectConsoles = useMemo(
+    () => recent((state.consoles || []).filter((c: Item) => itemBelongsToProject(c, projectId, allRepos))),
+    [state.consoles, projectId, allRepos]
+  );
 
   // Conditional Needs Attention items scoped to this project
   const attentionItems = useMemo(() => {
@@ -527,6 +536,18 @@ function SingleProjectWorkspace({
             <button type="button" className="btn btn-primary btn-sm" onClick={() => openNewChat()}>
               <Plus size={13} />
               <span>New chat</span>
+            </button>
+          )}
+          {canEdit && readyProjectRepos.length > 0 && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() =>
+                modal(<NewConsoleModal defaultRepoId={readyProjectRepos[0]?.id} onClose={close} />)
+              }
+            >
+              <Terminal size={13} />
+              <span>Open console</span>
             </button>
           )}
           <PlannedChangeButton projectId={projectId} repos={projectRepos} />
@@ -868,6 +889,46 @@ function SingleProjectWorkspace({
                 <p className="pw-context-empty">No live deployments running.</p>
               )}
             </section>
+
+            {/* Consoles summary */}
+            {canEdit && (
+              <section className="pw-context-card">
+                <header className="pw-context-head">
+                  <h3>
+                    <Terminal size={14} aria-hidden="true" />
+                    Consoles
+                    <span>{projectConsoles.length}</span>
+                  </h3>
+                  <button
+                    type="button"
+                    className="pw-text-button"
+                    onClick={() => go('consoles', null, { project: projectId })}
+                  >
+                    All <ArrowRight size={12} />
+                  </button>
+                </header>
+                {projectConsoles.length > 0 ? (
+                  <div className="pw-context-list">
+                    {projectConsoles.slice(0, 3).map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        className="pw-context-row"
+                        onClick={() => go('consoles', c.id)}
+                      >
+                        <Dot status={c.status} />
+                        <span className="pw-context-name">
+                          {c.customName || allRepos.find((r) => r.id === c.repoId)?.name || 'Console'}
+                        </span>
+                        <Status value={c.status} />
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="pw-context-empty">No consoles running.</p>
+                )}
+              </section>
+            )}
 
             {/* Knowledge & Memory summary */}
             <section className="pw-context-card">

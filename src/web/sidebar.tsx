@@ -7,6 +7,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Download,
   FolderGit2,
   GitBranch,
   GitFork,
@@ -102,6 +103,8 @@ interface UnifiedSidebarProps {
   sidebarOpen: boolean;
   theme: string;
   reloading: boolean;
+  canInstallPwa?: boolean;
+  onInstallPwa?: () => void;
   onToggleTheme: () => void;
   onTriggerReload: () => void;
   onCollapse: () => void;
@@ -127,6 +130,8 @@ export function UnifiedSidebar({
   sidebarOpen,
   theme,
   reloading,
+  canInstallPwa,
+  onInstallPwa,
   onToggleTheme,
   onTriggerReload,
   onCollapse,
@@ -894,6 +899,17 @@ export function UnifiedSidebar({
           </div>
         </div>
         <div className="toolbar-actions">
+          {canInstallPwa && onInstallPwa && (
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="Install Orchestra app"
+              title="Install Orchestra app"
+              onClick={onInstallPwa}
+            >
+              <Download size={14} />
+            </button>
+          )}
           <button
             type="button"
             className="icon-btn"

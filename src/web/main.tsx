@@ -6,6 +6,7 @@ import {
   GitBranch,
   CheckCircle2,
   AlertCircle,
+  RefreshCw,
   X,
   PanelLeftOpen
 } from 'lucide-react';
@@ -37,6 +38,7 @@ import { ErrorBoundary } from './error-boundary';
 import { WorkspaceContext, Dot, Spinner } from './ui';
 import { ChatWorkspace } from './chat-workspace';
 import { UnifiedSidebar, buildPrimaryNav, buildSystemNav, type PrimaryNavItem } from './sidebar';
+import { registerServiceWorker, syncThemeColor, usePwaInstall } from './pwa';
 import { HomePage } from './pages/home-page';
 
 export { buildPrimaryNav, buildSystemNav, type PrimaryNavItem };
@@ -128,6 +130,8 @@ export function App() {
   );
   const [adminPending, setAdminPending] = useState(0);
   const [reloading, setReloading] = useState(false);
+  const [pwaUpdateReady, setPwaUpdateReady] = useState<(() => void) | null>(null);
+  const { canInstall: canInstallPwa, promptInstall: promptPwaInstall } = usePwaInstall();
   const wasDesktopRef = useRef(isDesktop);
 
   useEffect(() => {
@@ -172,10 +176,17 @@ export function App() {
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
+    syncThemeColor(theme);
     try {
       localStorage.setItem('relay.theme', theme);
     } catch {}
   }, [theme]);
+
+  useEffect(() => {
+    return registerServiceWorker((applyUpdate) => {
+      setPwaUpdateReady(() => applyUpdate);
+    });
+  }, []);
 
   useEffect(() => {
     if (token()) {
@@ -476,6 +487,20 @@ export function App() {
     return () => window.removeEventListener('keydown', handler);
   }, [openSearchPalette]);
 
+  const handleInstallPwa = useCallback(() => {
+    void promptPwaInstall().then((outcome) => {
+      if (outcome === 'accepted') {
+        notify('Orchestra installed', 'ok');
+      }
+    });
+  }, [promptPwaInstall, notify]);
+
+  const handleApplyPwaUpdate = useCallback(() => {
+    const apply = pwaUpdateReady;
+    setPwaUpdateReady(null);
+    apply?.();
+  }, [pwaUpdateReady]);
+
   const triggerReload = useCallback(async () => {
     if (reloading) return;
     setReloading(true);
@@ -595,6 +620,8 @@ export function App() {
           sidebarOpen={sidebarOpen}
           theme={theme}
           reloading={reloading}
+          canInstallPwa={canInstallPwa}
+          onInstallPwa={handleInstallPwa}
           onToggleTheme={() => setTheme(theme === 'light' ? 'dark' : 'light')}
           onTriggerReload={triggerReload}
           onCollapse={() => setSidebarOpen(false)}
@@ -807,6 +834,32 @@ export function App() {
               className="icon-btn"
               aria-label="Dismiss notification"
               onClick={() => setToast(null)}
+            >
+              <X size={13} />
+            </button>
+          </div>
+        )}
+
+        {pwaUpdateReady && (
+          <div
+            className={cx('toast pwa-update-toast', toast && 'pwa-update-toast-stacked')}
+            role="status"
+            aria-live="polite"
+          >
+            <RefreshCw size={15} aria-hidden="true" />
+            <span>A new version of Orchestra is ready.</span>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={handleApplyPwaUpdate}
+            >
+              Update now
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="Dismiss update notification"
+              onClick={() => setPwaUpdateReady(null)}
             >
               <X size={13} />
             </button>

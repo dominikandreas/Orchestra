@@ -182,6 +182,8 @@ h1, h2, h3, h4, p {
   grid-template-rows: minmax(0, 1fr);
   height: 100vh;
   height: 100dvh;
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
   overflow: hidden;
   transition: grid-template-columns 0.16s ease;
 }
@@ -312,7 +314,7 @@ h1, h2, h3, h4, p {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 8px 16px;
+  padding: calc(8px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) 8px calc(16px + env(safe-area-inset-left, 0px));
   background: var(--bg-elevated);
   border-bottom: 1px solid var(--line);
   position: sticky;
@@ -1078,6 +1080,7 @@ h1, h2, h3, h4, p {
   justify-content: space-between;
   gap: 8px;
   padding-top: 8px;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
   border-top: 1px solid var(--line);
   flex-shrink: 0;
 }
@@ -2814,11 +2817,12 @@ h1, h2, h3, h4, p {
 
 .auth-screen {
   min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 10px;
-  padding: 20px;
+  padding: calc(20px + env(safe-area-inset-top, 0px)) calc(20px + env(safe-area-inset-right, 0px)) calc(20px + env(safe-area-inset-bottom, 0px)) calc(20px + env(safe-area-inset-left, 0px));
 }
 .auth-card {
   width: 100%;
@@ -2844,8 +2848,8 @@ h1, h2, h3, h4, p {
 
 .toast {
   position: fixed;
-  bottom: 18px;
-  right: 18px;
+  bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+  right: calc(18px + env(safe-area-inset-right, 0px));
   z-index: 120;
   display: flex;
   align-items: center;
@@ -2856,10 +2860,17 @@ h1, h2, h3, h4, p {
   border: 1px solid var(--line-strong);
   box-shadow: var(--shadow-md);
   font-size: 12.5px;
+  max-width: calc(100vw - 36px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
 }
 .toast-bad {
   border-color: var(--bad);
   color: var(--bad);
+}
+.pwa-update-toast {
+  border-color: var(--accent-line-strong);
+}
+.pwa-update-toast-stacked {
+  bottom: calc(66px + env(safe-area-inset-bottom, 0px));
 }
 
 /* ---------- Mobile & Responsive Layout ---------- */
@@ -3045,7 +3056,7 @@ h1, h2, h3, h4, p {
 
   .topbar-compact {
     display: flex;
-    padding: 8px 12px;
+    padding: calc(8px + env(safe-area-inset-top, 0px)) calc(12px + env(safe-area-inset-right, 0px)) 8px calc(12px + env(safe-area-inset-left, 0px));
   }
 
   .sidebar-backdrop {
@@ -3063,6 +3074,9 @@ h1, h2, h3, h4, p {
     left: 0;
     bottom: 0;
     width: min(280px, 84vw);
+    padding-top: calc(10px + env(safe-area-inset-top, 0px));
+    padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+    padding-left: calc(10px + env(safe-area-inset-left, 0px));
     z-index: 90;
     box-shadow: var(--shadow-lg);
     transform: translateX(0);
@@ -3080,7 +3094,7 @@ h1, h2, h3, h4, p {
   }
 
   .page-body {
-    padding: 14px 12px 36px;
+    padding: 14px calc(12px + env(safe-area-inset-right, 0px)) calc(36px + env(safe-area-inset-bottom, 0px)) calc(12px + env(safe-area-inset-left, 0px));
   }
 
   .page-header-main {
@@ -3236,4 +3250,24 @@ h1, h2, h3, h4, p {
 }
 .terminal-modal-wrap .terminal-view {
   padding: 0;
+}
+
+/* ---------- Standalone PWA Polish ---------- */
+@media (display-mode: standalone) {
+  html,
+  body {
+    overscroll-behavior-y: none;
+  }
+
+  .shell {
+    height: 100dvh;
+  }
+
+  .workspace-main {
+    overscroll-behavior-y: contain;
+  }
+
+  .sidebar-footer {
+    padding-bottom: calc(4px + env(safe-area-inset-bottom, 0px));
+  }
 }

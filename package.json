@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "bun scripts/check-bun.mjs && bun --watch src/server/index.ts",
-    "build": "bun scripts/check-bun.mjs && bun --bun ./node_modules/.bin/tsc --build tsconfig.json && rm -rf dist && bun build ./index.html --outdir=dist --production --public-path=/ --splitting $(if [ \"$SOURCEMAP\" = \"true\" ]; then echo --sourcemap=linked; fi)",
+    "build": "bun scripts/check-bun.mjs && bun --bun ./node_modules/.bin/tsc --build tsconfig.json && rm -rf dist && bun build ./index.html --outdir=dist --production --public-path=/ --splitting --external '/*.webmanifest' --external '/*.svg' --external '/*.png' $(if [ \"$SOURCEMAP\" = \"true\" ]; then echo --sourcemap=linked; fi) && cp -R public/. dist/",
     "start": "bun scripts/check-bun.mjs && bun src/server/index.ts",
     "test": "bun scripts/check-bun.mjs && d=$(bun -e 'const os=require(\"node:os\"),fs=require(\"node:fs\"),path=require(\"node:path\");console.log(fs.mkdtempSync(path.join(os.tmpdir(),\"relay-suite-\")))'); trap 'rm -rf \"$d\"' EXIT; c=${ORCHESTRA_TEST_CONCURRENCY:-4}; mode=\"--parallel=$c\"; [ \"$c\" = 1 ] && mode=\"--isolate\"; NODE_ENV=test ORCHESTRA_DATA_DIR=\"$d\" RELAY_DATA_DIR=\"$d\" bun test \"$mode\" --timeout=180000 tests/*.test.ts",
     "cli": "bun scripts/check-bun.mjs && bun src/server/cli.ts",

@@ -2,7 +2,7 @@ import Fastify from 'fastify';
 import { tlsCertPath, tlsKeyPath } from './env.js';
 import fastifyStatic from '@fastify/static';
 import { existsSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
 import { z } from 'zod';
@@ -87,7 +87,7 @@ export async function createApp() {
         'Content-Security-Policy',
         (() => {
           const wsSrc = dashboardWsConnectSrc(req);
-          return `default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self' blob:${wsSrc ? ` ${wsSrc}` : ''}; frame-ancestors 'none'`;
+          return `default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self' blob:${wsSrc ? ` ${wsSrc}` : ''}; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'`;
         })()
       );
     if (req.method === 'HEAD' || reply.statusCode === 304 || reply.hasHeader('content-encoding')) return payload;
@@ -137,7 +137,28 @@ export async function createApp() {
   registerConsoleRoutes(app, ctx);
   registerSelfRoutes(app, ctx);
 
-  if (existsSync(resolve('dist'))) await app.register(fastifyStatic, { root: resolve('dist') });
-  app.setNotFoundHandler((req, reply) => (req.url.startsWith('/api/') ? reply.code(404).send({ error: 'Not found' }) : reply.sendFile('index.html')));
+  const distRoot = resolve('dist');
+  if (existsSync(distRoot)) {
+    await app.register(fastifyStatic, {
+      root: distRoot,
+      setHeaders(reply, filePath) {
+        const rel = relative(distRoot, filePath);
+        if (rel === 'sw.js') {
+          reply.header('Content-Type', 'application/javascript; charset=utf-8');
+          reply.header('Cache-Control', 'no-cache, no-store, must-revalidate');
+        } else if (rel === 'manifest.webmanifest') {
+          reply.header('Content-Type', 'application/manifest+json; charset=utf-8');
+          reply.header('Cache-Control', 'no-cache');
+        } else if (rel === 'index.html') {
+          reply.header('Cache-Control', 'no-cache');
+        }
+      }
+    });
+  }
+  app.setNotFoundHandler((req, reply) => {
+    if (req.url.startsWith('/api/')) return reply.code(404).send({ error: 'Not found' });
+    reply.header('Cache-Control', 'no-cache');
+    return reply.sendFile('index.html');
+  });
   return app;
 }

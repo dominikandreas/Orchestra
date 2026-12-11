@@ -54,7 +54,7 @@ export async function registerSelf() {
   if (existing) return existing;
   const source = join(dataDir, 'self-source');
   await mkdir(source, { recursive: true });
-  for (const file of ['src', 'tests', 'scripts', 'package.json', 'bun.lock', 'tsconfig.json', 'tsconfig.base.json', 'tsconfig.node.json', 'tsconfig.test.json', 'tsconfig.web.json', 'eslint.config.mjs', 'index.html', '.gitignore', 'README.md']) {
+  for (const file of ['src', 'public', 'tests', 'scripts', 'package.json', 'bun.lock', 'tsconfig.json', 'tsconfig.base.json', 'tsconfig.node.json', 'tsconfig.test.json', 'tsconfig.web.json', 'eslint.config.mjs', 'index.html', '.gitignore', 'README.md']) {
     if (existsSync(resolve(file))) await cp(resolve(file), join(source, file), { recursive: true });
   }
   await command('git', ['init', '-b', 'main', source]);
@@ -129,7 +129,7 @@ export async function releaseFingerprint(path: string) {
   const lockfiles = existsSync(join(path, 'bun.lock'))
     ? ['bun.lock']
     : ['package-lock.json', join('node_modules', '.package-lock.json')];
-  for (const name of ['src', 'scripts', 'dist', 'package.json', ...lockfiles]) {
+  for (const name of ['src', 'public', 'scripts', 'dist', 'package.json', ...lockfiles]) {
     if (existsSync(join(path, name))) await walk(name);
   }
   return hash.digest('hex');

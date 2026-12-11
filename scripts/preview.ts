@@ -1,4 +1,5 @@
-import index from '../index.html';
+import { existsSync, statSync } from 'node:fs';
+import { extname, resolve, sep } from 'node:path';
 
 function parseArgs(argv: string[]) {
   let host = process.env.HOST || '0.0.0.0';
@@ -22,6 +23,91 @@ function parseArgs(argv: string[]) {
   }
 
   return { host, port };
+}
+
+const MIME_TYPES: Record<string, string> = {
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.html': 'text/html; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.webp': 'image/webp',
+  '.json': 'application/json; charset=utf-8',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.ttf': 'font/ttf'
+};
+
+const rootDir = resolve(import.meta.dir, '..');
+const publicDir = resolve(rootDir, 'public');
+const indexHtmlPath = resolve(rootDir, 'index.html');
+
+function tryServePublic(pathname: string): Response | null {
+  if (!existsSync(publicDir)) return null;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return null;
+  }
+  const relPath = decoded.replace(/^\/+/, '');
+  if (!relPath) return null;
+
+  const candidate = resolve(publicDir, relPath);
+  if (candidate !== publicDir && !candidate.startsWith(publicDir + sep)) return null;
+  if (!existsSync(candidate)) return null;
+  try {
+    if (!statSync(candidate).isFile()) return null;
+  } catch {
+    return null;
+  }
+
+  const headers = new Headers();
+  const ext = extname(candidate).toLowerCase();
+  const contentType = MIME_TYPES[ext];
+  if (contentType) headers.set('Content-Type', contentType);
+
+  if (relPath === 'sw.js') {
+    headers.set('Content-Type', 'application/javascript; charset=utf-8');
+    headers.set('Cache-Control', 'no-cache, no-store, must-revalidate');
+  } else if (relPath === 'manifest.webmanifest') {
+    headers.set('Content-Type', 'application/manifest+json; charset=utf-8');
+    headers.set('Cache-Control', 'no-cache');
+  }
+
+  return new Response(Bun.file(candidate), { headers });
+}
+
+const buildResult = await Bun.build({
+  entrypoints: [indexHtmlPath],
+  publicPath: '/',
+  splitting: true,
+  minify: process.env.NODE_ENV === 'production',
+  external: ['/*.webmanifest', '/*.svg', '/*.png']
+});
+
+if (!buildResult.success) {
+  const details = buildResult.logs.map((l) => String(l)).join('\n');
+  throw new Error(`Failed to build preview assets:\n${details}`);
+}
+
+const builtAssets = new Map<string, { body: ArrayBuffer; contentType: string }>();
+for (const output of buildResult.outputs) {
+  const cleanPath = '/' + output.path.replace(/^\.?\//, '');
+  const ext = extname(cleanPath).toLowerCase();
+  const contentType = MIME_TYPES[ext] || output.type || 'application/octet-stream';
+  builtAssets.set(cleanPath, {
+    body: await output.arrayBuffer(),
+    contentType
+  });
+}
+
+const indexAsset = builtAssets.get('/index.html');
+if (!indexAsset) {
+  throw new Error('Preview build did not emit /index.html');
 }
 
 const { host, port } = parseArgs(process.argv.slice(2));
@@ -65,11 +151,30 @@ const server = Bun.serve({
   hostname: host,
   port,
   idleTimeout: 0,
-  development: process.env.NODE_ENV !== 'production' ? { hmr: true, console: true } : false,
-  routes: {
-    '/api': proxyApi,
-    '/api/*': proxyApi,
-    '/*': index
+  fetch(req) {
+    const url = new URL(req.url);
+    if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
+      return proxyApi(req);
+    }
+
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      const publicResponse = tryServePublic(url.pathname);
+      if (publicResponse) return publicResponse;
+
+      const built = builtAssets.get(url.pathname);
+      if (built) {
+        const headers: Record<string, string> = { 'Content-Type': built.contentType };
+        if (url.pathname === '/index.html') headers['Cache-Control'] = 'no-cache';
+        return new Response(built.body, { headers });
+      }
+    }
+
+    return new Response(indexAsset.body, {
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-cache'
+      }
+    });
   }
 });
 

@@ -444,7 +444,7 @@ test('same-origin opt-in preview ingress rejects unauthorized requests and stopp
 // Per-deployment origins (ORCHESTRA_PREVIEW_BASE_URL / ORCHESTRA_PREVIEW_BASE_DOMAIN)
 // ---------------------------------------------------------------------------
 
-const BASE_ENV_KEYS=['RELAY_PREVIEW_BASE_URL','ORCHESTRA_PREVIEW_BASE_URL','RELAY_PREVIEW_BASE_DOMAIN','ORCHESTRA_PREVIEW_BASE_DOMAIN','RELAY_PREVIEW_URL','ORCHESTRA_PREVIEW_URL','RELAY_ALLOW_SAME_ORIGIN_PREVIEW','ORCHESTRA_ALLOW_SAME_ORIGIN_PREVIEW','RELAY_TLS_CERT','RELAY_PREVIEW_PORT','ORCHESTRA_PREVIEW_PORT'];
+const BASE_ENV_KEYS=['RELAY_PREVIEW_BASE_URL','ORCHESTRA_PREVIEW_BASE_URL','RELAY_PREVIEW_BASE_DOMAIN','ORCHESTRA_PREVIEW_BASE_DOMAIN','RELAY_PREVIEW_URL','ORCHESTRA_PREVIEW_URL','RELAY_ALLOW_SAME_ORIGIN_PREVIEW','ORCHESTRA_ALLOW_SAME_ORIGIN_PREVIEW','RELAY_TLS_CERT','ORCHESTRA_TLS_CERT','RELAY_PREVIEW_PORT','ORCHESTRA_PREVIEW_PORT'];
 const clearBaseEnv=()=>Object.fromEntries(BASE_ENV_KEYS.map(k=>[k,undefined])) as Record<string,string|undefined>;
 
 test('previewOriginConfig parses base domain/url, rejects bad values and keeps legacy URLs on the sandbox path',async()=>{
@@ -751,7 +751,7 @@ test('Secure __Host- session cookie is used when the preview base is https',asyn
   }
 });
 
-test('without a preview base domain the shared-origin sandbox fallback is unchanged',async()=>{
+test('a direct local environment-only preview keeps the shared sandbox without a dashboard URL',async()=>{
   await withEnv(clearBaseEnv(),async()=>{
    assert.equal(origin.previewOriginConfig().mode,'legacy');
   });
@@ -759,13 +759,29 @@ test('without a preview base domain the shared-origin sandbox fallback is unchan
   const previewServer=await startPreviewServer();
   try{
    const port=(previewServer.address() as any).port;
-   await withEnv({...clearBaseEnv(),ORCHESTRA_BASE_URL:'http://localhost:4310',RELAY_PREVIEW_URL:`http://127.0.0.1:${port}`},async()=>{
-    const link=deploymentLink(A,user.id,'http://localhost:4310');
+   const env={...clearBaseEnv(),ORCHESTRA_BASE_URL:undefined,RELAY_BASE_URL:undefined,PORT:undefined};
+   const linkFromDashboard=(host='127.0.0.1:4310')=>app.inject({method:'POST',url:`/api/deployments/${A.id}/link`,headers:{authorization:`Bearer ${ownerToken}`,host}});
+   await withEnv({...env,ORCHESTRA_PREVIEW_URL:'http://127.0.0.1:4311'},async()=>{
+    assert.deepEqual((await readPreviewSettings()).json().effective,{mode:'shared-sandbox',source:'environment'});
+    const reply=await linkFromDashboard();
+    assert.equal(reply.statusCode,200,reply.body);
+    assert.match(reply.json().url,/^http:\/\/127\.0\.0\.1:4311\/open#/);
+    const collision=await linkFromDashboard('127.0.0.1:4311');
+    assert.equal(collision.statusCode,400);
+    assert.match(collision.json().error,/separate origin/);
+   });
+   await withEnv({...env,ORCHESTRA_PREVIEW_PORT:String(port),RELAY_PREVIEW_PORT:'1',RELAY_PREVIEW_URL:`http://127.0.0.1:${port}`},async()=>{
+    assert.deepEqual((await readPreviewSettings()).json().effective,{mode:'shared-sandbox',source:'environment'});
+    const reply=await linkFromDashboard();
+    assert.equal(reply.statusCode,200,reply.body);
+    const link=reply.json().url as string;
     assert.ok(link.startsWith(`http://127.0.0.1:${port}/open#`));
+    assert.equal((await rawRequest(port,{host:`127.0.0.1:${port}`,path:'/open'})).status,200);
     const claim=await rawRequest(port,{host:`127.0.0.1:${port}`,path:'/claim',method:'POST',body:link.split('#')[1]});
     assert.equal(claim.status,200);
     const cookie=([] as string[]).concat(claim.headers['set-cookie']||[]).map(c=>c.split(';')[0]).join('; ');
     assert.match(cookie,/relay_deployment=/);
+    assert.match(await wsHandshake(port,`127.0.0.1:${port}`,cookie,`http://127.0.0.1:${port}`),/101 Switching Protocols/);
     const r=await rawRequest(port,{host:`127.0.0.1:${port}`,path:'/set-cookie',headers:{cookie}});
     assert.equal(r.headers['content-security-policy'],"sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'");
     assert.equal(r.headers['set-cookie'],undefined);
@@ -1019,6 +1035,49 @@ test('shared loopback fallback fails closed across Settings, links, HTTP and WS 
     }
    });
   }
+ }finally{
+  await closeServer(previewServer);
+ }
+});
+
+test('malformed legacy shared URLs are rejected consistently by Settings, links, HTTP and WS',async()=>{
+ const deployment=store.put('deployments',{repoId:repo.id,projectId:project.id,userId:user.id,status:'running',port:mockAppPort});
+ const previewServer=await startPreviewServer();
+ const port=(previewServer.address() as net.AddressInfo).port;
+ const host='preview.example.test';
+ const sharedOrigin=`https://${host}`;
+ const getLink=()=>app.inject({method:'POST',url:`/api/deployments/${deployment.id}/link`,headers:{authorization:`Bearer ${ownerToken}`}});
+ try{
+  await withEnv({...clearBaseEnv(),ORCHESTRA_BASE_URL:'https://dashboard.example.test',ORCHESTRA_PREVIEW_URL:`${sharedOrigin}/prefix/`},async()=>{
+   assert.deepEqual((await readPreviewSettings()).json().effective,{mode:'shared-sandbox',source:'environment'});
+   const reply=await getLink();
+   assert.equal(reply.statusCode,200,reply.body);
+   const link=new URL(reply.json().url);
+   // A reverse proxy can strip an existing prefix before forwarding to /claim.
+   assert.equal(link.pathname,'/prefix/open');
+   const claim=await rawRequest(port,{host,path:'/claim',method:'POST',body:link.hash.slice(1)});
+   assert.equal(claim.status,200,claim.body);
+   const cookie=claim.headers['set-cookie']!.find(c=>c.startsWith('relay_deployment='))!.split(';')[0];
+   assert.match(await wsHandshake(port,host,cookie,sharedOrigin),/101 Switching Protocols/);
+   for(const malformed of [
+    `${sharedOrigin}/?view=dev`, `${sharedOrigin}?`, `${sharedOrigin}#fragment`, `${sharedOrigin}/#`,
+    `https://secret@${host}`, `https://@${host}`, `${sharedOrigin}:0`
+   ]){
+    await withEnv({ORCHESTRA_PREVIEW_URL:malformed},async()=>{
+     const {effective}=(await readPreviewSettings()).json();
+     assert.equal(effective.mode,'invalid',malformed);
+     assert.equal(effective.source,'environment');
+     assert.match(effective.error,/environment preview URL .* is invalid/);
+     assert.doesNotMatch(effective.error,/secret|view=dev/);
+     const badLink=await getLink();
+     assert.equal(badLink.statusCode,400,malformed);
+     assert.equal(badLink.json().error,effective.error);
+     const http=await rawRequest(port,{host,path:'/open',headers:{cookie}});
+     assert.equal(http.status,503,malformed);
+     assert.equal(await wsHandshake(port,host,cookie,sharedOrigin),'',malformed);
+    });
+   }
+  });
  }finally{
   await closeServer(previewServer);
  }

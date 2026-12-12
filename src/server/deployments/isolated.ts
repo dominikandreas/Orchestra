@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { effectivePreviewConfig } from '../deployment-preview-settings.js';
-import { tlsCertPath, tlsKeyPath } from '../env.js';
+import { previewListenerPort, tlsCertPath, tlsKeyPath } from '../env.js';
 import https from 'node:https';
 import { readFileSync } from 'node:fs';
 import { touchConsoleLastUsed } from '../consoles.js';
@@ -325,7 +325,7 @@ export function serveDeployments(host: string) {
     proxy.ws(req, socket, head, p.port, { isSecure });
   });
 
-  server.listen(Number(process.env.ORCHESTRA_PREVIEW_PORT || process.env.RELAY_PREVIEW_PORT || 4311), host);
+  server.listen(previewListenerPort(), host);
 
   const timer = setInterval(() => {
     for (const p of all('deployments')) {

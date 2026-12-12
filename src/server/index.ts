@@ -13,13 +13,13 @@ import { startSelfAutomation } from './self-automation.js';
 import { recoverStartupState } from './startup.js';
 import { ownerSocketPath } from './owner-client.js';
 import { ensureCliToken, startOwnerIpc } from './owner-ipc.js';
-import { tlsCertPath } from './env.js';
+import { dashboardListenerPort, tlsCertPath } from './env.js';
 import { revokeAllJobCapabilities } from './owner-caps.js';
 import { all, dataDir, issueInvite } from './store.js';
 import { resumeInterruptedWorkspaceTurns, shutdownWorkspace } from './workspace-runtime.js';
 
 const host = process.env.ORCHESTRA_HOST || process.env.RELAY_HOST || '0.0.0.0';
-const port = Number(process.env.PORT || 4310);
+const port = dashboardListenerPort();
 
 // The single-owner lock is acquired in owner-boot.ts (first import, before the
 // store opens the database); a second server has already exited by this point.

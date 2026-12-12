@@ -61,7 +61,7 @@ Use the same `ORCHESTRA_DATA_DIR` and `ORCHESTRA_BASE_URL` as the service when i
 
 ## Previews and deployments
 
-Configure a preview command (for example `bun install --frozen-lockfile && bun run dev -- --host 0.0.0.0`) and its container port. Launch from a task or the **Deployments** page. Docker chooses a loopback-only host port; Once a preview origin is configured, Orchestra proxies it through the separate preview listener (port `4311` by default), including WebSocket upgrades. Open with a short-lived grant, exchanged for an HttpOnly cookie; the dashboard token is never forwarded. Previews stop after 30 minutes without requests. Logs and explicit stop controls are available.
+Configure a preview command (for example `bun install --frozen-lockfile && bun run dev -- --host 0.0.0.0`) and its container port. Launch from a task or the **Deployments** page. Docker chooses a loopback-only host port. Once a preview origin is configured, Orchestra proxies it through the separate preview listener (port `4311` by default), including WebSocket upgrades. Open with a short-lived grant, exchanged for an HttpOnly cookie; the dashboard token is never forwarded. Previews stop after 30 minutes without requests. Logs and explicit stop controls are available.
 
 ## Updating Orchestra with Orchestra
 
@@ -133,10 +133,13 @@ nor change the listener. Reopen previews after changing the origin.
 Clearing the override restores the environment configuration (for example,
 `ORCHESTRA_PREVIEW_BASE_URL` or `ORCHESTRA_PREVIEW_BASE_DOMAIN`). Legacy shared preview
 origins configured via `ORCHESTRA_PREVIEW_URL` or `RELAY_PREVIEW_URL` use a restrictive
-CSP sandbox unless promoted to per-deployment origins (localhost). A legacy shared
-loopback URL (for example `http://127.0.0.1:4311`) requires a separate public dashboard
-URL in `ORCHESTRA_BASE_URL` (or `RELAY_BASE_URL`), including its forwarded port if any.
-Orchestra cannot infer that port from the dashboard listener. Shared previews and
+CSP sandbox unless promoted to per-deployment origins (localhost). For direct local
+access, `http://127.0.0.1:4311` still works without a public dashboard URL when it matches
+the preview listener's scheme and port and the dashboard listens on a different port.
+If you use port forwarding or a reverse proxy, set `ORCHESTRA_BASE_URL` (or `RELAY_BASE_URL`)
+to the dashboard URL users open, including its public port. Orchestra cannot infer that
+port from its listeners. Legacy shared preview URLs cannot contain credentials, a query,
+or a fragment. Shared previews and
 explicitly enabled legacy dashboard-origin previews cannot run scripts or most interactive
 apps. Previously registered service workers may persist; retire or clear formerly shared
 preview origins before reusing them. Dashboard-origin proxying remains disabled by default

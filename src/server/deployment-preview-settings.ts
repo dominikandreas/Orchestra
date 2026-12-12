@@ -1,5 +1,5 @@
 import { getPreviewOriginUrl, isSameOriginPreviewAllowed } from './deployments/lifecycle.js';
-import { tlsCertPath } from './env.js';
+import { dashboardListenerPort, previewListenerPort, tlsCertPath } from './env.js';
 import {
   consoleIdFromLabel, deploymentIdFromLabel, parsePreviewBaseOrigin, previewOriginConfig,
   type PreviewOriginConfig
@@ -26,7 +26,7 @@ function dashboardOrigins() {
   const scheme = tlsCertPath() ? 'https' : 'http';
   const configured = process.env.ORCHESTRA_BASE_URL || process.env.RELAY_BASE_URL;
   const dashboard = configured ? parseDashboardUrl(configured) : undefined;
-  const port = Number(process.env.PORT || 4310);
+  const port = dashboardListenerPort();
   const origins = dashboard ? [dashboard] : [];
   if (Number.isInteger(port) && port > 0 && port <= 65535) {
     for (const host of ['localhost', '127.0.0.1', '[::1]']) {
@@ -67,6 +67,23 @@ function isLoopbackHostname(hostname: string): boolean {
   return host === 'localhost' || host.endsWith('.localhost') || /^127(?:\.\d{1,3}){3}$/.test(host) || host === '[::1]';
 }
 
+function parseSharedPreviewUrl(raw: string): URL | undefined {
+  // The legacy link builder appends /open. Query/fragment delimiters (including
+  // empty ones) would swallow that path; credentials are not valid preview origins.
+  // Keep path prefixes for existing reverse proxies that strip them.
+  if (!/^https?:\/\/[^/?#@\\]+(?:\/[^?#\\]*)?$/i.test(raw) || /[\s\x00-\x1f\x7f]/.test(raw)) return undefined;
+  const url = URL.parse(raw);
+  return url && url.port !== '0' ? url : undefined;
+}
+
+function isDirectLoopbackPreview(url: URL, scheme: string): boolean {
+  const publicPort = Number(url.port || (scheme === 'https' ? 443 : 80));
+  const localDashboardPort = dashboardListenerPort();
+  return url.protocol === scheme + ':' && url.pathname === '/' &&
+    publicPort === previewListenerPort() && Number.isInteger(localDashboardPort) &&
+    localDashboardPort > 0 && localDashboardPort <= 65535 && publicPort !== localDashboardPort;
+}
+
 function resolveEffectivePreviewConfig(stored: ReturnType<typeof get>): EffectivePreviewConfig {
   const source = stored ? 'settings' : 'environment';
   const cfg = stored ? parsePreviewBaseOrigin(stored.baseOrigin) : previewOriginConfig();
@@ -81,18 +98,20 @@ function resolveEffectivePreviewConfig(stored: ReturnType<typeof get>): Effectiv
   const sharedUrl = getPreviewOriginUrl();
   const sameOriginAllowed = isSameOriginPreviewAllowed();
   if (sharedUrl) {
-    const url = URL.parse(sharedUrl);
-    if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:')) {
+    const url = parseSharedPreviewUrl(sharedUrl);
+    if (!url) {
       return { mode: 'invalid', source, error: 'The environment preview URL (ORCHESTRA_PREVIEW_URL or RELAY_PREVIEW_URL) is invalid.' };
     }
     if (!sameOriginAllowed) {
-      const { dashboard, origins } = dashboardOrigins();
+      const { scheme, configured, dashboard, origins } = dashboardOrigins();
       if (origins.some(candidate => url.origin === candidate.origin)) {
         return { mode: 'invalid', source, error: SHARED_PREVIEW_COLLISION };
       }
-      // A loopback dashboard can be reached through a port forward. Neither
-      // PORT nor the preview request can establish the public dashboard URL.
-      if (!dashboard && isLoopbackHostname(url.hostname)) {
+      // Keep direct local installs working without trusting request headers.
+      // A translated loopback endpoint cannot be inferred from listener ports;
+      // require the operator to declare the actual public dashboard URL.
+      if (!dashboard && isLoopbackHostname(url.hostname) &&
+          (configured || !isDirectLoopbackPreview(url, scheme))) {
         return { mode: 'invalid', source, error: SHARED_PREVIEW_DASHBOARD_REQUIRED };
       }
     }

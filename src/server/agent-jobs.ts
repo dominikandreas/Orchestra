@@ -1,3 +1,4 @@
+import { rejectWorkerOverrides } from './worker-routing.js';
 import { existsSync } from 'node:fs';
 import { z } from 'zod';
 import { all, get, put, audit, event, admin, canProject, canOperate, transaction, waitForStoreCondition, GLOBAL_WORKSPACE_PROJECT_ID, type Row } from './store.js';
@@ -78,11 +79,12 @@ export function resumeAgentJob(scope: AgentScope, rawArgs: unknown, guardFn: () 
   if (j.status === 'awaiting_approval') throw Error('Approve this job before it can run; resume cannot bypass approval');
   const repo = get('repos', j.repoId);
   if (!repo) throw Error('Repository not found');
-  const targetConnId = j.connectionId || repo.connectionId;
+  rejectWorkerOverrides(j,args);
+  const targetConnId = j.workerRouting ? undefined : j.connectionId || repo.connectionId;
   const targetModel = j.model || repo.model;
   const targetThinking = args.thinkingLevel || j.thinkingLevel || repo.thinkingLevel || 'off';
   const conn = targetConnId ? usable(targetConnId, actor.id, j.projectId) : undefined;
-  if (j.kind !== 'test' && (!conn || !usable(targetConnId, j.authorId, j.projectId))) {
+  if (!j.workerRouting && j.kind !== 'test' && (!conn || !usable(targetConnId, j.authorId, j.projectId))) {
     throw Error('No connected model provider available to resume this job');
   }
 
@@ -110,9 +112,10 @@ export function resumeAgentJob(scope: AgentScope, rawArgs: unknown, guardFn: () 
         (fresh.worktreePruned || (fresh.path && !existsSync(fresh.path)))) throw Error('Task workspace directory is missing or was pruned. Fork this task to recreate it.');
     if (!admin(freshActor) && jobActionRequiresAdmin(fresh, freshActor)) throw Error('Administrator access required for this job');
     const freshConnection = targetConnId ? usable(targetConnId, freshActor.id, fresh.projectId) : undefined;
-    if (fresh.kind !== 'test' && (!freshConnection || !usable(targetConnId, fresh.authorId, fresh.projectId))) throw Error('No connected model provider available to resume this job');
+    if (!fresh.workerRouting && fresh.kind !== 'test' && (!freshConnection || !usable(targetConnId, fresh.authorId, fresh.projectId))) throw Error('No connected model provider available to resume this job');
     if (['running', 'queued'].includes(fresh.status)) throw Error('Job is already active');
     if (fresh.status === 'awaiting_approval') throw Error('Approve this job before it can run; resume cannot bypass approval');
+    rejectWorkerOverrides(fresh,args);
     reactivateJobPipeline(fresh);
     if (resumeText) {
       event(j.id, 'user', { text: resumeText, mode: 'resume' });
@@ -125,10 +128,7 @@ export function resumeAgentJob(scope: AgentScope, rawArgs: unknown, guardFn: () 
       finished: null,
       restartPending: false,
       restartDepth: 0,
-      connectionId: targetConnId,
-      provider: freshConnection?.provider || fresh.provider,
-      model: targetModel,
-      thinkingLevel: targetThinking,
+      ...(!fresh.workerRouting ? {connectionId: targetConnId, provider: freshConnection?.provider || fresh.provider, model: targetModel, thinkingLevel: targetThinking} : {}),
       resumePrompt: resumeText || (j.sessionFile ? 'Continue the previous task. Inspect the current state before repeating actions.' : null)
     });
   });

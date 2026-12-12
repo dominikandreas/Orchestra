@@ -1,3 +1,4 @@
+import { workerRole, type RoutingPlan } from './worker-routing.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { httpError } from './http-error.js';
@@ -59,6 +60,7 @@ export type PipelineLineage = {
   workspaceTurnId?: string;
   parentProjectThreadId?: string;
   parentRunId?: string;
+  workerPlan?: RoutingPlan;
 };
 export type PipelineDependencies = {
   enqueue?: typeof enqueue;
@@ -111,6 +113,8 @@ export function startChangePipeline(changeId: string, input: unknown, user: Row,
     const { change, repo } = access(changeId, user);
     if (change.status !== 'open') throw Object.assign(Error('Change request is closed'), { statusCode: 400 });
     if (change.conflict === true) throw Object.assign(Error('Resolve the actual merge conflict before starting a pipeline'), { statusCode: 400 });
+    const workerPlan = lineage?.workerPlan;
+    if (workerPlan && (workerPlan.authorId !== user.id || workerPlan.repoId !== repo.id || workerPlan.projectId !== repo.projectId)) throw Error('Worker plan does not match pipeline owner or repository');
     const old = getChangePipeline(changeId);
     if (old && !restartable.includes(old.status)) throw Object.assign(Error('A pipeline already exists; stop it before restarting'), { statusCode: 400 });
     if (old?.currentJobId && activeStatuses.includes(get('jobs', old.currentJobId)?.status))
@@ -124,6 +128,7 @@ export function startChangePipeline(changeId: string, input: unknown, user: Row,
     return put('changePipelines', {
       id: changeId, changeId, repoId: repo.id, projectId: repo.projectId,
       authorId: user.id, runId: randomUUID(), settings: { ...settings, mode },
+      workerPlan: workerPlan ?? null,
       status: 'running', stage: settings.initialStage || (mode === 'adaptive' ? 'research' : 'design'),
       mode, stageCount: 0, decisions: [], repairCycles: 0, maxRepairCycles: settings.maxRepairCycles ?? 3,
       currentJobId: null, reason: null, evidence: old?.evidence || [],
@@ -156,14 +161,15 @@ function dispatch(p: Row, change: Row, user: Row, dependencies: PipelineDependen
   const runEvidence = p.evidence.filter((e: any) => e.runId === p.runId);
   const priorContext = formatPipelineContext(stage, runEvidence, change);
   const adaptive = p.mode === 'adaptive';
-  const selected = stageModel(p, stage);
+  const kind = readOnly ? 'review' : stage;
+  const selected: Partial<ReturnType<typeof stageModel>> = p.workerPlan ? {} : stageModel(p, stage);
   const rawRequest = p.settings.prompt || change.description || '';
   const request = stage === 'test'
     ? rawRequest.split('\n\nProject metadata context (reference material):\n')[0] || change.description || change.title
     : rawRequest;
   const job = (dependencies.enqueue || enqueue)({
     repoId: p.repoId, changeId: readOnly ? undefined : change.id,
-    kind: readOnly ? 'review' : stage,
+    kind,
     title: `${stage}: ${change.title}`,
     // Even read-only planning starts from the existing source, not repo.base.
     sourceBranch: change.source, targetBranch: readOnly ? change.source : change.target,
@@ -172,7 +178,7 @@ function dispatch(p: Row, change: Row, user: Row, dependencies: PipelineDependen
     autonomy: p.settings.autonomy ?? 'prepare',
     tools: ['workspace'], mcpServers: [],
     prompt: `${instructions[stage]}${adaptive ? `\n${adaptiveStagePrompt(stage)}` : ''}${p.nextPrompt ? `\nCoordinator note for this stage: ${p.nextPrompt}` : ''}\nChange: ${change.title}\nSource: ${change.source} (${change.sourceSha}); target: ${change.target} (${change.targetSha}).${request ? `\nRequest: ${request}` : ''}${priorContext ? `\nPrior stage artifacts and evidence:\n${priorContext}` : ''}`,
-  }, user);
+  }, user, p.workerPlan ? { plan: p.workerPlan, role: workerRole(kind, stage, p.mode), choiceKey: stage } : undefined);
   // Reference the deterministic canonical conversation id for pipeline lineage without
   // creating the workspaceSessions row: dispatching a stage must not add empty CHATS entries.
   const threadId = canonicalConversationId(p.projectId, change.id);
@@ -220,7 +226,7 @@ function step(id: string, dependencies: PipelineDependencies) {
   const evidence = {
     runId: p.runId, stage: p.stage, cycle: p.repairCycles, jobId: job.id,
     status: job.status, result: job.result, error: job.error, connectionId:job.connectionId, model:job.model, thinkingLevel:job.thinkingLevel,
-    sourceSha: job.sourceSha, targetSha: job.targetSha,
+    sourceSha: job.sourceSha, targetSha: job.targetSha, workerRoute: job.workerRoute,
     reviews: reviews.map(r => ({ id: r.id, verdict: r.verdict, body: r.body })),
     checks: checks.map(c => {
       const rawLog = typeof c.log === 'string' ? c.log : '';

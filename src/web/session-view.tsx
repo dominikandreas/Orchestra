@@ -556,6 +556,8 @@ export function SessionView({id}:{id:string}){
   }
  };
 
+ const workerRoute=item.workerRoute;
+ const workerConnection=workerRoute?.state==="selected"?state.connections.find((c:Item)=>c.id===workerRoute.connectionId):undefined;
  const hierarchyCount=subagentCalls.length+childForks.length+childJobs.length+(parentFork?1:0)+(parentJob?1:0);
 
  return (
@@ -590,7 +592,7 @@ export function SessionView({id}:{id:string}){
       )}
       {canEdit&&(
        <>
-        <button
+        {!item.workerRouting&&<button
          type="button"
          className="btn btn-sm"
          disabled={forking}
@@ -599,7 +601,7 @@ export function SessionView({id}:{id:string}){
         >
          {forking?<Spinner size={13}/>:<GitFork size={13}/>}
          <span>Fork</span>
-        </button>
+        </button>}
         <button
          type="button"
          className="btn btn-sm"
@@ -626,7 +628,7 @@ export function SessionView({id}:{id:string}){
           <span>Open console</span>
          </button>
         )}
-        <button
+        {!item.workerRouting&&<button
          type="button"
          className="btn btn-sm"
          onClick={()=>setModelModal(true)}
@@ -635,8 +637,8 @@ export function SessionView({id}:{id:string}){
          <SlidersHorizontal size={13}/>
          <span>{item.model||repo?.model||'Model'}</span>
          {item.thinkingLevel&&item.thinkingLevel!=='off'&&<span className="pill-mini">{thinkingLabel[item.thinkingLevel]||item.thinkingLevel}</span>}
-        </button>
-        {canEdit&&(
+        </button>}
+        {!item.workerRouting&&(
          <select
           className="select-compact"
           aria-label="Thinking effort"
@@ -737,10 +739,17 @@ export function SessionView({id}:{id:string}){
      )}
     </div>
 
+    {item.workerRouting&&(
+     <div className="trace-notice">
+      <span><strong>Worker models · Auto</strong>{workerRoute?.state==='selected'
+       ? ` · ${workerConnection?.name || workerRoute.connectionId} / ${workerRoute.model} / effort: ${workerRoute.thinkingLevel}`
+       : ''} — {workerRoute?.reason || 'Selection checked at dispatch.'}</span>
+     </div>
+    )}
     {item.error&&(
      <div className="note note-bad session-error">
       <div className="session-error-text"><AlertCircle size={15}/><span>{item.error}</span></div>
-      {canEdit&&<button type="button" className="btn btn-sm" onClick={()=>setModelModal(true)}><Sparkles size={12}/><span>Switch model</span></button>}
+      {canEdit&&!item.workerRouting&&<button type="button" className="btn btn-sm" onClick={()=>setModelModal(true)}><Sparkles size={12}/><span>Switch model</span></button>}
      </div>
     )}
 
@@ -801,7 +810,7 @@ export function SessionView({id}:{id:string}){
                <span>{copiedId === String(turn.id) ? 'Copied' : 'Copy'}</span>
               </button>
              )}
-             {canEdit && (
+             {canEdit && !item.workerRouting && (
               <button
                type="button"
                className="turn-action-btn"
@@ -854,7 +863,7 @@ export function SessionView({id}:{id:string}){
                <span>{copiedId === String(turn.id) ? 'Copied' : 'Copy'}</span>
               </button>
              )}
-             {canEdit && (
+             {canEdit && !item.workerRouting && (
               <button
                type="button"
                className="turn-action-btn"
@@ -994,7 +1003,7 @@ export function SessionView({id}:{id:string}){
 
      {(item.worktreePruned||diffData?.pruned)&&(
       <div className="trace-notice" style={{marginBottom:12}}>
-       <span>Task worktree was pruned by storage retention. Fork this task to recreate a workspace from its saved commit and transcript.</span>
+       <span>Task worktree was pruned by storage retention. {item.workerRouting ? 'Start a new chat task to recreate a workspace.' : 'Fork this task to recreate a workspace from its saved commit and transcript.'}</span>
       </div>
      )}
 
@@ -1064,7 +1073,7 @@ export function SessionView({id}:{id:string}){
          <Dot status={item.status}/>
          <div className="row-main">
           <strong>{item.title} (current)</strong>
-          <small>{kindLabel(item.kind)} · {item.model||repo?.model||'Default model'}</small>
+          <small>{kindLabel(item.kind)} · {item.model||(item.workerRouting?'Auto':repo?.model||'Default model')}</small>
          </div>
          <Status value={item.status}/>
         </div>
@@ -1139,7 +1148,7 @@ export function SessionView({id}:{id:string}){
     </div>
    )}
 
-   {modelModal&&(
+   {modelModal&&!item.workerRouting&&(
     <SwitchModelModal
      item={item}
      onClose={()=>setModelModal(false)}

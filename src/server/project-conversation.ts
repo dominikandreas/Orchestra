@@ -1,3 +1,4 @@
+import { settingsCatalog, validateWorkerSettings, workerSettings } from './worker-routing.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
@@ -6,6 +7,7 @@ import {
   eventBus,
   get,
   maxEventSeq,
+  put,
   redact,
   type Row
 } from './store.js';
@@ -314,6 +316,25 @@ export function registerProjectConversationRoutes(app: FastifyInstance) {
       const etag = projectConversationTag(s.userId, s.deviceId, s.projectId, s.changeId, summary ? 'summary' : 'full');
       if (sendNotModifiedIfMatch(req, reply, etag)) return;
       return projectConversation(s.userId, s.deviceId, s.projectId, s.changeId, { summary });
+    });
+
+    app.get(path + '/worker-models', async (req: any) => {
+      const s = scope(req);
+      access(s.userId, s.deviceId, s.projectId, true);
+      const connections = await settingsCatalog(s.userId, s.projectId);
+      const fresh = projectConversationSession(s.userId, s.deviceId, s.projectId, s.changeId);
+      return { settings: workerSettings(fresh.id), connections };
+    });
+
+    app.put(path + '/worker-models', async (req: any) => {
+      const s = scope(req);
+      access(s.userId, s.deviceId, s.projectId, true);
+      const settings = await validateWorkerSettings(req.body, s.userId, s.projectId);
+      const currentScope = scope(req);
+      if (currentScope.projectId !== s.projectId) throw Object.assign(Error('Chat scope changed'), {statusCode:409});
+      const fresh = projectConversationSession(s.userId, s.deviceId, s.projectId, s.changeId, true);
+      put('workspaceSessions', { id: fresh.id, workerModels: settings });
+      return { settings };
     });
 
     app.get(path + '/events', (req: any, reply) => {

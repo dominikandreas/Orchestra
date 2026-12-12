@@ -1,3 +1,4 @@
+import { rejectWorkerOverrides } from '../worker-routing.js';
 import type { FastifyInstance } from 'fastify';
 import { existsSync } from 'node:fs';
 import { z } from 'zod';
@@ -198,6 +199,7 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
       if (jobActionRequiresAdmin(fresh, actor) && !admin(actor)) {
         throw Object.assign(Error('Administrator access required for this job'), { statusCode: 403 });
       }
+      rejectWorkerOverrides(fresh,b);
       const targetConnId = b.connectionId !== undefined ? b.connectionId : fresh.connectionId;
       const conn = targetConnId ? usable(targetConnId, actor.id, fresh.projectId) : undefined;
       if (b.connectionId && (!conn || !usable(b.connectionId, fresh.authorId, fresh.projectId))) {
@@ -207,7 +209,7 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
         id: fresh.id,
         ...(b.title !== undefined ? { title: b.title } : {}),
         ...(b.archived !== undefined ? { archived: b.archived } : {}),
-        ...(b.connectionId !== undefined ? { connectionId: b.connectionId, provider: conn?.provider } : conn ? { provider: conn.provider } : {}),
+        ...(b.connectionId !== undefined ? { connectionId: b.connectionId, provider: conn?.provider } : conn && !fresh.workerRouting ? { provider: conn.provider } : {}),
         ...(b.model !== undefined ? { model: b.model } : {}),
         ...(b.thinkingLevel !== undefined ? { thinkingLevel: b.thinkingLevel } : {})
       });
@@ -257,12 +259,13 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
     if (!isReadOnlyJob(j) && (j.worktreePruned || (j.path && !existsSync(j.path)))) {
       throw Object.assign(Error('Task workspace directory is missing or was pruned. Fork this task to recreate it.'), { statusCode: 400 });
     }
+    rejectWorkerOverrides(j,b);
     const repo = get('repos', j.repoId)!;
-    const targetConnId = b.connectionId !== undefined ? b.connectionId : j.connectionId || repo.connectionId;
+    const targetConnId = j.workerRouting ? undefined : b.connectionId !== undefined ? b.connectionId : j.connectionId || repo.connectionId;
     const targetModel = b.model !== undefined ? b.model : j.model || repo.model;
     const targetThinking = b.thinkingLevel !== undefined ? b.thinkingLevel : j.thinkingLevel || repo.thinkingLevel || 'off';
     const conn = targetConnId ? usable(targetConnId, ctx.user(req).id, j.projectId) : undefined;
-    if (!conn || !usable(targetConnId!, j.authorId, j.projectId)) throw Object.assign(Error('No connected model provider available to resume this job'), { statusCode: 400 });
+    if (!j.workerRouting && (!conn || !usable(targetConnId!, j.authorId, j.projectId))) throw Object.assign(Error('No connected model provider available to resume this job'), { statusCode: 400 });
     return transaction(() => {
     const fresh = get('jobs', j.id);
     if (!fresh || ['running', 'queued'].includes(fresh.status)) throw Object.assign(Error('Job is already active'), { statusCode: 400 });
@@ -275,9 +278,9 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
       throw Object.assign(Error('Project access denied'), { statusCode: 403 });
     }
     if (jobActionRequiresAdmin(fresh, freshActor) && !admin(freshActor)) throw Object.assign(Error('Administrator access required for this job'), { statusCode: 403 });
-    const freshConnection = usable(targetConnId!, freshActor.id, fresh.projectId);
+    const freshConnection = targetConnId ? usable(targetConnId, freshActor.id, fresh.projectId) : undefined;
     if (!freshAuthor || freshAuthor.disabled || !canProject(freshAuthor, fresh.projectId) ||
-        !freshConnection || !usable(targetConnId!, fresh.authorId, fresh.projectId)) throw Object.assign(Error('No connected model provider available to resume this job'), { statusCode: 400 });
+        (!fresh.workerRouting && (!freshConnection || !usable(targetConnId!, fresh.authorId, fresh.projectId)))) throw Object.assign(Error('No connected model provider available to resume this job'), { statusCode: 400 });
     // Do not queue using settings or a worktree checked before the write lock.
     if (fresh.repoId !== j.repoId || fresh.projectId !== j.projectId || fresh.authorId !== j.authorId ||
         fresh.connectionId !== j.connectionId || fresh.model !== j.model || fresh.thinkingLevel !== j.thinkingLevel ||
@@ -291,6 +294,7 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
     }
     if (fresh.status === 'awaiting_approval' && b.action !== 'approve') throw Object.assign(Error('Approve this job before it can edit files'), { statusCode: 400 });
     if (b.action === 'approve' && fresh.status !== 'awaiting_approval') throw Object.assign(Error('Job is not waiting for approval'), { statusCode: 400 });
+    rejectWorkerOverrides(fresh,b);
     reactivateJobPipeline(fresh);
     if (b.text?.trim() || b.images?.length || b.attachments?.length) {
       event(j.id, 'user', { text: b.text, images: b.images, attachments: b.attachments, mode: 'resume' });
@@ -306,10 +310,7 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
       error: null,
       restartPending: false,
       restartDepth: 0,
-      connectionId: targetConnId,
-      provider: freshConnection.provider || fresh.provider,
-      model: targetModel,
-      thinkingLevel: targetThinking,
+      ...(!fresh.workerRouting ? {connectionId: targetConnId, provider: freshConnection?.provider || fresh.provider, model: targetModel, thinkingLevel: targetThinking} : {}),
       resumePrompt: b.action === 'approve' && !resumeText ? null : resumeText || (j.sessionFile ? 'Continue the previous task. Inspect the current state before repeating actions.' : null),
       images: b.images || j.images,
       attachments: b.attachments || j.attachments

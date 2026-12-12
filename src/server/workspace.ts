@@ -1,3 +1,4 @@
+import { settingsCatalog, validateWorkerSettings, workerSettings } from './worker-routing.js';
 import { attachmentSchema, imageSchema } from './routes/context.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -488,6 +489,22 @@ export function registerWorkspaceRoutes(
       next: page.at(-1)?.seq || after,
       hasMore: page.length === 500
     });
+  });
+
+  app.get('/api/workspace/sessions/:id/worker-models', async (req: any) => {
+    const { s, userId } = session(req, true);
+    const connections = await settingsCatalog(userId, s.projectId);
+    session(req, true);
+    return { settings: workerSettings(s.id), connections };
+  });
+
+  app.put('/api/workspace/sessions/:id/worker-models', async (req: any) => {
+    const { s, userId } = session(req, true);
+    const settings = await validateWorkerSettings(req.body, userId, s.projectId);
+    const fresh = session(req, true).s;
+    if (fresh.projectId !== s.projectId) throw Object.assign(Error('Chat scope changed'), {statusCode:409});
+    put('workspaceSessions', { id: s.id, workerModels: settings });
+    return { settings };
   });
 
   app.patch('/api/workspace/sessions/:id', (req: any) => {

@@ -134,6 +134,8 @@ listener with the public Host header intact. The saved URL takes effect for new 
 and requests without restarting Orchestra; it does not provision DNS, TLS, or proxy routing,
 nor change the listener. Reopen previews after changing the origin.
 
+**Without wildcard DNS:** Admins can opt into [restricted interactive previews on one fixed HTTPS hostname](docs/fixed-host-previews.md). This mode uses one DNS record and certificate, but only supports sandbox-compatible, prefix-aware workloads.
+
 Clearing the override restores the isolated environment fallback: use
 `ORCHESTRA_PREVIEW_BASE_URL` (preferred) or `ORCHESTRA_PREVIEW_BASE_DOMAIN`; their
 `RELAY_PREVIEW_BASE_*` aliases are also supported. Include the public port explicitly

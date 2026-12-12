@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { all, get, put, del, type Row } from '../store.js';
@@ -182,6 +183,7 @@ export async function launchDeploymentContainer(
     return put('deployments', {
       id: deployment.id,
       status: 'running',
+      previewInstance: randomUUID(),
       port,
       name,
       path,
@@ -257,7 +259,7 @@ export async function updateDeployment(deploymentId: string, newSha?: string) {
     });
     const now = Date.now();
     recordDeploymentLastUsed(d.id, now);
-    return put('deployments', { id: d.id, status: 'running', port, name, path: wtPath, branch: d.branch, sha: currentSha, error: null, lastUsed: now });
+    return put('deployments', { id: d.id, status: 'running', previewInstance: randomUUID(), port, name, path: wtPath, branch: d.branch, sha: currentSha, error: null, lastUsed: now });
   } catch (e) {
     put('deployments', { id: d.id, status: 'failed', error: String(e) });
   }
@@ -293,6 +295,7 @@ export async function syncDeployments() {
 export async function stopDeployment(id: string) {
   emitDeploymentClosed(id);
   const p = get('deployments', id);
+  if (p) put('deployments', { id, previewInstance: null });
   if (p?.name) await command('docker', ['rm', '-f', p.name]).catch(() => {});
   clearDeploymentLastUsed(id);
   return put('deployments', { id, status: 'stopped' });
@@ -305,6 +308,7 @@ export async function prepareDeploymentRestart(id: string) {
   if (!repo) throw Error('Repository not found');
   const job = p.jobId ? get('jobs', p.jobId) : undefined;
   emitDeploymentClosed(p.id);
+  put('deployments', { id, previewInstance: null });
   if (p.name) await command('docker', ['rm', '-f', p.name]).catch(() => {});
   const prepared = await prepareDeploymentStart(
     repo,
@@ -371,6 +375,7 @@ export async function removeDeployment(id: string) {
   emitDeploymentClosed(id);
   const p = get('deployments', id);
   if (!p) return { ok: true };
+  put('deployments', { id, previewInstance: null });
   if (p.name) {
     await command('docker', ['rm', '-f', p.name]).catch(() => {});
   }

@@ -8,7 +8,7 @@ import { MAX_PREVIEW_BASE_ORIGIN_LENGTH } from '../shared/deployment-preview-set
  * When a preview base domain is configured every deployment is served from its
  * own browser origin `<label>.<base>` (label derived from the deployment id).
  * The Host header selects the deployment, grants and session cookies are bound
- * to that exact host, and nothing is ever served from a shared origin.
+ * to that exact host, and nothing is served from the bare base in per-deployment mode.
  *
  * This module is deliberately free of store/network dependencies so the host,
  * label, cookie and request-metadata rules can be unit tested in isolation.

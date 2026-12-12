@@ -11,3 +11,5 @@ dist/
 master.key
 
 *.tsbuildinfo
+
+.verification/

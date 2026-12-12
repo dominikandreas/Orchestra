@@ -25,6 +25,7 @@ import {
   sendOpenPageResponse
 } from './auth.js';
 import { createDeploymentProxy } from './proxy.js';
+import { handleFixedPreview } from './fixed.js';
 
 type IsolatedConfig = Extract<PreviewOriginConfig, { mode: 'origin' }>;
 type IsolatedHost = Extract<ResolvedPreviewHost, { kind: 'deployment' | 'console' }>;
@@ -256,6 +257,7 @@ export function serveDeployments(host: string) {
 
   const handler = async (req: http.IncomingMessage, res: http.ServerResponse) => {
     const iso = effectivePreviewConfig();
+    if (iso.mode === 'fixed') return handleFixedPreview(req, res, iso);
     if (iso.mode !== 'origin') {
       sendIsolatedError(res, 503, iso.mode === 'invalid' ? iso.error : PREVIEW_ORIGIN_REQUIRED);
       return;

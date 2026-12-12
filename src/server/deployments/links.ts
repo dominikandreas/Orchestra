@@ -1,9 +1,14 @@
 import { put, token, hash, type Row } from '../store.js';
 import { ISOLATED_PATH_PREFIX, consoleLabel, deploymentLabel } from '../preview-origin.js';
 import { PREVIEW_ORIGIN_REQUIRED, effectivePreviewConfig } from '../deployment-preview-settings.js';
+import { fixedDeploymentLink } from './fixed.js';
 
 function buildPreviewLink(kind: 'deployment' | 'console', target: Row, userId: string, dashboardHost?: unknown): string {
   const iso = effectivePreviewConfig({ host: dashboardHost });
+  if (iso.mode === 'fixed') {
+    if (kind === 'console') throw Object.assign(Error('Console web previews are not supported in fixed-host mode. Dashboard terminals are unchanged.'), { statusCode: 400 });
+    return fixedDeploymentLink(iso, target.id, userId);
+  }
   if (iso.mode !== 'origin') {
     throw Object.assign(Error(iso.mode === 'invalid' ? iso.error : PREVIEW_ORIGIN_REQUIRED), { statusCode: 400 });
   }

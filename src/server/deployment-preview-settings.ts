@@ -3,13 +3,15 @@ import {
   consoleIdFromLabel, deploymentIdFromLabel, parsePreviewBaseOrigin, previewOriginConfig,
   type PreviewOriginConfig
 } from './preview-origin.js';
-import { audit, del, get, put, transaction } from './store.js';
+import { audit, del, get, put, token, transaction } from './store.js';
 import type { DeploymentPreviewSettings } from '../shared/deployment-preview-settings.js';
 
 const SETTINGS_ID = 'deploymentPreviews';
 export const PREVIEW_ORIGIN_REQUIRED = 'Isolated preview origin is not configured. Ask an administrator to configure Settings → Deployment Previews (/settings?tab=deployment-previews), or set ORCHESTRA_PREVIEW_BASE_URL.';
 type IsolatedConfig = Extract<PreviewOriginConfig, { mode: 'origin' }>;
+export type FixedPreviewConfig = { mode: 'fixed'; source: 'settings'; baseOrigin: string; host: string; generation: string };
 type EffectivePreviewConfig =
+  | FixedPreviewConfig
   | (Exclude<PreviewOriginConfig, { mode: 'unconfigured' }> & { source: 'settings' | 'environment' })
   | { mode: 'unconfigured'; source: 'none' };
 
@@ -73,6 +75,13 @@ function dashboardSeparationError(cfg: IsolatedConfig, request?: { host: unknown
 
 function resolveEffectivePreviewConfig(stored: ReturnType<typeof get>, request?: { host: unknown }): EffectivePreviewConfig {
   const source = stored ? 'settings' : 'environment';
+  if (stored?.mode === 'fixed') {
+    const cfg = parseFixedPreviewConfig(stored.baseOrigin, stored.generation, request);
+    return typeof cfg === 'string' ? { mode: 'invalid', source: 'settings', error: cfg } : cfg;
+  }
+  if (stored?.mode !== undefined && stored.mode !== 'origin') {
+    return { mode: 'invalid', source: 'settings', error: 'Unknown saved preview mode.' };
+  }
   const cfg = stored ? parsePreviewBaseOrigin(stored.baseOrigin) : previewOriginConfig();
   if (cfg.mode === 'unconfigured') return { mode: 'unconfigured', source: 'none' };
   if (cfg.mode === 'invalid') return { ...cfg, source };
@@ -92,22 +101,44 @@ export function getDeploymentPreviewSettings(host: unknown): DeploymentPreviewSe
   const savedBaseOrigin = saved?.mode === 'origin' ? saved.baseOrigin : null;
   const effective: DeploymentPreviewSettings['effective'] = cfg.mode === 'origin'
     ? { mode: 'origin', source: cfg.source, baseOrigin: cfg.baseOrigin }
-    : cfg;
-  return { savedBaseOrigin, effective };
+    : cfg.mode === 'fixed' ? { mode: 'fixed', source: cfg.source, baseOrigin: cfg.baseOrigin } : cfg;
+  return { savedBaseOrigin, ...(stored?.mode === 'fixed' ? { savedMode: 'fixed' as const } : {}), effective };
 }
 
-export function saveDeploymentPreviewSettings(baseOrigin: string | null, actorId: string, host: unknown): DeploymentPreviewSettings {
+function parseFixedPreviewConfig(baseOrigin: unknown, generation: unknown, request?: { host: unknown }): FixedPreviewConfig | string {
+  const cfg = parsePreviewBaseOrigin(baseOrigin);
+  if (cfg.mode !== 'origin' || !cfg.secure) return 'Fixed-host previews require a dedicated HTTPS origin with no path.';
+  const dashboard = parseDashboardUrl(process.env.ORCHESTRA_BASE_URL || '');
+  if (!dashboard) return 'Fixed-host previews require ORCHESTRA_BASE_URL set to the canonical dashboard URL.';
+  const requestOrigin = request && typeof request.host === 'string' && HOST_HEADER.test(request.host)
+    ? parseDashboardUrl(`${dashboard.protocol}//${request.host}`) : undefined;
+  if (request && !requestOrigin) return 'Cannot verify the dashboard request Host.';
+  if (cfg.hostname === 'localhost' || dashboard.hostname.replace(/\.$/, '') === cfg.hostname || requestOrigin?.hostname.replace(/\.$/, '') === cfg.hostname) {
+    return 'The fixed preview hostname must differ from the dashboard hostname even on a different port.';
+  }
+  if (typeof generation !== 'string' || !/^[\w-]{43}$/.test(generation)) return 'Save the fixed preview setting again to regenerate its credentials.';
+  return { mode: 'fixed', source: 'settings', baseOrigin: cfg.baseOrigin, host: cfg.suffix, generation };
+}
+
+export function saveDeploymentPreviewSettings(baseOrigin: string | null, actorId: string, host: unknown, mode: 'origin' | 'fixed' = 'origin'): DeploymentPreviewSettings {
   let canonical: string | null = null;
+  const generation = mode === 'fixed' ? token() : null;
   if (baseOrigin !== null) {
-    const cfg = parsePreviewBaseOrigin(baseOrigin);
-    if (cfg.mode === 'invalid') throw Object.assign(Error(cfg.error), { statusCode: 400 });
-    const error = dashboardSeparationError(cfg, { host });
-    if (error) throw Object.assign(Error(error), { statusCode: 400 });
-    canonical = cfg.baseOrigin;
+    if (mode === 'fixed') {
+      const cfg = parseFixedPreviewConfig(baseOrigin, generation, { host });
+      if (typeof cfg === 'string') throw Object.assign(Error(cfg), { statusCode: 400 });
+      canonical = cfg.baseOrigin;
+    } else {
+      const cfg = parsePreviewBaseOrigin(baseOrigin);
+      if (cfg.mode === 'invalid') throw Object.assign(Error(cfg.error), { statusCode: 400 });
+      const error = dashboardSeparationError(cfg, { host });
+      if (error) throw Object.assign(Error(error), { statusCode: 400 });
+      canonical = cfg.baseOrigin;
+    }
   }
   return transaction(() => {
     if (canonical === null) del('system', SETTINGS_ID);
-    else put('system', { id: SETTINGS_ID, baseOrigin: canonical });
+    else put('system', { id: SETTINGS_ID, baseOrigin: canonical, mode, generation });
     audit(actorId, canonical === null ? 'deployment-previews.reset' : 'deployment-previews.configure', SETTINGS_ID);
     return getDeploymentPreviewSettings(host);
   });

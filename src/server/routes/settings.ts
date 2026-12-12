@@ -5,6 +5,7 @@ import { MAX_PREVIEW_BASE_ORIGIN_LENGTH } from '../../shared/deployment-preview-
 import type { AppContext } from './context.js';
 
 const deploymentPreviewSettingsSchema = z.strictObject({
+  mode: z.enum(['origin', 'fixed']).optional(),
   baseOrigin: z.string().max(MAX_PREVIEW_BASE_ORIGIN_LENGTH).nullable()
 });
 
@@ -16,8 +17,8 @@ export function registerSettingsRoutes(app: FastifyInstance, ctx: AppContext): v
   });
   app.put('/api/settings/deployment-previews', (req, reply) => {
     ctx.needAdmin(req);
-    const { baseOrigin } = ctx.body(req, deploymentPreviewSettingsSchema);
+    const { baseOrigin, mode } = ctx.body(req, deploymentPreviewSettingsSchema);
     reply.header('Cache-Control', 'no-store');
-    return saveDeploymentPreviewSettings(baseOrigin, ctx.user(req).id, req.headers.host);
+    return saveDeploymentPreviewSettings(baseOrigin, ctx.user(req).id, req.headers.host, mode);
   });
 }

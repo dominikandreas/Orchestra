@@ -1,4 +1,4 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import {
   cleanupStoppedDeployments,
@@ -66,15 +66,17 @@ export function registerDeploymentRoutes(app: FastifyInstance, ctx: AppContext):
   app.post('/api/deployments', handleStartDeployment);
   app.post('/api/previews', handleStartDeployment);
 
-  const handleDeploymentLink = (req: any) => {
+  const handleDeploymentLink = (req: any, reply: FastifyReply) => {
     const p = getDeploymentEntity(req, req.params.id);
     if (p.status !== 'running') throw Error('Deployment is not running');
+    reply.header('Cache-Control', 'no-store');
     return { url: deploymentLink(p, ctx.user(req).id, req.headers.host) };
   };
   app.post('/api/deployments/:id/link', handleDeploymentLink);
-  app.post('/api/previews/:id/link', (req: any) => {
+  app.post('/api/previews/:id/link', (req: any, reply) => {
     const p = getDeploymentEntity(req, req.params.id);
     if (p.status !== 'running') throw Error('Preview is not running');
+    reply.header('Cache-Control', 'no-store');
     return { url: deploymentLink(p, ctx.user(req).id, req.headers.host) };
   });
 

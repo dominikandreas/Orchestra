@@ -59,7 +59,8 @@ export async function workerCatalog(userId: string, projectIds: string[], allowe
       const cli = isCliProvider(r, c.provider);
       const models = (cli ? !allowsCli : !r.hasConfiguredAuth(c.provider)) ? [] : r.getModels(c.provider)
         .filter(m => m.api !== 'pi-virtual' && (allowsCli || !isCliModel(m)))
-        .map(m => ({ id: m.id, name: m.name, efforts: getSupportedThinkingLevels(m).filter(l => workerEfforts.includes(l)) }));
+        .map(m => ({ id: m.id, name: m.name, efforts: getSupportedThinkingLevels(m).filter(l => workerEfforts.includes(l)) }))
+        .filter(m => m.efforts.length > 0);
       return { c, info: { id: c.id, name: c.name, provider: c.provider, models } satisfies WorkerConnection };
     } catch { return undefined; }
   }));
@@ -82,7 +83,8 @@ export function settingsCatalog(userId: string, projectId: string) {
   return workerCatalog(userId, settingsProjects(userId, projectId));
 }
 function candidates(catalog: WorkerConnection[]) {
-  return catalog.flatMap(c => c.models.map(m => ({ connectionId: c.id, provider: c.provider, model: m.id, efforts: m.efforts })));
+  return catalog.flatMap(c => c.models.filter(m => m.efforts.length > 0)
+    .map(m => ({ connectionId: c.id, provider: c.provider, model: m.id, efforts: m.efforts })));
 }
 type Candidate = ReturnType<typeof candidates>[number];
 function matches(c: WorkerPair, pair: WorkerPair) { return c.connectionId === pair.connectionId && c.model === pair.model; }
@@ -162,7 +164,7 @@ const blocked = (reason: string): WorkerRoute => ({ state: 'blocked', reason });
 export function selectWorkerRoute(context: RoutingContext, catalog: WorkerConnection[]): WorkerRoute {
   const { plan, role, choiceKey, implementationModel } = context;
   if (role === 'command-only') return { state: 'command-only', reason: 'Command-only verification; no model is used.' };
-  const eligible = candidates(catalog).filter(c => plan.allowedConnectionIds.includes(c.connectionId) && c.efforts.length);
+  const eligible = candidates(catalog).filter(c => plan.allowedConnectionIds.includes(c.connectionId));
   const pin = role === 'implementation' || role === 'review' ? plan.pins[role] : undefined;
   const choice = plan.choices[choiceKey];
   const pinned = pin && eligible.find(c => matches(c, pin));

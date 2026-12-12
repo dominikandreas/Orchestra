@@ -1,4 +1,4 @@
-import { afterAll, test } from 'bun:test';
+import { afterAll, spyOn, test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -15,7 +15,8 @@ const { createAppContext } = await import('../src/server/routes/context.js');
 const { registerWorkspaceRoutes } = await import('../src/server/workspace.js');
 const { registerProjectConversationRoutes } = await import('../src/server/project-conversation.js');
 const { advanceChangePipelines } = await import('../src/server/change-pipeline.js');
-const { prepareRoutingPlan, resolveWorkerRoute, selectWorkerRoute, workerRole } = await import('../src/server/worker-routing.js');
+const routing = await import('../src/server/worker-routing.js');
+const { prepareRoutingPlan, resolveWorkerRoute, selectWorkerRoute, workerRole } = routing;
 const jobs = await import('../src/server/jobs.js');
 const g = await import('../src/server/git.js');
 const project = s.put('projects', { name: 'Routing' });
@@ -35,13 +36,17 @@ const connection = (id: string, models: string[], projectId = project.id) => s.p
  id, name: id, provider: id, ownerId: owner.id, shared: true, projects: [projectId], status: 'connected',
  secret: s.encrypt({ type: 'api_key', key: 'local-fixture-key' }),
  config: { name: id, api: 'openai-completions', baseUrl: mock.baseUrl, models: models.map(id => ({
-  id, name: id, reasoning: false, input: ['text'], contextWindow: 32000, maxTokens: 2048,
+  id, name: id,
+  reasoning: id === 'gpt-main-fixture' || id === 'no-effort-fixture',
+  ...(id === 'gpt-main-fixture' ? { thinkingLevelMap: { max: 'max' } } : {}),
+  ...(id === 'no-effort-fixture' ? { thinkingLevelMap: { off: null, minimal: null, low: null, medium: null, high: null, xhigh: null, max: null } } : {}),
+  input: ['text'], contextWindow: 32000, maxTokens: 2048,
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
  })) },
 });
 const architect = connection('architect-fixture', ['architect-only']);
 const impl = connection('impl-fixture', ['claude-sonnet-fixture']);
-const review = connection('review-fixture', ['gpt-main-fixture', 'gpt-mini-fixture']);
+const review = connection('review-fixture', ['gpt-main-fixture', 'gpt-mini-fixture', 'no-effort-fixture']);
 const outside = connection('foreign-fixture', ['gemini-pro-fixture'], foreign.id);
 s.put('repos', { id: repo.id, connectionId: architect.id, model: 'architect-only', thinkingLevel: 'high' });
 const chat = workspace.createSession(actor.id, device.id, project.id, { mode: 'host' });
@@ -102,6 +107,69 @@ test('chat-only settings leave the architect tuple unmodified and enforce projec
  await assert.rejects(() => invoke('start_job', { repoId: repo.id, kind: 'review', worker: { connectionId: impl.id, model: 'claude-sonnet-fixture', thinkingLevel: 'high' } }), /thinkingLevel is not supported/);
 });
 
+test('canonical worker catalogs require operator access after asynchronous discovery', async () => {
+ const branch = 'worker-catalog-access';
+ await g.git(repo.path, 'branch', branch, 'main');
+ const change = await g.createChange(repo, branch, 'main', 'Worker catalog access', actor.id);
+ const count = s.all('workspaceSessions').length;
+ const connections = await routing.settingsCatalog(actor.id, project.id);
+ for (const endpoint of [
+  `/api/projects/${project.id}/conversation/worker-models`,
+  `/api/changes/${change.id}/conversation/worker-models`,
+ ]) {
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<typeof connections>();
+  const catalog = spyOn(routing, 'settingsCatalog').mockImplementation(() => {
+   started.resolve();
+   return release.promise;
+  });
+  try {
+   const pending = request('GET', undefined, endpoint).then(response => response);
+   await started.promise;
+   // A viewer still has read access but may no longer inspect worker settings.
+   s.put('users', { id: actor.id, role: 'viewer' });
+   release.resolve(connections);
+   const response = await pending;
+   assert.equal(response.statusCode, 403, response.body);
+  } finally {
+   release.resolve(connections);
+   catalog.mockRestore();
+   s.put('users', { id: actor.id, role: actor.role });
+  }
+  assert.equal((await request('GET', undefined, endpoint)).statusCode, 200);
+  assert.equal(s.all('workspaceSessions').length, count);
+ }
+});
+
+test('models with no supported worker effort are not advertised or accepted as pins or choices', async () => {
+ assert.equal((await request('PUT', auto)).statusCode, 200);
+ const listed = await invoke('list_worker_models', { repoId: repo.id });
+ const reviewModels = listed.connections.find((c: any) => c.id === review.id).models;
+ assert.deepEqual(reviewModels.map((m: any) => m.id).sort(), ['gpt-main-fixture', 'gpt-mini-fixture']);
+ const pair = { connectionId: review.id, model: 'no-effort-fixture' };
+ const response = await request('PUT', { ...auto, pins: { review: pair } });
+ assert.equal(response.statusCode, 400);
+ assert.match(response.json().error, /review pin must be a worker-eligible/);
+ await assert.rejects(() => invoke('start_job', { repoId: repo.id, kind: 'review', worker: pair }), /connection\/model pair is unavailable/);
+});
+
+test('self-repository start_job rejects reviewWorker on both standalone and pipeline paths', async () => {
+ assert.equal((await request('PUT', auto)).statusCode, 200);
+ s.put('repos', { id: repo.id, self: true });
+ s.put('users', { id: actor.id, role: 'owner' });
+ try {
+  const counts = () => ['changes', 'jobs', 'changePipelines'].map(table => s.all(table).length);
+  const before = counts();
+  const reviewWorker = { connectionId: review.id, model: 'gpt-main-fixture', thinkingLevel: 'max' };
+  await assert.rejects(() => invoke('start_job', { repoId: repo.id, kind: 'review', standalone: true, reviewWorker }), /reviewWorker is not supported on self-repository jobs/);
+  await assert.rejects(() => invoke('start_job', { self: true, kind: 'implement', reviewAfter: true, reviewWorker }), /reviewWorker is not supported on self-repository jobs/);
+  assert.deepEqual(counts(), before);
+ } finally {
+  s.put('repos', { id: repo.id, self: false });
+  s.put('users', { id: actor.id, role: actor.role });
+ }
+});
+
 test('selection uses role, effort, explicit choices, hard pins and a deterministic tie break', () => {
  const choices = { job: { connectionId: 'claude', model: 'claude-opus-1', thinkingLevel: 'off' as const } };
  const plan = { version: 1 as const, repoId: repo.id, projectId: project.id, authorId: actor.id, allowedConnectionIds: ['claude','openai'], preset: 'capable' as const, choices, pins: {} };
@@ -122,14 +190,18 @@ test('selection uses role, effort, explicit choices, hard pins and a determinist
  assert.match(selectWorkerRoute({ plan: pinned, role: 'review', choiceKey: 'reviewAfter' }, catalog.slice(1)).reason, /saved review pin.*unavailable/);
 });
 
-test('both chat pipeline launch tools persist the plan and propagate stage choices', async () => {
+test('both chat pipeline launch tools persist and route stage choices with max effort', async () => {
  assert.equal((await request('PUT', auto)).statusCode, 200);
- const planned = await invoke('plan_change', { repoId: repo.id, title: 'Through plan_change', initialStage: 'implement' });
+ const listed = await invoke('list_worker_models', { repoId: repo.id });
+ const advertised = listed.connections.find((c: any) => c.id === review.id).models.find((m: any) => m.id === 'gpt-main-fixture');
+ assert.ok(advertised.efforts.includes('max'));
+ const chosen = { connectionId: review.id, model: advertised.id, thinkingLevel: 'max' };
+ const planned = await invoke('plan_change', { repoId: repo.id, title: 'Through plan_change', initialStage: 'implement', stages: { implement: chosen } });
  assert.deepEqual(s.get('changePipelines', planned.id)?.workerPlan.allowedConnectionIds, [impl.id, review.id].sort());
+ assert.deepEqual(s.get('changePipelines', planned.id)?.workerPlan.choices.implement, chosen);
  const branch = 'start-existing-change';
  await g.git(repo.path, 'branch', branch, 'main');
  const change = await g.createChange(repo, branch, 'main', 'Start existing', actor.id);
- const chosen = { connectionId: review.id, model: 'gpt-mini-fixture' };
  await invoke('start_change_pipeline', { changeId: change.id, initialStage: 'review', stages: { review: chosen } });
  advanceChangePipelines();
  const pipeline = s.get('changePipelines', change.id)!;
@@ -139,7 +211,11 @@ test('both chat pipeline launch tools persist the plan and propagate stage choic
  assert.deepEqual(job.workerRouting.plan, pipeline.workerPlan);
  assert.deepEqual(job.workerRouting.plan.choices.review, chosen);
  assert.equal(job.connectionId, null);
- assert.equal((await resolveWorkerRoute(job, job.workerRouting)).reason, 'Architect choice');
+ for (const routed of [job, s.get('jobs', s.get('changePipelines', planned.id)!.currentJobId)!]) {
+  assert.deepEqual(await resolveWorkerRoute(routed, routed.workerRouting), {
+   state: 'selected', provider: review.provider, ...chosen, reason: 'Architect choice'
+  });
+ }
 });
 
 test('dispatch and retries use only saved Auto policy, reviewAfter uses its own role, schedules stay legacy', { timeout: 30000 }, async () => {

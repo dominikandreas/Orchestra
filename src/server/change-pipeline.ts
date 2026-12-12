@@ -1,3 +1,5 @@
+import { THINKING_LEVELS } from '../shared/constants.js';
+import { workerEfforts } from '../shared/worker-models.js';
 import { workerRole, type RoutingPlan } from './worker-routing.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -13,12 +15,16 @@ export { PIPELINE_STAGES,PIPELINE_DECISIONS,adaptiveStagePrompt } from './pipeli
 export { RECOMMENDED_PIPELINE_MODEL } from './model-catalog.js';
 export type { PipelineStage,PipelineDecision } from './pipeline-stages.js';
 const stageEnum = z.enum(PIPELINE_STAGES);
-const thinkingEnum = z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh']);
-export const stageModelSchema = z.object({
-  connectionId: z.string().min(1).max(200).nullable().optional(),
-  model: z.string().min(1).max(200).nullable().optional(),
-  thinkingLevel: thinkingEnum.nullable().optional(),
-}).strict().refine(v=>Boolean(v.connectionId)===Boolean(v.model),'Set both connection and model, or inherit both');
+function modelForStage<const T extends readonly string[]>(efforts: T) {
+  return z.object({
+    connectionId: z.string().min(1).max(200).nullable().optional(),
+    model: z.string().min(1).max(200).nullable().optional(),
+    thinkingLevel: z.enum(efforts).nullable().optional(),
+  }).strict().refine(v => Boolean(v.connectionId) === Boolean(v.model), 'Set both connection and model, or inherit both');
+}
+export const stageModelSchema = modelForStage(THINKING_LEVELS);
+// Extended efforts apply to saved Auto plans, not to legacy defaults or Inherit.
+export const workerStageModelSchema = modelForStage(workerEfforts);
 const stageDefaultsSchema = z.object({
   stages: z.partialRecord(stageEnum, stageModelSchema).default({}),
 }).strict();
@@ -69,7 +75,7 @@ export type PipelineDependencies = {
 const settingsSchema = z.object({
   connectionId: z.string().min(1).max(200).nullable().optional(),
   model: z.string().min(1).max(200).nullable().optional(),
-  thinkingLevel: z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh']).optional(),
+  thinkingLevel: z.enum(THINKING_LEVELS).optional(),
   autonomy: z.enum(['approve', 'prepare', 'auto']).optional(),
   prompt: z.string().trim().max(20000).optional(),
   /** fixed: design → research → implement → review → test. adaptive: the agent picks each follow-up stage. */
@@ -79,6 +85,9 @@ const settingsSchema = z.object({
   maxRepairCycles: z.number().int().min(0).max(40).optional(),
   stages: z.partialRecord(stageEnum, stageModelSchema).optional(),
 }).strict();
+const workerSettingsSchema = settingsSchema.extend({
+  stages: z.partialRecord(stageEnum, workerStageModelSchema).optional(),
+});
 const activeStatuses = ['queued', 'running', 'awaiting_approval'];
 const restartable = ['stopped', 'ready', 'finished'];
 const instructions: Record<PipelineStage, string> = {
@@ -108,7 +117,7 @@ function pause(p: Row, reason: string, status = 'paused') {
 // never auto-merge (maybeAutoMerge excludes persisted changePipelines records,
 // including after the pipeline reaches ready).
 export function startChangePipeline(changeId: string, input: unknown, user: Row, lineage?: PipelineLineage) {
-  const settings = settingsSchema.parse(input ?? {});
+  const settings = (lineage?.workerPlan ? workerSettingsSchema : settingsSchema).parse(input ?? {});
   return transaction(() => {
     const { change, repo } = access(changeId, user);
     if (change.status !== 'open') throw Object.assign(Error('Change request is closed'), { statusCode: 400 });

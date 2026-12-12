@@ -322,6 +322,7 @@ export function registerProjectConversationRoutes(app: FastifyInstance) {
       const s = scope(req);
       access(s.userId, s.deviceId, s.projectId, true);
       const connections = await settingsCatalog(s.userId, s.projectId);
+      access(s.userId, s.deviceId, s.projectId, true);
       const fresh = projectConversationSession(s.userId, s.deviceId, s.projectId, s.changeId);
       return { settings: workerSettings(fresh.id), connections };
     });

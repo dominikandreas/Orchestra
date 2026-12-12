@@ -1,9 +1,11 @@
+import { THINKING_LEVELS } from './constants.js';
+
 export const workerPresets = {
   capable: 'Most capable',
   balanced: 'Balanced',
   economical: 'Fast & economical'
 } as const;
-export const workerEfforts = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+export const workerEfforts = [...THINKING_LEVELS, 'max'] as const;
 export type WorkerEffort = typeof workerEfforts[number];
 export type WorkerPair = { connectionId: string; model: string };
 export type WorkerChoice = WorkerPair & { thinkingLevel?: WorkerEffort };

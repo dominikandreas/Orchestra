@@ -52,11 +52,9 @@ function buildPreviewLink(
 
   if (previewUrl) {
     if (!sameOriginAllowed) {
-      let parsedRoot: URL | undefined;
-      try {
-        parsedRoot = new URL(root);
-      } catch {}
-      if (parsedRoot && new URL(previewUrl).origin === parsedRoot.origin) {
+      // Also guard the link's request-derived loopback base, which may use a
+      // forwarded local port not known to the installation-wide resolver.
+      if (new URL(previewUrl).origin === URL.parse(root)?.origin) {
         throw Object.assign(
           Error(SHARED_PREVIEW_COLLISION),
           { statusCode: 400 }

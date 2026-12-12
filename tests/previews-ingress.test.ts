@@ -814,7 +814,7 @@ test('preview settings authorize access, reject unsafe inputs and audit a canoni
   assert.equal(remote.statusCode,400);
   assert.match(remote.json().error,/ORCHESTRA_BASE_URL/);
   assert.equal((await putPreviewOrigin('http://localhost:5000',{host:'localhost:5000'})).statusCode,400);
-  for(const dashboard of ['https://preview.example.com:443/',`https://d-${'a'.repeat(32)}.preview.example.com`,`https://c-${'b'.repeat(32)}.preview.example.com.:8443`]){
+  for(const dashboard of ['https://preview.example.com:443/orchestra',`https://d-${'a'.repeat(32)}.preview.example.com`,`https://c-${'b'.repeat(32)}.preview.example.com.:8443`]){
    await withEnv({ORCHESTRA_BASE_URL:dashboard},async()=>{
     const collision=await putPreviewOrigin('https://preview.example.com');
     assert.equal(collision.statusCode,400);
@@ -933,6 +933,74 @@ test('saving and resetting update links, deployment and console HTTP/WS on the r
   });
  }finally{
   store.del('system','deploymentPreviews');
+  await closeServer(previewServer);
+ }
+});
+
+test('environment-only isolated previews accept a dashboard base URL with a path',async()=>{
+ const deployment=store.put('deployments',{repoId:repo.id,projectId:project.id,userId:user.id,status:'running',port:mockAppPort});
+ const previewServer=await startPreviewServer();
+ const port=(previewServer.address() as net.AddressInfo).port;
+ const baseOrigin=`https://preview.example.test:${port}`;
+ try{
+  await withEnv({...clearBaseEnv(),ORCHESTRA_BASE_URL:'https://dashboard.example.test/orchestra',RELAY_BASE_URL:undefined,ORCHESTRA_PREVIEW_BASE_URL:baseOrigin},async()=>{
+   assert.deepEqual((await readPreviewSettings()).json(),{savedBaseOrigin:null,effective:{mode:'origin',source:'environment',baseOrigin}});
+   const link=await app.inject({method:'POST',url:`/api/deployments/${deployment.id}/link`,headers:{authorization:`Bearer ${ownerToken}`}});
+   assert.equal(link.statusCode,200,link.body);
+   const url=new URL(link.json().url);
+   assert.equal(url.origin,`https://${origin.deploymentLabel(deployment.id)}.preview.example.test:${port}`);
+   assert.equal((await rawRequest(port,{host:url.host,path:url.pathname})).status,200);
+   const claim=await rawRequest(port,{host:url.host,path:'/__orchestra/claim',method:'POST',body:url.hash.slice(1),headers:{origin:url.origin}});
+   assert.equal(claim.status,200,claim.body);
+   const cookie=claim.headers['set-cookie']![0].split(';')[0];
+   assert.equal((await rawRequest(port,{host:url.host,headers:{cookie}})).status,200);
+   assert.match(await wsHandshake(port,url.host,cookie,url.origin),/101 Switching Protocols/);
+  });
+ }finally{
+  await closeServer(previewServer);
+ }
+});
+
+test('local shared fallback collisions fail closed across Settings, links, HTTP and WS unless explicitly opted in',async()=>{
+ const deployment=store.put('deployments',{repoId:repo.id,projectId:project.id,userId:user.id,status:'running',port:mockAppPort});
+ const previewServer=await startPreviewServer();
+ const port=(previewServer.address() as net.AddressInfo).port;
+ try{
+  for(const [host,dashboardPort] of [['127.0.0.1:4310',undefined],['[::1]:5432','5432']] as const){
+   const sharedOrigin=`http://${host}`;
+   const getLink=()=>app.inject({method:'POST',url:`/api/deployments/${deployment.id}/link`,headers:{authorization:`Bearer ${ownerToken}`,host}});
+   await withEnv({...clearBaseEnv(),ORCHESTRA_BASE_URL:undefined,RELAY_BASE_URL:undefined,PORT:dashboardPort,ORCHESTRA_PREVIEW_URL:sharedOrigin},async()=>{
+    // Issue a real legacy session while opted in so the blocked WS check cannot
+    // pass merely because it lacks valid credentials.
+    const cookie=await withEnv({RELAY_ALLOW_SAME_ORIGIN_PREVIEW:'1'},async()=>{
+     assert.deepEqual((await readPreviewSettings()).json().effective,{mode:'shared-sandbox',source:'environment'});
+     const reply=await getLink();
+     assert.equal(reply.statusCode,200,reply.body);
+     const url=new URL(reply.json().url);
+     assert.equal(url.origin,sharedOrigin);
+     assert.equal((await rawRequest(port,{host,path:'/open'})).status,200);
+     const claim=await rawRequest(port,{host,path:'/claim',method:'POST',body:url.hash.slice(1)});
+     assert.equal(claim.status,200,claim.body);
+     const session=claim.headers['set-cookie']!.find(c=>c.startsWith('relay_deployment='))!.split(';')[0];
+     assert.equal((await rawRequest(port,{host,headers:{cookie:session}})).status,200);
+     assert.match(await wsHandshake(port,host,session,sharedOrigin),/101 Switching Protocols/);
+     return session;
+    });
+
+    const {effective}=(await readPreviewSettings()).json();
+    assert.equal(effective.mode,'invalid');
+    assert.equal(effective.source,'environment');
+    assert.match(effective.error,/separate origin/);
+    const link=await getLink();
+    assert.equal(link.statusCode,400);
+    assert.equal(link.json().error,effective.error);
+    const http=await rawRequest(port,{host,headers:{cookie}});
+    assert.equal(http.status,503);
+    assert.match(http.body,/separate origin/);
+    assert.equal(await wsHandshake(port,host,cookie,sharedOrigin),'');
+   });
+  }
+ }finally{
   await closeServer(previewServer);
  }
 });

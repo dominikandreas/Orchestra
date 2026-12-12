@@ -14,27 +14,38 @@ type EffectivePreviewConfig =
   | (Exclude<PreviewOriginConfig, { mode: 'legacy' }> & { source: 'settings' | 'environment' })
   | { mode: 'legacy'; sharedUrl?: string; sameOriginAllowed: boolean };
 
-// Like external link generation, trust a configured public dashboard URL, not
-// an arbitrary Host or X-Forwarded-Host. Restrict the local exception to literals.
-function parseDashboardOrigin(raw: string): URL | undefined {
-  const match = /^https?:\/\/(?:[a-z0-9.-]+|\[[a-f0-9:]+\])(?::(\d{1,5}))?\/?$/i.exec(raw);
-  if (!match || match[0] !== raw || (match[1] !== undefined && (Number(match[1]) < 1 || Number(match[1]) > 65535))) return;
-  try { return new URL(raw); } catch { return; }
+function parseDashboardUrl(raw: string): URL | undefined {
+  const url = URL.parse(raw);
+  return url && (url.protocol === 'http:' || url.protocol === 'https:') && url.port !== '0' ? url : undefined;
+}
+
+// Dashboard base URLs may include a path; separation compares their origins.
+// Local candidates come from the dashboard listener, not request headers.
+function dashboardOrigins() {
+  const scheme = tlsCertPath() ? 'https' : 'http';
+  const configured = process.env.ORCHESTRA_BASE_URL || process.env.RELAY_BASE_URL;
+  const dashboard = configured ? parseDashboardUrl(configured) : undefined;
+  const port = Number(process.env.PORT || 4310);
+  const origins = dashboard ? [dashboard] : [];
+  if (Number.isInteger(port) && port > 0 && port <= 65535) {
+    for (const host of ['localhost', '127.0.0.1', '[::1]']) {
+      origins.push(new URL(`${scheme}://${host}:${port}`));
+    }
+  }
+  return { scheme, configured, dashboard, origins };
 }
 
 function dashboardSeparationError(cfg: IsolatedConfig, savingFromHost?: { host: unknown }): string | undefined {
-  const scheme = tlsCertPath() ? 'https' : 'http';
-  const configured = process.env.ORCHESTRA_BASE_URL || process.env.RELAY_BASE_URL;
-  const dashboard = configured ? parseDashboardOrigin(configured.trim()) : undefined;
+  const { scheme, configured, dashboard, origins } = dashboardOrigins();
+  // When saving without a public URL, only trust literal loopback Host values.
   const host = savingFromHost?.host;
   const local = !configured && typeof host === 'string' && /^(?:localhost|127\.0\.0\.1|\[::1\])(?::[1-9]\d{0,4})?$/i.test(host)
-    ? parseDashboardOrigin(`${scheme}://${host}`) : undefined;
+    ? parseDashboardUrl(`${scheme}://${host}`) : undefined;
   if ((configured && !dashboard) || (savingFromHost && !dashboard && !local)) {
     return 'Configure ORCHESTRA_BASE_URL as the public dashboard origin before configuring Deployment Previews remotely.';
   }
-  const localDefault = parseDashboardOrigin(`${scheme}://localhost:${process.env.PORT || 4310}`);
-  for (const candidate of [dashboard, localDefault, local]) {
-    if (!candidate) continue;
+  if (local) origins.push(local);
+  for (const candidate of origins) {
     const hostname = candidate.hostname.replace(/\.$/, '');
     const dashboardPort = Number(candidate.port || (candidate.protocol === 'https:' ? 443 : 80));
     const previewPort = cfg.port ?? (cfg.secure ? 443 : 80);
@@ -66,9 +77,7 @@ function resolveEffectivePreviewConfig(stored: ReturnType<typeof get>): Effectiv
     try {
       const u = new URL(sharedUrl);
       if (u.protocol !== 'http:' && u.protocol !== 'https:') throw Error();
-      const dashboardUrl = process.env.ORCHESTRA_BASE_URL || process.env.RELAY_BASE_URL;
-      const dashboard = dashboardUrl && URL.parse(dashboardUrl);
-      if (!sameOriginAllowed && dashboard && u.origin === dashboard.origin) {
+      if (!sameOriginAllowed && dashboardOrigins().origins.some(dashboard => u.origin === dashboard.origin)) {
         return { mode: 'invalid', source, error: SHARED_PREVIEW_COLLISION };
       }
     } catch {

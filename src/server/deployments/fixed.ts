@@ -4,6 +4,7 @@ import { effectivePreviewConfig, type FixedPreviewConfig } from '../deployment-p
 import { ISOLATED_PATH_PREFIX } from '../preview-origin.js';
 import { canProject, del, get, hash, put, token, transaction, type Row } from '../store.js';
 import { DOCKER_CONTAINER_ID, UUID_REGEX, touchDeploymentLastUsed } from './lifecycle.js';
+import { createFixedRelayPool } from './fixed-admission.js';
 import { openFixedTransport } from './fixed-transport.js';
 
 const OPEN = `${ISOLATED_PATH_PREFIX}/fixed/open`;
@@ -13,6 +14,7 @@ const SECRET = /^[\w-]{43}$/;
 const WORKLOAD_PATH = /^\/__orchestra_workload\/([\w-]{43})(\/[a-zA-Z0-9._~/-]*)$/;
 const GRANT_MS = 60_000;
 const ACCESS_MS = 15 * 60_000;
+const relays = createFixedRelayPool();
 
 // Deliberately disjoint from the legacy cookie flow: no legacy `hash` or `claimed`
 // fields. The digest-keyed records use the existing preview expiry/removal cleanup.
@@ -140,11 +142,16 @@ async function proxy(res: http.ServerResponse, cfg: FixedPreviewConfig,
   const disconnect = new AbortController();
   const abort = () => disconnect.abort();
   const deadline = Math.min(expires, Date.now() + 60_000);
-  const upstream = openFixedTransport(target.containerId, target.containerPort, method, upstreamPath, deadline, disconnect.signal);
+  if (res.destroyed) return;
+  const lease = relays.start(target.id, () =>
+    openFixedTransport(target.containerId, target.containerPort, method, upstreamPath, deadline, disconnect.signal));
+  if (!lease) return sendText(res, 503, 'Fixed-host preview is busy. Try again shortly.');
+  const upstream = lease.transport;
   const timer = setTimeout(abort, Math.max(0, deadline - Date.now()));
   const onClose = () => { if (!res.writableFinished) abort(); };
   res.once('close', onClose);
   try {
+    touchDeploymentLastUsed(target);
     const incoming = await upstream.response();
     upstream.checkDeadline();
     const mime = incoming.contentType.split(';')[0].trim().toLowerCase();
@@ -159,7 +166,9 @@ async function proxy(res: http.ServerResponse, cfg: FixedPreviewConfig,
   } finally {
     clearTimeout(timer);
     res.off('close', onClose);
-    upstream.close();
+    // Respond to HTTP failures without waiting for cleanup. If reaping cannot
+    // be confirmed, the slot deliberately remains charged (fail closed).
+    void lease.close().catch(() => {});
   }
 }
 
@@ -210,7 +219,6 @@ export async function handleFixedPreview(req: http.IncomingMessage, res: http.Se
     if (!dest || (!frame && !cors && !asset)) return sendText(res, 403, 'Unsupported preview request context.');
     const valid = validRecord(cfg, raw, 'fixed-access');
     if (!valid) return sendText(res, 401, 'Unauthorized or expired.');
-    touchDeploymentLastUsed(valid.target);
     await proxy(res, cfg, valid.target, req.method, valid.g.expires, raw, path + query, dest, cors);
   } catch {
     if (!res.headersSent && !res.destroyed) sendText(res, 502, 'Preview unavailable.');

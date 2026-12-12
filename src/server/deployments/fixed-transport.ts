@@ -4,8 +4,11 @@
 const relay = `
 import http from 'node:http';
 import { pipeline } from 'node:stream/promises';
-const [port, method, path, budget] = process.argv.slice(1);
-const timer = setTimeout(() => process.exit(1), Number(budget));
+const [port, method, path, deadline] = process.argv.slice(1);
+const remaining = Number(deadline) - Date.now();
+// An exec queued in Docker must not start upstream work after its deadline.
+if (!Number.isFinite(remaining) || remaining <= 0) process.exit(1);
+const timer = setTimeout(() => process.exit(1), remaining);
 const req = http.request({ hostname: '127.0.0.1', port: Number(port), method, path, agent: false }, async res => {
   const metadata = JSON.stringify([res.statusCode, res.headers['content-type'] ?? null, res.headers['content-encoding'] ?? null]);
   if (metadata.length > 1024) process.exit(1);
@@ -21,20 +24,32 @@ req.end();
 `;
 
 export function openFixedTransport(containerId: string, port: number, method: 'GET' | 'HEAD', path: string, deadline: number, signal: AbortSignal) {
-  const budget = deadline - Date.now();
-  if (budget <= 0 || signal.aborted) throw Error('Preview request expired');
+  if (Date.now() >= deadline || signal.aborted) throw Error('Preview request expired');
   // Use the immutable ID returned by docker run, not the reusable name, host
   // port, or container IP. Docker exec either enters THAT container or fails.
   const child = Bun.spawn(['docker', 'exec', '--workdir', '/', containerId, 'bun', '--no-env-file', '-e', relay,
-    String(port), method, path, String(budget)], { stdin: 'ignore', stdout: 'pipe', stderr: 'ignore', env: process.env });
+    String(port), method, path, String(deadline)], { stdin: 'ignore', stdout: 'pipe', stderr: 'ignore', env: process.env });
   const reader = child.stdout.getReader();
-  const exited = child.exited.catch(() => 1);
-  const stop = () => { child.kill(); void reader.cancel().catch(() => {}); };
-  signal.addEventListener('abort', stop, { once: true });
-  const close = () => {
+  let reaped = false;
+  const exited = child.exited.then(code => { reaped = true; return code; });
+  let cleanup: Promise<void> | undefined;
+  const close = () => cleanup ??= (async () => {
     signal.removeEventListener('abort', stop);
-    stop();
-  };
+    if (!reaped) {
+      try { child.kill('SIGKILL'); } catch { /* still wait for exit */ }
+    }
+    await reader.cancel().catch(() => {});
+    const code = await exited;
+    // Killing/reaping the attached CLI does not prove that the in-container
+    // exec stopped. Only normal completion lets us reuse the slot early. On
+    // unconfirmed exit, reserve it through the relay's own absolute deadline.
+    if (code !== 0 && deadline > Date.now()) {
+      await new Promise<void>(resolve => setTimeout(resolve, deadline - Date.now()).unref());
+    }
+  })();
+  const stop = () => { void close().catch(() => {}); };
+  signal.addEventListener('abort', stop, { once: true });
+  void exited.catch(stop);
   const checkDeadline = () => {
     if (Date.now() >= deadline || signal.aborted) throw Error('Preview request expired');
   };

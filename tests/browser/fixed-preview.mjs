@@ -49,17 +49,21 @@ async function run() {
   // The fake CLI cannot resolve names or fall back to a published host port.
   const routesFile = join(dir, 'containers.json');
   const routes = {};
+  const relayLog = join(dir, 'relay-starts');
+  const relayStarts = () => readFileSync(relayLog, 'utf8').trim().split('\n');
+  const held = new Map();
   const saveRoutes = () => writeFileSync(routesFile, JSON.stringify(routes));
   const addContainer = (id, port) => { routes[id] = port; saveRoutes(); };
   const bin = join(dir, 'bin');
   mkdirSync(bin);
   process.env.PATH = bin + ':' + process.env.PATH;
   writeFileSync(join(bin, 'docker'), `#!${process.execPath}
+import { appendFileSync } from 'node:fs';
 const [command, flag, workdir, id, exe, envFlag, evalFlag, script, containerPort, ...args] = process.argv.slice(2);
+appendFileSync(${JSON.stringify(relayLog)}, id + ' ' + process.pid + '\\n');
 const routes = await Bun.file(${JSON.stringify(routesFile)}).json();
 if (command !== 'exec' || flag !== '--workdir' || workdir !== '/' || exe !== 'bun' || containerPort !== '5173' || !routes[id]) process.exit(1);
 const child = Bun.spawn([process.execPath, envFlag, evalFlag, script, String(routes[id]), ...args], { stdout: 'inherit', stderr: 'inherit' });
-process.on('SIGTERM', () => child.kill());
 process.exit(await child.exited);
 `, { mode: 0o755 });
 
@@ -109,6 +113,11 @@ canvas.addEventListener('dblclick', async () => { await report('navigation', tru
         res.writeHead(200, { 'content-type': 'text/javascript' }); res.end("export function paint(ctx) {ctx.fillStyle = '#ff0000'; ctx.fillRect(0,0,1,1);}");
       } else if (req.url === '/data' || req.url?.startsWith('/result?')) {
         res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ deployment: name }));
+      } else if (req.url?.startsWith('/hold?')) {
+        held.set(req.url, res);
+        res.once('close', () => held.delete(req.url));
+        res.writeHead(200, { 'content-type': 'text/plain' });
+        res.write('ready\n');
       } else if (req.url === '/stream') {
         res.writeHead(200, { 'content-type': 'text/plain' });
         res.write('tick\n');
@@ -271,6 +280,70 @@ canvas.addEventListener('dblclick', async () => { await report('navigation', tru
     assert.equal(streamed.complete, false, 'stream was cut off before upstream completion');
     assert.ok(streamed.at >= deadline - 100 && streamed.at < deadline + 1500, 'stream closed at capability expiry');
     assert.equal((await wire(streamCap + 'data', 'GET', cors)).status, 401);
+    // Keep eight relays busy at headers/body, not just pending HTTP requests.
+    // Use two capabilities for the same deployment to verify the shared budget.
+    const budget = await deploy('budget', 'e'.repeat(64));
+    const budgetCap = (await exchange(await fresh(budget.row.id))).text;
+    const shortBudgetCap = (await exchange(await fresh(budget.row.id))).text;
+    const clients = [];
+    async function hold(cap, key) {
+      const ready = Promise.withResolvers();
+      const done = Promise.withResolvers();
+      const req = https.request({ host: '127.0.0.1', port: preview.address().port, ca: readFileSync(cert),
+        servername: 'preview.test', path: cap + 'hold?' + key, headers: { Host: host, ...cors } }, res => {
+        res.once('data', () => ready.resolve(res.statusCode));
+        res.on('error', () => {});
+        res.on('close', done.resolve);
+      });
+      req.on('error', ready.reject);
+      clients.push(req);
+      req.end();
+      assert.equal(await ready.promise, 200);
+      return { req, done: done.promise };
+    }
+    async function recovered() {
+      for (let i = 0; i < 80; i++) {
+        const result = await wire(budgetCap + 'data', 'GET', cors);
+        if (result.status !== 503) return result.status;
+        await Bun.sleep(50);
+      }
+      throw Error('Saturated deployment did not recover its relay capacity');
+    }
+    try {
+      const long = await Promise.all(Array.from({ length: 7 }, (_, i) => hold(budgetCap, i)));
+      const shortDeadline = Date.now() + 3000;
+      store.put('previewGrants', { id: grantId(shortBudgetCap.split('/')[2]), expires: shortDeadline });
+      const short = await hold(shortBudgetCap, 'short');
+      const saturated = relayStarts();
+      const shortCliPid = Number(saturated.at(-1).split(' ')[1]);
+      assert.equal((await wire(budgetCap + 'data', 'GET', cors)).status, 503);
+      assert.deepEqual(relayStarts(), saturated, 'excess request must not launch Docker');
+      assert.equal((await wire(replacementCap + 'data', 'GET', cors)).status, 200, 'a peer has its own budget');
+      short.req.destroy();
+      await short.done;
+      for (;;) {
+        try { process.kill(shortCliPid, 0); }
+        catch (error) { if (error.code === 'ESRCH') break; throw error; }
+        assert.ok(Date.now() < shortDeadline, 'disconnected Docker CLI was not reaped before expiry');
+        await Bun.sleep(10);
+      }
+      assert.ok(held.has('/hold?short'), 'the mocked container relay can outlive its CLI');
+      assert.equal((await wire(budgetCap + 'data', 'GET', cors)).status, 503, 'disconnect does not immediately recycle an unconfirmed exec');
+      assert.equal(await recovered(), 200, 'capacity returns after the disconnected relay deadline');
+      const again = await hold(budgetCap, 'again');
+      assert.equal((await wire(budgetCap + 'data', 'GET', cors)).status, 503);
+      held.get('/hold?0').end();
+      await long[0].done;
+      assert.equal(await recovered(), 200, 'capacity also returns after normal relay exit');
+      held.get('/hold?again').end();
+      await again.done;
+      for (let i = 1; i < long.length; i++) held.get('/hold?' + i).end();
+      await Promise.all(long.map(client => client.done));
+    } finally {
+      for (const response of held.values()) response.end();
+      for (const req of clients) req.destroy();
+    }
+    console.log('PASS: fixed relay saturation sheds work before Docker exec and recovers after disconnect/deadline and normal exit');
     const oldInstance = await fresh(da.id);
     store.put('deployments', { id: da.id, previewInstance: randomUUID() });
     assert.equal((await exchange(oldInstance)).status, 401);

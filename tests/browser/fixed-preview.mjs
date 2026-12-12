@@ -45,27 +45,69 @@ async function run() {
   const requests = [];
   let peerPath, protectedGrant, chrome;
 
-  // Model Docker's immutable-ID lookup but run the production Bun HTTP relay.
-  // The fake CLI cannot resolve names or fall back to a published host port.
-  const routesFile = join(dir, 'containers.json');
-  const routes = {};
-  const relayLog = join(dir, 'relay-starts');
-  const relayStarts = () => readFileSync(relayLog, 'utf8').trim().split('\n');
+  // Model the Docker Engine Unix API; actually run the production Bun relay.
+  const routes = new Map();
+  const attempts = [];
+  const execs = new Map();
   const held = new Map();
-  const saveRoutes = () => writeFileSync(routesFile, JSON.stringify(routes));
-  const addContainer = (id, port) => { routes[id] = port; saveRoutes(); };
-  const bin = join(dir, 'bin');
-  mkdirSync(bin);
-  process.env.PATH = bin + ':' + process.env.PATH;
-  writeFileSync(join(bin, 'docker'), `#!${process.execPath}
-import { appendFileSync } from 'node:fs';
-const [command, flag, workdir, id, exe, envFlag, evalFlag, script, containerPort, ...args] = process.argv.slice(2);
-appendFileSync(${JSON.stringify(relayLog)}, id + ' ' + process.pid + '\\n');
-const routes = await Bun.file(${JSON.stringify(routesFile)}).json();
-if (command !== 'exec' || flag !== '--workdir' || workdir !== '/' || exe !== 'bun' || containerPort !== '5173' || !routes[id]) process.exit(1);
-const child = Bun.spawn([process.execPath, envFlag, evalFlag, script, String(routes[id]), ...args], { stdout: 'inherit', stderr: 'inherit' });
-process.exit(await child.exited);
-`, { mode: 0o755 });
+  const addContainer = (id, port) => routes.set(id, port);
+  const socketPath = join(dir, 'engine.sock');
+  process.env.DOCKER_HOST = 'unix://' + socketPath;
+  delete process.env.DOCKER_CONTEXT;
+  const engine = http.createServer(async (req, res) => {
+    const [, type, id, action] = req.url.split('/').slice(1);
+    const send = (status, data) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(data));
+    if (type === 'containers' && !routes.has(id)) return send(404, { message: 'No such container: ' + id });
+    if (type === 'containers' && action === 'json') return send(200, { Id: id });
+    if (type === 'containers' && action === 'exec') {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      const spec = JSON.parse(body);
+      assert.equal(spec.WorkingDir, '/');
+      assert.deepEqual(spec.Cmd.slice(0, 3), ['bun', '--no-env-file', '-e']);
+      assert.equal(spec.Cmd[4], '5173');
+      const execId = createHash('sha256').update(randomUUID()).digest('hex');
+      attempts.push(id);
+      execs.set(execId, { id, cmd: spec.Cmd, code: null, child: null });
+      return send(201, { Id: execId });
+    }
+    const exec = execs.get(id);
+    if (type === 'exec' && action === 'json' && exec && routes.has(exec.id)) {
+      return send(200, { ID: id, ContainerID: exec.id,
+        ExitCode: exec.attachFailed ? 126 : exec.code, Running: !exec.attachFailed && !!exec.child && exec.code === null });
+    }
+    return send(404, { message: 'No such exec' });
+  });
+  engine.on('upgrade', (req, socket) => {
+    const id = /^\/v1\.44\/exec\/([a-f0-9]{64})\/start$/.exec(req.url)?.[1];
+    const exec = execs.get(id);
+    assert.ok(exec && routes.has(exec.id) && !exec.child);
+    assert.equal(req.headers.upgrade, 'tcp');
+    socket.write('HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n');
+    const args = exec.cmd.slice(1);
+    args[3] = String(routes.get(exec.id));
+    // Model a workload that delays its in-container deadline independently
+    // of the daemon's attach connection and the server's HTTP deadline.
+    if (args[5] === '/hold?short') args[6] = String(Date.now() + 30_000);
+    const child = exec.child = Bun.spawn([process.execPath, ...args], { stdout: 'pipe', stderr: 'ignore' });
+    void child.exited.then(code => { exec.code = code; });
+    void (async () => {
+      try {
+        for await (const bytes of child.stdout) {
+          if (socket.destroyed) continue;
+          const frame = Buffer.alloc(8);
+          frame[0] = 1;
+          frame.writeUInt32BE(bytes.length, 4);
+          socket.write(Buffer.concat([frame, bytes]));
+        }
+        socket.end();
+      } catch { socket.destroy(); }
+    })();
+    socket.on('error', () => socket.destroy());
+  });
+  resources.push(engine);
+  engine.listen(socketPath);
+  await once(engine, 'listening');
 
   function upstream(name, port = 0) {
     const s = http.createServer((req, res) => {
@@ -206,7 +248,7 @@ canvas.addEventListener('dblclick', async () => { await report('navigation', tru
     const retiredCap = (await exchange(secret(retiredLink.json().url))).text;
     assert.deepEqual(JSON.parse((await wire(retiredCap + 'data', 'GET', cors)).text), { deployment: 'retired' });
     await new Promise(resolve => retired.server.close(resolve));
-    delete routes[retired.row.containerId];
+    routes.delete(retired.row.containerId);
     const replacement = await upstream('replacement', retired.row.port);
     const replacementId = 'd'.repeat(64);
     addContainer(replacementId, replacement.address().port);
@@ -314,22 +356,21 @@ canvas.addEventListener('dblclick', async () => { await report('navigation', tru
       const shortDeadline = Date.now() + 3000;
       store.put('previewGrants', { id: grantId(shortBudgetCap.split('/')[2]), expires: shortDeadline });
       const short = await hold(shortBudgetCap, 'short');
-      const saturated = relayStarts();
-      const shortCliPid = Number(saturated.at(-1).split(' ')[1]);
+      const saturated = [...attempts];
       assert.equal((await wire(budgetCap + 'data', 'GET', cors)).status, 503);
-      assert.deepEqual(relayStarts(), saturated, 'excess request must not launch Docker');
+      assert.deepEqual(attempts, saturated, 'excess request must not contact Docker');
       assert.equal((await wire(replacementCap + 'data', 'GET', cors)).status, 200, 'a peer has its own budget');
+      const shortExec = [...execs.values()].find(exec => exec.cmd[6] === '/hold?short');
+      assert.ok(shortExec);
+      shortExec.attachFailed = true; // Moby may report a synthetic 126 while the process is still alive.
       short.req.destroy();
       await short.done;
-      for (;;) {
-        try { process.kill(shortCliPid, 0); }
-        catch (error) { if (error.code === 'ESRCH') break; throw error; }
-        assert.ok(Date.now() < shortDeadline, 'disconnected Docker CLI was not reaped before expiry');
-        await Bun.sleep(10);
-      }
-      assert.ok(held.has('/hold?short'), 'the mocked container relay can outlive its CLI');
-      assert.equal((await wire(budgetCap + 'data', 'GET', cors)).status, 503, 'disconnect does not immediately recycle an unconfirmed exec');
-      assert.equal(await recovered(), 200, 'capacity returns after the disconnected relay deadline');
+      await Bun.sleep(Math.max(0, shortDeadline - Date.now()) + 150);
+      assert.ok(held.has('/hold?short'), 'the exec survived HTTP disconnect and expiry');
+      assert.equal((await wire(budgetCap + 'data', 'GET', cors)).status, 503, 'elapsed deadline is not proof of exit');
+      shortExec.attachFailed = false;
+      held.get('/hold?short').end();
+      assert.equal(await recovered(), 200, 'capacity returns after the daemon confirms exit');
       const again = await hold(budgetCap, 'again');
       assert.equal((await wire(budgetCap + 'data', 'GET', cors)).status, 503);
       held.get('/hold?0').end();
@@ -343,7 +384,7 @@ canvas.addEventListener('dblclick', async () => { await report('navigation', tru
       for (const response of held.values()) response.end();
       for (const req of clients) req.destroy();
     }
-    console.log('PASS: fixed relay saturation sheds work before Docker exec and recovers after disconnect/deadline and normal exit');
+    console.log('PASS: fixed relay saturation sheds work before Docker exec and waits for Docker-confirmed exit to recover');
     const oldInstance = await fresh(da.id);
     store.put('deployments', { id: da.id, previewInstance: randomUUID() });
     assert.equal((await exchange(oldInstance)).status, 401);
@@ -475,6 +516,7 @@ canvas.addEventListener('dblclick', async () => { await report('navigation', tru
     } finally { for (const ws of tabs) ws.close(); }
   } finally {
     if (chrome?.exitCode === null) { chrome.kill(); await once(chrome, 'exit'); }
+    for (const exec of execs.values()) if (exec.code === null) exec.child?.kill();
     for (const server of resources) { server.closeAllConnections(); server.close(); }
     store.db.close();
   }

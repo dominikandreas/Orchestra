@@ -1,3 +1,5 @@
+import { openDockerExec } from './fixed-docker.js';
+
 // Executed inside the selected container, never in the host network namespace.
 // A single request gets a bounded JSON metadata line followed by the decoded body.
 // No shell, browser headers, or capability are passed to the container.
@@ -25,39 +27,18 @@ req.end();
 
 export function openFixedTransport(containerId: string, port: number, method: 'GET' | 'HEAD', path: string, deadline: number, signal: AbortSignal) {
   if (Date.now() >= deadline || signal.aborted) throw Error('Preview request expired');
-  // Use the immutable ID returned by docker run, not the reusable name, host
-  // port, or container IP. Docker exec either enters THAT container or fails.
-  const child = Bun.spawn(['docker', 'exec', '--workdir', '/', containerId, 'bun', '--no-env-file', '-e', relay,
-    String(port), method, path, String(deadline)], { stdin: 'ignore', stdout: 'pipe', stderr: 'ignore', env: process.env });
-  const reader = child.stdout.getReader();
-  let reaped = false;
-  const exited = child.exited.then(code => { reaped = true; return code; });
-  let cleanup: Promise<void> | undefined;
-  const close = () => cleanup ??= (async () => {
-    signal.removeEventListener('abort', stop);
-    if (!reaped) {
-      try { child.kill('SIGKILL'); } catch { /* still wait for exit */ }
-    }
-    await reader.cancel().catch(() => {});
-    const code = await exited;
-    // Killing/reaping the attached CLI does not prove that the in-container
-    // exec stopped. Only normal completion lets us reuse the slot early. On
-    // unconfirmed exit, reserve it through the relay's own absolute deadline.
-    if (code !== 0 && deadline > Date.now()) {
-      await new Promise<void>(resolve => setTimeout(resolve, deadline - Date.now()).unref());
-    }
-  })();
-  const stop = () => { void close().catch(() => {}); };
-  signal.addEventListener('abort', stop, { once: true });
-  void exited.catch(stop);
+  // Bind to the immutable Docker ID, never a reusable name or host port.
+  const exec = openDockerExec(containerId,
+    ['bun', '--no-env-file', '-e', relay, String(port), method, path, String(deadline)], signal);
   const checkDeadline = () => {
     if (Date.now() >= deadline || signal.aborted) throw Error('Preview request expired');
   };
 
   async function response() {
+    const reader = (await exec.attached)[Symbol.asyncIterator]();
     let header = Buffer.alloc(0);
     while (true) {
-      const { done, value } = await reader.read();
+      const { done, value } = await reader.next();
       checkDeadline();
       if (done) throw Error('Preview transport unavailable');
       const chunk = Buffer.from(value);
@@ -73,16 +54,16 @@ export function openFixedTransport(containerId: string, port: number, method: 'G
         checkDeadline();
         if (newline + 1 < chunk.length) yield chunk.subarray(newline + 1);
         while (true) {
-          const next = await reader.read();
+          const next = await reader.next();
           checkDeadline();
           if (next.done) break;
           yield next.value;
         }
-        if (await exited !== 0) throw Error('Preview transport interrupted');
+        if (await exec.exitCode() !== 0) throw Error('Preview transport interrupted');
         checkDeadline();
       }
       return { status: meta[0], contentType: meta[1], encoding: meta[2] as string | null, body: body() };
     }
   }
-  return { response, close, checkDeadline };
+  return { response, close: exec.close, checkDeadline };
 }

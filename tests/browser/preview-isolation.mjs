@@ -143,8 +143,8 @@ process.env.RELAY_PREVIEW_PORT = String(previewPort);
 const previewServer = serveDeployments('127.0.0.1');
 await new Promise((resolve) => previewServer.once('listening', resolve));
 
-const linkA = deploymentLink(depA, user.id, dashboardOrigin);
-const linkB = deploymentLink(depB, user.id, dashboardOrigin);
+const linkA = deploymentLink(depA, user.id);
+const linkB = deploymentLink(depB, user.id);
 const originA = new URL(linkA).origin;
 const originB = new URL(linkB).origin;
 console.log(`dashboard ${dashboardOrigin}\noriginA ${originA}\noriginB ${originB}`);

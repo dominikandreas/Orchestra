@@ -1,4 +1,5 @@
 import type http from 'node:http';
+import { tlsCertPath } from './env.js';
 import { MAX_PREVIEW_BASE_ORIGIN_LENGTH } from '../shared/deployment-preview-settings.js';
 
 /**
@@ -34,9 +35,10 @@ export type PreviewOriginConfig =
       baseOrigin: string;
       secure: boolean;
     }
-  | { mode: 'legacy' }
+  | { mode: 'unconfigured' }
   | { mode: 'invalid'; error: string };
 
+// Preserve precedence for the explicit preview BASE_URL and BASE_DOMAIN aliases.
 function env(name: string): string {
   return (process.env[`RELAY_${name}`] || process.env[`ORCHESTRA_${name}`] || '').trim();
 }
@@ -50,23 +52,8 @@ export function isValidPreviewHostname(hostname: string): boolean {
   return true;
 }
 
-function isLoopbackName(hostname: string): boolean {
-  return hostname === 'localhost' || hostname.endsWith('.localhost');
-}
-
-function build(scheme: 'http' | 'https', hostname: string, port: number | undefined): Exclude<PreviewOriginConfig, { mode: 'legacy' }> {
-  if (!isValidPreviewHostname(hostname)) {
-    return { mode: 'invalid', error: 'Invalid preview base domain: it must be a DNS name (not an IP address) made of lowercase letters, digits and hyphens.' };
-  }
-  if (port !== undefined && !(Number.isInteger(port) && port >= 1 && port <= 65535)) {
-    return { mode: 'invalid', error: 'Invalid preview base port.' };
-  }
-  const suffix = port === undefined ? hostname : `${hostname}:${port}`;
-  return { mode: 'origin', scheme, hostname, port, suffix, baseOrigin: `${scheme}://${suffix}`, secure: scheme === 'https' };
-}
-
 /** Parse an explicit public preview origin before URL normalization can hide invalid syntax. */
-export function parsePreviewBaseOrigin(input: unknown): Exclude<PreviewOriginConfig, { mode: 'legacy' }> {
+export function parsePreviewBaseOrigin(input: unknown): Exclude<PreviewOriginConfig, { mode: 'unconfigured' }> {
   const invalid = { mode: 'invalid', error: 'Preview base origin must be an HTTP(S) URL with a DNS hostname and optional port, without credentials, path, query or fragment.' } as const;
   if (typeof input !== 'string' || input.length > MAX_PREVIEW_BASE_ORIGIN_LENGTH || /[\x00-\x1f\x7f]/.test(input)) return invalid;
   const raw = input.trim();
@@ -76,9 +63,12 @@ export function parsePreviewBaseOrigin(input: unknown): Exclude<PreviewOriginCon
   try {
     const u = new URL(raw);
     // URL also normalizes default ports and alternate IP spellings.
-    return isValidPreviewHostname(u.hostname)
-      ? build(u.protocol === 'https:' ? 'https' : 'http', u.hostname, u.port ? Number(u.port) : undefined)
-      : invalid;
+    if (!isValidPreviewHostname(u.hostname)) return invalid;
+    const secure = u.protocol === 'https:';
+    return {
+      mode: 'origin', scheme: secure ? 'https' : 'http', hostname: u.hostname,
+      port: u.port ? Number(u.port) : undefined, suffix: u.host, baseOrigin: u.origin, secure
+    };
   } catch {
     return invalid;
   }
@@ -92,10 +82,7 @@ export function parsePreviewBaseOrigin(input: unknown): Exclude<PreviewOriginCon
  *    `http://localhost:4311`): scheme, wildcard base host and optional port.
  *  - `ORCHESTRA_PREVIEW_BASE_DOMAIN` (e.g. `preview.example.com`, `*.preview.example.com`,
  *    `localhost:4311`): scheme is https when a TLS certificate is configured, else http.
- *    For `localhost` / `*.localhost` without a port the preview port is used.
- *  - Legacy `ORCHESTRA_PREVIEW_URL` is promoted to a base only when its host is
- *    `localhost` or `*.localhost` (which browsers resolve without DNS). Any other legacy
- *    URL stays the single shared preview origin with the restrictive sandbox fallback.
+ *    Omitting the public port uses the scheme default, not the listener port.
  */
 export function previewOriginConfig(): PreviewOriginConfig {
   const baseUrl = env('PREVIEW_BASE_URL');
@@ -103,21 +90,12 @@ export function previewOriginConfig(): PreviewOriginConfig {
   if (baseUrl) return parsePreviewBaseOrigin(baseUrl);
   if (baseDomain) {
     const m = baseDomain.replace(/^\*\./, '').match(/^([^:]+)(?::(\d{1,5}))?$/);
-    if (!m || m[1] !== m[1].toLowerCase()) return { mode: 'invalid', error: 'Invalid preview base domain: expected a DNS name and optional port.' };
-    let port = m[2] ? Number(m[2]) : undefined;
-    if (port === undefined && isLoopbackName(m[1])) port = Number(env('PREVIEW_PORT') || 4311);
-    return build(env('TLS_CERT') ? 'https' : 'http', m[1], port);
+    if (!m || !isValidPreviewHostname(m[1])) return { mode: 'invalid', error: 'Invalid preview base domain: expected a DNS name and optional port.' };
+    if (m[2] && !(Number(m[2]) >= 1 && Number(m[2]) <= 65535)) return { mode: 'invalid', error: 'Invalid preview base port.' };
+    const cfg = parsePreviewBaseOrigin(`${tlsCertPath() ? 'https' : 'http'}://${m[1]}${m[2] ? `:${m[2]}` : ''}`);
+    return cfg.mode === 'origin' ? cfg : { mode: 'invalid', error: 'Invalid preview base domain: expected a DNS name and optional port.' };
   }
-  const legacy = env('PREVIEW_URL');
-  if (legacy) {
-    try {
-      const u = new URL(legacy);
-      if (['http:', 'https:'].includes(u.protocol) && isLoopbackName(u.hostname)) {
-        return build(u.protocol === 'https:' ? 'https' : 'http', u.hostname, u.port ? Number(u.port) : undefined);
-      }
-    } catch {}
-  }
-  return { mode: 'legacy' };
+  return { mode: 'unconfigured' };
 }
 
 /** DNS label for a deployment: `d-` + 32 lowercase hex digits (<= 63 chars). */

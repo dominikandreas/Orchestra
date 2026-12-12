@@ -169,7 +169,7 @@ export function registerConsoleRoutes(app: FastifyInstance, ctx: AppContext): vo
     if (typeof c.port !== 'number' || c.port <= 0) {
       throw httpError(400, 'Console does not have an exposed preview port');
     }
-    return { url: consolePreviewLink(c, ctx.user(req).id, () => ctx.base(req)) };
+    return { url: consolePreviewLink(c, ctx.user(req).id, req.headers.host) };
   });
 
   app.get('/api/consoles/:id/diff', async (req: any) => {

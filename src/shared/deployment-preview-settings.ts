@@ -5,6 +5,5 @@ export type DeploymentPreviewSettings = {
   effective:
     | { mode: 'origin'; source: 'settings' | 'environment'; baseOrigin: string }
     | { mode: 'invalid'; source: 'settings' | 'environment'; error: string }
-    | { mode: 'shared-sandbox' | 'same-origin'; source: 'environment' }
     | { mode: 'unconfigured'; source: 'none' };
 };

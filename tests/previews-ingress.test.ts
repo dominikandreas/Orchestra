@@ -9,7 +9,7 @@ const {root:dir}=await createTempRoot('relay-preview-ingress-test-');
 
 const store=await import('../src/server/store.js');
 const {createApp}=await import('../src/server/app.js');
-const {previewLink,deploymentLink,serveDeployments}=await import('../src/server/deployments.js');
+const {deploymentLink,serveDeployments}=await import('../src/server/deployments.js');
 const origin=await import('../src/server/preview-origin.js');
 
 let app:any,ownerToken:string,user:any,project:any,repo:any;
@@ -82,6 +82,7 @@ beforeAll(async()=>{
  });
 
  app=await createApp();
+ await app.listen({host:'127.0.0.1',port:0});
  const inv=store.issueInvite(undefined,'owner');
  const r=store.redeemInvite(inv.token,'Owner');
  user=r.user;
@@ -96,358 +97,10 @@ afterAll(async()=>{
  await cleanupTempRoot(dir,store.db);
 });
 
-test('previewLink and main-origin preview ingress fail closed by default without RELAY_PREVIEW_URL or opt-in',async()=>{
- const preview=store.put('deployments',{
-  repoId:repo.id,
-  projectId:project.id,
-  userId:user.id,
-  status:'running',
-  port:mockAppPort,
-  name:'mock-preview-blocked'
- });
-
- await withEnv({
-  RELAY_BASE_URL:'https://orchestra.ddienlin.de',
-  RELAY_PREVIEW_URL:undefined,
-  ORCHESTRA_PREVIEW_URL:undefined,
-  RELAY_ALLOW_SAME_ORIGIN_PREVIEW:undefined,
-  ORCHESTRA_ALLOW_SAME_ORIGIN_PREVIEW:undefined
- },async()=>{
-  assert.throws(()=>previewLink(preview,user.id,'https://orchestra.ddienlin.de'),/RELAY_PREVIEW_URL/);
-
-  const res=await app.inject({
-   method:'POST',
-   url:`/api/previews/${preview.id}/link`,
-   headers:{authorization:`Bearer ${ownerToken}`,host:'orchestra.ddienlin.de'}
-  });
-  assert.equal(res.statusCode,400);
-  assert.match(res.json().error,/Settings → Deployment Previews/);
-
-  const openRes=await app.inject({method:'GET',url:`/preview/${preview.id}/open`});
-  assert.equal(openRes.statusCode,403);
-
-  const rootRes=await app.inject({method:'GET',url:`/preview/${preview.id}/`});
-  assert.equal(rootRes.statusCode,403);
-
-  const refRes=await app.inject({
-   method:'GET',
-   url:'/assets/app.js',
-   headers:{referer:`https://orchestra.ddienlin.de/preview/${preview.id}/`}
-  });
-  assert.equal(refRes.statusCode,403);
- });
-});
-
-test('isolated preview-origin server handles /open, /claim, HTTP & WS proxying, and blocks main-origin fallback',async()=>{
- const preview=store.put('deployments',{
-  repoId:repo.id,
-  projectId:project.id,
-  userId:user.id,
-  status:'running',
-  port:mockAppPort,
-  name:'mock-preview-isolated'
- });
-
- const previewServer=await withEnv({RELAY_PREVIEW_PORT:'0'},async()=>{
-  const s=serveDeployments('127.0.0.1');
-  await new Promise<void>(resolve=>s.once('listening',()=>resolve()));
-  return s;
- });
-
- try{
-  const previewPort=(previewServer.address() as any).port;
-  const previewOrigin=`http://127.0.0.1:${previewPort}`;
-
-  await withEnv({
-   RELAY_BASE_URL:'https://orchestra.ddienlin.de',
-   RELAY_PREVIEW_URL:previewOrigin,
-   RELAY_ALLOW_SAME_ORIGIN_PREVIEW:undefined
-  },async()=>{
-   const link=previewLink(preview,user.id,'https://orchestra.ddienlin.de');
-   assert.ok(link.startsWith(`${previewOrigin}/open#`));
-   const rawToken=link.split('#')[1];
-   assert.ok(rawToken);
-
-   const apiLinkRes=await app.inject({
-    method:'POST',
-    url:`/api/previews/${preview.id}/link`,
-    headers:{authorization:`Bearer ${ownerToken}`,host:'orchestra.ddienlin.de'}
-   });
-   assert.equal(apiLinkRes.statusCode,200);
-   assert.ok(apiLinkRes.json().url.startsWith(`${previewOrigin}/open#`));
-
-   // Main Orchestra origin still refuses /preview/:id/* even when RELAY_PREVIEW_URL is configured
-   const mainBlocked=await app.inject({method:'GET',url:`/preview/${preview.id}/`});
-   assert.equal(mainBlocked.statusCode,403);
-
-   // 1. Isolated /open page includes strict CSP and security headers
-   const openRes=await fetch(`${previewOrigin}/open`);
-   assert.equal(openRes.status,200);
-   const csp=openRes.headers.get('content-security-policy')||'';
-   assert.match(csp,/default-src 'none'/);
-   assert.match(csp,/script-src 'nonce-/);
-   assert.match(csp,/frame-ancestors 'none'/);
-   assert.equal(openRes.headers.get('x-content-type-options'),'nosniff');
-   assert.equal(openRes.headers.get('x-frame-options'),'DENY');
-   const openHtml=await openRes.text();
-   assert.ok(openHtml.includes('Opening deployment'));
-
-   // 2. Claim token on isolated origin sets SameSite=Strict cookie
-   const claimRes=await fetch(`${previewOrigin}/claim`,{method:'POST',body:rawToken});
-   assert.equal(claimRes.status,200);
-   assert.equal(await claimRes.text(),'ok');
-   const setCookies=claimRes.headers.getSetCookie();
-   assert.ok(setCookies.some(c=>c.includes('relay_preview=')&&c.includes('SameSite=Strict')));
-   const cookieHeader=setCookies.map(c=>c.split(';')[0]).join('; ');
-
-   // 3. Root & sub-resource HTTP requests proxy through isolated origin without leaking Orchestra cookies
-   const rootRes=await fetch(`${previewOrigin}/`,{headers:{cookie:`${cookieHeader}; app_session=keepme`}});
-   assert.equal(rootRes.status,200);
-   assert.equal(rootRes.headers.get('content-security-policy'),"sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'");
-   assert.equal(rootRes.headers.get('x-content-type-options'),'nosniff');
-   assert.ok((await rootRes.text()).includes('Mock Preview App'));
-
-   const apiRes=await fetch(`${previewOrigin}/api/data?query=test`,{headers:{cookie:`${cookieHeader}; app_session=keepme`}});
-   assert.equal(apiRes.status,200);
-   assert.deepEqual(await apiRes.json(),{hello:'world'});
-
-   const lastReq=receivedRequests[receivedRequests.length-1];
-   assert.ok(!lastReq.headers.cookie?.includes('relay_'));
-   assert.ok(lastReq.headers.cookie?.includes('app_session=keepme'));
-
-   // 4. WebSocket upgrade proxies through isolated origin and strips relay_* cookies
-   const wsResponse=await new Promise<string>((resolve,reject)=>{
-    const sock=net.connect(previewPort,'127.0.0.1',()=>{
-     sock.write(
-      `GET /ws HTTP/1.1\r\n`+
-      `Host: 127.0.0.1:${previewPort}\r\n`+
-      `Upgrade: websocket\r\n`+
-      `Connection: Upgrade\r\n`+
-      `Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n`+
-      `Sec-WebSocket-Version: 13\r\n`+
-      `Origin: ${previewOrigin}\r\n`+
-      `Cookie: ${cookieHeader}\r\n\r\n`
-     );
-    });
-    let data='';
-    sock.on('data',chunk=>{data+=chunk.toString();});
-    sock.on('end',()=>resolve(data));
-    sock.on('close',()=>resolve(data));
-    sock.on('error',reject);
-   });
-   assert.match(wsResponse,/101 Switching Protocols/);
-   const wsReq=receivedRequests[receivedRequests.length-1];
-   assert.ok(!wsReq.headers.cookie?.includes('relay_'));
-
-   // 5. Unauthenticated & stopped previews are rejected with 401
-   const unauth=await fetch(`${previewOrigin}/`);
-   assert.equal(unauth.status,401);
-
-   store.put('deployments',{id:preview.id,status:'stopped'});
-   const stoppedRes=await fetch(`${previewOrigin}/`,{headers:{cookie:cookieHeader}});
-   assert.equal(stoppedRes.status,401);
-  });
- }finally{
-  await new Promise<void>(resolve=>previewServer.close(()=>resolve()));
- }
-});
-
-test('same-origin opt-in previewLink returns external base URL ingress without isolated port',async()=>{
- const preview=store.put('deployments',{
-  repoId:repo.id,
-  projectId:project.id,
-  userId:user.id,
-  status:'running',
-  port:mockAppPort,
-  name:'mock-preview'
- });
-
- await withEnv({RELAY_BASE_URL:'https://orchestra.ddienlin.de',RELAY_PREVIEW_URL:undefined,RELAY_ALLOW_SAME_ORIGIN_PREVIEW:'1'},async()=>{
-  const link=previewLink(preview,user.id,'https://orchestra.ddienlin.de');
-  assert.ok(link.startsWith(`https://orchestra.ddienlin.de/preview/${preview.id}/open#`));
-  assert.ok(!link.includes(':4311'));
-
-  const res=await app.inject({
-   method:'POST',
-   url:`/api/previews/${preview.id}/link`,
-   headers:{authorization:`Bearer ${ownerToken}`,host:'orchestra.ddienlin.de'}
-  });
-  assert.equal(res.statusCode,200);
-  assert.ok(res.json().url.startsWith(`http://orchestra.ddienlin.de/preview/${preview.id}/open#`)||res.json().url.startsWith(`https://orchestra.ddienlin.de/preview/${preview.id}/open#`));
- });
-});
-
-test('same-origin opt-in preview ingress serves bootstrap page, claims token, and proxies app traffic',async()=>{
- const preview=store.put('deployments',{
-  repoId:repo.id,
-  projectId:project.id,
-  userId:user.id,
-  status:'running',
-  port:mockAppPort,
-  name:'mock-preview-2'
- });
-
- await withEnv({RELAY_BASE_URL:'http://localhost:4310',RELAY_PREVIEW_URL:undefined,RELAY_ALLOW_SAME_ORIGIN_PREVIEW:'1'},async()=>{
-  const link=previewLink(preview,user.id,'http://localhost:4310');
-  const rawToken=link.split('#')[1];
-  assert.ok(rawToken);
-
-  // 1. Open page (with strict CSP & UUID validation)
-  const badOpenRes=await app.inject({method:'GET',url:'/preview/not-a-uuid/open'});
-  assert.equal(badOpenRes.statusCode,400);
-
-  const openRes=await app.inject({
-   method:'GET',
-   url:`/preview/${preview.id}/open`
-  });
-  assert.equal(openRes.statusCode,200);
-  assert.ok(openRes.body.includes('Opening preview'));
-  assert.ok(openRes.body.includes(`/preview/${preview.id}/claim`));
-  assert.match(String(openRes.headers['content-security-policy']||''),/default-src 'none'/);
-
-  // 2. Claim token via POST
-  const claimRes=await app.inject({
-   method:'POST',
-   url:`/preview/${preview.id}/claim`,
-   payload:rawToken
-  });
-  assert.equal(claimRes.statusCode,200);
-  assert.equal(claimRes.body,'ok');
-  const cookies=claimRes.headers['set-cookie'];
-  assert.ok(cookies);
-  const cookieStr=Array.isArray(cookies)?cookies.map(c=>c.split(';')[0]).join('; '):String(cookies).split(';')[0];
-  assert.ok(cookieStr.includes(`relay_preview_${preview.id}=`));
-
-  // 3. Root request proxied to mock container
-  const rootRes=await app.inject({
-   method:'GET',
-   url:`/preview/${preview.id}/`,
-   headers:{cookie:cookieStr}
-  });
-  assert.equal(rootRes.statusCode,200);
-  assert.ok(rootRes.body.includes('Mock Preview App'));
-
-  // 4. Sub-resource request proxied with path
-  const apiRes=await app.inject({
-   method:'GET',
-   url:`/preview/${preview.id}/api/data?query=test`,
-   headers:{cookie:cookieStr}
-  });
-  assert.equal(apiRes.statusCode,200);
-  assert.deepEqual(apiRes.json(),{hello:'world'});
-
-  // 5. Trailing slash redirect
-  const slashRes=await app.inject({
-   method:'GET',
-   url:`/preview/${preview.id}`
-  });
-  assert.equal(slashRes.statusCode,302);
-  assert.equal(slashRes.headers.location,`/preview/${preview.id}/`);
-
-  // 6. Fallback routing for root-relative asset via Referer header
-  const assetRes=await app.inject({
-   method:'GET',
-   url:'/assets/app.js',
-   headers:{
-    cookie:cookieStr,
-    referer:`http://localhost:4310/preview/${preview.id}/`
-   }
-  });
-  assert.equal(assetRes.statusCode,200);
-  assert.ok(assetRes.body.includes('preview script'));
-
-  // Verify cookies were stripped so internal credentials did not leak to container
-  const lastReq=receivedRequests[receivedRequests.length-1];
-  assert.ok(!lastReq.headers.cookie?.includes('relay_preview_'));
-  assert.equal(lastReq.headers['x-forwarded-prefix'],undefined);
- });
-});
-
-test('same-origin opt-in preview ingress supports direct ?token= query parameter',async()=>{
- const preview=store.put('deployments',{
-  repoId:repo.id,
-  projectId:project.id,
-  userId:user.id,
-  status:'running',
-  port:mockAppPort,
-  name:'mock-preview-3'
- });
-
- await withEnv({RELAY_PREVIEW_URL:undefined,RELAY_ALLOW_SAME_ORIGIN_PREVIEW:'1'},async()=>{
-  const link=previewLink(preview,user.id,'http://localhost:4310');
-  const rawToken=link.split('#')[1];
-
-  const directRes=await app.inject({
-   method:'GET',
-   url:`/preview/${preview.id}/?token=${rawToken}`
-  });
-  assert.equal(directRes.statusCode,302);
-  assert.equal(directRes.headers.location,`/preview/${preview.id}/`);
-  const cookies=directRes.headers['set-cookie'];
-  assert.ok(cookies);
-  const cookieStr=Array.isArray(cookies)?cookies.map(c=>c.split(';')[0]).join('; '):String(cookies).split(';')[0];
-
-  const testRes=await app.inject({
-   method:'GET',
-   url:`/preview/${preview.id}/`,
-   headers:{cookie:cookieStr}
-  });
-  assert.equal(testRes.statusCode,200);
-  assert.ok(testRes.body.includes('Mock Preview App'));
- });
-});
-
-test('same-origin opt-in preview ingress rejects unauthorized requests and stopped previews',async()=>{
- const preview=store.put('deployments',{
-  repoId:repo.id,
-  projectId:project.id,
-  userId:user.id,
-  status:'running',
-  port:mockAppPort,
-  name:'mock-preview-4'
- });
-
- await withEnv({RELAY_PREVIEW_URL:undefined,RELAY_ALLOW_SAME_ORIGIN_PREVIEW:'1'},async()=>{
-  // No auth
-  const noAuthRes=await app.inject({
-   method:'GET',
-   url:`/preview/${preview.id}/`
-  });
-  assert.equal(noAuthRes.statusCode,401);
-
-  // Invalid token
-  const badClaim=await app.inject({
-   method:'POST',
-   url:`/preview/${preview.id}/claim`,
-   payload:'invalid-token'
-  });
-  assert.equal(badClaim.statusCode,401);
-
-  // Stopped preview
-  store.put('deployments',{id:preview.id,status:'stopped'});
-  const link=previewLink(preview,user.id,'http://localhost:4310');
-  const rawToken=link.split('#')[1];
-
-  await app.inject({
-   method:'GET',
-   url:`/preview/${preview.id}/?token=${rawToken}`
-  });
-  const stoppedRoot=await app.inject({
-   method:'GET',
-   url:`/preview/${preview.id}/`
-  });
-  assert.equal(stoppedRoot.statusCode,401);
- });
-});
-
-// ---------------------------------------------------------------------------
-// Per-deployment origins (ORCHESTRA_PREVIEW_BASE_URL / ORCHESTRA_PREVIEW_BASE_DOMAIN)
-// ---------------------------------------------------------------------------
-
 const BASE_ENV_KEYS=['RELAY_PREVIEW_BASE_URL','ORCHESTRA_PREVIEW_BASE_URL','RELAY_PREVIEW_BASE_DOMAIN','ORCHESTRA_PREVIEW_BASE_DOMAIN','RELAY_PREVIEW_URL','ORCHESTRA_PREVIEW_URL','RELAY_ALLOW_SAME_ORIGIN_PREVIEW','ORCHESTRA_ALLOW_SAME_ORIGIN_PREVIEW','RELAY_TLS_CERT','ORCHESTRA_TLS_CERT','RELAY_PREVIEW_PORT','ORCHESTRA_PREVIEW_PORT'];
 const clearBaseEnv=()=>Object.fromEntries(BASE_ENV_KEYS.map(k=>[k,undefined])) as Record<string,string|undefined>;
 
-test('previewOriginConfig parses base domain/url, rejects bad values and keeps legacy URLs on the sandbox path',async()=>{
+test('previewOriginConfig parses base domain/url, rejects bad values without inferring the public port',async()=>{
   const cfg=(env:Record<string,string>)=>withEnv({...clearBaseEnv(),...env},async()=>origin.previewOriginConfig());
   const ok=await cfg({RELAY_PREVIEW_BASE_URL:'http://localhost:4311'}) as any;
   assert.deepEqual([ok.mode,ok.scheme,ok.hostname,ok.port,ok.suffix],['origin','http','localhost',4311,'localhost:4311']);
@@ -455,23 +108,21 @@ test('previewOriginConfig parses base domain/url, rejects bad values and keeps l
   assert.deepEqual([domain.mode,domain.scheme,domain.suffix,domain.secure],['origin','http','preview.example.com',false]);
   const tls=await cfg({RELAY_PREVIEW_BASE_URL:'https://preview.example.com'}) as any;
   assert.deepEqual([tls.scheme,tls.suffix,tls.secure,tls.baseOrigin],['https','preview.example.com',true,'https://preview.example.com']);
-  const loop=await cfg({RELAY_PREVIEW_BASE_DOMAIN:'localhost',RELAY_PREVIEW_PORT:'4400'}) as any;
+  const loop=await cfg({RELAY_PREVIEW_BASE_DOMAIN:'localhost:4400',RELAY_PREVIEW_PORT:'4311'}) as any;
   assert.equal(loop.suffix,'localhost:4400');
-  // legacy RELAY_PREVIEW_URL is promoted only for names browsers resolve without DNS
-  assert.equal(((await cfg({RELAY_PREVIEW_URL:'http://localhost:4311'})) as any).suffix,'localhost:4311');
-  assert.equal((await cfg({RELAY_PREVIEW_URL:'https://preview.example.com'})).mode,'legacy');
-  assert.equal((await cfg({RELAY_PREVIEW_URL:'http://127.0.0.1:4311'})).mode,'legacy');
-  assert.equal((await cfg({})).mode,'legacy');
+  const defaultPort=await cfg({RELAY_PREVIEW_BASE_DOMAIN:'localhost',RELAY_PREVIEW_PORT:'4400'}) as any;
+  assert.equal(defaultPort.baseOrigin,'http://localhost');
+  assert.equal((await cfg({})).mode,'unconfigured');
   for(const bad of ['http://127.0.0.1:4311','http://[::1]:4311','http://a.example.com/path','http://u:p@a.example.com','ftp://a.example.com','http://a.example.com?x=1','not a url']){
     assert.equal((await cfg({RELAY_PREVIEW_BASE_URL:bad})).mode,'invalid',bad);
   }
-  for(const bad of ['Preview.Example.com','10.0.0.1','a_b.example.com','exa mple.com','.example.com','a..b','preview.example.com:99999','preview.example.com:0']){
+  for(const bad of ['Preview.Example.com','10.0.0.1','0x7f000001','a_b.example.com','exa mple.com','.example.com','a..b','preview.example.com:99999','preview.example.com:0']){
     assert.equal((await cfg({RELAY_PREVIEW_BASE_DOMAIN:bad})).mode,'invalid',bad);
   }
-  // an invalid base never silently falls back to the shared origin: links fail closed
+  // an invalid base never silently falls back to any other mode: links fail closed
   await withEnv({...clearBaseEnv(),RELAY_PREVIEW_BASE_DOMAIN:'10.0.0.1',RELAY_ALLOW_SAME_ORIGIN_PREVIEW:'1'},async()=>{
    const d=store.put('deployments',{repoId:repo.id,projectId:project.id,userId:user.id,status:'running',port:mockAppPort,name:'mock-invalid-base'});
-   assert.throws(()=>deploymentLink(d,user.id,'http://localhost:4310'),/Invalid preview base domain/);
+   assert.throws(()=>deploymentLink(d,user.id),/Invalid preview base domain/);
   });
 });
 
@@ -570,8 +221,8 @@ test('per-deployment origins isolate two simultaneously authorized deployments',
    const originB=`http://${hostB}`;
    await withEnv({...clearBaseEnv(),RELAY_BASE_URL:'http://localhost:4310',RELAY_PREVIEW_BASE_URL:`http://localhost:${port}`,RELAY_ALLOW_SAME_ORIGIN_PREVIEW:'1'},async()=>{
     // -- links: per-deployment origins, never the dashboard origin, even with the legacy opt-in set
-    const linkA=deploymentLink(A,user.id,'http://localhost:4310');
-    const linkB=previewLink(B,user.id,'http://localhost:4310');
+    const linkA=deploymentLink(A,user.id);
+    const linkB=deploymentLink(B,user.id);
     assert.ok(linkA.startsWith(`${originA}/__orchestra/open#`),linkA);
     assert.ok(linkB.startsWith(`${originB}/__orchestra/open#`),linkB);
     assert.ok(!linkA.includes('localhost:4310')&&!linkA.includes('/deployment/')&&!linkA.includes('/preview/'));
@@ -589,7 +240,6 @@ test('per-deployment origins isolate two simultaneously authorized deployments',
     }
     const baseHost=await rawRequest(port,{host:`localhost:${port}`,path:'/open'});
     assert.equal(baseHost.status,421);
-    assert.match(String(baseHost.headers['clear-site-data']),/storage/);
     // well-formed label for a deployment that does not exist
     assert.equal((await rawRequest(port,{host:`${origin.deploymentLabel('00000000-0000-4000-8000-000000000000')}.localhost:${port}`})).status,404);
     // legacy shared-origin routes never serve deployment content here
@@ -629,6 +279,19 @@ test('per-deployment origins isolate two simultaneously authorized deployments',
     assert.notEqual(cookieA.split('=')[0],cookieB.split('=')[0]);
     // replay of a consumed link token fails
     assert.equal((await rawRequest(port,{host:hostA,path:'/__orchestra/claim',method:'POST',body:tokA})).status,401);
+
+    // A stale deployment's first request persists lastUsed; subsequent requests are throttled.
+    const stale = Date.now() - 120_000;
+    store.put('deployments',{id:A.id,lastUsed:stale});
+    const revision = store.storeRevision();
+    assert.equal((await rawRequest(port,{host:hostA,path:'/throttle',headers:{cookie:cookieA}})).status,200);
+    assert.ok(store.get('deployments',A.id)?.lastUsed > stale);
+    const touchedRevision = store.storeRevision();
+    assert.ok(touchedRevision > revision);
+    for (const path of ['/a','/b','/c']) {
+     assert.equal((await rawRequest(port,{host:hostA,path,headers:{cookie:cookieA}})).status,200);
+    }
+    assert.equal(store.storeRevision(),touchedRevision);
 
     // -- both authorized at once; each host reaches only its own upstream
     const a=await rawRequest(port,{host:hostA,path:'/',headers:{cookie:cookieA}});
@@ -731,7 +394,7 @@ test('Secure __Host- session cookie is used when the preview base is https',asyn
    await withEnv({...clearBaseEnv(),RELAY_PREVIEW_BASE_URL:`https://preview.example.com:${port}`},async()=>{
     const label=origin.deploymentLabel(A.id);
     const host=`${label}.preview.example.com:${port}`;
-    const link=deploymentLink(A,user.id,'https://orchestra.example.com');
+    const link=deploymentLink(A,user.id);
     assert.ok(link.startsWith(`https://${host}/__orchestra/open#`));
     const claim=await rawRequest(port,{host,path:'/__orchestra/claim',method:'POST',body:link.split('#')[1],headers:{origin:`https://${host}`}});
     assert.equal(claim.status,200);
@@ -743,51 +406,8 @@ test('Secure __Host- session cookie is used when the preview base is https',asyn
     assert.equal(receivedRequests[receivedRequests.length-1].headers['x-forwarded-proto'],'https');
     // a dashboard that shares the base origin is refused
     await withEnv({RELAY_BASE_URL:`https://preview.example.com:${port}`},async()=>{
-     assert.throws(()=>deploymentLink(A,user.id,'https://orchestra.example.com'),/dashboard origin/);
+     assert.throws(()=>deploymentLink(A,user.id),/dashboard origin/);
     });
-   });
-  }finally{
-   await closeServer(previewServer);
-  }
-});
-
-test('a direct local environment-only preview keeps the shared sandbox without a dashboard URL',async()=>{
-  await withEnv(clearBaseEnv(),async()=>{
-   assert.equal(origin.previewOriginConfig().mode,'legacy');
-  });
-  const A=store.put('deployments',{repoId:repo.id,projectId:project.id,userId:user.id,status:'running',port:mockAppPort,name:'legacy-sandbox'});
-  const previewServer=await startPreviewServer();
-  try{
-   const port=(previewServer.address() as any).port;
-   const env={...clearBaseEnv(),ORCHESTRA_BASE_URL:undefined,RELAY_BASE_URL:undefined,PORT:undefined};
-   const linkFromDashboard=(host='127.0.0.1:4310')=>app.inject({method:'POST',url:`/api/deployments/${A.id}/link`,headers:{authorization:`Bearer ${ownerToken}`,host}});
-   await withEnv({...env,ORCHESTRA_PREVIEW_URL:'http://127.0.0.1:4311'},async()=>{
-    assert.deepEqual((await readPreviewSettings()).json().effective,{mode:'shared-sandbox',source:'environment'});
-    const reply=await linkFromDashboard();
-    assert.equal(reply.statusCode,200,reply.body);
-    assert.match(reply.json().url,/^http:\/\/127\.0\.0\.1:4311\/open#/);
-    const collision=await linkFromDashboard('127.0.0.1:4311');
-    assert.equal(collision.statusCode,400);
-    assert.match(collision.json().error,/separate origin/);
-   });
-   await withEnv({...env,ORCHESTRA_PREVIEW_PORT:String(port),RELAY_PREVIEW_PORT:'1',RELAY_PREVIEW_URL:`http://127.0.0.1:${port}`},async()=>{
-    assert.deepEqual((await readPreviewSettings()).json().effective,{mode:'shared-sandbox',source:'environment'});
-    const reply=await linkFromDashboard();
-    assert.equal(reply.statusCode,200,reply.body);
-    const link=reply.json().url as string;
-    assert.ok(link.startsWith(`http://127.0.0.1:${port}/open#`));
-    assert.equal((await rawRequest(port,{host:`127.0.0.1:${port}`,path:'/open'})).status,200);
-    const claim=await rawRequest(port,{host:`127.0.0.1:${port}`,path:'/claim',method:'POST',body:link.split('#')[1]});
-    assert.equal(claim.status,200);
-    const cookie=([] as string[]).concat(claim.headers['set-cookie']||[]).map(c=>c.split(';')[0]).join('; ');
-    assert.match(cookie,/relay_deployment=/);
-    assert.match(await wsHandshake(port,`127.0.0.1:${port}`,cookie,`http://127.0.0.1:${port}`),/101 Switching Protocols/);
-    const r=await rawRequest(port,{host:`127.0.0.1:${port}`,path:'/set-cookie',headers:{cookie}});
-    assert.equal(r.headers['content-security-policy'],"sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'");
-    assert.equal(r.headers['set-cookie'],undefined);
-    assert.equal(r.headers['service-worker-allowed'],undefined);
-    assert.equal(r.headers['clear-site-data'],undefined);
-    assert.equal((await rawRequest(port,{host:`127.0.0.1:${port}`,path:'/sw.js',headers:{cookie,'service-worker':'script'}})).status,403);
    });
   }finally{
    await closeServer(previewServer);
@@ -858,21 +478,10 @@ test('preview settings authorize access, reject unsafe inputs and audit a canoni
  });
 });
 
-test('preview settings preserve legacy alias precedence and report invalid fallbacks without echoing raw values',async()=>{
+test('preview settings preserve isolated environment alias precedence and report invalid fallbacks without echoing raw values',async()=>{
  await withEnv({...clearBaseEnv(),ORCHESTRA_BASE_URL:'https://dashboard.example.test'},async()=>{
   await withEnv({ORCHESTRA_PREVIEW_BASE_URL:'https://orchestra.example.test',RELAY_PREVIEW_BASE_URL:'https://relay.example.test'},async()=>{
    assert.deepEqual((await readPreviewSettings()).json().effective,{mode:'origin',source:'environment',baseOrigin:'https://relay.example.test'});
-  });
-  await withEnv({ORCHESTRA_PREVIEW_URL:'https://orchestra.example.test',RELAY_PREVIEW_URL:'http://localhost:4311'},async()=>{
-   assert.deepEqual((await readPreviewSettings()).json().effective,{mode:'origin',source:'environment',baseOrigin:'http://localhost:4311'});
-  });
-  await withEnv({ORCHESTRA_PREVIEW_URL:'https://orchestra.example.test',RELAY_PREVIEW_URL:'https://relay.example.test'},async()=>{
-   assert.deepEqual((await readPreviewSettings()).json().effective,{mode:'shared-sandbox',source:'environment'});
-   const row=store.put('deployments',{repoId:repo.id,projectId:project.id,userId:user.id,status:'running',port:mockAppPort});
-   assert.match(deploymentLink(row,user.id,'https://dashboard.example.test'),/^https:\/\/orchestra\.example\.test\/open#/);
-  });
-  await withEnv({ORCHESTRA_ALLOW_SAME_ORIGIN_PREVIEW:'0',RELAY_ALLOW_SAME_ORIGIN_PREVIEW:'1'},async()=>{
-   assert.deepEqual((await readPreviewSettings()).json().effective,{mode:'unconfigured',source:'none'});
   });
   await withEnv({RELAY_PREVIEW_BASE_URL:'https://raw-secret@example.test',RELAY_ALLOW_SAME_ORIGIN_PREVIEW:'1'},async()=>{
    const reset=await putPreviewOrigin(null);
@@ -899,7 +508,6 @@ test('saving and resetting update links, deployment and console HTTP/WS on the r
  const previewServer=await startPreviewServer();
  const port=(previewServer.address() as net.AddressInfo).port;
  const headers={authorization:`Bearer ${ownerToken}`};
- await app.listen({host:'127.0.0.1',port:0});
  const dashboardPort=(app.server.address() as net.AddressInfo).port;
  const dashboard=`http://localhost:${dashboardPort}`;
  const getLink=(path:string)=>app.inject({method:'POST',url:path,headers});
@@ -977,106 +585,107 @@ test('environment-only isolated previews accept a dashboard base URL with a path
  }
 });
 
-test('shared loopback fallback fails closed across Settings, links, HTTP and WS for dashboard collisions and undeclared forwarded ports',async()=>{
- const deployment=store.put('deployments',{repoId:repo.id,projectId:project.id,userId:user.id,status:'running',port:mockAppPort});
+
+test('retired preview variables, grants, cookies and routes cannot activate either listener',async()=>{
+ const deployment=store.put('deployments',{projectId:project.id,userId:user.id,status:'running',port:mockAppPort});
+ const consoleRow=store.put('consoles',{projectId:project.id,userId:user.id,status:'running',port:mockAppPort});
  const previewServer=await startPreviewServer();
  const port=(previewServer.address() as net.AddressInfo).port;
+ const base=`http://localhost:${port}`;
+ const dbGrantCount=store.all('previewGrants').length;
+ const receivedCount=receivedRequests.length;
+ const headers={authorization:`Bearer ${ownerToken}`};
+ const dashboardPort=(app.server.address() as net.AddressInfo).port;
  try{
-  for(const [host,dashboardPort,forwarded] of [
-   ['127.0.0.1:4310',undefined,false],
-   ['[::1]:5432','5432',false],
-   ['127.0.0.1:5432','4310',true]
-  ] as const){
-   const sharedOrigin=`http://${host}`;
-   const getLink=(dashboardHost:string=host)=>app.inject({method:'POST',url:`/api/deployments/${deployment.id}/link`,headers:{authorization:`Bearer ${ownerToken}`,host:dashboardHost}});
-   await withEnv({...clearBaseEnv(),ORCHESTRA_BASE_URL:undefined,RELAY_BASE_URL:undefined,PORT:dashboardPort,ORCHESTRA_PREVIEW_URL:sharedOrigin},async()=>{
-    // Issue a real legacy session while opted in so the blocked WS check cannot
-    // pass merely because it lacks valid credentials.
-    const cookie=await withEnv({RELAY_ALLOW_SAME_ORIGIN_PREVIEW:'1'},async()=>{
-     assert.deepEqual((await readPreviewSettings()).json().effective,{mode:'shared-sandbox',source:'environment'});
-     const reply=await getLink();
-     assert.equal(reply.statusCode,200,reply.body);
-     const url=new URL(reply.json().url);
-     assert.equal(url.origin,sharedOrigin);
-     assert.equal((await rawRequest(port,{host,path:'/open'})).status,200);
-     const claim=await rawRequest(port,{host,path:'/claim',method:'POST',body:url.hash.slice(1)});
-     assert.equal(claim.status,200,claim.body);
-     const session=claim.headers['set-cookie']!.find(c=>c.startsWith('relay_deployment='))!.split(';')[0];
-     assert.equal((await rawRequest(port,{host,headers:{cookie:session}})).status,200);
-     assert.match(await wsHandshake(port,host,session,sharedOrigin),/101 Switching Protocols/);
-     return session;
+  await withEnv({...clearBaseEnv(),ORCHESTRA_BASE_URL:undefined,RELAY_BASE_URL:undefined},async()=>{
+   for(const retiredEnv of [
+    {},
+    {ORCHESTRA_PREVIEW_URL:`http://127.0.0.1:${port}`,RELAY_PREVIEW_URL:base},
+    {ORCHESTRA_ALLOW_SAME_ORIGIN_PREVIEW:'1',RELAY_ALLOW_SAME_ORIGIN_PREVIEW:'true'},
+    {ORCHESTRA_PREVIEW_URL:base,RELAY_PREVIEW_URL:'https://preview.example.test',ORCHESTRA_ALLOW_SAME_ORIGIN_PREVIEW:'true',RELAY_ALLOW_SAME_ORIGIN_PREVIEW:'1'}
+   ]){
+    await withEnv(retiredEnv,async()=>{
+     assert.deepEqual((await readPreviewSettings()).json().effective,{mode:'unconfigured',source:'none'});
+     for(const url of [`/api/deployments/${deployment.id}/link`,`/api/previews/${deployment.id}/link`,`/api/consoles/${consoleRow.id}/preview-link`]){
+      const res=await app.inject({method:'POST',url,headers});
+      assert.equal(res.statusCode,400,res.body);
+      assert.match(res.json().error,/Isolated preview origin is not configured.*Settings → Deployment Previews/);
+     }
+     for(const path of ['/open','/claim','/']){
+      const res=await rawRequest(port,{host:`localhost:${port}`,path,method:path==='/claim'?'POST':'GET',body:path==='/claim'?'old-token':undefined});
+      assert.equal(res.status,503);
+      assert.equal(res.headers['set-cookie'],undefined);
+     }
+     assert.doesNotMatch(await wsHandshake(port,`localhost:${port}`,'relay_deployment=old-token',base),/101 Switching Protocols/);
     });
+   }
+   assert.equal(store.all('previewGrants').length,dbGrantCount);
 
-    const assertBlocked=async (reason:RegExp)=>{
-     const {effective}=(await readPreviewSettings({host})).json();
-     assert.equal(effective.mode,'invalid');
-     assert.equal(effective.source,'environment');
-     assert.match(effective.error,reason);
-     const link=await getLink();
-     assert.equal(link.statusCode,400);
-     assert.equal(link.json().error,effective.error);
-     const http=await rawRequest(port,{host,headers:{cookie}});
-     assert.equal(http.status,503);
-     assert.match(http.body,reason);
-     assert.equal(await wsHandshake(port,host,cookie,sharedOrigin),'');
-    };
-    await assertBlocked(forwarded ? /ORCHESTRA_BASE_URL.*forwarded port/ : /separate origin/);
-    if(forwarded){
-     await withEnv({ORCHESTRA_BASE_URL:sharedOrigin},()=>assertBlocked(/separate origin/));
-     // A distinct declared public dashboard URL restores the legacy fallback.
-     await withEnv({RELAY_BASE_URL:'http://127.0.0.1:5433'},async()=>{
-      assert.deepEqual((await readPreviewSettings({host:'127.0.0.1:5433'})).json().effective,{mode:'shared-sandbox',source:'environment'});
-      const link=await getLink('127.0.0.1:5433');
-      assert.equal(link.statusCode,200,link.body);
-      assert.equal(new URL(link.json().url).origin,sharedOrigin);
-      assert.equal((await rawRequest(port,{host,headers:{cookie}})).status,200);
-      assert.match(await wsHandshake(port,host,cookie,sharedOrigin),/101 Switching Protocols/);
-     });
-    }
-   });
-  }
+   for(const [kind,id,label] of [
+    ['deployment',deployment.id,origin.deploymentLabel(deployment.id)],
+    ['preview',deployment.id,origin.deploymentLabel(deployment.id)],
+    ['console',consoleRow.id,origin.consoleLabel(consoleRow.id)]
+   ]){
+    const secret=`old-${kind}`;
+    const oldGrant=store.put('previewGrants',{[`${kind}Id`]:id,userId:user.id,hash:store.hash(secret),expires:Date.now()+60_000});
+    const cookie=`relay_${kind}=${secret}; relay_${kind}_${id}=${secret}; relay_active_${kind}=${id}`;
+    const prefix=`/${kind}/${id}`;
+    const host=`${label}.localhost:${port}`;
+    await withEnv({RELAY_PREVIEW_URL:base,ORCHESTRA_ALLOW_SAME_ORIGIN_PREVIEW:'1'},async()=>{
+     for(const [method,path] of [['GET','/open'],['POST','/claim'],['GET',`/asset?token=${secret}`]]){
+      const res=await app.inject({method,url:prefix+path,headers:{...headers,cookie},...(method==='POST'?{payload:secret}:{})});
+      assert.equal(res.statusCode,403);
+      assert.equal(res.headers['set-cookie'],undefined);
+     }
+     assert.match(await wsHandshake(dashboardPort,`localhost:${dashboardPort}`,cookie,`http://localhost:${dashboardPort}`,`${prefix}/ws`),/403 Forbidden/);
+     assert.match(await wsHandshake(dashboardPort,`localhost:${dashboardPort}`,cookie,`http://localhost:${dashboardPort}`),/403 Forbidden/);
+     const dashboardAsset=await app.inject({url:'/src/old-preview.js',headers:{cookie,referer:`http://localhost:${dashboardPort}${prefix}/`}});
+     assert.doesNotMatch(dashboardAsset.body,/echo: \/src\/old-preview.js/);
+    });
+    // Even after migration to an isolated base, a preexisting hostless grant cannot be claimed.
+    await withEnv({ORCHESTRA_PREVIEW_BASE_URL:base},async()=>{
+     const claim=await rawRequest(port,{host,path:'/__orchestra/claim',method:'POST',body:secret});
+     assert.equal(claim.status,401);
+     assert.equal(claim.headers['set-cookie'],undefined);
+     assert.equal((await rawRequest(port,{host,headers:{cookie}})).status,401);
+     store.put('previewGrants',{id:oldGrant.id,claimed:true});
+     const renamedCookie=`${origin.isolatedCookieName(label,false)}=${secret}`;
+     assert.equal((await rawRequest(port,{host,headers:{cookie:renamedCookie}})).status,401);
+     assert.doesNotMatch(await wsHandshake(port,host,renamedCookie,`http://${host}`),/101 Switching Protocols/);
+    });
+   }
+   assert.equal(receivedRequests.length,receivedCount);
+  });
  }finally{
   await closeServer(previewServer);
  }
 });
 
-test('malformed legacy shared URLs are rejected consistently by Settings, links, HTTP and WS',async()=>{
- const deployment=store.put('deployments',{repoId:repo.id,projectId:project.id,userId:user.id,status:'running',port:mockAppPort});
+test('isolated fallback uses the declared dashboard public port, not the listener port',async()=>{
+ const deployment=store.put('deployments',{projectId:project.id,userId:user.id,status:'running',port:mockAppPort});
  const previewServer=await startPreviewServer();
  const port=(previewServer.address() as net.AddressInfo).port;
- const host='preview.example.test';
- const sharedOrigin=`https://${host}`;
- const getLink=()=>app.inject({method:'POST',url:`/api/deployments/${deployment.id}/link`,headers:{authorization:`Bearer ${ownerToken}`}});
+ const baseOrigin='http://localhost:5432';
+ const link=()=>app.inject({method:'POST',url:`/api/deployments/${deployment.id}/link`,headers:{authorization:`Bearer ${ownerToken}`}});
  try{
-  await withEnv({...clearBaseEnv(),ORCHESTRA_BASE_URL:'https://dashboard.example.test',ORCHESTRA_PREVIEW_URL:`${sharedOrigin}/prefix/`},async()=>{
-   assert.deepEqual((await readPreviewSettings()).json().effective,{mode:'shared-sandbox',source:'environment'});
-   const reply=await getLink();
-   assert.equal(reply.statusCode,200,reply.body);
-   const link=new URL(reply.json().url);
-   // A reverse proxy can strip an existing prefix before forwarding to /claim.
-   assert.equal(link.pathname,'/prefix/open');
-   const claim=await rawRequest(port,{host,path:'/claim',method:'POST',body:link.hash.slice(1)});
-   assert.equal(claim.status,200,claim.body);
-   const cookie=claim.headers['set-cookie']!.find(c=>c.startsWith('relay_deployment='))!.split(';')[0];
-   assert.match(await wsHandshake(port,host,cookie,sharedOrigin),/101 Switching Protocols/);
-   for(const malformed of [
-    `${sharedOrigin}/?view=dev`, `${sharedOrigin}?`, `${sharedOrigin}#fragment`, `${sharedOrigin}/#`,
-    `https://secret@${host}`, `https://@${host}`, `${sharedOrigin}:0`
-   ]){
-    await withEnv({ORCHESTRA_PREVIEW_URL:malformed},async()=>{
-     const {effective}=(await readPreviewSettings()).json();
-     assert.equal(effective.mode,'invalid',malformed);
-     assert.equal(effective.source,'environment');
-     assert.match(effective.error,/environment preview URL .* is invalid/);
-     assert.doesNotMatch(effective.error,/secret|view=dev/);
-     const badLink=await getLink();
-     assert.equal(badLink.statusCode,400,malformed);
-     assert.equal(badLink.json().error,effective.error);
-     const http=await rawRequest(port,{host,path:'/open',headers:{cookie}});
-     assert.equal(http.status,503,malformed);
-     assert.equal(await wsHandshake(port,host,cookie,sharedOrigin),'',malformed);
-    });
-   }
+  await withEnv({...clearBaseEnv(),PORT:'4310',ORCHESTRA_PREVIEW_BASE_DOMAIN:'localhost:5432',ORCHESTRA_BASE_URL:`${baseOrigin}/orchestra`},async()=>{
+   assert.equal((await readPreviewSettings()).json().effective.mode,'invalid');
+   assert.equal((await link()).statusCode,400);
+   const host=`${origin.deploymentLabel(deployment.id)}.localhost:5432`;
+   assert.equal((await rawRequest(port,{host,path:'/__orchestra/open'})).status,503);
+   assert.doesNotMatch(await wsHandshake(port,host,'',`http://${host}`),/101 Switching Protocols/);
+   await withEnv({ORCHESTRA_BASE_URL:'http://localhost:4310'},async()=>{
+    assert.deepEqual((await readPreviewSettings()).json().effective,{mode:'origin',source:'environment',baseOrigin});
+    const reply=await link();
+    assert.equal(reply.statusCode,200,reply.body);
+    const url=new URL(reply.json().url);
+    assert.equal(url.host,host);
+    const claim=await rawRequest(port,{host,path:'/__orchestra/claim',method:'POST',body:url.hash.slice(1),headers:{origin:url.origin}});
+    assert.equal(claim.status,200,claim.body);
+    const cookie=claim.headers['set-cookie']![0].split(';')[0];
+    assert.equal((await rawRequest(port,{host,headers:{cookie}})).status,200);
+    assert.match(await wsHandshake(port,host,cookie,url.origin),/101 Switching Protocols/);
+   });
   });
  }finally{
   await closeServer(previewServer);

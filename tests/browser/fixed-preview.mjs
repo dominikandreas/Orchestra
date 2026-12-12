@@ -3,10 +3,10 @@
 // generated for the two local fixture hosts. No external DNS or infrastructure.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { once } from 'node:events';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
 
@@ -45,7 +45,25 @@ async function run() {
   const requests = [];
   let peerPath, protectedGrant, chrome;
 
-  function upstream(name) {
+  // Model Docker's immutable-ID lookup but run the production Bun HTTP relay.
+  // The fake CLI cannot resolve names or fall back to a published host port.
+  const routesFile = join(dir, 'containers.json');
+  const routes = {};
+  const saveRoutes = () => writeFileSync(routesFile, JSON.stringify(routes));
+  const addContainer = (id, port) => { routes[id] = port; saveRoutes(); };
+  const bin = join(dir, 'bin');
+  mkdirSync(bin);
+  process.env.PATH = bin + ':' + process.env.PATH;
+  writeFileSync(join(bin, 'docker'), `#!${process.execPath}
+const [command, flag, workdir, id, exe, envFlag, evalFlag, script, containerPort, ...args] = process.argv.slice(2);
+const routes = await Bun.file(${JSON.stringify(routesFile)}).json();
+if (command !== 'exec' || flag !== '--workdir' || workdir !== '/' || exe !== 'bun' || containerPort !== '5173' || !routes[id]) process.exit(1);
+const child = Bun.spawn([process.execPath, envFlag, evalFlag, script, String(routes[id]), ...args], { stdout: 'inherit', stderr: 'inherit' });
+process.on('SIGTERM', () => child.kill());
+process.exit(await child.exited);
+`, { mode: 0o755 });
+
+  function upstream(name, port = 0) {
     const s = http.createServer((req, res) => {
       requests.push({ name, path: req.url, headers: req.headers });
       if (req.url === '/') {
@@ -91,6 +109,11 @@ canvas.addEventListener('dblclick', async () => { await report('navigation', tru
         res.writeHead(200, { 'content-type': 'text/javascript' }); res.end("export function paint(ctx) {ctx.fillStyle = '#ff0000'; ctx.fillRect(0,0,1,1);}");
       } else if (req.url === '/data' || req.url?.startsWith('/result?')) {
         res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ deployment: name }));
+      } else if (req.url === '/stream') {
+        res.writeHead(200, { 'content-type': 'text/plain' });
+        res.write('tick\n');
+        const timer = setInterval(() => res.write('tick\n'), 40);
+        res.once('close', () => clearInterval(timer));
       } else if (req.url === '/redirect') {
         res.writeHead(302, { 'location': peerPath ?? '/blocked' }); res.end();
       } else {
@@ -99,8 +122,8 @@ canvas.addEventListener('dblclick', async () => { await report('navigation', tru
     });
     s.on('upgrade', (_req, socket) => { requests.push({ name, path: 'UPGRADE' }); socket.destroy(); });
     resources.push(s);
-    s.listen(0, '127.0.0.1');
-    return once(s, 'listening').then(() => s.address().port);
+    s.listen(port, '127.0.0.1');
+    return once(s, 'listening').then(() => s);
   }
 
   try {
@@ -117,8 +140,17 @@ canvas.addEventListener('dblclick', async () => { await report('navigation', tru
     const owner = store.redeemInvite(store.issueInvite(undefined, 'owner').token, 'Owner');
     const viewer = store.redeemInvite(store.issueInvite(undefined, 'viewer').token, 'No access');
     const project = store.put('projects', { name: 'Fixed preview fixture' });
-    const da = store.put('deployments', { status: 'running', projectId: project.id, port: await upstream('A') });
-    const db = store.put('deployments', { status: 'running', projectId: project.id, port: await upstream('B') });
+    async function deploy(name, containerId, projectId = project.id) {
+      const server = await upstream(name);
+      const port = server.address().port;
+      addContainer(containerId, port);
+      const row = store.put('deployments', { status: 'running', projectId, port, previewInstance: randomUUID(), containerId, containerPort: 5173 });
+      return { server, row };
+    }
+    const { row: da } = await deploy('A', 'a'.repeat(64));
+    const { row: db } = await deploy('B', 'b'.repeat(64));
+    const retired = await deploy('retired', 'c'.repeat(64));
+    const legacy = store.put('deployments', { status: 'running', projectId: project.id, port: da.port });
     const ownerHeaders = { authorization: `Bearer ${owner.token}`, host: new URL(dash).host };
     const settings = (originValue, headers = ownerHeaders, mode = 'fixed') => app.inject({ method: 'PUT',
       url: '/api/settings/deployment-previews', headers, payload: { mode, baseOrigin: originValue } });
@@ -155,6 +187,30 @@ canvas.addEventListener('dblclick', async () => { await report('navigation', tru
     const fresh = async id => secret((await issue(id)).json().url);
     const exchange = (raw, headers = claimHeaders) => wire('/__orchestra/fixed/claim', 'POST', headers, raw);
     const grantId = raw => `fixed-${store.hash(raw)}`;
+    assert.equal((await issue(legacy.id)).statusCode, 403, 'unmarked deployment cannot mint a fixed-host grant');
+    store.put('deployments', { id: legacy.id, previewInstance: randomUUID() });
+    assert.equal((await issue(legacy.id)).statusCode, 403, 'a marker without an immutable container ID is insufficient');
+    const retiredMember = store.redeemInvite(store.issueInvite(undefined, 'viewer', [project.id]).token, 'Retired fixture member');
+    const retiredMemberHeaders = { ...ownerHeaders, authorization: `Bearer ${retiredMember.token}` };
+    const retiredLink = await issue(retired.row.id, retiredMemberHeaders);
+    assert.equal(retiredLink.statusCode, 200);
+    const retiredCap = (await exchange(secret(retiredLink.json().url))).text;
+    assert.deepEqual(JSON.parse((await wire(retiredCap + 'data', 'GET', cors)).text), { deployment: 'retired' });
+    await new Promise(resolve => retired.server.close(resolve));
+    delete routes[retired.row.containerId];
+    const replacement = await upstream('replacement', retired.row.port);
+    const replacementId = 'd'.repeat(64);
+    addContainer(replacementId, replacement.address().port);
+    const peerProject = store.put('projects', { name: 'Port reuse fixture peer' });
+    const peer = store.put('deployments', { status: 'running', projectId: peerProject.id, port: retired.row.port,
+      previewInstance: randomUUID(), containerId: replacementId, containerPort: 5173 });
+    assert.equal((await issue(peer.id, retiredMemberHeaders)).statusCode, 403);
+    assert.equal(store.get('deployments', retired.row.id).status, 'running', 'deployment row is deliberately stale');
+    assert.equal((await wire(retiredCap + 'data', 'GET', cors)).status, 502);
+    assert.ok(!requests.some(r => r.name === 'replacement'), 'old capability never reaches the new owner of the published port');
+    const replacementCap = (await exchange(await fresh(peer.id))).text;
+    assert.deepEqual(JSON.parse((await wire(replacementCap + 'data', 'GET', cors)).text), { deployment: 'replacement' });
+
     const grant = await fresh(da.id);
     assert.equal((await exchange(grant, { ...claimHeaders, Host: 'wrong.test', 'X-Forwarded-Host': host })).status, 421);
     assert.equal((await exchange(grant, {})).status, 403);
@@ -167,6 +223,9 @@ canvas.addEventListener('dblclick', async () => { await report('navigation', tru
     const asset = await wire(aCapability + 'data', 'GET', { ...cors, Cookie: 'dashboard=secret', Authorization: 'Bearer dashboard-secret',
       Referer: `${origin}${aCapability}`, 'X-Forwarded-Host': 'dashboard.test', 'X-Forwarded-For': '10.0.0.1' });
     assert.deepEqual(JSON.parse(asset.text), { deployment: 'A' });
+    const head = await wire(aCapability + 'data', 'HEAD', cors);
+    assert.equal(head.status, 200);
+    assert.equal(head.text, '');
     assert.equal(asset.headers['access-control-allow-origin'], 'null');
     assert.equal(asset.headers['access-control-allow-credentials'], undefined);
     assert.equal(requests.at(-1).path, '/data');
@@ -190,8 +249,30 @@ canvas.addEventListener('dblclick', async () => { await report('navigation', tru
     const expired = await fresh(da.id);
     store.put('previewGrants', { id: grantId(expired), expires: Date.now() - 1 });
     assert.equal((await exchange(expired)).status, 401);
+    const streamCap = (await exchange(await fresh(da.id))).text;
+    const deadline = Date.now() + 2000;
+    store.put('previewGrants', { id: grantId(streamCap.split('/')[2]), expires: deadline });
+    const streamed = await new Promise((resolve, reject) => {
+      const req = https.request({ host: '127.0.0.1', port: preview.address().port, ca: readFileSync(cert),
+        servername: 'preview.test', path: streamCap + 'stream', headers: { Host: host, ...cors } }, res => {
+        let count = 0;
+        res.on('data', () => count++);
+        res.on('error', () => {}); // expected when a live response is cut off
+        res.on('close', () => resolve({ count, status: res.statusCode, complete: res.complete, at: Date.now() }));
+      });
+      req.setTimeout(5000, () => req.destroy(Error('Streaming test timed out')));
+      // Inactivity cannot catch a broken deadline while ticks keep arriving.
+      const guard = setTimeout(() => req.destroy(Error('Live stream outlasted its deadline')), 4500);
+      req.on('close', () => clearTimeout(guard));
+      req.on('error', reject).end();
+    });
+    assert.equal(streamed.status, 200);
+    assert.ok(streamed.count >= 2, 'stream was active before expiry');
+    assert.equal(streamed.complete, false, 'stream was cut off before upstream completion');
+    assert.ok(streamed.at >= deadline - 100 && streamed.at < deadline + 1500, 'stream closed at capability expiry');
+    assert.equal((await wire(streamCap + 'data', 'GET', cors)).status, 401);
     const oldInstance = await fresh(da.id);
-    store.put('deployments', { id: da.id, previewInstance: 'replacement' });
+    store.put('deployments', { id: da.id, previewInstance: randomUUID() });
     assert.equal((await exchange(oldInstance)).status, 401);
     assert.equal((await wire(aCapability + 'data', 'GET', cors)).status, 401);
     const shortCap = (await exchange(await fresh(da.id))).text;
@@ -209,7 +290,7 @@ canvas.addEventListener('dblclick', async () => { await report('navigation', tru
     const memberCap = (await exchange(secret(allowed.json().url))).text;
     store.put('users', { id: access.user.id, projects: [] });
     assert.equal((await wire(memberCap + 'data', 'GET', cors)).status, 401);
-    console.log('PASS: fixed Settings, exact Host/Origin/metadata, grant replay/expiry/target/generation/revocation, header and method allowlists');
+    console.log('PASS: fixed Settings, exact Host/Origin/metadata, grant replay/target/generation/revocation, stale-port denial, live stream cutoff, header and method allowlists');
 
     chrome = spawn(process.env.CHROME_BIN, ['--headless', '--no-first-run', '--no-default-browser-check',
       `--user-data-dir=${join(dir, 'chrome')}`, '--remote-debugging-port=0',

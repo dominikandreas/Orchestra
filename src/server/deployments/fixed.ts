@@ -1,9 +1,10 @@
-import http from 'node:http';
+import type http from 'node:http';
 import { pipeline } from 'node:stream/promises';
 import { effectivePreviewConfig, type FixedPreviewConfig } from '../deployment-preview-settings.js';
 import { ISOLATED_PATH_PREFIX } from '../preview-origin.js';
 import { canProject, del, get, hash, put, token, transaction, type Row } from '../store.js';
-import { touchDeploymentLastUsed } from './lifecycle.js';
+import { DOCKER_CONTAINER_ID, UUID_REGEX, touchDeploymentLastUsed } from './lifecycle.js';
+import { openFixedTransport } from './fixed-transport.js';
 
 const OPEN = `${ISOLATED_PATH_PREFIX}/fixed/open`;
 const CLAIM = `${ISOLATED_PATH_PREFIX}/fixed/claim`;
@@ -20,18 +21,20 @@ const recordId = (secret: string) => `fixed-${hash(secret)}`;
 function targetFor(userId: string, deploymentId: string): Row | undefined {
   const user = get('users', userId);
   const p = get('deployments', deploymentId);
-  if (!user || user.disabled || !p || p.status !== 'running' || p.previewInstance === null ||
-      !Number.isInteger(p.port) || p.port < 1 || p.port > 65535 || !canProject(user, p.projectId)) return;
+  if (!user || user.disabled || !p || p.status !== 'running' ||
+      typeof p.previewInstance !== 'string' || !UUID_REGEX.test(p.previewInstance) ||
+      typeof p.containerId !== 'string' || !DOCKER_CONTAINER_ID.test(p.containerId) ||
+      !Number.isInteger(p.containerPort) || p.containerPort < 1 || p.containerPort > 65535 || !canProject(user, p.projectId)) return;
   return p;
 }
 
 // Deployments already running when upgraded have no instance marker. Every new
-// Orchestra launch/replacement assigns a new one, even if Docker reuses the port.
-const instance = (p: Row) => JSON.stringify([p.previewInstance, p.created, p.port, p.projectId]);
+// Orchestra launch/replacement assigns a new one, and captures the immutable Docker ID.
+const instance = (p: Row) => JSON.stringify([p.previewInstance, p.containerId, p.containerPort, p.created, p.projectId]);
 
 export function fixedDeploymentLink(cfg: FixedPreviewConfig, deploymentId: string, userId: string): string {
   const p = targetFor(userId, deploymentId);
-  if (!p) throw Object.assign(Error('Deployment is not available for fixed-host preview.'), { statusCode: 403 });
+  if (!p) throw Object.assign(Error('Deployment is not available for fixed-host preview. Restart deployments created before fixed-host instance tracking.'), { statusCode: 403 });
   const secret = token();
   put('previewGrants', {
     id: recordId(secret), phase: 'fixed-link', deploymentId, userId, host: cfg.host, generation: cfg.generation,
@@ -129,30 +132,35 @@ const types: Readonly<Record<string, readonly string[]>> = {
   empty: ['application/json', 'text/plain']
 };
 
-async function proxy(req: http.IncomingMessage, res: http.ServerResponse, cfg: FixedPreviewConfig,
-  target: Row, raw: string, upstreamPath: string, dest: string, cors: boolean) {
+async function proxy(res: http.ServerResponse, cfg: FixedPreviewConfig,
+  target: Row, method: 'GET' | 'HEAD', expires: number, raw: string, upstreamPath: string, dest: string, cors: boolean) {
   const prefix = `${cfg.baseOrigin}${WORKLOAD}${raw}/`;
   const csp = `sandbox allow-scripts; frame-ancestors ${cfg.baseOrigin}; default-src 'none'; base-uri 'none'; form-action 'none'; ` +
     `script-src ${prefix}; style-src ${prefix} 'unsafe-inline'; img-src ${prefix}; font-src ${prefix}; connect-src ${prefix}; frame-src 'none'; worker-src 'none'`;
-  // Deliberately build a new request. No client headers (including credentials,
-  // Accept-Encoding, Origin and Referer) or capability path go to the upstream.
-  const upstream = http.request({ hostname: '127.0.0.1', port: target.port, path: upstreamPath, method: req.method, agent: false });
-  res.once('close', () => upstream.destroy());
-  upstream.setTimeout(15_000, () => upstream.destroy());
-  const incoming = await new Promise<http.IncomingMessage>((resolve, reject) => {
-    upstream.once('response', resolve).once('error', reject).end();
-  });
-  const mime = incoming.headers['content-type']?.split(';')[0].trim().toLowerCase();
-  const encoding = incoming.headers['content-encoding'];
-  if (incoming.statusCode !== 200 || !mime || !types[dest].includes(mime) || (encoding && encoding !== 'identity')) {
-    incoming.destroy();
-    return sendText(res, 502, 'Unsupported response in fixed-host preview.');
+  const disconnect = new AbortController();
+  const abort = () => disconnect.abort();
+  const deadline = Math.min(expires, Date.now() + 60_000);
+  const upstream = openFixedTransport(target.containerId, target.containerPort, method, upstreamPath, deadline, disconnect.signal);
+  const timer = setTimeout(abort, Math.max(0, deadline - Date.now()));
+  const onClose = () => { if (!res.writableFinished) abort(); };
+  res.once('close', onClose);
+  try {
+    const incoming = await upstream.response();
+    upstream.checkDeadline();
+    const mime = incoming.contentType.split(';')[0].trim().toLowerCase();
+    if (incoming.status !== 200 || !types[dest].includes(mime) || (incoming.encoding && incoming.encoding !== 'identity')) {
+      return sendText(res, 502, 'Unsupported response in fixed-host preview.');
+    }
+    res.writeHead(200, {
+      ...headers(csp, mime.startsWith('text/') || mime === 'application/javascript' ? `${mime}; charset=utf-8` : mime),
+      ...(cors ? { 'Access-Control-Allow-Origin': 'null', 'Vary': 'Origin' } : {})
+    });
+    await pipeline(incoming.body, res, { signal: disconnect.signal });
+  } finally {
+    clearTimeout(timer);
+    res.off('close', onClose);
+    upstream.close();
   }
-  res.writeHead(200, {
-    ...headers(csp, mime.startsWith('text/') || mime === 'application/javascript' ? `${mime}; charset=utf-8` : mime),
-    ...(cors ? { 'Access-Control-Allow-Origin': 'null', 'Vary': 'Origin' } : {})
-  });
-  await pipeline(incoming, res);
 }
 
 export async function handleFixedPreview(req: http.IncomingMessage, res: http.ServerResponse, cfg: FixedPreviewConfig) {
@@ -203,7 +211,7 @@ export async function handleFixedPreview(req: http.IncomingMessage, res: http.Se
     const valid = validRecord(cfg, raw, 'fixed-access');
     if (!valid) return sendText(res, 401, 'Unauthorized or expired.');
     touchDeploymentLastUsed(valid.target);
-    await proxy(req, res, cfg, valid.target, raw, path + query, dest, cors);
+    await proxy(res, cfg, valid.target, req.method, valid.g.expires, raw, path + query, dest, cors);
   } catch {
     if (!res.headersSent && !res.destroyed) sendText(res, 502, 'Preview unavailable.');
     else res.destroy();

@@ -10,3 +10,11 @@ export function tlsCertPath(): string | undefined {
 export function tlsKeyPath(): string | undefined {
   return process.env.ORCHESTRA_TLS_KEY || process.env.RELAY_TLS_KEY || undefined;
 }
+
+export function dashboardListenerPort(): number {
+  return Number(process.env.PORT || 4310);
+}
+
+export function previewListenerPort(): number {
+  return Number(process.env.ORCHESTRA_PREVIEW_PORT || process.env.RELAY_PREVIEW_PORT || 4311);
+}

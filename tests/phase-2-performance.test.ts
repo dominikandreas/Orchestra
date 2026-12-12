@@ -135,9 +135,6 @@ describe('ORCHESTRA_* env precedence (item 6)', () => {
     'ORCHESTRA_DATA_DIR', 'RELAY_DATA_DIR',
     'ORCHESTRA_TLS_CERT', 'RELAY_TLS_CERT',
     'ORCHESTRA_TLS_KEY', 'RELAY_TLS_KEY',
-    'ORCHESTRA_PREVIEW_URL', 'RELAY_PREVIEW_URL',
-    'ORCHESTRA_PREVIEW_BASE_DOMAIN', 'RELAY_PREVIEW_BASE_DOMAIN',
-    'ORCHESTRA_ALLOW_SAME_ORIGIN_PREVIEW', 'RELAY_ALLOW_SAME_ORIGIN_PREVIEW',
   ];
   const saved: Record<string, string | undefined> = {};
   afterEach(() => {
@@ -181,22 +178,4 @@ describe('ORCHESTRA_* env precedence (item 6)', () => {
     assert.equal(tlsKeyPath(), undefined);
   });
 
-  test('deploymentLink prefers ORCHESTRA_PREVIEW_URL and keeps RELAY fallback', async () => {
-    snapshot();
-    const { deploymentLink } = await import('../src/server/deployments.js');
-    delete process.env.ORCHESTRA_PREVIEW_BASE_DOMAIN;
-    delete process.env.RELAY_PREVIEW_BASE_DOMAIN;
-    delete process.env.ORCHESTRA_ALLOW_SAME_ORIGIN_PREVIEW;
-    delete process.env.RELAY_ALLOW_SAME_ORIGIN_PREVIEW;
-
-    process.env.ORCHESTRA_PREVIEW_URL = 'https://orch-preview.example.com';
-    process.env.RELAY_PREVIEW_URL = 'https://relay-preview.example.com';
-    const orchLink = deploymentLink({ id: 'dep1' } as any, 'user1', 'https://dash.example.com');
-    assert.ok(orchLink.startsWith('https://orch-preview.example.com/open#'), `expected ORCHESTRA_PREVIEW_URL to win, got ${orchLink}`);
-
-    // RELAY-only configuration keeps working through the fallback.
-    delete process.env.ORCHESTRA_PREVIEW_URL;
-    const relayLink = deploymentLink({ id: 'dep2' } as any, 'user1', 'https://dash.example.com');
-    assert.ok(relayLink.startsWith('https://relay-preview.example.com/open#'), `expected RELAY_PREVIEW_URL fallback, got ${relayLink}`);
-  });
 });

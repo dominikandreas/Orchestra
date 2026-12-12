@@ -1,5 +1,7 @@
 import http from 'node:http';
-import { tlsCertPath, tlsKeyPath } from '../env.js';
+import type { Duplex } from 'node:stream';
+import { PREVIEW_ORIGIN_REQUIRED, effectivePreviewConfig } from '../deployment-preview-settings.js';
+import { previewListenerPort, tlsCertPath, tlsKeyPath } from '../env.js';
 import https from 'node:https';
 import { readFileSync } from 'node:fs';
 import { touchConsoleLastUsed } from '../consoles.js';
@@ -12,23 +14,17 @@ import {
   isolatedCookieName,
   isolatedSessionCookie,
   isolatedWebSocketOriginValid,
-  previewOriginConfig,
   resolvePreviewHost,
   type PreviewOriginConfig,
   type ResolvedPreviewHost
 } from '../preview-origin.js';
 import { lastUsedSeenAt, stopDeployment, touchDeploymentLastUsed } from './lifecycle.js';
 import {
-  authorizeConsoleRequest,
-  authorizeDeploymentRequest,
-  handleClaimRequest,
   isAuthorizedForConsoleUser,
   isAuthorizedForDeploymentUser,
-  parseCookies,
-  sendOpenPageResponse,
-  sendPlainError
+  sendOpenPageResponse
 } from './auth.js';
-import { createDeploymentProxy, validDeploymentWebSocketOrigin } from './ingress.js';
+import { createDeploymentProxy } from './proxy.js';
 
 type IsolatedConfig = Extract<PreviewOriginConfig, { mode: 'origin' }>;
 type IsolatedHost = Extract<ResolvedPreviewHost, { kind: 'deployment' | 'console' }>;
@@ -141,13 +137,12 @@ function claimIsolatedGrant(cfg: IsolatedConfig, h: IsolatedHost, rawToken: stri
   return secret ? [isolatedSessionCookie(h.label, secret, cfg.secure)] : null;
 }
 
-function sendIsolatedError(res: http.ServerResponse, statusCode: number, message: string, extra: Record<string, string> = {}) {
+function sendIsolatedError(res: http.ServerResponse, statusCode: number, message: string) {
   res.writeHead(statusCode, {
     'Content-Type': 'text/plain; charset=utf-8',
     'X-Content-Type-Options': 'nosniff',
     'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
-    'Cache-Control': 'no-store',
-    ...extra
+    'Cache-Control': 'no-store'
   });
   res.end(message);
 }
@@ -160,9 +155,7 @@ async function handleIsolatedRequest(
 ) {
   const h = resolvePreviewHost(req.headers.host, cfg);
   if (h.kind === 'base') {
-    // The bare base host serves nothing. If it used to be a shared preview origin,
-    // ask browsers to drop cookies/storage/service workers left behind there.
-    sendIsolatedError(res, 421, 'No deployment is served from this host.', { 'Clear-Site-Data': '"cookies", "storage"' });
+    sendIsolatedError(res, 421, 'No deployment is served from this host.');
     return;
   }
   if (h.kind !== 'deployment' && h.kind !== 'console') {
@@ -182,10 +175,7 @@ async function handleIsolatedRequest(
 
   if (pathname === ISOLATED_PATH_PREFIX || pathname.startsWith(`${ISOLATED_PATH_PREFIX}/`)) {
     if (pathname === `${ISOLATED_PATH_PREFIX}/open` && (req.method === 'GET' || req.method === 'HEAD')) {
-      sendOpenPageResponse(res, {
-        kind: h.kind === 'console' ? 'console' : 'preview',
-        paths: { claim: `${ISOLATED_PATH_PREFIX}/claim`, target: '/' }
-      });
+      sendOpenPageResponse(res, h.kind);
       return;
     }
     if (pathname === `${ISOLATED_PATH_PREFIX}/claim` && req.method === 'POST') {
@@ -233,12 +223,12 @@ async function handleIsolatedRequest(
     );
     return;
   }
-  proxy.web(req, res, target.port, { isSecure: cfg.secure, isolated: true });
+  proxy.web(req, res, target.port, cfg.secure);
 }
 
 function handleIsolatedUpgrade(
   req: http.IncomingMessage,
-  socket: any,
+  socket: Duplex,
   head: Buffer,
   proxy: DeploymentProxy,
   cfg: IsolatedConfig
@@ -258,42 +248,19 @@ function handleIsolatedUpgrade(
     socket.destroy();
     return;
   }
-  proxy.ws(req, socket, head, target.port, { isSecure: cfg.secure, isolated: true });
+  proxy.ws(req, socket, head, target.port, cfg.secure);
 }
 
 export function serveDeployments(host: string) {
   const proxy = createDeploymentProxy();
 
   const handler = async (req: http.IncomingMessage, res: http.ServerResponse) => {
-    const iso = previewOriginConfig();
-    if (iso.mode === 'invalid') {
-      sendPlainError(res, 503, iso.error);
+    const iso = effectivePreviewConfig();
+    if (iso.mode !== 'origin') {
+      sendIsolatedError(res, 503, iso.mode === 'invalid' ? iso.error : PREVIEW_ORIGIN_REQUIRED);
       return;
     }
-    if (iso.mode === 'origin') {
-      await handleIsolatedRequest(req, res, proxy, iso);
-      return;
-    }
-    res.setHeader('Referrer-Policy', 'no-referrer');
-    const isSecure = Boolean(tlsCertPath() || req.headers['x-forwarded-proto'] === 'https');
-    const reqPath = (req.url || '/').split('?')[0];
-
-    if (reqPath === '/open') {
-      sendOpenPageResponse(res, { kind: 'deployment' });
-      return;
-    }
-    if (reqPath === '/claim' && req.method === 'POST') {
-      await handleClaimRequest(req, res, undefined, isSecure);
-      return;
-    }
-    const cookies = parseCookies(req.headers.cookie);
-    const p = cookies['relay_console'] ? authorizeConsoleRequest(req) : authorizeDeploymentRequest(req);
-    if (!p) {
-      res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end('Open this deployment from Orchestra.');
-      return;
-    }
-    proxy.web(req, res, p.port, { isSecure });
+    await handleIsolatedRequest(req, res, proxy, iso);
   };
 
   const tlsCert = tlsCertPath();
@@ -302,30 +269,15 @@ export function serveDeployments(host: string) {
     : http.createServer(handler);
 
   server.on('upgrade', (req, socket, head) => {
-    const iso = previewOriginConfig();
-    if (iso.mode === 'invalid') {
+    const iso = effectivePreviewConfig();
+    if (iso.mode !== 'origin') {
       socket.destroy();
       return;
     }
-    if (iso.mode === 'origin') {
-      handleIsolatedUpgrade(req, socket, head, proxy, iso);
-      return;
-    }
-    if (!validDeploymentWebSocketOrigin(req, true)) {
-      socket.destroy();
-      return;
-    }
-    const cookies = parseCookies(req.headers.cookie);
-    const p = cookies['relay_console'] ? authorizeConsoleRequest(req) : authorizeDeploymentRequest(req);
-    if (!p) {
-      socket.destroy();
-      return;
-    }
-    const isSecure = Boolean(tlsCertPath() || req.headers['x-forwarded-proto'] === 'https');
-    proxy.ws(req, socket, head, p.port, { isSecure });
+    handleIsolatedUpgrade(req, socket, head, proxy, iso);
   });
 
-  server.listen(Number(process.env.ORCHESTRA_PREVIEW_PORT || process.env.RELAY_PREVIEW_PORT || 4311), host);
+  server.listen(previewListenerPort(), host);
 
   const timer = setInterval(() => {
     for (const p of all('deployments')) {

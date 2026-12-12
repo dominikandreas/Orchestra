@@ -704,3 +704,69 @@ test('MaintenancePanel renders storage telemetry, policy controls, manual run, a
     env.close();
   }
 });
+
+test('Deployment Previews is an admin Settings deep link with fallback, save and reset', async () => {
+  const env = createJsdomEnv({ url: 'http://localhost/settings?tab=deployment-previews' });
+  const { createRoot } = await import('react-dom/client');
+  const { WorkspaceContext } = await import('../src/web/ui.js');
+  const { SettingsPage } = await import('../src/web/pages.js');
+  const origFetch = globalThis.fetch;
+  const writes: unknown[] = [];
+  let settingsReads = 0;
+  const fallback = { savedBaseOrigin: null, effective: { mode: 'origin', source: 'environment', baseOrigin: 'https://fallback.test' } };
+  globalThis.fetch = (async (input, init) => {
+    const path = String(input);
+    if (path === '/api/settings/deployment-previews') {
+      if (init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body));
+        writes.push(body);
+        if (body.baseOrigin === 'http://localhost:4310') return Response.json({ error: 'Preview must be separate from the dashboard origin.' }, { status: 400 });
+        if (body.baseOrigin !== null) return Response.json({ savedBaseOrigin: body.baseOrigin, effective: { mode: 'origin', source: 'settings', baseOrigin: body.baseOrigin } });
+      } else {
+        settingsReads++;
+      }
+      return Response.json(fallback);
+    }
+    return Response.json(path === '/api/providers' ? [] : {});
+  }) as typeof fetch;
+  const host = document.getElementById('root')!;
+  const root = createRoot(host);
+  const render = (isAdmin: boolean) => act(async () => {
+    root.render(React.createElement(WorkspaceContext.Provider, { value: makeWorkspaceValue({ isAdmin }) },
+      React.createElement(SettingsPage, { onTriggerReload: () => {}, reloading: false, key: String(isAdmin) })));
+  });
+  try {
+    await render(false);
+    assert.doesNotMatch(host.textContent!, /Deployment Previews/);
+    assert.equal(settingsReads, 0);
+    await render(true);
+    assert.equal(settingsReads, 1);
+    assert.match(host.textContent!, /https:\/\/fallback\.test \(environment fallback\)/);
+    const input = host.querySelector<HTMLInputElement>('input[placeholder="http://localhost:4311"]')!;
+    const clear = [...host.querySelectorAll('button')].find(b => b.textContent === 'Clear override')!;
+    const setInput = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!;
+    const form = input.form!;
+    assert.equal(input.value, '');
+    assert.equal(clear.disabled, true);
+    const submit = async (value: string) => {
+      await act(async () => {
+        setInput.call(input, value);
+        input.dispatchEvent(new window.Event('input', { bubbles: true }));
+      });
+      await act(async () => { form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })); });
+    };
+    await submit('http://localhost:4310');
+    assert.match(host.textContent!, /separate from the dashboard origin/);
+    await submit('http://localhost:4311');
+    assert.match(host.textContent!, /http:\/\/localhost:4311 \(saved setting\)/);
+    assert.equal(clear.disabled, false);
+    await act(async () => { clear.click(); });
+    assert.match(host.textContent!, /https:\/\/fallback\.test \(environment fallback\)/);
+    assert.equal(input.value, '');
+    assert.deepEqual(writes, [{ baseOrigin: 'http://localhost:4310' }, { baseOrigin: 'http://localhost:4311' }, { baseOrigin: null }]);
+  } finally {
+    globalThis.fetch = origFetch;
+    await act(async () => root.unmount());
+    env.close();
+  }
+});

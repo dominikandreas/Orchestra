@@ -3,14 +3,31 @@ import type http from 'node:http';
 import type { FastifyInstance } from 'fastify';
 import WebSocket, { WebSocketServer, type RawData } from 'ws';
 import { onConsoleClosed, touchConsoleLastUsed } from './consoles.js';
-import { validDeploymentWebSocketOrigin } from './deployments/ingress.js';
+import { tlsCertPath } from './env.js';
+import { TERMINAL_WS_PATH_RE } from './terminal-path.js';
 import { onDeploymentClosed, touchDeploymentLastUsed, UUID_REGEX } from './deployments/lifecycle.js';
 import { reapContainerExec } from './docker.js';
 import { canOperate, get, hash, onCommittedChange, token, type Row } from './store.js';
 
 export type TerminalTargetKind = 'console' | 'deployment';
 
-export const TERMINAL_WS_PATH_RE = /^\/api\/(consoles|deployments|previews)\/([^/?#]+)\/terminal$/;
+// Terminal connections remain on the dashboard origin, never on a preview host.
+export function validTerminalWebSocketOrigin(req: http.IncomingMessage): boolean {
+  const origin = req.headers.origin;
+  if (typeof origin !== 'string') return false;
+  const configured = process.env.ORCHESTRA_BASE_URL || process.env.RELAY_BASE_URL;
+  try {
+    const parsed = new URL(origin);
+    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.origin !== origin) return false;
+    if (configured) return parsed.origin === new URL(configured).origin;
+    const host = req.headers.host || '';
+    if (!/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/i.test(host)) return false;
+    const scheme = tlsCertPath() ? 'https:' : 'http:';
+    return parsed.origin === new URL(`${scheme}//${host}`).origin;
+  } catch {
+    return false;
+  }
+}
 
 const TICKET_TTL_MS = 60_000;
 const AUTH_TIMEOUT_MS = 5_000;
@@ -467,7 +484,7 @@ export function registerTerminalServer(app: FastifyInstance): void {
       return;
     }
 
-    if (!validDeploymentWebSocketOrigin(req, false)) {
+    if (!validTerminalWebSocketOrigin(req)) {
       rejectUpgrade(socket, 403, 'Forbidden', 'Invalid WebSocket origin');
       return;
     }

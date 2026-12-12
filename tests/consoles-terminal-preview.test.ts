@@ -107,7 +107,7 @@ const git = await import('../src/server/git.js');
 const origin = await import('../src/server/preview-origin.js');
 const consolesMod = await import('../src/server/consoles.js');
 const { createApp } = await import('../src/server/app.js');
-const { serveDeployments, deploymentLink, consolePreviewLink } = await import('../src/server/deployments.js');
+const { serveDeployments, deploymentLink } = await import('../src/server/deployments.js');
 const { reapContainerExec } = await import('../src/server/docker.js');
 
 let app: any;
@@ -494,7 +494,7 @@ test('terminal WS runs real Bun.Terminal PTY (ready ordering, echo, resize, Ctrl
   }
 });
 
-test('console preview ingress supports isolated c-<hex>, legacy PREVIEW_URL, same-origin opt-in /console/:id, /consoles dashboard bypass, and strict cross-kind isolation', async () => {
+test('console previews use isolated c-<hex> hosts and enforce cross-kind isolation', async () => {
   const c = (await api('POST', '/api/consoles', operatorAToken, { repoId: repoA.id })).json().console;
   const dep = store.put('deployments', {
     repoId: repoA.id,
@@ -527,7 +527,7 @@ test('console preview ingress supports isolated c-<hex>, legacy PREVIEW_URL, sam
     const originD = `http://${hostD}`;
 
     // 2. Isolated Per-Origin Mode
-    await withEnv({ RELAY_BASE_URL: appOrigin, RELAY_PREVIEW_BASE_URL: `http://localhost:${pPort}`, RELAY_PREVIEW_URL: undefined, RELAY_ALLOW_SAME_ORIGIN_PREVIEW: undefined }, async () => {
+    await withEnv({ RELAY_BASE_URL: appOrigin, RELAY_PREVIEW_BASE_URL: `http://localhost:${pPort}` }, async () => {
       assert.equal((await api('POST', `/api/consoles/${c.id}/preview-link`, viewerAToken)).statusCode, 403);
       const linkRes = await api('POST', `/api/consoles/${c.id}/preview-link`, operatorAToken);
       assert.equal(linkRes.statusCode, 200, linkRes.body);
@@ -535,7 +535,7 @@ test('console preview ingress supports isolated c-<hex>, legacy PREVIEW_URL, sam
       assert.ok(conUrl.startsWith(`${originC}/__orchestra/open#`), conUrl);
       const conTok = conUrl.split('#')[1];
 
-      const depLinkUrl = deploymentLink(dep, owner.id, appOrigin);
+      const depLinkUrl = deploymentLink(dep, owner.id);
       const depTok = depLinkUrl.split('#')[1];
 
       // Deployment grant cannot claim console host and console grant cannot claim deployment host
@@ -569,73 +569,6 @@ test('console preview ingress supports isolated c-<hex>, legacy PREVIEW_URL, sam
       assert.equal((await rawHttp(pPort, { host: hostC, path: '/', headers: { cookie: cookieC } })).status, 200);
     });
 
-    // 3. Legacy PREVIEW_URL Mode (non-localhost domain so mode='legacy')
-    await withEnv({ RELAY_BASE_URL: appOrigin, RELAY_PREVIEW_BASE_URL: undefined, RELAY_PREVIEW_URL: 'https://preview.example.com', RELAY_ALLOW_SAME_ORIGIN_PREVIEW: undefined }, async () => {
-      const conLink = consolePreviewLink(c, operatorA.id, appOrigin);
-      assert.ok(conLink.startsWith('https://preview.example.com/open#'));
-      const conTok = conLink.split('#')[1];
-      const depLink = deploymentLink(dep, owner.id, appOrigin);
-      const depTok = depLink.split('#')[1];
-
-      const claimC = await rawHttp(pPort, { path: '/claim', method: 'POST', body: conTok });
-      assert.equal(claimC.status, 200);
-      const setC = ([] as string[]).concat(claimC.headers['set-cookie'] || []);
-      const consoleCookie = setC.find((s) => s.startsWith('relay_console='))!.split(';')[0];
-      assert.ok(setC.some((s) => s.startsWith('relay_deployment=;') && s.includes('Max-Age=0')));
-      assert.ok(setC.some((s) => s.startsWith('relay_preview=;') && s.includes('Max-Age=0')));
-
-      // Legacy handler with relay_console routes ONLY to console upstream
-      const resC = await rawHttp(pPort, { path: '/legacy-c', headers: { cookie: consoleCookie } });
-      assert.equal(resC.status, 200);
-      assert.equal(resC.body, '<h1>Console App /legacy-c</h1>');
-
-      // Claiming deployment clears relay_console
-      const claimD = await rawHttp(pPort, { path: '/claim', method: 'POST', body: depTok });
-      assert.equal(claimD.status, 200);
-      const setD = ([] as string[]).concat(claimD.headers['set-cookie'] || []);
-      assert.ok(setD.some((s) => s.startsWith('relay_console=;') && s.includes('Max-Age=0')));
-    });
-
-    // 4. Same-Origin Opt-In Mode (/console/:id/... and /consoles dashboard bypass)
-    await withEnv({ RELAY_BASE_URL: appOrigin, RELAY_PREVIEW_BASE_URL: undefined, RELAY_PREVIEW_URL: undefined, RELAY_ALLOW_SAME_ORIGIN_PREVIEW: '1' }, async () => {
-      const conLink = consolePreviewLink(c, operatorA.id, appOrigin);
-      assert.ok(conLink.startsWith(`${appOrigin}/console/${c.id}/open#`), conLink);
-      const conTok = conLink.split('#')[1];
-      const depTok = deploymentLink(dep, owner.id, appOrigin).split('#')[1];
-
-      // Cross-kind claim on same-origin rejected
-      const badClaim = await app.inject({ method: 'POST', url: `/console/${c.id}/claim`, payload: depTok });
-      assert.equal(badClaim.statusCode, 401);
-      const badDepClaim = await app.inject({ method: 'POST', url: `/deployment/${dep.id}/claim`, payload: conTok });
-      assert.equal(badDepClaim.statusCode, 401);
-
-      const openC = await app.inject({ method: 'GET', url: `/console/${c.id}/open` });
-      assert.equal(openC.statusCode, 200);
-      assert.ok(openC.body.includes('Opening console'));
-
-      const claimC = await app.inject({ method: 'POST', url: `/console/${c.id}/claim`, payload: conTok });
-      assert.equal(claimC.statusCode, 200);
-      const cCookies = ([] as string[]).concat(claimC.headers['set-cookie'] as any);
-      assert.ok(cCookies.some((s) => s.startsWith(`relay_console_${c.id}=`)));
-      assert.ok(cCookies.some((s) => s.startsWith(`relay_active_console=${c.id}`)));
-      assert.ok(cCookies.some((s) => s.startsWith('relay_active_deployment=;') && s.includes('Max-Age=0')));
-      const cookieHeader = cCookies.filter((s) => !s.includes('Max-Age=0')).map((s) => s.split(';')[0]).join('; ');
-
-      const proxied = await app.inject({ method: 'GET', url: `/console/${c.id}/ui`, headers: { cookie: cookieHeader } });
-      assert.equal(proxied.statusCode, 200);
-      assert.equal(proxied.body, '<h1>Console App /ui</h1>');
-
-      // /consoles and /consoles/:id dashboard routes must NOT be proxied to console app
-      for (const dashPath of ['/consoles', `/consoles/${c.id}`]) {
-        const dashRes = await app.inject({ method: 'GET', url: dashPath, headers: { cookie: cookieHeader, referer: `${appOrigin}${dashPath}` } });
-        assert.ok(!String(dashRes.body).includes('<h1>Console App'), `${dashPath} must bypass console preview proxy`);
-      }
-
-      // Console cookie cannot unlock /deployment/:id/, and deployment cookie cannot unlock /console/:id/
-      assert.equal((await app.inject({ method: 'GET', url: `/deployment/${dep.id}/`, headers: { cookie: cookieHeader } })).statusCode, 401);
-      assert.equal((await app.inject({ method: 'GET', url: `/console/${c.id}/`, headers: { authorization: `Bearer ${viewerAToken}` } })).statusCode, 401);
-      assert.equal((await app.inject({ method: 'GET', url: `/console/${c.id}/`, headers: { authorization: `Bearer ${operatorAToken}` } })).statusCode, 200);
-    });
   } finally {
     store.put('users', { id: operatorA.id, role: 'operator' });
     await new Promise<void>((r) => previewServer.close(() => r()));

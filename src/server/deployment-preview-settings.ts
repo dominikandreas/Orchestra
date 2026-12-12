@@ -1,4 +1,4 @@
-import { dashboardListenerPort, tlsCertPath } from './env.js';
+import { dashboardListenerPort, previewListenerPort, tlsCertPath } from './env.js';
 import {
   consoleIdFromLabel, deploymentIdFromLabel, parsePreviewBaseOrigin, previewOriginConfig,
   type PreviewOriginConfig
@@ -13,52 +13,61 @@ type EffectivePreviewConfig =
   | (Exclude<PreviewOriginConfig, { mode: 'unconfigured' }> & { source: 'settings' | 'environment' })
   | { mode: 'unconfigured'; source: 'none' };
 
+const DASHBOARD_URL_REQUIRED = 'Set ORCHESTRA_BASE_URL to the public dashboard URL (including its public port if non-default) for forwarded, proxied or remote previews. Without it, only direct local dashboard and preview listeners are supported.';
+const DASHBOARD_COLLISION = 'The preview base and its generated preview hosts must be separate from the Orchestra dashboard origin.';
+const LOOPBACK_HOST = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::[1-9]\d{0,4})?$/i;
+const HOST_HEADER = /^(?:[a-z0-9.-]+|\[::1\])(?::\d{1,5})?$/i;
+
 function parseDashboardUrl(raw: string): URL | undefined {
-  const url = URL.parse(raw);
-  return url && (url.protocol === 'http:' || url.protocol === 'https:') && url.port !== '0' ? url : undefined;
+  const url = /^https?:\/\/[^/]/i.test(raw) && !/[\x00-\x20\x7f\\]/.test(raw) ? URL.parse(raw) : null;
+  return url && url.port !== '0' && !url.username && !url.password ? url : undefined;
 }
 
-// Dashboard base URLs may include a path; separation compares their origins.
-// The direct loopback listener addresses are additional collision vetoes, not public origins.
-function dashboardOrigins() {
+function effectivePort(url: URL): number {
+  return Number(url.port || (url.protocol === 'https:' ? 443 : 80));
+}
+
+function collidesWithDashboard(cfg: IsolatedConfig, candidate: URL): boolean {
+  const hostname = candidate.hostname.replace(/\.$/, '');
+  const dot = hostname.indexOf('.');
+  const label = hostname.slice(0, dot);
+  // A generated hostname is unsafe even on a different port: cookies are not port-scoped.
+  return (hostname === cfg.hostname && effectivePort(candidate) === (cfg.port ?? (cfg.secure ? 443 : 80))) ||
+    (dot > 0 && hostname.slice(dot + 1) === cfg.hostname &&
+      Boolean(deploymentIdFromLabel(label) || consoleIdFromLabel(label)));
+}
+
+function dashboardSeparationError(cfg: IsolatedConfig, request?: { host: unknown }): string | undefined {
   const scheme = tlsCertPath() ? 'https' : 'http';
   const configured = process.env.ORCHESTRA_BASE_URL || process.env.RELAY_BASE_URL;
   const dashboard = configured ? parseDashboardUrl(configured) : undefined;
-  const port = dashboardListenerPort();
-  const origins = dashboard ? [dashboard] : [];
-  if (Number.isInteger(port) && port > 0 && port <= 65535) {
-    for (const host of ['localhost', '127.0.0.1', '[::1]']) {
-      origins.push(new URL(`${scheme}://${host}:${port}`));
-    }
-  }
-  return { scheme, configured, dashboard, origins };
-}
+  if (configured && !dashboard) return DASHBOARD_URL_REQUIRED;
+  if (dashboard && collidesWithDashboard(cfg, dashboard)) return DASHBOARD_COLLISION;
 
-function dashboardSeparationError(cfg: IsolatedConfig, request?: { host: unknown; saving?: boolean }): string | undefined {
-  const { scheme, configured, dashboard, origins } = dashboardOrigins();
-  // When saving without a public URL, only trust literal loopback Host values.
-  const host = request?.host;
-  const local = typeof host === 'string' && /^(?:localhost|127\.0\.0\.1|\[::1\])(?::[1-9]\d{0,4})?$/i.test(host)
-    ? parseDashboardUrl(`${scheme}://${host}`) : undefined;
-  if ((configured && !dashboard) || (request?.saving && !dashboard && !local)) {
-    return 'Configure ORCHESTRA_BASE_URL as the public dashboard origin before configuring Deployment Previews remotely.';
+  const port = dashboardListenerPort();
+  const hasDirectDashboardPort = Number.isInteger(port) && port > 0 && port <= 65535;
+  if (hasDirectDashboardPort && collidesWithDashboard(cfg, new URL(`${scheme}://localhost:${port}`))) {
+    return DASHBOARD_COLLISION;
   }
-  // A dashboard request Host can veto a collision; it never authorizes preview traffic.
-  const requestOrigin = typeof host === 'string' && /^[a-z0-9.-]+(?::\d{1,5})?$/i.test(host)
-    ? parseDashboardUrl(`${scheme}://${host}`) : local;
-  if (requestOrigin) origins.push(requestOrigin);
-  for (const candidate of origins) {
-    const hostname = candidate.hostname.replace(/\.$/, '');
-    const dashboardPort = Number(candidate.port || (candidate.protocol === 'https:' ? 443 : 80));
-    const previewPort = cfg.port ?? (cfg.secure ? 443 : 80);
-    const dot = hostname.indexOf('.');
-    const label = hostname.slice(0, dot);
-    // A generated hostname is unsafe even on a different port: cookies are not port-scoped.
-    if ((hostname === cfg.hostname && dashboardPort === previewPort) ||
-        (dot > 0 && hostname.slice(dot + 1) === cfg.hostname &&
-          (deploymentIdFromLabel(label) || consoleIdFromLabel(label)))) {
-      return 'The preview base and its generated preview hosts must be separate from the Orchestra dashboard origin.';
-    }
+  if (!dashboard) {
+    // Without a declared public origin, assume only the direct-local topology. Listener
+    // ports are not evidence of separation for public/translated endpoints.
+    const localPreview = cfg.hostname === 'localhost' || cfg.hostname.endsWith('.localhost');
+    const publicPreviewPort = cfg.port ?? (cfg.secure ? 443 : 80);
+    if (!hasDirectDashboardPort || !localPreview || cfg.scheme !== scheme ||
+        publicPreviewPort !== previewListenerPort() || publicPreviewPort === port) return DASHBOARD_URL_REQUIRED;
+  }
+
+  // The actual dashboard Host is only a request-local veto, not an origin declaration.
+  // Never use Forwarded or X-Forwarded-*; they can be supplied by the client.
+  if (request) {
+    const host = request.host;
+    const dashboardProtocol = dashboard?.protocol ?? `${scheme}:`;
+    const requestOrigin = typeof host === 'string' && HOST_HEADER.test(host)
+      ? parseDashboardUrl(`${dashboardProtocol}//${host}`) : undefined;
+    if (requestOrigin && collidesWithDashboard(cfg, requestOrigin)) return DASHBOARD_COLLISION;
+    if (!dashboard && (!requestOrigin || typeof host !== 'string' || !LOOPBACK_HOST.test(host) ||
+        effectivePort(requestOrigin) !== port)) return DASHBOARD_URL_REQUIRED;
   }
 }
 
@@ -76,10 +85,10 @@ export function effectivePreviewConfig(request?: { host: unknown }): EffectivePr
   return resolveEffectivePreviewConfig(get('system', SETTINGS_ID), request);
 }
 
-export function getDeploymentPreviewSettings(): DeploymentPreviewSettings {
+export function getDeploymentPreviewSettings(host: unknown): DeploymentPreviewSettings {
   const stored = get('system', SETTINGS_ID);
   const saved = stored && parsePreviewBaseOrigin(stored.baseOrigin);
-  const cfg = resolveEffectivePreviewConfig(stored);
+  const cfg = resolveEffectivePreviewConfig(stored, { host });
   const savedBaseOrigin = saved?.mode === 'origin' ? saved.baseOrigin : null;
   const effective: DeploymentPreviewSettings['effective'] = cfg.mode === 'origin'
     ? { mode: 'origin', source: cfg.source, baseOrigin: cfg.baseOrigin }
@@ -92,7 +101,7 @@ export function saveDeploymentPreviewSettings(baseOrigin: string | null, actorId
   if (baseOrigin !== null) {
     const cfg = parsePreviewBaseOrigin(baseOrigin);
     if (cfg.mode === 'invalid') throw Object.assign(Error(cfg.error), { statusCode: 400 });
-    const error = dashboardSeparationError(cfg, { host, saving: true });
+    const error = dashboardSeparationError(cfg, { host });
     if (error) throw Object.assign(Error(error), { statusCode: 400 });
     canonical = cfg.baseOrigin;
   }
@@ -100,6 +109,6 @@ export function saveDeploymentPreviewSettings(baseOrigin: string | null, actorId
     if (canonical === null) del('system', SETTINGS_ID);
     else put('system', { id: SETTINGS_ID, baseOrigin: canonical });
     audit(actorId, canonical === null ? 'deployment-previews.reset' : 'deployment-previews.configure', SETTINGS_ID);
-    return getDeploymentPreviewSettings();
+    return getDeploymentPreviewSettings(host);
   });
 }

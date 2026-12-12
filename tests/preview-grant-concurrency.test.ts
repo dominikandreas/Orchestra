@@ -13,7 +13,7 @@ test('isolated preview grant is consumed once across listener processes and chec
  const host = `d-${id.replaceAll('-', '')}.preview.example.test`;
  const env = {
   ...process.env, ORCHESTRA_DATA_DIR: dir, RELAY_DATA_DIR: dir,
-  RELAY_PREVIEW_BASE_URL: 'http://preview.example.test', ORCHESTRA_PREVIEW_PORT: '0'
+  ORCHESTRA_BASE_URL: 'http://dashboard.example.test', RELAY_PREVIEW_BASE_URL: 'http://preview.example.test', ORCHESTRA_PREVIEW_PORT: '0'
  };
  const storePath = JSON.stringify(resolve('src/server/store.ts'));
  const deploymentPath = JSON.stringify(resolve('src/server/deployments.ts'));

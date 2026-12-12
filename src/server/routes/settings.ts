@@ -12,7 +12,7 @@ export function registerSettingsRoutes(app: FastifyInstance, ctx: AppContext): v
   app.get('/api/settings/deployment-previews', (req, reply) => {
     ctx.needAdmin(req);
     reply.header('Cache-Control', 'no-store');
-    return getDeploymentPreviewSettings();
+    return getDeploymentPreviewSettings(req.headers.host);
   });
   app.put('/api/settings/deployment-previews', (req, reply) => {
     ctx.needAdmin(req);

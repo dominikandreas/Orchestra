@@ -8,7 +8,7 @@ const PATH = '/settings/deployment-previews';
 function describeEffective({ effective }: DeploymentPreviewSettings): string {
   switch (effective.mode) {
     case 'origin': return `Per-deployment origins: ${effective.baseOrigin} (${effective.source === 'settings' ? 'saved setting' : 'environment fallback'}).`;
-    case 'invalid': return `Invalid ${effective.source === 'settings' ? 'saved setting' : 'environment fallback'}; preview routing is blocked.`;
+    case 'invalid': return `Invalid ${effective.source === 'settings' ? 'saved setting' : 'environment fallback'}; previews are unavailable from this dashboard.`;
     case 'unconfigured': return 'No preview origin configured in Settings or the environment.';
   }
 }
@@ -54,8 +54,8 @@ export function DeploymentPreviewSettingsPanel() {
     <section className="sys-section-card stack-md">
       <h2 className="section-title">Deployment Previews</h2>
       <p>Set the isolated public base URL for this installation. Each deployment and console web preview gets its own hostname under this base, separate from the Orchestra dashboard.</p>
-      <p className="muted"><strong>Local:</strong> Use <code>http://localhost:4311</code> for the default local HTTP preview listener. Use its actual port if different.</p>
-      <p className="muted"><strong>Hosted:</strong> Use a dedicated base such as <code>https://preview.example.com</code> and configure <code>ORCHESTRA_BASE_URL</code> for the dashboard. Configure wildcard DNS and a TLS certificate for <code>*.preview.example.com</code> on your reverse proxy. Route HTTP and WebSocket traffic to the preview listener, preserving the public Host header.</p>
+      <p className="muted"><strong>Local:</strong> Use <code>http://localhost:4311</code> for the default local HTTP preview listener. Open the dashboard directly on its loopback listener port and use the preview listener’s actual scheme and port.</p>
+      <p className="muted"><strong>Hosted:</strong> Use a dedicated base such as <code>https://preview.example.com</code> and set <code>ORCHESTRA_BASE_URL</code> to the dashboard URL users open, including any non-default public port. This is also required for local port forwarding or proxying. Configure wildcard DNS and a TLS certificate for <code>*.preview.example.com</code> on your reverse proxy. Route HTTP and WebSocket traffic to the preview listener, preserving the public Host header.</p>
       <p className="muted">Saving or clearing updates new links and requests without restarting Orchestra. It does not configure DNS, TLS, a reverse proxy, or change the listener's bind address, port or TLS. Reopen previews from Orchestra after changing the origin. Previously shared or dashboard-origin links no longer work.</p>
       {settings ? (
         <form className="stack-md" onSubmit={e => { e.preventDefault(); void save(value); }}>

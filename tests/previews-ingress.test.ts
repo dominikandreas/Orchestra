@@ -391,7 +391,7 @@ test('Secure __Host- session cookie is used when the preview base is https',asyn
   const previewServer=await startPreviewServer();
   try{
    const port=(previewServer.address() as any).port;
-   await withEnv({...clearBaseEnv(),RELAY_PREVIEW_BASE_URL:`https://preview.example.com:${port}`},async()=>{
+   await withEnv({...clearBaseEnv(),ORCHESTRA_BASE_URL:'https://dashboard.example.com',RELAY_PREVIEW_BASE_URL:`https://preview.example.com:${port}`},async()=>{
     const label=origin.deploymentLabel(A.id);
     const host=`${label}.preview.example.com:${port}`;
     const link=deploymentLink(A,user.id);
@@ -405,7 +405,7 @@ test('Secure __Host- session cookie is used when the preview base is https',asyn
     assert.equal(r.status,200);
     assert.equal(receivedRequests[receivedRequests.length-1].headers['x-forwarded-proto'],'https');
     // a dashboard that shares the base origin is refused
-    await withEnv({RELAY_BASE_URL:`https://preview.example.com:${port}`},async()=>{
+    await withEnv({ORCHESTRA_BASE_URL:`https://preview.example.com:${port}`},async()=>{
      assert.throws(()=>deploymentLink(A,user.id),/dashboard origin/);
     });
    });
@@ -425,7 +425,7 @@ function readPreviewSettings(headers:Record<string,string>={}){
 test('preview settings authorize access, reject unsafe inputs and audit a canonical singleton',async()=>{
  const member=store.redeemInvite(store.issueInvite(undefined,'member').token,'Preview member');
  const admin=store.redeemInvite(store.issueInvite(undefined,'admin').token,'Preview admin');
- await withEnv({...clearBaseEnv(),ORCHESTRA_BASE_URL:undefined,RELAY_BASE_URL:undefined,PORT:'4310'},async()=>{
+ await withEnv({...clearBaseEnv(),ORCHESTRA_BASE_URL:undefined,RELAY_BASE_URL:undefined,PORT:'4310',ORCHESTRA_PREVIEW_PORT:'4311'},async()=>{
   const good='http://localhost:4311';
   const local={host:'localhost:4310'};
   for(const method of ['GET','PUT']){
@@ -462,7 +462,7 @@ test('preview settings authorize access, reject unsafe inputs and audit a canoni
    const saved=await putPreviewOrigin('HTTP://LOCALHOST:4311/',{...local,authorization:`Bearer ${admin.token}`});
    assert.equal(saved.statusCode,200,saved.body);
    assert.deepEqual(saved.json(),{savedBaseOrigin:good,effective:{mode:'origin',source:'settings',baseOrigin:good}});
-   assert.deepEqual((await readPreviewSettings()).json(),saved.json());
+   assert.deepEqual((await readPreviewSettings(local)).json(),saved.json());
    assert.equal(store.get('system','deploymentPreviews')?.baseOrigin,good);
    assert.ok(store.all('audit').some(a=>a.actor===admin.user.id&&a.action==='deployment-previews.configure'));
    assert.equal((await putPreviewOrigin('https://localhost:4311/path',local)).statusCode,400);
@@ -643,7 +643,7 @@ test('retired preview variables, grants, cookies and routes cannot activate eith
      assert.doesNotMatch(dashboardAsset.body,/echo: \/src\/old-preview.js/);
     });
     // Even after migration to an isolated base, a preexisting hostless grant cannot be claimed.
-    await withEnv({ORCHESTRA_PREVIEW_BASE_URL:base},async()=>{
+    await withEnv({ORCHESTRA_PREVIEW_BASE_URL:base,ORCHESTRA_BASE_URL:'http://dashboard.example.test'},async()=>{
      const claim=await rawRequest(port,{host,path:'/__orchestra/claim',method:'POST',body:secret});
      assert.equal(claim.status,401);
      assert.equal(claim.headers['set-cookie'],undefined);
@@ -661,31 +661,96 @@ test('retired preview variables, grants, cookies and routes cannot activate eith
  }
 });
 
-test('isolated fallback uses the declared dashboard public port, not the listener port',async()=>{
+test('direct local isolated fallback works without a declared dashboard URL',async()=>{
  const deployment=store.put('deployments',{projectId:project.id,userId:user.id,status:'running',port:mockAppPort});
  const previewServer=await startPreviewServer();
  const port=(previewServer.address() as net.AddressInfo).port;
- const baseOrigin='http://localhost:5432';
- const link=()=>app.inject({method:'POST',url:`/api/deployments/${deployment.id}/link`,headers:{authorization:`Bearer ${ownerToken}`}});
+ const dashboardPort=(app.server.address() as net.AddressInfo).port;
+ const baseOrigin=`http://localhost:${port}`;
  try{
-  await withEnv({...clearBaseEnv(),PORT:'4310',ORCHESTRA_PREVIEW_BASE_DOMAIN:'localhost:5432',ORCHESTRA_BASE_URL:`${baseOrigin}/orchestra`},async()=>{
-   assert.equal((await readPreviewSettings()).json().effective.mode,'invalid');
-   assert.equal((await link()).statusCode,400);
-   const host=`${origin.deploymentLabel(deployment.id)}.localhost:5432`;
-   assert.equal((await rawRequest(port,{host,path:'/__orchestra/open'})).status,503);
-   assert.doesNotMatch(await wsHandshake(port,host,'',`http://${host}`),/101 Switching Protocols/);
-   await withEnv({ORCHESTRA_BASE_URL:'http://localhost:4310'},async()=>{
-    assert.deepEqual((await readPreviewSettings()).json().effective,{mode:'origin',source:'environment',baseOrigin});
-    const reply=await link();
+  await withEnv({...clearBaseEnv(),PORT:String(dashboardPort),ORCHESTRA_PREVIEW_PORT:String(port),ORCHESTRA_PREVIEW_BASE_URL:baseOrigin,ORCHESTRA_BASE_URL:undefined,RELAY_BASE_URL:undefined},async()=>{
+   const headers={host:`127.0.0.1:${dashboardPort}`,'x-forwarded-host':`localhost:${port}`,'x-forwarded-proto':'https'};
+   assert.deepEqual((await readPreviewSettings(headers)).json().effective,{mode:'origin',source:'environment',baseOrigin});
+   const link=(requestHeaders:Record<string,string>)=>app.inject({method:'POST',url:`/api/deployments/${deployment.id}/link`,headers:{authorization:`Bearer ${ownerToken}`,...requestHeaders}});
+   for(const [host,error] of [[`localhost:${port}`,/dashboard origin/],[`127.1:${dashboardPort}`,/ORCHESTRA_BASE_URL/]] as const){
+    const requestHeaders={host,'x-forwarded-host':headers.host};
+    const { effective }=(await readPreviewSettings(requestHeaders)).json();
+    assert.equal(effective.mode,'invalid');
+    assert.match(effective.error,error);
+    const blocked=await link(requestHeaders);
+    assert.equal(blocked.statusCode,400,blocked.body);
+    assert.equal(blocked.json().error,effective.error);
+   }
+   const reply=await link(headers);
+   assert.equal(reply.statusCode,200,reply.body);
+   const url=new URL(reply.json().url);
+   assert.equal(url.origin,`http://${origin.deploymentLabel(deployment.id)}.localhost:${port}`);
+   assert.equal((await rawRequest(port,{host:url.host,path:url.pathname})).status,200);
+   const claim=await rawRequest(port,{host:url.host,path:'/__orchestra/claim',method:'POST',body:url.hash.slice(1),headers:{origin:url.origin}});
+   assert.equal(claim.status,200,claim.body);
+   const cookie=claim.headers['set-cookie']![0].split(';')[0];
+   assert.equal((await rawRequest(port,{host:url.host,headers:{cookie}})).status,200);
+   assert.match(await wsHandshake(port,url.host,cookie,url.origin),/101 Switching Protocols/);
+  });
+ }finally{
+  await closeServer(previewServer);
+ }
+});
+
+test('forwarded isolated previews require a declared dashboard URL and reject public collisions',async()=>{
+ const deployment=store.put('deployments',{projectId:project.id,userId:user.id,status:'running',port:mockAppPort});
+ const consoleRow=store.put('consoles',{projectId:project.id,userId:user.id,status:'running',port:mockAppPort});
+ const previewServer=await startPreviewServer();
+ const port=(previewServer.address() as net.AddressInfo).port;
+ const dashboardPort=(app.server.address() as net.AddressInfo).port;
+ // Simulate public addresses forwarded to the local listeners by preserving Host.
+ const [previewPublicPort,dashboardPublicPort]=[5432,6543,7654,8765].filter(candidate=>candidate!==port&&candidate!==dashboardPort);
+ const previewAuthority=`localhost:${previewPublicPort}`;
+ const dashboardAuthority=`localhost:${dashboardPublicPort}`;
+ const baseOrigin=`http://${previewAuthority}`;
+ const link=(path:string,host:string)=>app.inject({method:'POST',url:path,headers:{authorization:`Bearer ${ownerToken}`,host,'x-forwarded-host':dashboardAuthority}});
+ try{
+  await withEnv({...clearBaseEnv(),PORT:String(dashboardPort),ORCHESTRA_PREVIEW_PORT:String(port),ORCHESTRA_PREVIEW_BASE_DOMAIN:previewAuthority,ORCHESTRA_BASE_URL:`http://${dashboardAuthority}/orchestra`,RELAY_BASE_URL:undefined},async()=>{
+   const headers={host:dashboardAuthority,'x-forwarded-host':previewAuthority};
+   assert.deepEqual((await readPreviewSettings(headers)).json().effective,{mode:'origin',source:'environment',baseOrigin});
+   for(const [path,label] of [
+    [`/api/deployments/${deployment.id}/link`,origin.deploymentLabel(deployment.id)],
+    [`/api/consoles/${consoleRow.id}/preview-link`,origin.consoleLabel(consoleRow.id)]
+   ]){
+    const reply=await link(path,dashboardAuthority);
     assert.equal(reply.statusCode,200,reply.body);
     const url=new URL(reply.json().url);
-    assert.equal(url.host,host);
-    const claim=await rawRequest(port,{host,path:'/__orchestra/claim',method:'POST',body:url.hash.slice(1),headers:{origin:url.origin}});
+    assert.equal(url.host,`${label}.${previewAuthority}`);
+    const claim=await rawRequest(port,{host:url.host,path:'/__orchestra/claim',method:'POST',body:url.hash.slice(1),headers:{origin:url.origin}});
     assert.equal(claim.status,200,claim.body);
     const cookie=claim.headers['set-cookie']![0].split(';')[0];
-    assert.equal((await rawRequest(port,{host,headers:{cookie}})).status,200);
-    assert.match(await wsHandshake(port,host,cookie,url.origin),/101 Switching Protocols/);
-   });
+    assert.equal((await rawRequest(port,{host:url.host,headers:{cookie}})).status,200);
+    assert.match(await wsHandshake(port,url.host,cookie,url.origin),/101 Switching Protocols/);
+
+    // Even with a distinct declaration, the observed dashboard Host may veto the request.
+    const observed=await readPreviewSettings({host:previewAuthority,'x-forwarded-host':dashboardAuthority});
+    assert.match(observed.json().effective.error,/dashboard origin/);
+    assert.equal((await link(path,previewAuthority)).json().error,observed.json().effective.error);
+    for(const [declared,host,error] of [
+     [undefined,previewAuthority,/ORCHESTRA_BASE_URL/],
+     [undefined,dashboardAuthority,/ORCHESTRA_BASE_URL/],
+     [`${baseOrigin}/orchestra`,previewAuthority,/dashboard origin/]
+    ] as const){
+     await withEnv({ORCHESTRA_BASE_URL:declared},async()=>{
+      const status=(await readPreviewSettings({host,'x-forwarded-host':dashboardAuthority})).json().effective;
+      assert.equal(status.mode,'invalid');
+      assert.equal(status.source,'environment');
+      assert.match(status.error,error);
+      const blocked=await link(path,host);
+      assert.equal(blocked.statusCode,400,blocked.body);
+      assert.equal(blocked.json().error,status.error);
+      const http=await rawRequest(port,{host:url.host,headers:{cookie}});
+      assert.equal(http.status,503,http.body);
+      assert.ok(http.body.includes(status.error));
+      assert.doesNotMatch(await wsHandshake(port,url.host,cookie,url.origin),/101 Switching Protocols/);
+     });
+    }
+   }
   });
  }finally{
   await closeServer(previewServer);

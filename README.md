@@ -133,9 +133,18 @@ nor change the listener. Reopen previews after changing the origin.
 Clearing the override restores the isolated environment fallback: use
 `ORCHESTRA_PREVIEW_BASE_URL` (preferred) or `ORCHESTRA_PREVIEW_BASE_DOMAIN`; their
 `RELAY_PREVIEW_BASE_*` aliases are also supported. Include the public port explicitly
-if it isn't the HTTP(S) default; the listener port never supplies it. With port
-forwarding or a reverse proxy, set `ORCHESTRA_BASE_URL` to the dashboard URL users
-actually open, including its public port.
+if it isn't the HTTP(S) default; the listener port never supplies it.
+
+Without a public dashboard URL, only direct local access is supported: open the
+dashboard on a literal loopback host at its listener port, and use `localhost`
+(or a name under `.localhost`) with the preview listener's scheme and port. If
+either endpoint uses port forwarding, a reverse proxy, or a non-local hostname,
+set `ORCHESTRA_BASE_URL` (or its `RELAY_BASE_URL` alias) to the canonical dashboard
+URL users actually open, including any non-default public port. This applies even to
+loopback forwards. The preview listener uses that declaration; it cannot discover
+a dashboard's external address or verify how your proxy routes traffic. Settings
+and link requests also reject conflicting dashboard Host headers, but forwarded
+headers are not used to infer the dashboard origin.
 
 **Migrating an older install:** `ORCHESTRA_PREVIEW_URL`, `RELAY_PREVIEW_URL`, and the
 `*_ALLOW_SAME_ORIGIN_PREVIEW` flags no longer enable previews, including the former

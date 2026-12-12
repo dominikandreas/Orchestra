@@ -150,8 +150,8 @@ test('deploymentLink and previewLink fail closed by default, support isolated RE
     RELAY_ALLOW_SAME_ORIGIN_PREVIEW:undefined,
     ORCHESTRA_ALLOW_SAME_ORIGIN_PREVIEW:undefined
   },async()=>{
-    assert.throws(()=>deploymentLink(d,user.id,'https://orchestra.example.com'),/RELAY_PREVIEW_URL.*RELAY_ALLOW_SAME_ORIGIN_PREVIEW/);
-    assert.throws(()=>previewLink(d,user.id,'https://orchestra.example.com'),/RELAY_PREVIEW_URL.*RELAY_ALLOW_SAME_ORIGIN_PREVIEW/);
+    assert.throws(()=>deploymentLink(d,user.id,'https://orchestra.example.com'),/Isolated preview origin is not configured.*Settings → Deployment Previews/);
+    assert.throws(()=>previewLink(d,user.id,'https://orchestra.example.com'),/Isolated preview origin is not configured.*Settings → Deployment Previews/);
 
     const failRes=await app.inject({
       method:'POST',
@@ -159,7 +159,7 @@ test('deploymentLink and previewLink fail closed by default, support isolated RE
       headers:{authorization:`Bearer ${ownerToken}`,host:'orchestra.example.com'}
     });
     assert.equal(failRes.statusCode,400);
-    assert.match(failRes.json().error,/RELAY_PREVIEW_URL/);
+    assert.match(failRes.json().error,/Settings → Deployment Previews/);
   });
 
   await withEnv({
@@ -238,7 +238,7 @@ test('main-origin ingress fails closed (HTTP 403 and WS 403) when RELAY_ALLOW_SA
   },async()=>{
     const openRes=await app.inject({method:'GET',url:`/deployment/${d.id}/open`});
     assert.equal(openRes.statusCode,403);
-    assert.match(openRes.body,/RELAY_PREVIEW_URL/);
+    assert.match(openRes.body,/Settings → Deployment Previews/);
 
     const rootRes=await app.inject({method:'GET',url:`/deployment/${d.id}/`,headers:{cookie:cookieStr}});
     assert.equal(rootRes.statusCode,403);

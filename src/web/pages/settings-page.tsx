@@ -10,6 +10,7 @@ import {
   Tabs, useWorkspace
 } from '../ui';
 import { SystemSettingsPanel } from '../self-workflow';
+import { DeploymentPreviewSettingsPanel } from './deployment-preview-settings';
 import { AdminActionCard } from '../workspace/AdminActionCard';
 import { startRestartWatch } from '../workspace/restart-watch';
 
@@ -232,6 +233,7 @@ export function SettingsPage({initialTab,onTriggerReload,reloading}:{initialTab?
  const {me,state,catalog,modal,close,refresh,notify,run,go,isAdmin}=useWorkspace();
  const resolveTab=(candidate?:string)=>{
   if(candidate==='system'&&isAdmin)return 'system';
+  if(candidate==='deployment-previews'&&isAdmin)return 'deployment-previews';
   if(candidate==='approvals'&&isAdmin)return 'approvals';
   if(candidate==='access'||candidate==='devices'||candidate==='connections')return candidate;
   return null;
@@ -475,6 +477,7 @@ export function SettingsPage({initialTab,onTriggerReload,reloading}:{initialTab?
       {id:'devices',label:'Devices'},
       ...(isAdmin?[
        {id:'approvals',label:'Approvals',count:pendingApprovalsCount},
+       {id:'deployment-previews',label:'Deployment Previews'},
        {id:'system',label:'System'}
       ]:[])
      ]}
@@ -668,6 +671,8 @@ export function SettingsPage({initialTab,onTriggerReload,reloading}:{initialTab?
      )}
     </div>
    )}
+
+   {tab==='deployment-previews'&&isAdmin&&<DeploymentPreviewSettingsPanel/>}
 
    {tab==='system'&&isAdmin&&(
     <SystemSettingsPanel onTriggerReload={onTriggerReload} reloading={reloading}/>

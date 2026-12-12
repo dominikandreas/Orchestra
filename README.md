@@ -120,10 +120,20 @@ Sandboxed jobs cannot access repository Git metadata or run Git commands against
 the mounted checkout. Git operations that require metadata must be performed by
 Orchestra on the host. This restriction may break project scripts that invoke Git.
 
-Deployment preview responses are currently rendered with a restrictive CSP sandbox
-because deployments share a preview origin. Scripts, forms, external stylesheets,
-network resources and most interactive applications will not work. This applies to
-both isolated and explicitly enabled same-origin previews; it is a temporary
-security mitigation, not per-deployment origin isolation. Previously registered
-service workers on a preview origin may persist; administrators should retire or
-clear any previously used preview origin before relying on this mitigation.
+Administrators can configure per-deployment origins in **Settings → Deployment Previews**
+(`/settings?tab=deployment-previews`). Use `http://localhost:4311` for the default local
+HTTP listener. For hosted installations, set the dashboard's public `ORCHESTRA_BASE_URL`
+and use a separate base such as `https://preview.example.com`. Configure wildcard DNS
+and TLS for `*.preview.example.com` and forward HTTP and WebSocket requests to the preview
+listener with the public Host header intact. The saved URL takes effect for new links
+and requests without restarting Orchestra; it does not provision DNS, TLS, or proxy routing,
+nor change the listener. Reopen previews after changing the origin.
+
+Clearing the override restores the environment configuration (for example,
+`ORCHESTRA_PREVIEW_BASE_URL` or `ORCHESTRA_PREVIEW_BASE_DOMAIN`). Legacy shared preview
+origins configured via `ORCHESTRA_PREVIEW_URL` or `RELAY_PREVIEW_URL` use a restrictive
+CSP sandbox unless promoted to per-deployment origins (localhost). Shared previews and
+explicitly enabled legacy dashboard-origin previews cannot run scripts or most interactive
+apps. Previously registered service workers may persist; retire or clear formerly shared
+preview origins before reusing them. Dashboard-origin proxying remains disabled by default
+and cannot be enabled from Settings.

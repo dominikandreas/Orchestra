@@ -21,6 +21,7 @@ import { registerProjectRoutes } from './routes/projects.js';
 import { registerProviderRoutes } from './routes/providers.js';
 import { registerRepoRoutes } from './routes/repos.js';
 import { registerSelfRoutes } from './routes/self.js';
+import { registerSettingsRoutes } from './routes/settings.js';
 import { findDeviceByHash, get, hash, redact } from './store.js';
 import { registerTerminalServer } from './terminal.js';
 import { registerWorkspaceRoutes } from './workspace.js';
@@ -136,6 +137,7 @@ export async function createApp() {
   registerDeploymentRoutes(app, ctx);
   registerConsoleRoutes(app, ctx);
   registerSelfRoutes(app, ctx);
+  registerSettingsRoutes(app, ctx);
 
   const distRoot = resolve('dist');
   if (existsSync(distRoot)) {

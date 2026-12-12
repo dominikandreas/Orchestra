@@ -1,8 +1,9 @@
 import http from 'node:http';
+import { effectivePreviewConfig } from '../deployment-preview-settings.js';
 import { tlsCertPath } from '../env.js';
 import httpProxy from 'http-proxy';
-import { isServiceWorkerScriptRequest, previewOriginConfig } from '../preview-origin.js';
-import { UUID_REGEX, getPreviewOriginUrl, isSameOriginPreviewAllowed, SAME_ORIGIN_BLOCKED_MESSAGE, SAME_ORIGIN_RETIRED_MESSAGE } from './lifecycle.js';
+import { isServiceWorkerScriptRequest } from '../preview-origin.js';
+import { UUID_REGEX, getPreviewOriginUrl, SAME_ORIGIN_BLOCKED_MESSAGE, SAME_ORIGIN_RETIRED_MESSAGE } from './lifecycle.js';
 import {
   authorizeConsoleRequest,
   authorizeDeployment,
@@ -138,14 +139,14 @@ function getRefererPath(req: http.IncomingMessage): string {
 
 // Browsers send Origin on WebSocket upgrades. Never use a client-supplied Host
 // as the authority for remote installations: it is not an authentication signal.
-export function validDeploymentWebSocketOrigin(req: http.IncomingMessage, isolated: boolean): boolean {
+export function validDeploymentWebSocketOrigin(req: http.IncomingMessage, isolated: boolean, sharedUrl = isolated ? getPreviewOriginUrl() : undefined): boolean {
   const origin = req.headers.origin;
   if (!origin || Array.isArray(origin)) return false;
-  return validRequestOrigin(req, origin, isolated);
+  return validRequestOrigin(req, origin, isolated, sharedUrl);
 }
 
-function validRequestOrigin(req: http.IncomingMessage, origin: string, isolated: boolean): boolean {
-  const configured = isolated ? getPreviewOriginUrl() : (process.env.ORCHESTRA_BASE_URL || process.env.RELAY_BASE_URL);
+function validRequestOrigin(req: http.IncomingMessage, origin: string, isolated: boolean, sharedUrl?: string): boolean {
+  const configured = isolated ? sharedUrl : (process.env.ORCHESTRA_BASE_URL || process.env.RELAY_BASE_URL);
   try {
     const parsed = new URL(origin);
     if (!['http:', 'https:'].includes(parsed.protocol) || parsed.origin !== origin) return false;
@@ -163,9 +164,6 @@ function validRequestOrigin(req: http.IncomingMessage, origin: string, isolated:
 
 export function registerDeploymentIngress(app: any) {
   const proxy = createDeploymentProxy();
-  // With per-deployment origins configured (or a misconfigured base) the dashboard
-  // origin never serves deployment content, even with the same-origin opt-in set.
-  const dashboardIngressRetired = () => previewOriginConfig().mode !== 'legacy';
 
   app.addHook('onRequest', async (req: any, reply: any) => {
     const rawReq: http.IncomingMessage = req.raw;
@@ -187,12 +185,14 @@ export function registerDeploymentIngress(app: any) {
         return;
       }
 
-      if (dashboardIngressRetired()) {
+      // A configured or invalid preview base retires dashboard-origin proxying.
+      const cfg = effectivePreviewConfig();
+      if (cfg.mode !== 'legacy') {
         reply.hijack();
         sendPlainError(rawRes, 403, SAME_ORIGIN_RETIRED_MESSAGE);
         return;
       }
-      if (!isSameOriginPreviewAllowed()) {
+      if (!cfg.sameOriginAllowed) {
         reply.hijack();
         sendPlainError(rawRes, 403, SAME_ORIGIN_BLOCKED_MESSAGE);
         return;
@@ -262,7 +262,7 @@ export function registerDeploymentIngress(app: any) {
       return;
     }
 
-    if (!url.startsWith('/api/') && !dashboardIngressRetired()) {
+    if (!url.startsWith('/api/')) {
       const refPath = getRefererPath(rawReq);
       const refMatch = refPath.match(/\/(deployment|preview|console)\/([^/?#]+)/);
       const cookies = parseCookies(rawReq.headers.cookie);
@@ -284,9 +284,10 @@ export function registerDeploymentIngress(app: any) {
         const refIsOrchestraDashboard = refPath ? isOrchestraDashboardPath(refPath) : false;
         const isOrchestraAsset = url.startsWith('/assets/') && (refIsOrchestraDashboard || !refPath);
 
-        if (!isOrchestraDashboard && !isOrchestraAsset) {
+        const cfg = effectivePreviewConfig();
+        if (cfg.mode === 'legacy' && !isOrchestraDashboard && !isOrchestraAsset) {
           const authFn = () => (targetKind === 'console' ? authorizeConsoleRequest(rawReq, targetId) : authorizeDeployment(rawReq, targetId));
-          if (!isSameOriginPreviewAllowed()) {
+          if (!cfg.sameOriginAllowed) {
             if (refMatch || authFn()) {
               reply.hijack();
               sendPlainError(rawRes, 403, SAME_ORIGIN_BLOCKED_MESSAGE);
@@ -311,12 +312,13 @@ export function registerDeploymentIngress(app: any) {
       if (/^\/api\/(?:consoles|deployments|previews)\/[^/?#]+\/terminal$/.test(reqPathname)) {
         return;
       }
-      if (dashboardIngressRetired()) {
+      const cfg = effectivePreviewConfig();
+      if (cfg.mode !== 'legacy') {
         socket.write(`HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n${SAME_ORIGIN_RETIRED_MESSAGE}\n`);
         socket.destroy();
         return;
       }
-      if (!isSameOriginPreviewAllowed()) {
+      if (!cfg.sameOriginAllowed) {
         socket.write(`HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n${SAME_ORIGIN_BLOCKED_MESSAGE}\n`);
         socket.destroy();
         return;

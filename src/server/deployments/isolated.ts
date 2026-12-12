@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { effectivePreviewConfig } from '../deployment-preview-settings.js';
 import { tlsCertPath, tlsKeyPath } from '../env.js';
 import https from 'node:https';
 import { readFileSync } from 'node:fs';
@@ -12,7 +13,6 @@ import {
   isolatedCookieName,
   isolatedSessionCookie,
   isolatedWebSocketOriginValid,
-  previewOriginConfig,
   resolvePreviewHost,
   type PreviewOriginConfig,
   type ResolvedPreviewHost
@@ -265,7 +265,7 @@ export function serveDeployments(host: string) {
   const proxy = createDeploymentProxy();
 
   const handler = async (req: http.IncomingMessage, res: http.ServerResponse) => {
-    const iso = previewOriginConfig();
+    const iso = effectivePreviewConfig();
     if (iso.mode === 'invalid') {
       sendPlainError(res, 503, iso.error);
       return;
@@ -302,7 +302,7 @@ export function serveDeployments(host: string) {
     : http.createServer(handler);
 
   server.on('upgrade', (req, socket, head) => {
-    const iso = previewOriginConfig();
+    const iso = effectivePreviewConfig();
     if (iso.mode === 'invalid') {
       socket.destroy();
       return;
@@ -311,7 +311,7 @@ export function serveDeployments(host: string) {
       handleIsolatedUpgrade(req, socket, head, proxy, iso);
       return;
     }
-    if (!validDeploymentWebSocketOrigin(req, true)) {
+    if (!validDeploymentWebSocketOrigin(req, true, iso.sharedUrl ?? '')) {
       socket.destroy();
       return;
     }

@@ -121,7 +121,7 @@ test('previewLink and main-origin preview ingress fail closed by default without
    headers:{authorization:`Bearer ${ownerToken}`,host:'orchestra.ddienlin.de'}
   });
   assert.equal(res.statusCode,400);
-  assert.match(res.json().error,/RELAY_PREVIEW_URL/);
+  assert.match(res.json().error,/Settings → Deployment Previews/);
 
   const openRes=await app.inject({method:'GET',url:`/preview/${preview.id}/open`});
   assert.equal(openRes.statusCode,403);
@@ -696,7 +696,7 @@ test('per-deployment origins isolate two simultaneously authorized deployments',
     for(const prefix of ['preview','deployment']){
      const dash=await app.inject({method:'GET',url:`/${prefix}/${A.id}/`,headers:{cookie:`relay_deployment_${A.id}=${secretA}`}});
      assert.equal(dash.statusCode,403);
-     assert.match(dash.body,/ORCHESTRA_PREVIEW_BASE_DOMAIN/);
+     assert.match(dash.body,/Dashboard-origin deployment proxying is retired/);
      assert.equal((await app.inject({method:'GET',url:`/${prefix}/${A.id}/open`})).statusCode,403);
      assert.equal((await app.inject({method:'POST',url:`/${prefix}/${A.id}/claim`,payload:tokA})).statusCode,403);
     }
@@ -776,4 +776,163 @@ test('without a preview base domain the shared-origin sandbox fallback is unchan
   }finally{
    await closeServer(previewServer);
   }
+});
+
+const settingsPath='/api/settings/deployment-previews';
+function putPreviewOrigin(baseOrigin:string|null,headers:Record<string,string>={}){
+ return app.inject({method:'PUT',url:settingsPath,payload:{baseOrigin},headers:{authorization:`Bearer ${ownerToken}`,...headers}});
+}
+function readPreviewSettings(){
+ return app.inject({method:'GET',url:settingsPath,headers:{authorization:`Bearer ${ownerToken}`}});
+}
+
+test('preview settings authorize access, reject unsafe inputs and audit a canonical singleton',async()=>{
+ const member=store.redeemInvite(store.issueInvite(undefined,'member').token,'Preview member');
+ const admin=store.redeemInvite(store.issueInvite(undefined,'admin').token,'Preview admin');
+ await withEnv({...clearBaseEnv(),ORCHESTRA_BASE_URL:undefined,RELAY_BASE_URL:undefined,PORT:'4310'},async()=>{
+  const good='http://localhost:4311';
+  const local={host:'localhost:4310'};
+  for(const method of ['GET','PUT']){
+   const request={method,url:settingsPath,...(method==='PUT'?{payload:{baseOrigin:good}}:{})};
+   assert.equal((await app.inject(request)).statusCode,401);
+   assert.equal((await app.inject({...request,headers:{authorization:`Bearer ${member.token}`}})).statusCode,403);
+  }
+  assert.deepEqual((await readPreviewSettings()).json(),{savedBaseOrigin:null,effective:{mode:'unconfigured',source:'none'}});
+  for(const baseOrigin of [
+   '', 'localhost:4311', 'ftp://example.com', 'https://user:pass@example.com', 'https://@example.com',
+   'https://example.com/a/..', 'https://example.com/%2e', 'https://example.com?', 'https://example.com/#', 'https://example.com//',
+   'https://example.com\\', 'https://examp\tle.com', 'https://*.example.com', 'http://127.0.0.1', 'http://0x7f000001',
+   'http://[::1]', 'https://-example.com', 'https://example.com.', 'https://%65xample.com', 'https://example.com:',
+   'https://example.com:65536', 'https://example.com:0', `https://${'a'.repeat(250)}.test`, 'http://localhost:4310'
+  ]){
+   assert.equal((await putPreviewOrigin(baseOrigin,local)).statusCode,400,baseOrigin);
+  }
+  for(const payload of [{},{baseOrigin:42},{baseOrigin:good,allowSameOrigin:true}]){
+   assert.equal((await app.inject({method:'PUT',url:settingsPath,payload,headers:{...local,authorization:`Bearer ${ownerToken}`}})).statusCode,400);
+  }
+  const remote=await putPreviewOrigin('https://preview.example.com',{host:'dashboard.example.com','x-forwarded-host':'localhost:4310'});
+  assert.equal(remote.statusCode,400);
+  assert.match(remote.json().error,/ORCHESTRA_BASE_URL/);
+  assert.equal((await putPreviewOrigin('http://localhost:5000',{host:'localhost:5000'})).statusCode,400);
+  for(const dashboard of ['https://preview.example.com:443/',`https://d-${'a'.repeat(32)}.preview.example.com`,`https://c-${'b'.repeat(32)}.preview.example.com.:8443`]){
+   await withEnv({ORCHESTRA_BASE_URL:dashboard},async()=>{
+    const collision=await putPreviewOrigin('https://preview.example.com');
+    assert.equal(collision.statusCode,400);
+    assert.match(collision.json().error,/dashboard origin/);
+   });
+  }
+  assert.equal(store.get('system','deploymentPreviews'),undefined);
+  try{
+   const saved=await putPreviewOrigin('HTTP://LOCALHOST:4311/',{...local,authorization:`Bearer ${admin.token}`});
+   assert.equal(saved.statusCode,200,saved.body);
+   assert.deepEqual(saved.json(),{savedBaseOrigin:good,effective:{mode:'origin',source:'settings',baseOrigin:good}});
+   assert.deepEqual((await readPreviewSettings()).json(),saved.json());
+   assert.equal(store.get('system','deploymentPreviews')?.baseOrigin,good);
+   assert.ok(store.all('audit').some(a=>a.actor===admin.user.id&&a.action==='deployment-previews.configure'));
+   assert.equal((await putPreviewOrigin('https://localhost:4311/path',local)).statusCode,400);
+   assert.equal(store.get('system','deploymentPreviews')?.baseOrigin,good);
+   const reset=await putPreviewOrigin(null);
+   assert.equal(reset.statusCode,200);
+   assert.deepEqual(reset.json(),{savedBaseOrigin:null,effective:{mode:'unconfigured',source:'none'}});
+   assert.equal(store.get('system','deploymentPreviews'),undefined);
+   assert.ok(store.all('audit').some(a=>a.actor===user.id&&a.action==='deployment-previews.reset'));
+  }finally{
+   store.del('system','deploymentPreviews');
+  }
+ });
+});
+
+test('preview settings preserve legacy alias precedence and report invalid fallbacks without echoing raw values',async()=>{
+ await withEnv({...clearBaseEnv(),ORCHESTRA_BASE_URL:'https://dashboard.example.test'},async()=>{
+  await withEnv({ORCHESTRA_PREVIEW_BASE_URL:'https://orchestra.example.test',RELAY_PREVIEW_BASE_URL:'https://relay.example.test'},async()=>{
+   assert.deepEqual((await readPreviewSettings()).json().effective,{mode:'origin',source:'environment',baseOrigin:'https://relay.example.test'});
+  });
+  await withEnv({ORCHESTRA_PREVIEW_URL:'https://orchestra.example.test',RELAY_PREVIEW_URL:'http://localhost:4311'},async()=>{
+   assert.deepEqual((await readPreviewSettings()).json().effective,{mode:'origin',source:'environment',baseOrigin:'http://localhost:4311'});
+  });
+  await withEnv({ORCHESTRA_PREVIEW_URL:'https://orchestra.example.test',RELAY_PREVIEW_URL:'https://relay.example.test'},async()=>{
+   assert.deepEqual((await readPreviewSettings()).json().effective,{mode:'shared-sandbox',source:'environment'});
+   const row=store.put('deployments',{repoId:repo.id,projectId:project.id,userId:user.id,status:'running',port:mockAppPort});
+   assert.match(deploymentLink(row,user.id,'https://dashboard.example.test'),/^https:\/\/orchestra\.example\.test\/open#/);
+  });
+  await withEnv({ORCHESTRA_ALLOW_SAME_ORIGIN_PREVIEW:'0',RELAY_ALLOW_SAME_ORIGIN_PREVIEW:'1'},async()=>{
+   assert.deepEqual((await readPreviewSettings()).json().effective,{mode:'unconfigured',source:'none'});
+  });
+  await withEnv({RELAY_PREVIEW_BASE_URL:'https://raw-secret@example.test',RELAY_ALLOW_SAME_ORIGIN_PREVIEW:'1'},async()=>{
+   const reset=await putPreviewOrigin(null);
+   assert.equal(reset.json().effective.mode,'invalid');
+   assert.equal(reset.json().effective.source,'environment');
+   assert.doesNotMatch(reset.body,/raw-secret/);
+  });
+  await withEnv({RELAY_PREVIEW_BASE_URL:'https://fallback.test'},async()=>{
+   store.put('system',{id:'deploymentPreviews',baseOrigin:'malformed override'});
+   try{
+    const { effective } = (await readPreviewSettings()).json();
+    assert.equal(effective.source,'settings');
+    assert.equal(effective.mode,'invalid');
+   }finally{
+    store.del('system','deploymentPreviews');
+   }
+  });
+ });
+});
+
+test('saving and resetting update links, deployment and console HTTP/WS on the running listener',async()=>{
+ const deployment=store.put('deployments',{repoId:repo.id,projectId:project.id,userId:user.id,status:'running',port:mockAppPort});
+ const consoleRow=store.put('consoles',{repoId:repo.id,projectId:project.id,userId:user.id,status:'running',port:mockAppPort});
+ const previewServer=await startPreviewServer();
+ const port=(previewServer.address() as net.AddressInfo).port;
+ const headers={authorization:`Bearer ${ownerToken}`};
+ await app.listen({host:'127.0.0.1',port:0});
+ const dashboardPort=(app.server.address() as net.AddressInfo).port;
+ const dashboard=`http://localhost:${dashboardPort}`;
+ const getLink=(path:string)=>app.inject({method:'POST',url:path,headers});
+ try{
+  await withEnv({...clearBaseEnv(),ORCHESTRA_BASE_URL:dashboard,RELAY_PREVIEW_BASE_URL:`http://fallback.test:${port}`,RELAY_ALLOW_SAME_ORIGIN_PREVIEW:'1'},async()=>{
+   const deploymentPath=`/api/deployments/${deployment.id}/link`;
+   assert.match((await getLink(deploymentPath)).json().url,/\.fallback\.test:/);
+   const saved=await putPreviewOrigin(`https://preview.test:${port}`);
+   assert.deepEqual(saved.json().effective,{mode:'origin',source:'settings',baseOrigin:`https://preview.test:${port}`});
+   for(const [label,apiPath,dashboardPath] of [
+    [origin.deploymentLabel(deployment.id),deploymentPath,`/deployment/${deployment.id}`],
+    [origin.consoleLabel(consoleRow.id),`/api/consoles/${consoleRow.id}/preview-link`,`/console/${consoleRow.id}`]
+   ]){
+    const reply=await getLink(apiPath);
+    assert.equal(reply.statusCode,200,reply.body);
+    const url=new URL(reply.json().url);
+    assert.equal(url.origin,`https://${label}.preview.test:${port}`);
+    assert.equal(url.pathname,'/__orchestra/open');
+    assert.equal((await rawRequest(port,{host:url.host,path:url.pathname})).status,200);
+    assert.equal((await rawRequest(port,{host:url.host})).status,401);
+    const claim=await rawRequest(port,{host:url.host,path:'/__orchestra/claim',method:'POST',body:url.hash.slice(1),headers:{origin:url.origin}});
+    assert.equal(claim.status,200,claim.body);
+    const setCookie=claim.headers['set-cookie']?.[0]??'';
+    assert.match(setCookie,new RegExp(`^__Host-orch_pv2_${label}=.+; Secure$`));
+    const cookie=setCookie.split(';')[0];
+    assert.equal((await rawRequest(port,{host:url.host,headers:{cookie}})).status,200);
+    assert.equal((await rawRequest(port,{host:`${label}.fallback.test:${port}`,headers:{cookie,'x-forwarded-host':url.host}})).status,421);
+    assert.match(await wsHandshake(port,url.host,cookie,url.origin),/101 Switching Protocols/);
+    assert.doesNotMatch(await wsHandshake(port,url.host,cookie,dashboard),/101 Switching Protocols/);
+    assert.equal((await app.inject({method:'GET',url:`${dashboardPath}/open`})).statusCode,403);
+    assert.match(await wsHandshake(dashboardPort,`localhost:${dashboardPort}`,cookie,dashboard,dashboardPath),/403 Forbidden/);
+    // If the operator later changes the dashboard origin to a generated hostname,
+    // every consumer rejects the now-unsafe override rather than falling back.
+    await withEnv({ORCHESTRA_BASE_URL:url.origin},async()=>{
+     assert.equal((await readPreviewSettings()).json().effective.mode,'invalid');
+     assert.equal((await getLink(apiPath)).statusCode,400);
+     assert.equal((await rawRequest(port,{host:url.host,headers:{cookie}})).status,503);
+     assert.doesNotMatch(await wsHandshake(port,url.host,cookie,url.origin),/101 Switching Protocols/);
+     assert.equal((await app.inject({method:'GET',url:`${dashboardPath}/open`})).statusCode,403);
+    });
+   }
+   const reset=await putPreviewOrigin(null);
+   assert.deepEqual(reset.json().effective,{mode:'origin',source:'environment',baseOrigin:`http://fallback.test:${port}`});
+   const link=new URL((await getLink(deploymentPath)).json().url);
+   assert.equal((await rawRequest(port,{host:link.host,path:link.pathname})).status,200);
+   assert.equal((await rawRequest(port,{host:`${origin.deploymentLabel(deployment.id)}.preview.test:${port}`,path:link.pathname})).status,421);
+  });
+ }finally{
+  store.del('system','deploymentPreviews');
+  await closeServer(previewServer);
+ }
 });

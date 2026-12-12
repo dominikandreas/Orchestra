@@ -1,4 +1,5 @@
 import type http from 'node:http';
+import { MAX_PREVIEW_BASE_ORIGIN_LENGTH } from '../shared/deployment-preview-settings.js';
 
 /**
  * Per-deployment preview origins.
@@ -53,15 +54,34 @@ function isLoopbackName(hostname: string): boolean {
   return hostname === 'localhost' || hostname.endsWith('.localhost');
 }
 
-function build(scheme: 'http' | 'https', hostname: string, port: number | undefined): PreviewOriginConfig {
+function build(scheme: 'http' | 'https', hostname: string, port: number | undefined): Exclude<PreviewOriginConfig, { mode: 'legacy' }> {
   if (!isValidPreviewHostname(hostname)) {
-    return { mode: 'invalid', error: `Invalid preview base domain "${hostname}": it must be a DNS name (not an IP address) made of lowercase letters, digits and hyphens.` };
+    return { mode: 'invalid', error: 'Invalid preview base domain: it must be a DNS name (not an IP address) made of lowercase letters, digits and hyphens.' };
   }
   if (port !== undefined && !(Number.isInteger(port) && port >= 1 && port <= 65535)) {
     return { mode: 'invalid', error: 'Invalid preview base port.' };
   }
   const suffix = port === undefined ? hostname : `${hostname}:${port}`;
   return { mode: 'origin', scheme, hostname, port, suffix, baseOrigin: `${scheme}://${suffix}`, secure: scheme === 'https' };
+}
+
+/** Parse an explicit public preview origin before URL normalization can hide invalid syntax. */
+export function parsePreviewBaseOrigin(input: unknown): Exclude<PreviewOriginConfig, { mode: 'legacy' }> {
+  const invalid = { mode: 'invalid', error: 'Preview base origin must be an HTTP(S) URL with a DNS hostname and optional port, without credentials, path, query or fragment.' } as const;
+  if (typeof input !== 'string' || input.length > MAX_PREVIEW_BASE_ORIGIN_LENGTH || /[\x00-\x1f\x7f]/.test(input)) return invalid;
+  const raw = input.trim();
+  const match = /^https?:\/\/([a-z0-9.-]+)(?::(\d{1,5}))?\/?$/i.exec(raw);
+  if (!match || !isValidPreviewHostname(match[1].toLowerCase())) return invalid;
+  if (match[2] !== undefined && !(Number(match[2]) >= 1 && Number(match[2]) <= 65535)) return invalid;
+  try {
+    const u = new URL(raw);
+    // URL also normalizes default ports and alternate IP spellings.
+    return isValidPreviewHostname(u.hostname)
+      ? build(u.protocol === 'https:' ? 'https' : 'http', u.hostname, u.port ? Number(u.port) : undefined)
+      : invalid;
+  } catch {
+    return invalid;
+  }
 }
 
 /**
@@ -80,17 +100,10 @@ function build(scheme: 'http' | 'https', hostname: string, port: number | undefi
 export function previewOriginConfig(): PreviewOriginConfig {
   const baseUrl = env('PREVIEW_BASE_URL');
   const baseDomain = env('PREVIEW_BASE_DOMAIN');
-  if (baseUrl) {
-    let u: URL;
-    try { u = new URL(baseUrl); } catch { return { mode: 'invalid', error: `Invalid ORCHESTRA_PREVIEW_BASE_URL: ${baseUrl}` }; }
-    if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password || u.search || u.hash || (u.pathname !== '/' && u.pathname !== '')) {
-      return { mode: 'invalid', error: 'ORCHESTRA_PREVIEW_BASE_URL must be an http(s) origin without credentials, path, query or fragment.' };
-    }
-    return build(u.protocol === 'https:' ? 'https' : 'http', u.hostname, u.port ? Number(u.port) : undefined);
-  }
+  if (baseUrl) return parsePreviewBaseOrigin(baseUrl);
   if (baseDomain) {
     const m = baseDomain.replace(/^\*\./, '').match(/^([^:]+)(?::(\d{1,5}))?$/);
-    if (!m || m[1] !== m[1].toLowerCase()) return { mode: 'invalid', error: `Invalid ORCHESTRA_PREVIEW_BASE_DOMAIN: ${baseDomain}` };
+    if (!m || m[1] !== m[1].toLowerCase()) return { mode: 'invalid', error: 'Invalid preview base domain: expected a DNS name and optional port.' };
     let port = m[2] ? Number(m[2]) : undefined;
     if (port === undefined && isLoopbackName(m[1])) port = Number(env('PREVIEW_PORT') || 4311);
     return build(env('TLS_CERT') ? 'https' : 'http', m[1], port);

@@ -1,0 +1,115 @@
+import { getPreviewOriginUrl, isSameOriginPreviewAllowed } from './deployments/lifecycle.js';
+import { tlsCertPath } from './env.js';
+import {
+  consoleIdFromLabel, deploymentIdFromLabel, parsePreviewBaseOrigin, previewOriginConfig,
+  type PreviewOriginConfig
+} from './preview-origin.js';
+import { audit, del, get, put, transaction } from './store.js';
+import type { DeploymentPreviewSettings } from '../shared/deployment-preview-settings.js';
+
+const SETTINGS_ID = 'deploymentPreviews';
+export const SHARED_PREVIEW_COLLISION = 'The environment preview URL (ORCHESTRA_PREVIEW_URL or RELAY_PREVIEW_URL) must use a separate origin from the Orchestra dashboard.';
+type IsolatedConfig = Extract<PreviewOriginConfig, { mode: 'origin' }>;
+type EffectivePreviewConfig =
+  | (Exclude<PreviewOriginConfig, { mode: 'legacy' }> & { source: 'settings' | 'environment' })
+  | { mode: 'legacy'; sharedUrl?: string; sameOriginAllowed: boolean };
+
+// Like external link generation, trust a configured public dashboard URL, not
+// an arbitrary Host or X-Forwarded-Host. Restrict the local exception to literals.
+function parseDashboardOrigin(raw: string): URL | undefined {
+  const match = /^https?:\/\/(?:[a-z0-9.-]+|\[[a-f0-9:]+\])(?::(\d{1,5}))?\/?$/i.exec(raw);
+  if (!match || match[0] !== raw || (match[1] !== undefined && (Number(match[1]) < 1 || Number(match[1]) > 65535))) return;
+  try { return new URL(raw); } catch { return; }
+}
+
+function dashboardSeparationError(cfg: IsolatedConfig, savingFromHost?: { host: unknown }): string | undefined {
+  const scheme = tlsCertPath() ? 'https' : 'http';
+  const configured = process.env.ORCHESTRA_BASE_URL || process.env.RELAY_BASE_URL;
+  const dashboard = configured ? parseDashboardOrigin(configured.trim()) : undefined;
+  const host = savingFromHost?.host;
+  const local = !configured && typeof host === 'string' && /^(?:localhost|127\.0\.0\.1|\[::1\])(?::[1-9]\d{0,4})?$/i.test(host)
+    ? parseDashboardOrigin(`${scheme}://${host}`) : undefined;
+  if ((configured && !dashboard) || (savingFromHost && !dashboard && !local)) {
+    return 'Configure ORCHESTRA_BASE_URL as the public dashboard origin before configuring Deployment Previews remotely.';
+  }
+  const localDefault = parseDashboardOrigin(`${scheme}://localhost:${process.env.PORT || 4310}`);
+  for (const candidate of [dashboard, localDefault, local]) {
+    if (!candidate) continue;
+    const hostname = candidate.hostname.replace(/\.$/, '');
+    const dashboardPort = Number(candidate.port || (candidate.protocol === 'https:' ? 443 : 80));
+    const previewPort = cfg.port ?? (cfg.secure ? 443 : 80);
+    const dot = hostname.indexOf('.');
+    const label = hostname.slice(0, dot);
+    // A generated hostname is unsafe even on a different port: cookies are not port-scoped.
+    if ((hostname === cfg.hostname && dashboardPort === previewPort) ||
+        (dot > 0 && hostname.slice(dot + 1) === cfg.hostname &&
+          (deploymentIdFromLabel(label) || consoleIdFromLabel(label)))) {
+      return 'The preview base and its generated preview hosts must be separate from the Orchestra dashboard origin.';
+    }
+  }
+}
+
+function resolveEffectivePreviewConfig(stored: ReturnType<typeof get>): EffectivePreviewConfig {
+  const source = stored ? 'settings' : 'environment';
+  const cfg = stored ? parsePreviewBaseOrigin(stored.baseOrigin) : previewOriginConfig();
+  if (cfg.mode === 'invalid') return { ...cfg, source };
+  if (cfg.mode === 'origin') {
+    const error = dashboardSeparationError(cfg);
+    return error ? { mode: 'invalid', source, error } : { ...cfg, source };
+  }
+
+  // Preserve the legacy helpers' ORCHESTRA-first precedence independently of
+  // previewOriginConfig's RELAY-first base and localhost-promotion rules.
+  const sharedUrl = getPreviewOriginUrl();
+  const sameOriginAllowed = isSameOriginPreviewAllowed();
+  if (sharedUrl) {
+    try {
+      const u = new URL(sharedUrl);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') throw Error();
+      const dashboardUrl = process.env.ORCHESTRA_BASE_URL || process.env.RELAY_BASE_URL;
+      const dashboard = dashboardUrl && URL.parse(dashboardUrl);
+      if (!sameOriginAllowed && dashboard && u.origin === dashboard.origin) {
+        return { mode: 'invalid', source, error: SHARED_PREVIEW_COLLISION };
+      }
+    } catch {
+      return { mode: 'invalid', source, error: 'The environment preview URL (ORCHESTRA_PREVIEW_URL or RELAY_PREVIEW_URL) is invalid.' };
+    }
+  }
+  return { mode: 'legacy', sharedUrl, sameOriginAllowed };
+}
+
+/** Resolve once per link, HTTP request or upgrade. No listener restart or cache invalidation needed. */
+export function effectivePreviewConfig(): EffectivePreviewConfig {
+  return resolveEffectivePreviewConfig(get('system', SETTINGS_ID));
+}
+
+export function getDeploymentPreviewSettings(): DeploymentPreviewSettings {
+  const stored = get('system', SETTINGS_ID);
+  const saved = stored && parsePreviewBaseOrigin(stored.baseOrigin);
+  const cfg = resolveEffectivePreviewConfig(stored);
+  const savedBaseOrigin = saved?.mode === 'origin' ? saved.baseOrigin : null;
+  const effective: DeploymentPreviewSettings['effective'] = cfg.mode === 'origin'
+    ? { mode: 'origin', source: cfg.source, baseOrigin: cfg.baseOrigin }
+    : cfg.mode === 'invalid' ? cfg
+    : cfg.sharedUrl ? { mode: 'shared-sandbox', source: 'environment' }
+    : cfg.sameOriginAllowed ? { mode: 'same-origin', source: 'environment' }
+    : { mode: 'unconfigured', source: 'none' };
+  return { savedBaseOrigin, effective };
+}
+
+export function saveDeploymentPreviewSettings(baseOrigin: string | null, actorId: string, host: unknown): DeploymentPreviewSettings {
+  let canonical: string | null = null;
+  if (baseOrigin !== null) {
+    const cfg = parsePreviewBaseOrigin(baseOrigin);
+    if (cfg.mode === 'invalid') throw Object.assign(Error(cfg.error), { statusCode: 400 });
+    const error = dashboardSeparationError(cfg, { host });
+    if (error) throw Object.assign(Error(error), { statusCode: 400 });
+    canonical = cfg.baseOrigin;
+  }
+  return transaction(() => {
+    if (canonical === null) del('system', SETTINGS_ID);
+    else put('system', { id: SETTINGS_ID, baseOrigin: canonical });
+    audit(actorId, canonical === null ? 'deployment-previews.reset' : 'deployment-previews.configure', SETTINGS_ID);
+    return getDeploymentPreviewSettings();
+  });
+}

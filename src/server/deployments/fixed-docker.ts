@@ -76,44 +76,46 @@ async function* stdout(source: AsyncIterable<Buffer>) {
   if (filled || remaining) throw Error('Incomplete Docker stream');
 }
 
-export function openDockerExec(containerId: string, cmd: string[], signal: AbortSignal) {
+export function openDockerExec(containerId: string, cmd: string[], signal: AbortSignal, drainMs: number) {
   if (!idPattern.test(containerId)) throw Error('Invalid preview container');
   const socket = socketPath();
   const detach = new AbortController();
-  const cancel = AbortSignal.any([signal, detach.signal]);
+  const abandon = new AbortController();
+  const attachSignal = AbortSignal.any([detach.signal, AbortSignal.timeout(drainMs)]);
+  const prepareSignal = AbortSignal.any([signal, abandon.signal, attachSignal]);
   let execId: string | undefined;
   let startAttempted = false;
 
   const attached = (async () => {
     const created = await json(socket, `/containers/${containerId}/exec`, {
       AttachStdout: true, Tty: false, WorkingDir: '/', Cmd: cmd
-    }, cancel);
+    }, prepareSignal);
     if (created.status !== 201 || typeof created.data.Id !== 'string' || !idPattern.test(created.data.Id)) {
       throw Error('Preview transport unavailable');
     }
     execId = created.data.Id;
     // Docker accepts a name as well as an ID in the create URL. Confirm
     // the daemon resolved the exact immutable container before starting it.
-    const pending = await json(socket, `/exec/${execId}/json`, undefined, cancel);
+    const pending = await json(socket, `/exec/${execId}/json`, undefined, prepareSignal);
     if (pending.status !== 200 || pending.data.ID !== execId || pending.data.ContainerID !== containerId ||
         pending.data.Running !== false || pending.data.ExitCode !== null) throw Error('Preview transport unavailable');
-    cancel.throwIfAborted();
-    return await new Promise<AsyncIterable<Buffer>>((resolve, reject) => {
+    prepareSignal.throwIfAborted();
+    return await new Promise<AsyncGenerator<Buffer>>((resolve, reject) => {
       const body = JSON.stringify({ Detach: false, Tty: false });
-      const req = request(socket, `/exec/${execId}/start`, 'POST', cancel, body, true);
+      const req = request(socket, `/exec/${execId}/start`, 'POST', attachSignal, body, true);
       req.once('error', reject);
       req.once('response', res => { res.destroy(); reject(Error('Preview transport unavailable')); });
       req.once('upgrade', (res, stream, head) => {
-        if (res.statusCode !== 101 || res.headers.upgrade?.toLowerCase() !== 'tcp' || cancel.aborted) {
+        if (res.statusCode !== 101 || res.headers.upgrade?.toLowerCase() !== 'tcp' || attachSignal.aborted) {
           stream.destroy();
           reject(Error('Preview transport unavailable'));
           return;
         }
         // After upgrade, the request signal no longer owns the socket.
         const stop = () => stream.destroy();
-        cancel.addEventListener('abort', stop, { once: true });
+        attachSignal.addEventListener('abort', stop, { once: true });
         stream.on('error', stop);
-        stream.once('close', () => cancel.removeEventListener('abort', stop));
+        stream.once('close', () => attachSignal.removeEventListener('abort', stop));
         if (head.length) stream.unshift(head);
         resolve(stdout(stream));
       });
@@ -136,9 +138,9 @@ export function openDockerExec(containerId: string, cmd: string[], signal: Abort
   let confirmed = false;
   async function exitCode() {
     for (let attempt = 0; attempt < 2; attempt++) {
-      if (attempt) await sleep(250, undefined, { signal: cancel, ref: false });
-      cancel.throwIfAborted();
-      const code = await inspectExit(cancel);
+      if (attempt) await sleep(250, undefined, { signal: prepareSignal, ref: false });
+      prepareSignal.throwIfAborted();
+      const code = await inspectExit(prepareSignal);
       if (code !== undefined) {
         confirmed = true;
         return code;
@@ -163,8 +165,15 @@ export function openDockerExec(containerId: string, cmd: string[], signal: Abort
   return {
     attached, exitCode,
     close: () => cleanup ??= (async () => {
-      detach.abort();
-      await attached.catch(() => {});
+      abandon.abort(); // Cancel preparation, not a Start already sent to Docker.
+      try {
+        // Drain through the same iterator used for delivery, never return() it
+        // on HTTP cancellation. Its queued next() calls serialize the handoff.
+        // Early detach under output can cause Moby to record a synthetic 126.
+        const reader = await attached;
+        while (!(await reader.next()).done) { /* discard, without buffering */ }
+      } catch { /* a bad or timed-out attach still needs daemon confirmation */ }
+      finally { detach.abort(); }
       while (!(await confirmedExit())) await sleep(2000, undefined, { ref: false });
     })()
   };

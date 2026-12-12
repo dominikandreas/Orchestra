@@ -39,6 +39,62 @@ async function ready(port, expected) {
   throw Error('Fixture did not become ready');
 }
 
+async function verifyCooperativeExecs() {
+  const target = docker('run', '-d', '--pull=never', '-p', '127.0.0.1::5173', '--entrypoint', 'bun', image, '-e', `
+    let stream;
+    Bun.serve({hostname:'0.0.0.0',port:5173,fetch(req) {
+      const path = new URL(req.url).pathname;
+      if (path === '/finish') {
+        if (!stream) return new Response('no stream', {status: 409});
+        stream.enqueue(new Uint8Array(64 * 1024).fill(97));
+        stream.close();
+        stream = undefined;
+        return new Response('finished');
+      }
+      if (path === '/') return new Response('cooperative workload');
+      return new Response(new ReadableStream({start(controller) {
+        stream = controller;
+        stream.enqueue(new Uint8Array(4096).fill(97));
+      }}), {status: path === '/rejected' ? 404 : 200, headers: {'Content-Type':'text/plain'}});
+    }});
+  `);
+  allocated.push(target);
+  const port = Number(docker('port', target, '5173/tcp').split(':').at(-1));
+  await ready(port, 'cooperative workload');
+  const pool = createFixedRelayPool({ globalActive: 1, deploymentActive: 1, globalStarts: 10, deploymentStarts: 10, windowMs: 1000 });
+  for (const [path, status] of [['/rejected', 404], ['/disconnect', 200]]) {
+    const client = new AbortController();
+    const lease = pool.start('test', () => openFixedTransport(target, 5173, 'GET', path, Date.now() + 5000, client.signal));
+    assert.ok(lease, 'the original container still has capacity');
+    const response = await lease.transport.response();
+    assert.equal(response.status, status);
+    if (path === '/disconnect') {
+      const body = response.body[Symbol.asyncIterator]();
+      let delivered = 0;
+      while (delivered < 4096) {
+        const next = await body.next();
+        assert.equal(next.done, false);
+        delivered += next.value.length;
+      }
+      const pending = body.next();
+      client.abort();
+      await assert.rejects(pending, /expired|interrupt|abort/i);
+    }
+    const closing = lease.close();
+    assert.equal(pool.start('test', () => assert.fail('relay released before finishing')), undefined);
+    const finish = await fetch(`http://127.0.0.1:${port}/finish`, { signal: AbortSignal.timeout(1000) });
+    assert.equal(await finish.text(), 'finished');
+    let guard;
+    try {
+      await Promise.race([closing, new Promise((_, reject) => {
+        guard = setTimeout(() => reject(Error('Cooperative relay did not recover capacity after ' + path)), 6000);
+      })]);
+    } finally { clearTimeout(guard); }
+  }
+  assert.equal(await preview(target), 'cooperative workload');
+  console.log('PASS: real Docker cooperative relays recover capacity after rejection and disconnect without redeploy');
+}
+
 // Deliberately ignore the deadline: an operator-controlled test image wrapper
 // stands in for a workload-supplied runtime. It emits one frame, then holds
 // stdout open without ever reading the relay script or honoring its timer.
@@ -119,6 +175,7 @@ try {
   docker('rm', original);
   await assert.rejects(preview(original), /Preview transport unavailable/);
   console.log('PASS: real Docker fixed-host relay refuses a stopped/removed container ID after its published port is reused');
+  await verifyCooperativeExecs();
   await verifyUnconfirmedExecs(replacement);
 } finally {
   for (const id of allocated.reverse()) {

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 const { createFixedRelayPool } = await import('../src/server/deployments/fixed-admission.js');
 const { openDockerExec } = await import('../src/server/deployments/fixed-docker.js');
 
-test('lost exec-start reply retains admission until daemon confirms container removal', async () => {
+test.each([[null], [126]])('lost exec-start reply with exit code %s retains admission until removal', async exitCode => {
   const dir = mkdtempSync(join(tmpdir(), 'preview-engine-'));
   const socketPath = join(dir, 'd.sock');
   const id = 'a'.repeat(64);
@@ -15,6 +15,7 @@ test('lost exec-start reply retains admission until daemon confirms container re
   const start = Promise.withResolvers<string>();
   const checkedContainer = Promise.withResolvers<void>();
   let removed = false;
+  let started = false;
   const server = createServer(socket => {
     let input = '';
     socket.on('error', () => socket.destroy());
@@ -33,10 +34,11 @@ test('lost exec-start reply retains admission until daemon confirms container re
       };
       if (path === `/v1.44/containers/${id}/exec`) send(201, { Id: execId });
       else if (path === `/v1.44/exec/${execId}/json`) {
-        // Created-but-not-started leaves an ambiguous start: do
-        // not release just because Running is false and no PID is visible yet.
-        send(200, { ID: execId, ContainerID: id, Running: false, ExitCode: null });
+        // Neither the created-but-not-started null nor Moby's synthetic 126
+        // proves that an exec whose Start reply was lost has exited.
+        send(200, { ID: execId, ContainerID: id, Running: false, ExitCode: started ? exitCode : null });
       } else if (path === `/v1.44/exec/${execId}/start`) {
+        started = true;
         start.resolve(body);
         socket.destroy();
       } else if (path === `/v1.44/containers/${id}/json`) {
@@ -54,7 +56,7 @@ test('lost exec-start reply retains admission until daemon confirms container re
     process.env.DOCKER_HOST = `unix://${socketPath}`;
     delete process.env.DOCKER_CONTEXT;
     const pool = createFixedRelayPool({ globalActive: 1, deploymentActive: 1, globalStarts: 4, deploymentStarts: 4, windowMs: 100 });
-    const lease = pool.start('deployment', () => openDockerExec(id, ['test'], AbortSignal.timeout(1000)))!;
+    const lease = pool.start('deployment', () => openDockerExec(id, ['test'], AbortSignal.timeout(1000), 3000))!;
     expect(JSON.parse(await start.promise)).toEqual({ Detach: false, Tty: false });
     await expect(lease.transport.attached).rejects.toThrow();
     const cleanup = lease.close();

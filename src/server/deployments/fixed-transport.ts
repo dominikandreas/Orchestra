@@ -26,20 +26,38 @@ req.end();
 `;
 
 export function openFixedTransport(containerId: string, port: number, method: 'GET' | 'HEAD', path: string, deadline: number, signal: AbortSignal) {
-  if (Date.now() >= deadline || signal.aborted) throw Error('Preview request expired');
+  const remaining = deadline - Date.now();
+  const drainGraceMs = 2000;
+  if (remaining <= 0 || signal.aborted) throw Error('Preview request expired');
+  const closed = new AbortController();
+  const delivery = AbortSignal.any([signal, closed.signal, AbortSignal.timeout(remaining)]);
   // Bind to the immutable Docker ID, never a reusable name or host port.
   const exec = openDockerExec(containerId,
-    ['bun', '--no-env-file', '-e', relay, String(port), method, path, String(deadline)], signal);
+    ['bun', '--no-env-file', '-e', relay, String(port), method, path, String(deadline)], delivery, remaining + drainGraceMs);
   const checkDeadline = () => {
-    if (Date.now() >= deadline || signal.aborted) throw Error('Preview request expired');
+    if (Date.now() >= deadline || delivery.aborted) throw Error('Preview request expired');
   };
 
+  // Interrupt HTTP delivery promptly without canceling an in-flight read from
+  // the daemon. Cleanup continues reading that same stream after HTTP ends.
+  async function deliver<T>(read: () => Promise<T>): Promise<T> {
+    checkDeadline();
+    const { promise, resolve, reject } = Promise.withResolvers<T>();
+    const stop = () => reject(Error('Preview request expired'));
+    delivery.addEventListener('abort', stop, { once: true });
+    try {
+      void read().then(resolve, reject);
+      const value = await promise;
+      checkDeadline();
+      return value;
+    } finally { delivery.removeEventListener('abort', stop); }
+  }
+
   async function response() {
-    const reader = (await exec.attached)[Symbol.asyncIterator]();
+    const reader = await deliver(() => exec.attached);
     let header = Buffer.alloc(0);
     while (true) {
-      const { done, value } = await reader.next();
-      checkDeadline();
+      const { done, value } = await deliver(() => reader.next());
       if (done) throw Error('Preview transport unavailable');
       const chunk = Buffer.from(value);
       const newline = chunk.indexOf(10);
@@ -54,16 +72,15 @@ export function openFixedTransport(containerId: string, port: number, method: 'G
         checkDeadline();
         if (newline + 1 < chunk.length) yield chunk.subarray(newline + 1);
         while (true) {
-          const next = await reader.next();
-          checkDeadline();
+          const next = await deliver(() => reader.next());
           if (next.done) break;
           yield next.value;
         }
-        if (await exec.exitCode() !== 0) throw Error('Preview transport interrupted');
+        if (await deliver(exec.exitCode) !== 0) throw Error('Preview transport interrupted');
         checkDeadline();
       }
       return { status: meta[0], contentType: meta[1], encoding: meta[2] as string | null, body: body() };
     }
   }
-  return { response, close: exec.close, checkDeadline };
+  return { response, close: () => { closed.abort(); return exec.close(); }, checkDeadline };
 }

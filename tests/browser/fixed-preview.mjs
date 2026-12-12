@@ -94,7 +94,12 @@ async function run() {
     void (async () => {
       try {
         for await (const bytes of child.stdout) {
-          if (socket.destroyed) continue;
+          if (socket.destroyed) {
+            // A write after early detach can leave a synthetic 126 even after
+            // the child exits. Do not silently discard writes in this fixture.
+            exec.attachFailed = true;
+            continue;
+          }
           const frame = Buffer.alloc(8);
           frame[0] = 1;
           frame.writeUInt32BE(bytes.length, 4);
@@ -103,6 +108,7 @@ async function run() {
         socket.end();
       } catch { socket.destroy(); }
     })();
+    socket.once('close', () => { exec.attachClosed = true; });
     socket.on('error', () => socket.destroy());
   });
   resources.push(engine);
@@ -158,7 +164,7 @@ canvas.addEventListener('dblclick', async () => { await report('navigation', tru
       } else if (req.url?.startsWith('/hold?')) {
         held.set(req.url, res);
         res.once('close', () => held.delete(req.url));
-        res.writeHead(200, { 'content-type': 'text/plain' });
+        res.writeHead(req.url === '/hold?rejected' ? 404 : 200, { 'content-type': 'text/plain' });
         res.write('ready\n');
       } else if (req.url === '/stream') {
         res.writeHead(200, { 'content-type': 'text/plain' });
@@ -362,29 +368,36 @@ canvas.addEventListener('dblclick', async () => { await report('navigation', tru
       assert.equal((await wire(replacementCap + 'data', 'GET', cors)).status, 200, 'a peer has its own budget');
       const shortExec = [...execs.values()].find(exec => exec.cmd[6] === '/hold?short');
       assert.ok(shortExec);
-      shortExec.attachFailed = true; // Moby may report a synthetic 126 while the process is still alive.
       short.req.destroy();
       await short.done;
-      await Bun.sleep(Math.max(0, shortDeadline - Date.now()) + 150);
+      await Bun.sleep(Math.max(0, shortDeadline - Date.now()) + 2250);
+      assert.equal(shortExec.attachClosed, true, 'the cleanup drain has a bounded lifetime');
       assert.ok(held.has('/hold?short'), 'the exec survived HTTP disconnect and expiry');
       assert.equal((await wire(budgetCap + 'data', 'GET', cors)).status, 503, 'elapsed deadline is not proof of exit');
-      shortExec.attachFailed = false;
       held.get('/hold?short').end();
       assert.equal(await recovered(), 200, 'capacity returns after the daemon confirms exit');
-      const again = await hold(budgetCap, 'again');
+      const rejected = await wire(budgetCap + 'hold?rejected', 'GET', cors);
+      assert.equal(rejected.status, 502, 'unsupported streaming response rejected without waiting for relay exit');
+      assert.doesNotMatch(rejected.text, /ready/);
       assert.equal((await wire(budgetCap + 'data', 'GET', cors)).status, 503);
-      held.get('/hold?0').end();
-      await long[0].done;
-      assert.equal(await recovered(), 200, 'capacity also returns after normal relay exit');
-      held.get('/hold?again').end();
+      assert.equal([...execs.values()].find(exec => exec.cmd[6] === '/hold?rejected')?.attachClosed, undefined);
+      held.get('/hold?rejected').end('output after rejection');
+      assert.equal(await recovered(), 200, 'capacity returns after cooperative rejection without redeploy');
+
+      const again = await hold(budgetCap, 'again');
+      again.req.destroy();
       await again.done;
-      for (let i = 1; i < long.length; i++) held.get('/hold?' + i).end();
+      assert.equal((await wire(budgetCap + 'data', 'GET', cors)).status, 503);
+      assert.equal([...execs.values()].find(exec => exec.cmd[6] === '/hold?again')?.attachClosed, undefined);
+      held.get('/hold?again').end('output after disconnect');
+      assert.equal(await recovered(), 200, 'capacity returns after cooperative disconnect without redeploy');
+      for (let i = 0; i < long.length; i++) held.get('/hold?' + i).end();
       await Promise.all(long.map(client => client.done));
     } finally {
       for (const response of held.values()) response.end();
       for (const req of clients) req.destroy();
     }
-    console.log('PASS: fixed relay saturation sheds work before Docker exec and waits for Docker-confirmed exit to recover');
+    console.log('PASS: fixed relay saturation, bounded drain, and Docker-confirmed recovery after streaming rejection and disconnect');
     const oldInstance = await fresh(da.id);
     store.put('deployments', { id: da.id, previewInstance: randomUUID() });
     assert.equal((await exchange(oldInstance)).status, 401);

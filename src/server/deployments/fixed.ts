@@ -166,8 +166,8 @@ async function proxy(res: http.ServerResponse, cfg: FixedPreviewConfig,
   } finally {
     clearTimeout(timer);
     res.off('close', onClose);
-    // Respond to HTTP failures without waiting for cleanup. If Docker cannot confirm exit or removal,
-    // the slot deliberately remains charged (fail closed).
+    // HTTP delivery is over; cleanup may still drain Docker output. A slot
+    // stays charged until Docker confirms exit or removal (fail closed).
     void lease.close().catch(() => {});
   }
 }

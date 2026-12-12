@@ -9,6 +9,7 @@ import type { DeploymentPreviewSettings } from '../shared/deployment-preview-set
 
 const SETTINGS_ID = 'deploymentPreviews';
 export const SHARED_PREVIEW_COLLISION = 'The environment preview URL (ORCHESTRA_PREVIEW_URL or RELAY_PREVIEW_URL) must use a separate origin from the Orchestra dashboard.';
+const SHARED_PREVIEW_DASHBOARD_REQUIRED = 'Configure ORCHESTRA_BASE_URL (or RELAY_BASE_URL) with the public Orchestra dashboard URL, including any forwarded port, before using a shared loopback preview URL.';
 type IsolatedConfig = Extract<PreviewOriginConfig, { mode: 'origin' }>;
 type EffectivePreviewConfig =
   | (Exclude<PreviewOriginConfig, { mode: 'legacy' }> & { source: 'settings' | 'environment' })
@@ -60,6 +61,12 @@ function dashboardSeparationError(cfg: IsolatedConfig, savingFromHost?: { host: 
   }
 }
 
+function isLoopbackHostname(hostname: string): boolean {
+  const host = hostname.replace(/\.$/, '');
+  // URL parsing canonicalizes alternate IPv4 and IPv6 spellings first.
+  return host === 'localhost' || host.endsWith('.localhost') || /^127(?:\.\d{1,3}){3}$/.test(host) || host === '[::1]';
+}
+
 function resolveEffectivePreviewConfig(stored: ReturnType<typeof get>): EffectivePreviewConfig {
   const source = stored ? 'settings' : 'environment';
   const cfg = stored ? parsePreviewBaseOrigin(stored.baseOrigin) : previewOriginConfig();
@@ -74,14 +81,20 @@ function resolveEffectivePreviewConfig(stored: ReturnType<typeof get>): Effectiv
   const sharedUrl = getPreviewOriginUrl();
   const sameOriginAllowed = isSameOriginPreviewAllowed();
   if (sharedUrl) {
-    try {
-      const u = new URL(sharedUrl);
-      if (u.protocol !== 'http:' && u.protocol !== 'https:') throw Error();
-      if (!sameOriginAllowed && dashboardOrigins().origins.some(dashboard => u.origin === dashboard.origin)) {
+    const url = URL.parse(sharedUrl);
+    if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:')) {
+      return { mode: 'invalid', source, error: 'The environment preview URL (ORCHESTRA_PREVIEW_URL or RELAY_PREVIEW_URL) is invalid.' };
+    }
+    if (!sameOriginAllowed) {
+      const { dashboard, origins } = dashboardOrigins();
+      if (origins.some(candidate => url.origin === candidate.origin)) {
         return { mode: 'invalid', source, error: SHARED_PREVIEW_COLLISION };
       }
-    } catch {
-      return { mode: 'invalid', source, error: 'The environment preview URL (ORCHESTRA_PREVIEW_URL or RELAY_PREVIEW_URL) is invalid.' };
+      // A loopback dashboard can be reached through a port forward. Neither
+      // PORT nor the preview request can establish the public dashboard URL.
+      if (!dashboard && isLoopbackHostname(url.hostname)) {
+        return { mode: 'invalid', source, error: SHARED_PREVIEW_DASHBOARD_REQUIRED };
+      }
     }
   }
   return { mode: 'legacy', sharedUrl, sameOriginAllowed };

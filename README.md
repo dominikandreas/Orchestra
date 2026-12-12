@@ -61,7 +61,7 @@ Use the same `ORCHESTRA_DATA_DIR` and `ORCHESTRA_BASE_URL` as the service when i
 
 ## Previews and deployments
 
-Configure a preview command (for example `bun install --frozen-lockfile && bun run dev -- --host 0.0.0.0`) and its container port. Launch from a task or the **Deployments** page. Docker chooses a loopback-only host port; Orchestra proxies it through a separate preview origin on port `4311`, including WebSocket upgrades. Open with a short-lived grant, exchanged for an HttpOnly cookie; the dashboard token is never forwarded. Previews stop after 30 minutes without requests. Logs and explicit stop controls are available.
+Configure a preview command (for example `bun install --frozen-lockfile && bun run dev -- --host 0.0.0.0`) and its container port. Launch from a task or the **Deployments** page. Docker chooses a loopback-only host port; Once a preview origin is configured, Orchestra proxies it through the separate preview listener (port `4311` by default), including WebSocket upgrades. Open with a short-lived grant, exchanged for an HttpOnly cookie; the dashboard token is never forwarded. Previews stop after 30 minutes without requests. Logs and explicit stop controls are available.
 
 ## Updating Orchestra with Orchestra
 
@@ -72,7 +72,8 @@ Admins can register this app as a repository from **Settings → System**. Run n
 - `ORCHESTRA_DATA_DIR`: defaults to `.data` in the checkout.
 - `PORT` / `ORCHESTRA_HOST`: defaults to `4310` / `0.0.0.0` for private LAN/VPN access.
 - `ORCHESTRA_BASE_URL`: public-to-your-devices dashboard origin for invite links.
-- `ORCHESTRA_PREVIEW_PORT` / `ORCHESTRA_PREVIEW_URL`: defaults to `4311` / the dashboard hostname with that port.
+- `ORCHESTRA_PREVIEW_PORT`: preview listener port; defaults to `4311`.
+- `ORCHESTRA_PREVIEW_URL`: legacy public preview URL; unset by default. Configure a public preview origin separately from the listener port.
 - `ORCHESTRA_TLS_CERT` / `ORCHESTRA_TLS_KEY`: optional PEM paths enabling HTTPS on both listeners. Use a trusted certificate when connecting over an untrusted network. Default private-network installation serves HTTP.
 - `ORCHESTRA_MAX_CONCURRENT_JOBS`: global cap on simultaneously running jobs (default 4).
 - `ORCHESTRA_MAX_MUTATING_PER_REPO`: cap on parallel mutating (implement/address/conflict) jobs per repository; per-changeId exclusion still applies (defaults to `ORCHESTRA_MAX_CONCURRENT_JOBS`, i.e. 4 when unset).
@@ -132,7 +133,10 @@ nor change the listener. Reopen previews after changing the origin.
 Clearing the override restores the environment configuration (for example,
 `ORCHESTRA_PREVIEW_BASE_URL` or `ORCHESTRA_PREVIEW_BASE_DOMAIN`). Legacy shared preview
 origins configured via `ORCHESTRA_PREVIEW_URL` or `RELAY_PREVIEW_URL` use a restrictive
-CSP sandbox unless promoted to per-deployment origins (localhost). Shared previews and
+CSP sandbox unless promoted to per-deployment origins (localhost). A legacy shared
+loopback URL (for example `http://127.0.0.1:4311`) requires a separate public dashboard
+URL in `ORCHESTRA_BASE_URL` (or `RELAY_BASE_URL`), including its forwarded port if any.
+Orchestra cannot infer that port from the dashboard listener. Shared previews and
 explicitly enabled legacy dashboard-origin previews cannot run scripts or most interactive
 apps. Previously registered service workers may persist; retire or clear formerly shared
 preview origins before reusing them. Dashboard-origin proxying remains disabled by default

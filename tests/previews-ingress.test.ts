@@ -759,7 +759,7 @@ test('without a preview base domain the shared-origin sandbox fallback is unchan
   const previewServer=await startPreviewServer();
   try{
    const port=(previewServer.address() as any).port;
-   await withEnv({...clearBaseEnv(),RELAY_PREVIEW_URL:`http://127.0.0.1:${port}`},async()=>{
+   await withEnv({...clearBaseEnv(),ORCHESTRA_BASE_URL:'http://localhost:4310',RELAY_PREVIEW_URL:`http://127.0.0.1:${port}`},async()=>{
     const link=deploymentLink(A,user.id,'http://localhost:4310');
     assert.ok(link.startsWith(`http://127.0.0.1:${port}/open#`));
     const claim=await rawRequest(port,{host:`127.0.0.1:${port}`,path:'/claim',method:'POST',body:link.split('#')[1]});
@@ -782,8 +782,8 @@ const settingsPath='/api/settings/deployment-previews';
 function putPreviewOrigin(baseOrigin:string|null,headers:Record<string,string>={}){
  return app.inject({method:'PUT',url:settingsPath,payload:{baseOrigin},headers:{authorization:`Bearer ${ownerToken}`,...headers}});
 }
-function readPreviewSettings(){
- return app.inject({method:'GET',url:settingsPath,headers:{authorization:`Bearer ${ownerToken}`}});
+function readPreviewSettings(headers:Record<string,string>={}){
+ return app.inject({method:'GET',url:settingsPath,headers:{authorization:`Bearer ${ownerToken}`,...headers}});
 }
 
 test('preview settings authorize access, reject unsafe inputs and audit a canonical singleton',async()=>{
@@ -961,14 +961,18 @@ test('environment-only isolated previews accept a dashboard base URL with a path
  }
 });
 
-test('local shared fallback collisions fail closed across Settings, links, HTTP and WS unless explicitly opted in',async()=>{
+test('shared loopback fallback fails closed across Settings, links, HTTP and WS for dashboard collisions and undeclared forwarded ports',async()=>{
  const deployment=store.put('deployments',{repoId:repo.id,projectId:project.id,userId:user.id,status:'running',port:mockAppPort});
  const previewServer=await startPreviewServer();
  const port=(previewServer.address() as net.AddressInfo).port;
  try{
-  for(const [host,dashboardPort] of [['127.0.0.1:4310',undefined],['[::1]:5432','5432']] as const){
+  for(const [host,dashboardPort,forwarded] of [
+   ['127.0.0.1:4310',undefined,false],
+   ['[::1]:5432','5432',false],
+   ['127.0.0.1:5432','4310',true]
+  ] as const){
    const sharedOrigin=`http://${host}`;
-   const getLink=()=>app.inject({method:'POST',url:`/api/deployments/${deployment.id}/link`,headers:{authorization:`Bearer ${ownerToken}`,host}});
+   const getLink=(dashboardHost:string=host)=>app.inject({method:'POST',url:`/api/deployments/${deployment.id}/link`,headers:{authorization:`Bearer ${ownerToken}`,host:dashboardHost}});
    await withEnv({...clearBaseEnv(),ORCHESTRA_BASE_URL:undefined,RELAY_BASE_URL:undefined,PORT:dashboardPort,ORCHESTRA_PREVIEW_URL:sharedOrigin},async()=>{
     // Issue a real legacy session while opted in so the blocked WS check cannot
     // pass merely because it lacks valid credentials.
@@ -987,17 +991,32 @@ test('local shared fallback collisions fail closed across Settings, links, HTTP 
      return session;
     });
 
-    const {effective}=(await readPreviewSettings()).json();
-    assert.equal(effective.mode,'invalid');
-    assert.equal(effective.source,'environment');
-    assert.match(effective.error,/separate origin/);
-    const link=await getLink();
-    assert.equal(link.statusCode,400);
-    assert.equal(link.json().error,effective.error);
-    const http=await rawRequest(port,{host,headers:{cookie}});
-    assert.equal(http.status,503);
-    assert.match(http.body,/separate origin/);
-    assert.equal(await wsHandshake(port,host,cookie,sharedOrigin),'');
+    const assertBlocked=async (reason:RegExp)=>{
+     const {effective}=(await readPreviewSettings({host})).json();
+     assert.equal(effective.mode,'invalid');
+     assert.equal(effective.source,'environment');
+     assert.match(effective.error,reason);
+     const link=await getLink();
+     assert.equal(link.statusCode,400);
+     assert.equal(link.json().error,effective.error);
+     const http=await rawRequest(port,{host,headers:{cookie}});
+     assert.equal(http.status,503);
+     assert.match(http.body,reason);
+     assert.equal(await wsHandshake(port,host,cookie,sharedOrigin),'');
+    };
+    await assertBlocked(forwarded ? /ORCHESTRA_BASE_URL.*forwarded port/ : /separate origin/);
+    if(forwarded){
+     await withEnv({ORCHESTRA_BASE_URL:sharedOrigin},()=>assertBlocked(/separate origin/));
+     // A distinct declared public dashboard URL restores the legacy fallback.
+     await withEnv({RELAY_BASE_URL:'http://127.0.0.1:5433'},async()=>{
+      assert.deepEqual((await readPreviewSettings({host:'127.0.0.1:5433'})).json().effective,{mode:'shared-sandbox',source:'environment'});
+      const link=await getLink('127.0.0.1:5433');
+      assert.equal(link.statusCode,200,link.body);
+      assert.equal(new URL(link.json().url).origin,sharedOrigin);
+      assert.equal((await rawRequest(port,{host,headers:{cookie}})).status,200);
+      assert.match(await wsHandshake(port,host,cookie,sharedOrigin),/101 Switching Protocols/);
+     });
+    }
    });
   }
  }finally{

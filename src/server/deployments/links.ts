@@ -52,8 +52,8 @@ function buildPreviewLink(
 
   if (previewUrl) {
     if (!sameOriginAllowed) {
-      // Also guard the link's request-derived loopback base, which may use a
-      // forwarded local port not known to the installation-wide resolver.
+      // Keep a last check against the dashboard base supplied for this link,
+      // even though the installation-wide resolver checks configured origins.
       if (new URL(previewUrl).origin === URL.parse(root)?.origin) {
         throw Object.assign(
           Error(SHARED_PREVIEW_COLLISION),

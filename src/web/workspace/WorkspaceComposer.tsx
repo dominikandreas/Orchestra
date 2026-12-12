@@ -5,6 +5,7 @@ import { VoiceButton } from '../voice';
 import { AttachmentInput, type FileAttachment, type ImageAttachment } from '../attachments';
 import type { WorkspaceSession, WorkspaceSkill } from './types';
 import { ModelThinkingPickers, type ModelSelectionProps } from './ModelThinkingPickers';
+import { WorkerModelsButton } from './WorkerModelsButton';
 
 interface WorkspaceComposerProps extends ModelSelectionProps {
   session: WorkspaceSession;
@@ -327,6 +328,8 @@ export function WorkspaceComposer({
           onThinkingLevelChange={onThinkingLevelChange}
           onRetryDiscovery={onRetryDiscovery}
         />
+
+        <WorkerModelsButton endpoint={`/workspace/sessions/${session.id}/worker-models`} />
 
         <div className="chat-controls chat-permissions ws-composer-bottom">
           <div className="ws-perm-group">

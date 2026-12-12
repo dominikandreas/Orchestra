@@ -1,3 +1,4 @@
+import { rejectWorkerOverrides, type RoutingContext } from '../worker-routing.js';
 import { requireExternalAdmin } from '../external.js';
 import { httpError } from '../http-error.js';
 import { all, get, put, event, admin, canOperate, canProject, type Row } from '../store.js';
@@ -7,10 +8,11 @@ import { stopSandbox } from '../docker.js';
 import { active } from './runtime.js';
 const levels=['approve','prepare','auto'];
 export function visibleAgent(user:Row,agentId:string,projectId:string){const a=get('agents',agentId);if(!a||(a.projectId&&(a.projectId!==projectId||!canProject(user,a.projectId))))throw Object.assign(new Error('Agent is not available for this project'), {statusCode:400});return a;}
-export function enqueue(input:any,user:Row){
+export function enqueue(input:any,user:Row,workerRouting?:RoutingContext){
   if(input.kind==='deployment_connection')requireExternalAdmin(user);
   const r=get('repos',input.repoId);
   if(!r)throw httpError(404,'Repository not found');
+  if(workerRouting && (workerRouting.plan.authorId!==user.id || workerRouting.plan.repoId!==r.id || workerRouting.plan.projectId!==r.projectId))throw Error('Worker plan does not match job owner or repository');
   if(!canOperate(user,r.projectId))throw httpError(403,'Repository access denied');
   const c=input.changeId?get('changes',input.changeId):undefined;
   if(input.changeId&&(!c||c.repoId!==r.id||c.status!=='open'))throw Error('Invalid change request');
@@ -20,9 +22,9 @@ export function enqueue(input:any,user:Row){
   const agentContext=agentPrompt?`Agent "${agent.name}" system prompt:\n${agentPrompt}\n\n`:'';
   const kind=input.kind||agent?.kind||'implement';
   const mode=levels[Math.min(levels.indexOf(input.autonomy||agent?.autonomy||r.autonomy||'prepare'),levels.indexOf(r.autonomy||'prepare'))]||'approve';
-  const connectionId=input.connectionId||agent?.connectionId||r.connectionId;
-  const connection=usable(connectionId,user.id,r.projectId);
-  const status=mode==='approve'&&!['review','test'].includes(kind)?'awaiting_approval':kind!=='test'&&!connection?'blocked':'queued';
+  const connectionId=workerRouting?null:input.connectionId||agent?.connectionId||r.connectionId;
+  const connection=workerRouting?undefined:usable(connectionId,user.id,r.projectId);
+  const status=mode==='approve'&&!['review','test'].includes(kind)?'awaiting_approval':!workerRouting&&kind!=='test'&&!connection?'blocked':'queued';
   
   const defaultPrompts: Record<string, string> = {
     review: c
@@ -76,8 +78,9 @@ export function enqueue(input:any,user:Row){
     sourceBranch:input.sourceBranch,
     connectionId,
     provider:connection?.provider,
-    model:input.model||agent?.model||r.model,
-    thinkingLevel:input.thinkingLevel||agent?.thinkingLevel||r.thinkingLevel||'off',
+    ...(workerRouting ? { workerRouting } : {}),
+    model:workerRouting?null:input.model||agent?.model||r.model,
+    thinkingLevel:workerRouting?null:input.thinkingLevel||agent?.thinkingLevel||r.thinkingLevel||'off',
     tools:input.tools||agent?.tools,
     mcpServers:input.mcpServers||agent?.mcpServers,
     status,
@@ -123,6 +126,7 @@ export function signalJob(id:string,type:string,text?:string,images?:any[],attac
 }
 export function updateJobSettings(id:string,thinkingLevel?:string){
   if(active.get(id)&&thinkingLevel){
+    rejectWorkerOverrides(get('jobs',id)!,{thinkingLevel});
     active.get(id)!.send({type:'update_settings',thinkingLevel});
   }
 }
@@ -180,6 +184,7 @@ export function deliverJobSettingsAuthorized(jobId:string,actorId:string,deviceI
     const j=freshSignalAuthority(jobId,actorId,deviceId);
     const live=active.get(j.id);
     if(j.status!=='running'||!live)throw Object.assign(Error('Job is not running'),{statusCode:400});
+    rejectWorkerOverrides(j,{thinkingLevel});
     if(thinkingLevel)live.send({type:'update_settings',thinkingLevel});
   });
 }
@@ -188,6 +193,7 @@ export function deliverJobSettingsIfRunning(jobId:string,actorId:string,deviceId
   return withJobSignalLock(jobId,()=>{
     const j=freshSignalAuthority(jobId,actorId,deviceId);
     const live=active.get(j.id);
+    rejectWorkerOverrides(j,{thinkingLevel});
     if(j.status!=='running'||!live||!thinkingLevel)return false;
     live.send({type:'update_settings',thinkingLevel});
     return true;

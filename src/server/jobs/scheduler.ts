@@ -52,6 +52,10 @@ export function resumeInterruptedJobs(){
   }
   if(claimed.pipelineId){
    const pipeline=get('changePipelines',claimed.pipelineId);
+   if(claimed.workerRouting&&(!pipeline||pipeline.runId!==claimed.pipelineRunId)){
+    put('jobs',{id:claimed.id,error:'Service restarted; Auto task no longer belongs to the current pipeline run.'});
+    continue;
+   }
    if(pipeline){
     if(pipeline.status==='stopped'||pipeline.currentJobId!==claimed.id){
      put('jobs',{id:claimed.id,error:'Service restarted; pipeline is no longer waiting on this task.'});
@@ -68,9 +72,9 @@ export function resumeInterruptedJobs(){
     }
    }
   }
-  const targetConnId=claimed.connectionId||repo.connectionId;
+  const targetConnId=claimed.workerRouting?undefined:claimed.connectionId||repo.connectionId;
   const conn=targetConnId?usable(targetConnId,user.id,repo.projectId):undefined;
-  if(claimed.kind!=='test'&&!conn){
+  if(!claimed.workerRouting&&claimed.kind!=='test'&&!conn){
    put('jobs',{id:claimed.id,status:'blocked',error:'Service restarted; no connected model provider is available to continue.'});
    continue;
   }
@@ -85,10 +89,7 @@ export function resumeInterruptedJobs(){
    error:null,
    restartPending:false,
    restartDepth:(claimed.restartDepth||0)+1,
-   connectionId:targetConnId,
-   provider:conn?.provider||claimed.provider,
-   model:claimed.model||repo.model,
-   thinkingLevel:claimed.thinkingLevel||repo.thinkingLevel||'off',
+   ...(!claimed.workerRouting?{connectionId:targetConnId,provider:conn?.provider||claimed.provider,model:claimed.model||repo.model,thinkingLevel:claimed.thinkingLevel||repo.thinkingLevel||'off'}:{}),
    resumePrompt:nextResumePrompt
   });
   event(claimed.id,'status','queued');

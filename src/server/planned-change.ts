@@ -7,7 +7,7 @@ import { canonicalConversationId } from './workspace-data.js';
 import { createChange, emitBranchUpdated, git, locked, revision, worktreeBranchName } from './git.js';
 import { projectMetadataPath, readProjectMetadata } from './project-metadata.js';
 import { formatKnowledgeFiles } from './agent-context.js';
-import { startChangePipeline, stageModelSchema, type PipelineLineage } from './change-pipeline.js';
+import { startChangePipeline, stageModelSchema, workerStageModelSchema, type PipelineLineage } from './change-pipeline.js';
 
 const text = z.string().trim().min(1).max(200);
 const stageEnum = z.enum(['research','design','implement','test','review','address']);
@@ -29,6 +29,9 @@ const schema = z.object({
   maxRepairCycles: z.number().int().min(0).max(40).optional(),
   stages: z.partialRecord(stageEnum, stageModelSchema).optional(),
 }).strict();
+const workerSchema = schema.extend({
+  stages: z.partialRecord(stageEnum, workerStageModelSchema).optional(),
+});
 
 function access(projectId: string, repoId: string, actorId: string) {
   // Never trust a coordinator's or HTTP session's cached role/project list.
@@ -46,7 +49,7 @@ function access(projectId: string, repoId: string, actorId: string) {
  * No provider, agent execution, worktree, automation trigger or merge is needed here.
  */
 export async function planProjectChange(projectId: string, input: unknown, user: Row, authorize?:()=>void, lineage?: PipelineLineage): Promise<Row & { threadId: string; pipeline: Row | null }> {
-  const settings = schema.parse(input);
+  const settings = (lineage?.workerPlan ? workerSchema : schema).parse(input);
   if (typeof projectId !== 'string' || !projectId || !user?.id) throw Error('Project access denied');
   access(projectId, settings.repoId, user.id);
   return locked(settings.repoId, async () => {

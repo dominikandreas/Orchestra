@@ -1,3 +1,4 @@
+import { getSupportedThinkingLevels } from '@earendil-works/pi-ai';
 import { createAgentSession,createExtensionRuntime,SessionManager,SettingsManager,DefaultResourceLoader,createBashToolDefinition,type ResourceLoader } from '@earendil-works/pi-coding-agent';
 import { connectionContract } from './external-contract.js';
 import { draftSchema,saveConnectionDraft,requireExternalAdmin } from './external.js';
@@ -41,20 +42,28 @@ const shutdown=(abortSession:boolean)=>{
 process.on('disconnect',()=>{if(!finishing)void shutdown(false);});
 process.on('SIGTERM',()=>{void shutdown(true);});
 const send=(type:string,data:any)=>process.send?.({type,data});
-process.on('message',async(m:any)=>{try{if(m.type==='cancel'){await shutdown(true);}else if(m.type==='update_settings'){if(m.thinkingLevel&&session?.setThinkingLevel)session.setThinkingLevel(m.thinkingLevel);}else if(m.type==='steer')await session?.steer(m.text,m.images);else if(m.type==='followup')await session?.followUp(m.text,m.images);}catch(e){send('notice',String(e))}});
+process.on('message',async(m:any)=>{try{if(m.type==='cancel'){await shutdown(true);}else if(m.type==='update_settings'){if(!job.workerRouting&&m.thinkingLevel&&session?.setThinkingLevel)session.setThinkingLevel(m.thinkingLevel);}else if(m.type==='steer')await session?.steer(m.text,m.images);else if(m.type==='followup')await session?.followUp(m.text,m.images);}catch(e){send('notice',String(e))}});
 try {
  // Only active administrators may run CLI/Agy models in job workers: the CLI
  // executes on the host while repository commands stay inside the Docker sandbox
  // via `createAgyToolBridge`. Non-admins and revoked/demoted authors must fail
  // closed before starting any sandbox or invoking any CLI.
  let isCliJob=false;
+ let routedConfig: string | undefined;
+ const routeUnavailable=(message:string):never=>{
+  if(job.workerRouting)send('worker_route_unavailable',message+' Resume to recheck the saved worker pool.');
+  throw Error(message);
+ };
  const checkConnection=(requireAdmin=isCliJob)=>{
   const author=get('users',job.authorId);
   const connection=usable(job.connectionId,job.authorId,repo.projectId);
   if(!author||author.disabled||!canOperate(author,repo.projectId)||!connection||connection.provider!==job.provider)
-   throw Error('Job owner or provider access was revoked');
+   throw routeUnavailable('Job owner or provider access was revoked.');
+  if(job.workerRouting && (get('repos',job.repoId)?.projectId!==job.projectId ||
+    (routedConfig!==undefined && JSON.stringify(connection.config ?? null)!==routedConfig)))
+   routeUnavailable('Repository or provider configuration changed.');
   if((requireAdmin||connection.provider==='agy')&&!admin(author))
-   throw Error('CLI providers are unavailable for isolated jobs');
+   routeUnavailable('CLI providers are unavailable for isolated jobs.');
   if(get('jobs',job.id)?.status==='cancelled')
    throw Error('Job was cancelled');
   return {author,connection};
@@ -69,20 +78,38 @@ try {
    throw err;
   }
  };
- checkConnection();
- const mr=await runtime(job.connectionId);
+ const initialConnection=checkConnection().connection;
+ if(job.workerRouting)routedConfig=JSON.stringify(initialConnection.config ?? null);
+ const mr=await runtime(job.connectionId).catch(error=>{
+  if(job.workerRouting)throw routeUnavailable('The selected worker connection could not be loaded.');
+  throw error;
+ });
  const {author:runtimeAuthor,connection:runtimeConn}=checkConnection();
  if(runtimeConn.provider==='agy'||isCliProvider(mr,job.provider)){
   isCliJob=true;
-  if(!admin(runtimeAuthor))throw Error('CLI providers are unavailable for isolated jobs');
+  if(!admin(runtimeAuthor))routeUnavailable('CLI providers are unavailable for isolated jobs.');
  }
- let model=mr.getModel(job.provider,job.model);
- if(!model)throw Error('Selected model is not available. Choose a model in repository settings.');
+ const model=job.workerRouting ? mr.getPhysicalModel(job.provider,job.model) : mr.getModel(job.provider,job.model);
+ if(!model)throw routeUnavailable('Selected model is not available.');
+ if(job.workerRouting && (!mr.getModels(job.provider).some(m=>m.id===job.model) || !getSupportedThinkingLevels(model).includes(job.thinkingLevel))) {
+  routeUnavailable('The saved worker model or effort is no longer available.');
+ }
  // A runtime may resolve a model not present in its enumeration. Check the
  // exact selection too, before creating any sandbox or agent session.
  if(isCliModel(model)){
   isCliJob=true;
   checkConnection(true);
+ }
+ if(job.workerRouting){
+  // Pi can resolve virtual models and extensions can select another provider.
+  // Check the physical tuple at the request boundary as well as session startup.
+  const stream=mr.streamSimple.bind(mr);
+  mr.streamSimple=(selected,context,options)=>{
+   checkRuntimeAccess();
+   if(selected.provider!==job.provider || selected.id!==job.model || selected.api!==model.api || selected.baseUrl!==model.baseUrl)
+    throw routeUnavailable('A request attempted to use a model outside the selected worker route.');
+   return stream(selected,context,options);
+  };
  }
  const sandboxImage=repo.image||defaultSandboxImage();const sandboxInfo=await startSandbox(container,job.path,sandboxImage,['review','test'].includes(job.kind)||!!job.deploymentId,{cacheKey:repo.self?'self':repo.id});send('sandbox_info',{image:sandboxImage,imageId:sandboxInfo?.imageId});send('notice','Isolated workspace ready');
  checkConnection(isCliJob);
@@ -179,7 +206,7 @@ try {
  const shell=createBashToolDefinition('/workspace',{exposeSessionEnvironment:false,operations:{exec:async(cmd,_cwd,options)=>{const {author:user}=checkRuntimeAccess();if(job.deploymentId)requireExternalAdmin(user);return dockerExec(container,cmd,options.onData,options.signal,options.timeout)}}});shell.name='workspace';shell.description='Run bash inside the isolated repository container. Use shell commands to read, edit, and test files in /workspace.';
  const activeToolNames=[...(enableWorkspace?['workspace']:[]),...additionalTools.map(t=>t.name),...loader.getExtensions().extensions.flatMap(e=>[...e.tools.keys()])];
  const activeCustomTools=[...(enableWorkspace?[shell as any]:[]),...additionalTools];
- ({session}=await createAgentSession({cwd:job.path,agentDir:join(dataDir,'pi'),modelRuntime:mr,model,resourceLoader:loader,tools:activeToolNames,customTools:activeCustomTools,sessionManager:manager,settingsManager:SettingsManager.inMemory({retry:{enabled:true,maxRetries:2}})}));
+ ({session}=await createAgentSession({cwd:job.path,agentDir:join(dataDir,'pi'),modelRuntime:mr,model,...(job.workerRouting?{thinkingLevel:job.thinkingLevel}:{}),resourceLoader:loader,tools:activeToolNames,customTools:activeCustomTools,sessionManager:manager,settingsManager:SettingsManager.inMemory({retry:{enabled:true,maxRetries:2}})}));
  send('session',manager.getSessionFile());
  const {connection}=checkConnection(isCliJob);
  if(connection.provider==='agy'||(model as any).api==='agy-runner'){
@@ -247,7 +274,18 @@ try {
    streamedThinking = '';
   }
  });
- if(model.reasoning) {
+ if(job.workerRouting) {
+  // Transcripts can restore their earlier model and effort. Set the validated
+  // model from this connection explicitly before sending any prompt.
+  if(session.model?.provider!==job.provider || session.model?.id!==job.model) {
+   try { await session.setModel(model); }
+   catch { routeUnavailable('The selected worker session could not load its provider model.'); }
+  }
+  session.setThinkingLevel(job.thinkingLevel);
+  if(session.model?.provider!==job.provider || session.model?.id!==job.model || session.thinkingLevel!==job.thinkingLevel) {
+   routeUnavailable('The worker session could not apply the selected model and effort.');
+  }
+ } else if(model.reasoning) {
   const effectiveThinking = job.thinkingLevel && job.thinkingLevel !== 'off'
    ? job.thinkingLevel
    : (repo.thinkingLevel && repo.thinkingLevel !== 'off'
@@ -282,7 +320,7 @@ try {
  await session.prompt(fullPrompt,promptImages?.length?{images:promptImages}:undefined);
  if(revocationError)throw revocationError;
  checkRuntimeAccess();
- const last=session.messages.filter((m:any)=>m.role==='assistant').at(-1);if(last?.stopReason==='error'||last?.stopReason==='aborted')throw Error(last.errorMessage||'Provider request did not complete');const finalRes=session.getLastAssistantText();if(finalRes)send('result',finalRes);
+ const last=session.messages.filter((m:any)=>m.role==='assistant').at(-1);if(last?.stopReason==='error'||last?.stopReason==='aborted'){if(job.workerRouting&&last.stopReason==='error')routeUnavailable('The selected provider request failed. Check this connection and model before resuming.');throw Error(last.errorMessage||'Provider request did not complete');}const finalRes=session.getLastAssistantText();if(finalRes)send('result',finalRes);
   // Orchestra asks the stage agent for its follow-up once the stage work is done.
   choosingNext=true;if(adaptiveStage)session.setActiveToolsByName(['choose_next_stage']);
   for(let attempt=0;adaptiveStage&&!decision&&attempt<2;attempt++){

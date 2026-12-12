@@ -163,7 +163,15 @@ test('workspace discovers models, switches connections and ignores stale respons
  const env=createJsdomEnv({url:'http://localhost'});const {dom}=env;
  const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);let resolveA:(x:any)=>void=()=>{};const calls:any[]=[];
  const api=async(path:string,method='GET',data?:any)=>{calls.push({path,method,data});if(path.endsWith('/connections'))return [{id:'a',name:'A'},{id:'b',name:'B'}];if(path.includes('/a/models'))return new Promise(r=>{resolveA=r;});if(path.includes('/b/models'))return {models:[{id:'b1'},{id:'b2'}]};if(path.includes('/sessions/s?'))return {session:{id:'s',projectId:'p',agentName:'Agent',mode:'host'},turns:[],events:[],next:0,hasMore:false};if(method==='POST')return {};return {sessions:[],scopes:[],agents:[]};};
+ const originalFetch = globalThis.fetch;
+ const settingsWrites: unknown[] = [];
+ const mockFetch: typeof fetch = Object.assign(async (path: Parameters<typeof fetch>[0], opts?: RequestInit) => {
+  assert.equal(path, '/api/workspace/sessions/s/worker-models');
+  if (opts?.method === 'PUT') settingsWrites.push(JSON.parse(String(opts.body)));
+  return Response.json({ settings: { mode: 'inherit' }, connections: [] });
+ }, { preconnect: originalFetch.preconnect });
  try{
+  globalThis.fetch = mockFetch;
   await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s',canEdit:true,isAdmin:false,onProject:()=>{},onSession:()=>{}})));
   assert.match(host.textContent!,/Loading workspace models/);
   const select=host.querySelector('[aria-label="Model connection"]') as HTMLSelectElement;
@@ -171,11 +179,23 @@ test('workspace discovers models, switches connections and ignores stale respons
   await act(async()=>resolveA({models:[{id:'stale'}]}));
   const models=host.querySelector('[aria-label="Model"]') as HTMLSelectElement;assert.equal(models.value,'b1');assert.ok(!host.textContent!.includes('stale'));
   await act(async()=>{models.value='b2';models.dispatchEvent(new dom.window.Event('change',{bubbles:true}));});
+  const workerSettingsButton = [...host.querySelectorAll('button')].find(b => b.textContent === 'Worker models')!;
+  assert.equal(workerSettingsButton.closest('.ws-composer-footer'), models.closest('.ws-composer-footer'));
+  await act(async () => workerSettingsButton.click());
+  const dialog = document.querySelector('[role="dialog"][aria-label="Worker models"]')!;
+  const mode = dialog.querySelector('select')!;
+  assert.equal(mode.value, 'inherit');
+  await act(async () => { mode.value = 'auto'; mode.dispatchEvent(new dom.window.Event('change', { bubbles: true })); });
+  for (const label of ['Most capable', 'Balanced', 'Fast & economical']) assert.ok(dialog.textContent?.includes(label));
+  const save = [...dialog.querySelectorAll('button')].find(b => b.textContent === 'Save worker settings')!;
+  await act(async () => save.click());
+  assert.deepEqual(settingsWrites, [{ mode: 'auto', preset: 'balanced', pool: { kind: 'all' } }]);
+  assert.equal(models.value, 'b2');
   const textarea=host.querySelector('[aria-label="Message"]') as HTMLTextAreaElement;
   await act(async()=>{const setter=Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype,'value')!.set!;setter.call(textarea,'hello');textarea.dispatchEvent(new dom.window.Event('input',{bubbles:true}));});
   await act(async()=>{host.querySelector('form.chat-composer')!.dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true}));});
   assert.equal(calls.find(c=>c.method==='POST')?.data.model,'b2');assert.equal(calls.find(c=>c.method==='POST')?.data.connectionId,'b');
- }finally{await act(async()=>root.unmount());env.close();}
+ }finally{globalThis.fetch = originalFetch;await act(async()=>root.unmount());env.close();}
 });
 
 test('discovery error and empty states disable send and recover on retry',async()=>{

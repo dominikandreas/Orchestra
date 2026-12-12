@@ -406,6 +406,7 @@ export function SessionComposer({
    />
    <div className="composer-toolbar">
     <div className="composer-chips">
+     {!job.workerRouting&&<>
      <button type="button" className="chip" onClick={onOpenModelModal} title="Switch model or connection">
       <Sparkles size={12}/>
       <span className="chip-text">{job.model||repo?.model||'Select model'}</span>
@@ -419,6 +420,7 @@ export function SessionComposer({
       options={thinkingLevels.map(v=>({value:v,label:`Thinking: ${thinkingLabel[v]}`}))}
       onChange={handleThinkingChange}
      />
+     </>}
      <button
       type="button"
       className="chip"

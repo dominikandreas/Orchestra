@@ -1,3 +1,4 @@
+import { prepareRoutingPlan, workerCatalog, workerChoiceSchema, workerRole, workerSettings } from './worker-routing.js';
 import { Type } from 'typebox';
 import { z } from 'zod';
 import { put, admin, audit, type Row } from './store.js';
@@ -16,6 +17,7 @@ import {
   THINKING_LEVELS,
   type ProjectToolRuntime
 } from './workspace-project-tool-helpers.js';
+import { workerEfforts } from '../shared/worker-models.js';
 import { zodToTypeBox } from '../shared/tool-schema.js';
 
 export const startJobSchema = z.strictObject({
@@ -27,19 +29,28 @@ export const startJobSchema = z.strictObject({
   thinkingLevel: z.enum(THINKING_LEVELS).optional()
 });
 
-const toolStageModelSchema = z.object({
-  connectionId: z.string().min(1).max(200).optional(),
-  model: z.string().min(1).max(200).optional(),
-  thinkingLevel: z.enum(THINKING_LEVELS).optional(),
+const autoStartJobSchema = startJobSchema.extend({
+  worker: workerChoiceSchema.optional(),
+  reviewWorker: workerChoiceSchema.optional(),
 });
-const toolStagesSchema = z.object({
-  research: toolStageModelSchema.optional(),
-  design: toolStageModelSchema.optional(),
-  implement: toolStageModelSchema.optional(),
-  test: toolStageModelSchema.optional(),
-  review: toolStageModelSchema.optional(),
-  address: toolStageModelSchema.optional(),
-});
+
+function toolStagesSchema<const T extends readonly string[]>(efforts: T) {
+  const stage = z.object({
+    connectionId: z.string().min(1).max(200).optional(),
+    model: z.string().min(1).max(200).optional(),
+    thinkingLevel: z.enum(efforts).optional(),
+  }).optional();
+  return z.object({
+    research: stage,
+    design: stage,
+    implement: stage,
+    test: stage,
+    review: stage,
+    address: stage,
+  }).optional();
+}
+const inheritStages = toolStagesSchema(THINKING_LEVELS);
+const workerStages = toolStagesSchema(workerEfforts);
 
 function assertStageConnectionsUsable(
   stages: Record<string, { connectionId?: string; model?: string } | undefined> | undefined,
@@ -75,7 +86,7 @@ export const planChangeSchema = z.object({
   thinkingLevel: z.enum(THINKING_LEVELS).optional(),
   maxStages: z.number().int().min(2).max(40).optional(),
   maxRepairCycles: z.number().int().min(0).max(40).optional(),
-  stages: toolStagesSchema.optional()
+  stages: inheritStages
 });
 
 export const startChangePipelineSchema = z.object({
@@ -89,7 +100,7 @@ export const startChangePipelineSchema = z.object({
   thinkingLevel: z.enum(THINKING_LEVELS).optional(),
   maxStages: z.number().int().min(2).max(40).optional(),
   maxRepairCycles: z.number().int().min(0).max(40).optional(),
-  stages: toolStagesSchema.optional()
+  stages: inheritStages
 });
 
 export function createProjectChangeTools(rt: ProjectToolRuntime) {
@@ -121,26 +132,48 @@ export function createProjectChangeTools(rt: ProjectToolRuntime) {
       : {})
   };
 
+  const auto = workerSettings(session.id).mode === 'auto';
+  const planSchema = auto ? planChangeSchema.extend({ stages: workerStages }) : planChangeSchema;
+  const pipelineSchema = auto ? startChangePipelineSchema.extend({ stages: workerStages }) : startChangePipelineSchema;
+  const autoHelp = auto ? ' Auto Worker models: use list_worker_models for eligible pairs. Only per-stage choices are used; omit them for role-based routing. Saved user pins take priority.' : '';
+
   return [
+    ...(auto ? [wrapTool(
+      'list_worker_models',
+      'List the Auto worker pool, role pins, and eligible connection/model pairs and reasoning efforts for the target repository. Does not change the architect model.',
+      Type.Object({repoId:Type.Optional(Type.String())}),
+      async (a) => {
+        const {user} = guardFn();
+        const repo = resolveProjectRepo(a.repoId);
+        assertNonSelfOrAdmin(repo, 'jobs', user);
+        const plan = await prepareRoutingPlan(session.id, repo, user.id);
+        if (!plan) return {mode:'inherit'};
+        const connections = await workerCatalog(user.id, [repo.projectId], plan.allowedConnectionIds);
+        guardFn();
+        return {mode:'auto', preset:plan.preset, pins:plan.pins, connections};
+      }
+    )] : []),
     wrapTool(
       'plan_change',
-      'Create a named, reviewable change request before delegating implementation and start its multi-stage subagent workflow (default adaptive research -> implement -> review -> test -> address). Triage: when the root cause file:lines and a small fix scope are already known, set initialStage="implement" (mode="fixed" for simple fixes) and include call sites plus acceptance criteria in the description so implementation can start immediately; otherwise omit initialStage and mode for backend auto (adaptive research). Mode "fixed" runs design -> implement -> review -> test automatically, mode "adaptive" lets each stage agent pick the next stage. Target defaults to repo.base/main (a branch name, never a revision expression); pass baseChangeId (alias stackOnto) to stack onto an open change of the same repository, using the parent change source branch as target (baseChangeId/stackOnto and target are mutually exclusive). When an open change already covers the same area (see project_state), continue it with start_job(changeId) instead of opening a parallel change. Pipeline-wide connectionId/model/thinkingLevel plus per-stage stages overrides (e.g. stages:{research:{connectionId,model,thinkingLevel}, implement:{...}}), autonomy approve/prepare/auto, maxStages 2-40 and maxRepairCycles 0-40 are all settable and validated (per-stage connectionId entries are pre-validated with the same availability check as the pipeline-wide connection). Defaults repoId to the mapped/only project repository.',
-      zodToTypeBox(planChangeSchema),
+      'Create a named, reviewable change request before delegating implementation and start its multi-stage subagent workflow (default adaptive research -> implement -> review -> test -> address). Triage: when the root cause file:lines and a small fix scope are already known, set initialStage="implement" (mode="fixed" for simple fixes) and include call sites plus acceptance criteria in the description so implementation can start immediately; otherwise omit initialStage and mode for backend auto (adaptive research). Mode "fixed" runs design -> implement -> review -> test automatically, mode "adaptive" lets each stage agent pick the next stage. Target defaults to repo.base/main (a branch name, never a revision expression); pass baseChangeId (alias stackOnto) to stack onto an open change of the same repository, using the parent change source branch as target (baseChangeId/stackOnto and target are mutually exclusive). When an open change already covers the same area (see project_state), continue it with start_job(changeId) instead of opening a parallel change. Pipeline-wide connectionId/model/thinkingLevel plus per-stage stages overrides (e.g. stages:{research:{connectionId,model,thinkingLevel}, implement:{...}}), autonomy approve/prepare/auto, maxStages 2-40 and maxRepairCycles 0-40 are all settable and validated (per-stage connectionId entries are pre-validated with the same availability check as the pipeline-wide connection). Defaults repoId to the mapped/only project repository.' + autoHelp,
+      zodToTypeBox(planSchema),
       async (a) => {
         const { user } = guardFn();
         const repo = resolveProjectRepo(a.repoId);
         assertNonSelfOrAdmin(repo, 'changes', user);
-        const payload = planChangeSchema.parse(a || {});
+        const payload = planSchema.parse(a || {});
         if (payload.baseChangeId && payload.stackOnto && payload.baseChangeId !== payload.stackOnto) throw Error("Specify either baseChangeId or stackOnto, not both");
         if ((payload.baseChangeId ?? payload.stackOnto) && payload.target !== undefined) throw Error("Specify either target or baseChangeId/stackOnto, not both");
         const stackOntoId = payload.baseChangeId ?? payload.stackOnto;
         const pipelineConnectionId = payload.connectionId ?? selection.connectionId;
         const pipelineModel = payload.model ?? selection.model;
 
-        if (payload.startPipeline && (!pipelineConnectionId || !usable(pipelineConnectionId, user.id, repo.projectId))) {
+        const workerPlan = payload.startPipeline ? await prepareRoutingPlan(session.id, repo, user.id, payload.stages) : undefined;
+        guardFn();
+        if (payload.startPipeline && !workerPlan && (!pipelineConnectionId || !usable(pipelineConnectionId, user.id, repo.projectId))) {
           throw Error('Selected model provider connection is unavailable for pipeline execution');
         }
-        if (payload.startPipeline) assertStageConnectionsUsable(payload.stages, user, repo.projectId);
+        if (payload.startPipeline && !workerPlan) assertStageConnectionsUsable(payload.stages, user, repo.projectId);
         const change = await planProjectChange(
           repo.projectId,
           {
@@ -164,7 +197,7 @@ export function createProjectChangeTools(rt: ProjectToolRuntime) {
           () => {
             guardFn();
           },
-          lineage
+          { ...lineage, workerPlan }
         );
         return {
           ...change,
@@ -181,17 +214,19 @@ export function createProjectChangeTools(rt: ProjectToolRuntime) {
     ),
     wrapTool(
       'start_change_pipeline',
-      'Start a bounded subagent pipeline (research/design -> implement -> review -> test -> address) for an existing open project change. Omit mode/initialStage for backend auto (fixed starts at design, adaptive at research); fixed runs design -> implement -> review -> test automatically while adaptive lets each stage agent pick the next stage. Accepts the same pipeline-wide connectionId/model/thinkingLevel, per-stage stages overrides (per-stage connectionId entries are pre-validated with the same availability check as the pipeline-wide connection), autonomy approve/prepare/auto, maxStages 2-40 and maxRepairCycles 0-40 controls as plan_change.',
-      zodToTypeBox(startChangePipelineSchema),
-      (raw) => {
+      'Start a bounded subagent pipeline (research/design -> implement -> review -> test -> address) for an existing open project change. Omit mode/initialStage for backend auto (fixed starts at design, adaptive at research); fixed runs design -> implement -> review -> test automatically while adaptive lets each stage agent pick the next stage. Accepts the same pipeline-wide connectionId/model/thinkingLevel, per-stage stages overrides (per-stage connectionId entries are pre-validated with the same availability check as the pipeline-wide connection), autonomy approve/prepare/auto, maxStages 2-40 and maxRepairCycles 0-40 controls as plan_change.' + autoHelp,
+      zodToTypeBox(pipelineSchema),
+      async (raw) => {
         const { user } = guardFn();
-        const a = startChangePipelineSchema.parse(raw || {});
+        const a = pipelineSchema.parse(raw || {});
         const targetChangeId = a.changeId || session.changeId;
         if (!targetChangeId) throw Error('changeId is required');
         const change = resolveScopedChange(targetChangeId);
         const repo = resolveScopedRepo(change.repoId);
         assertNonSelfOrAdmin(repo, 'pipelines', user);
-        assertStageConnectionsUsable(a.stages, user, repo.projectId);
+        const workerPlan = await prepareRoutingPlan(session.id, repo, user.id, a.stages);
+        guardFn();
+        if (!workerPlan) assertStageConnectionsUsable(a.stages, user, repo.projectId);
         const saved = startChangePipeline(
           change.id,
           {
@@ -207,7 +242,7 @@ export function createProjectChangeTools(rt: ProjectToolRuntime) {
             thinkingLevel: a.thinkingLevel || selection.thinkingLevel || repo.thinkingLevel || 'off'
           },
           user,
-          lineage
+          { ...lineage, workerPlan }
         );
         return { id: saved.id, changeId: saved.changeId, status: saved.status, stage: saved.stage, mode: saved.mode };
       }
@@ -223,12 +258,10 @@ export function createProjectChangeTools(rt: ProjectToolRuntime) {
     ),
     wrapTool(
       'start_job',
-      'Delegate implementation, independent review, addressing fixes, conflict resolution, or testing to an isolated subagent job (recommended over direct edits). Defaults repoId to the mapped/only project repository. Use reviewAfter=true on implementation jobs when not using plan_change.',
-      // Single source of truth: model-facing projection derived from startJobSchema
-      // (byte-identical to the previous hand-written Type.Object; see tests/tool-schema.test.ts).
-      zodToTypeBox(startJobSchema),
+      'Delegate implementation, independent review, addressing fixes, conflict resolution, or testing to an isolated subagent job (recommended over direct edits). Defaults repoId to the mapped/only project repository. Use reviewAfter=true on implementation jobs when not using plan_change.' + (auto ? ' In Auto, optionally supply worker for the selected stage/job and reviewWorker for reviewAfter on non-self repositories: each is {connectionId, model, thinkingLevel?}. Use list_worker_models for eligible pairs. Saved pins take priority.' : ''),
+      zodToTypeBox(auto ? autoStartJobSchema : startJobSchema),
       async (args) => {
-        const a = startJobSchema.parse(args);
+        const a: z.infer<typeof autoStartJobSchema> = (auto ? autoStartJobSchema : startJobSchema).parse(args);
         const { user } = guardFn();
         const effectiveChangeId = a.changeId || session.changeId;
         const scopedChange = effectiveChangeId ? resolveScopedChange(effectiveChangeId) : undefined;
@@ -250,11 +283,14 @@ export function createProjectChangeTools(rt: ProjectToolRuntime) {
         }
         if (repo.self) {
           assertNonSelfOrAdmin(repo, 'jobs', user);
+          if (a.reviewWorker) throw Error('reviewWorker is not supported on self-repository jobs. For tracked self-repository reviews, use stages.review in plan_change or start_change_pipeline.');
           const standaloneReadOnly = a.standalone === true || (!a.initialStage && ['review', 'test'].includes(a.kind));
           if (standaloneReadOnly) {
             if (!['review', 'test'].includes(a.kind)) {
               throw Error('Only read-only review or test jobs can run standalone on Orchestra; code changes must use the tracked adaptive pipeline.');
             }
+            const workerPlan = await prepareRoutingPlan(session.id, repo, user.id, { job: a.worker });
+            guardFn();
             const job = enqueue(
               {
                 repoId: repo.id,
@@ -269,11 +305,14 @@ export function createProjectChangeTools(rt: ProjectToolRuntime) {
                 ...lineage,
                 reviewAfter: false
               },
-              user
+              user,
+              workerPlan ? {plan:workerPlan,role:workerRole(a.kind),choiceKey:'job'} : undefined
             );
             return summarizeJob(job);
           }
           const initialStage = a.initialStage || (effectiveChangeId && a.kind === 'address' ? 'address' : 'research');
+          const workerPlan = await prepareRoutingPlan(session.id, repo, user.id, { [initialStage]: a.worker });
+          guardFn();
           const settings = {
             mode: 'adaptive' as const,
             initialStage,
@@ -283,7 +322,7 @@ export function createProjectChangeTools(rt: ProjectToolRuntime) {
             ...(a.prompt ? { prompt: a.prompt } : {})
           };
           if (effectiveChangeId) {
-            const saved = startChangePipeline(effectiveChangeId, settings, user, lineage);
+            const saved = startChangePipeline(effectiveChangeId, settings, user, { ...lineage, workerPlan });
             return { id: saved.id, changeId: saved.changeId, status: saved.status, stage: saved.stage, mode: saved.mode };
           }
           const planned = await planProjectChange(
@@ -302,7 +341,7 @@ export function createProjectChangeTools(rt: ProjectToolRuntime) {
             () => {
               guardFn();
             },
-            lineage
+            { ...lineage, workerPlan }
           );
           if (planned.pipeline) {
             return {
@@ -317,6 +356,9 @@ export function createProjectChangeTools(rt: ProjectToolRuntime) {
           }
           return { ...planned, pipeline: null };
         }
+        if (a.reviewWorker && !a.reviewAfter) throw Error('reviewWorker requires reviewAfter.');
+        const workerPlan = await prepareRoutingPlan(session.id, repo, user.id, { job: a.worker, reviewAfter: a.reviewWorker });
+        const freshUser = guardFn().user;
         const job = enqueue(
           {
             agentId: a.agentId, title: a.title, prompt: a.prompt, kind: a.kind,
@@ -329,7 +371,8 @@ export function createProjectChangeTools(rt: ProjectToolRuntime) {
             ...lineage,
             reviewAfter: a.reviewAfter === true
           },
-          user
+          freshUser,
+          workerPlan ? {plan:workerPlan,role:workerRole(a.kind),choiceKey:'job'} : undefined
         );
         return summarizeJob(job);
       }

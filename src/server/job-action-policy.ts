@@ -14,6 +14,9 @@ export function jobActionRequiresAdmin(job: Row, actor: Row): boolean {
 export function reactivateJobPipeline(job: Row): void {
   if (!job.pipelineId) return;
   const pipeline = get('changePipelines', job.pipelineId);
+  if (job.workerRouting && (!pipeline || pipeline.runId !== job.pipelineRunId || pipeline.currentJobId !== job.id || !['running', 'paused', 'blocked'].includes(pipeline.status))) {
+    throw Object.assign(Error('This Auto task no longer belongs to the current pipeline stage. Resume the current pipeline instead.'), { statusCode: 409 });
+  }
   if (!pipeline || pipeline.currentJobId !== job.id || !['paused', 'blocked'].includes(pipeline.status)) return;
   const evidence = Array.isArray(pipeline.evidence)
     ? pipeline.evidence.filter((ev: any, idx: number) =>

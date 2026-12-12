@@ -296,6 +296,10 @@ canvas.addEventListener('dblclick', async () => { await report('navigation', tru
       assert.equal((await exchange(protectedGrant)).status, 200, 'opaque frame cannot consume valid control grant');
       assert.deepEqual(await a.evaluate(`({hash:location.hash,sandbox:document.querySelector('iframe').getAttribute('sandbox'),cookie:document.cookie})`),
         { hash: '', sandbox: 'allow-scripts', cookie: '' });
+      // A background Chromium tab can receive pointer events over CDP but lack
+      // keyboard focus. Activate it before exercising real canvas input.
+      await a.send('Page.bringToFront');
+      await until(() => a.evaluate('document.hasFocus()'), 'A preview tab focused');
       const point = await a.evaluate(`(() => {const r=document.querySelector('iframe').getBoundingClientRect();return {x:r.x+25,y:r.y+25};})()`);
       const click = async count => {
         for (const type of ['mousePressed', 'mouseReleased']) {

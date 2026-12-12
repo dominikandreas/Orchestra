@@ -714,6 +714,7 @@ test('Deployment Previews is an admin Settings deep link with fallback, save and
   const writes: unknown[] = [];
   let settingsReads = 0;
   const fallback = { savedBaseOrigin: null, effective: { mode: 'origin', source: 'environment', baseOrigin: 'https://fallback.test' } };
+  const fixedOrigin = 'https://orchestra-previews.example.com';
   globalThis.fetch = (async (input, init) => {
     const path = String(input);
     if (path === '/api/settings/deployment-previews') {
@@ -721,7 +722,11 @@ test('Deployment Previews is an admin Settings deep link with fallback, save and
         const body = JSON.parse(String(init.body));
         writes.push(body);
         if (body.baseOrigin === 'http://localhost:4310') return Response.json({ error: 'Preview must be separate from the dashboard origin.' }, { status: 400 });
-        if (body.baseOrigin !== null) return Response.json({ savedBaseOrigin: body.baseOrigin, effective: { mode: 'origin', source: 'settings', baseOrigin: body.baseOrigin } });
+        if (body.baseOrigin !== null) return Response.json({
+          savedBaseOrigin: body.baseOrigin,
+          ...(body.mode === 'fixed' ? { savedMode: 'fixed' } : {}),
+          effective: { mode: body.mode, source: 'settings', baseOrigin: body.baseOrigin }
+        });
       } else {
         settingsReads++;
       }
@@ -746,6 +751,8 @@ test('Deployment Previews is an admin Settings deep link with fallback, save and
     const clear = [...host.querySelectorAll('button')].find(b => b.textContent === 'Clear override')!;
     const setInput = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!;
     const form = input.form!;
+    const mode = form.querySelector('select')!;
+    assert.equal(mode.value, 'origin');
     assert.equal(input.value, '');
     assert.equal(clear.disabled, true);
     const submit = async (value: string) => {
@@ -760,10 +767,32 @@ test('Deployment Previews is an admin Settings deep link with fallback, save and
     await submit('http://localhost:4311');
     assert.match(host.textContent!, /http:\/\/localhost:4311 \(saved setting\)/);
     assert.equal(clear.disabled, false);
+
+    await act(async () => {
+      mode.value = 'fixed';
+      mode.dispatchEvent(new window.Event('change', { bubbles: true }));
+    });
+    assert.match(host.textContent!, /opaque sandbox with no unsandboxed fallback/);
+    assert.match(host.textContent!, /console web previews are unsupported/);
+    await submit(fixedOrigin);
+    assert.equal(form.querySelector('[role="status"]')?.textContent,
+      'Fixed hostname: https://orchestra-previews.example.com (restricted interactive preview).');
+    assert.equal(mode.value, 'fixed');
+    assert.equal(input.value, fixedOrigin);
+    assert.equal(clear.disabled, false);
+
     await act(async () => { clear.click(); });
     assert.match(host.textContent!, /https:\/\/fallback\.test \(environment fallback\)/);
+    assert.equal(mode.value, 'origin');
     assert.equal(input.value, '');
-    assert.deepEqual(writes, [{ baseOrigin: 'http://localhost:4310' }, { baseOrigin: 'http://localhost:4311' }, { baseOrigin: null }]);
+    assert.equal(clear.disabled, true);
+    assert.doesNotMatch(host.textContent!, /Restricted compatibility/);
+    assert.deepEqual(writes, [
+      { baseOrigin: 'http://localhost:4310', mode: 'origin' },
+      { baseOrigin: 'http://localhost:4311', mode: 'origin' },
+      { baseOrigin: fixedOrigin, mode: 'fixed' },
+      { baseOrigin: null, mode: 'fixed' }
+    ]);
   } finally {
     globalThis.fetch = origFetch;
     await act(async () => root.unmount());

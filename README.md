@@ -17,6 +17,7 @@
 ## Workspace
 
 ![Orchestra command center and project hub](docs/images/home.png)
+
 *Command center & project hub — unified **Workspace** (`/` and `/chat`) with persistent Project Assistant sessions, subproject checkout mappings, and Global Admin (`__global__`).*
 
 ---
@@ -26,18 +27,19 @@
 | Area | Capabilities |
 | :--- | :--- |
 | **Isolated Git** | Imports create managed **bare clones** and isolated worktrees; original checkouts stay untouched. Polls heads every 30s, fast-forwards safely, and merges into the managed clone (`git fetch <data-dir>/repos/REPOSITORY_ID main`). |
-| **Docker Sandboxes** | Pi SDK jobs run in unprivileged Docker containers mounting only the job worktree with `.git` read-only. No Docker socket or provider credential store access; CPU, memory, and process limits enforced. |
-| **Adaptive Pipelines** | Agents select justified stages (`research → design → implement → review → test → address`) with persisted transcripts, artifacts, and explicit resume on restart. |
+| **Docker Sandboxes** | Pi SDK jobs run in unprivileged Docker containers mounting only the job worktree (`.git` masked/read-only; no Git metadata access or Git commands inside the sandbox, which may break scripts that invoke Git). No Docker socket or credential store access; CPU, memory, and process limits enforced, with container networking enabled for dependency installation. **Intended for trusted repositories and collaborators—Docker is not a hostile-code security boundary.** |
+| **Adaptive Pipelines** | Agents select justified stages (`research → design → implement → review → test → address`) with persisted transcripts and artifacts; interrupted jobs and turns are never auto-replayed on restart and must be resumed explicitly. |
 | **Model Routing** | **Worker models** supports `Inherit`, `Auto` (`Most capable`, `Balanced`, `Fast & economical` over project connections), or pinned per-role models (`implement` / `review`). |
 | **Change Requests** | Pinned source/target revisions, candidate-merge test gates, and CAS ref updates under repository lock. Supports 3 autonomy levels: **approval before edits**, **prepare / manual merge** (default), and **auto-merge** (requires explicit test command + checks). |
 | **Consoles & Previews** | Ephemeral Docker consoles with live `xterm.js` PTY and origin-isolated previews on port `4311` (short-lived grant → `HttpOnly` cookie, 30m idle stop). |
-| **Assistant & Admin** | Persistent Project Assistant (`spawn_agent`, `start_job`), **Global Admin Workspace** (`__global__`), **Pi Extensions & Packages** with digest-pinned approval dock (**Settings → Approvals**), and self-updating releases (`start_job(self=true)`) with 30s auto-rollback. |
+| **Assistant & Admin** | Persistent Project Assistant (`spawn_agent`, `start_job`), **Global Admin Workspace** (`__global__`), **Pi Extensions & Packages** with digest-pinned approval dock (**Settings → Approvals**), and self-updating releases (`start_job(self=true)`) with **admin-approved activation/rollback** (even in YOLO; quiesce active jobs first) and 30s startup-failure auto-rollback. |
 
 ---
 
 ## Change Requests & Pipelines
 
 ![Change Request pipeline, gates, and diff](docs/images/change-diff.png)
+
 *Pinned source/target revisions, candidate-merge test gates, AI/human reviews, and inline diffs. Changing either revision invalidates prior gates.*
 
 ---
@@ -45,6 +47,7 @@
 ## Ephemeral Consoles & Previews
 
 ![Ephemeral Docker console with live xterm.js PTY](docs/images/consoles.png)
+
 *Live `xterm.js` PTY inside an isolated Docker container alongside origin-separated HTTP/WebSocket deployment previews.*
 
 ---
@@ -83,8 +86,8 @@ Runs with the user's `systemd` session (enable user lingering if it must run bef
 | `PORT` / `ORCHESTRA_HOST` | `4310` / `0.0.0.0` | Dashboard listener port and bind address. |
 | `ORCHESTRA_BASE_URL` | *unset* | Canonical public dashboard URL for invite links and preview-origin separation. |
 | `ORCHESTRA_PREVIEW_PORT` | `4311` | Isolated preview proxy listener port (HTTP + WebSocket). |
-| `ORCHESTRA_PREVIEW_BASE_URL` / `ORCHESTRA_PREVIEW_BASE_DOMAIN` | *unset* | Isolated public preview base fallback when **Settings** has no override. |
-| `ORCHESTRA_TLS_CERT` / `ORCHESTRA_TLS_KEY` | *unset* | Optional PEM paths enabling HTTPS on both listeners. |
+| `ORCHESTRA_PREVIEW_BASE_URL` / `ORCHESTRA_PREVIEW_BASE_DOMAIN` | *unset* | Isolated public preview base fallback when **Settings** has no override (`RELAY_PREVIEW_BASE_*` aliases supported; include non-default public port explicitly). |
+| `ORCHESTRA_TLS_CERT` / `ORCHESTRA_TLS_KEY` | *unset* | Optional PEM paths enabling HTTPS on both listeners (default is HTTP; use a trusted cert over untrusted networks). |
 | `ORCHESTRA_TRUST_PROXY` | *unset* | Comma-separated trusted proxy IPs or CIDR ranges (proxy must overwrite forwarding headers). |
 | `ORCHESTRA_MAX_CONCURRENT_JOBS` | `4` | Global cap on simultaneously running jobs. |
 | `ORCHESTRA_MAX_MUTATING_PER_REPO` | `4` | Parallel mutating (`implement`/`address`/`conflict`) jobs per repo; defaults to `ORCHESTRA_MAX_CONCURRENT_JOBS`. |
@@ -113,7 +116,7 @@ Invoke the CLI with the same `ORCHESTRA_DATA_DIR` and `ORCHESTRA_BASE_URL` as th
 
 ## Previews & Remote Access
 
-- **Local access:** Without `ORCHESTRA_BASE_URL`, open the dashboard on a literal loopback host and use `http://localhost:4311` (or `*.localhost:4311`) for previews.
+- **Local access:** Without `ORCHESTRA_BASE_URL`, open the dashboard on a literal loopback host and use `http://localhost:4311` (or `*.localhost:4311`) for previews. If either endpoint is port-forwarded or proxied (even on loopback), set `ORCHESTRA_BASE_URL` to the canonical dashboard URL.
 - **Hosted / Reverse proxy:** Set `ORCHESTRA_BASE_URL` to the canonical dashboard origin and `ORCHESTRA_TRUST_PROXY` to your proxy IPs/CIDRs. Configure **Settings → Deployment Previews** (`/settings?tab=deployment-previews`) with a separate wildcard origin (e.g., `https://preview.example.com` with `*.preview.example.com` DNS + TLS forwarding HTTP/WS and the public `Host` header).
 - **No wildcard DNS:** Admins can opt into [restricted interactive previews on one fixed HTTPS hostname](docs/fixed-host-previews.md) for sandbox-compatible, prefix-aware workloads.
 - **Git remotes:** Never embed HTTP credentials, passwords, query strings, or fragments in repository remote URLs; use a Git credential helper or SSH keys.
@@ -132,4 +135,4 @@ bun pm audit
 
 - **Core tests:** Access control, invite reuse/expiry, device revocation, original-checkout preservation, stale merge gates, approval restrictions, encryption/redaction, and owner protection.
 - **Docker suite:** Runs the Pi worker against a deterministic local OpenAI-compatible streaming fixture—commits a change request and tests the candidate without a paid provider account.
-- **Self-improvement:** See [the workflow and recovery guide](docs/self-improvement.md) for source vs. running-release evidence, **Settings → System** stage defaults, and 30s auto-rollback details.
+- **Self-improvement:** See [the workflow and recovery guide](docs/self-improvement.md) for source vs. running-release evidence, **Settings → System** stage defaults, admin-approved activation/rollback, and 30s auto-rollback details.

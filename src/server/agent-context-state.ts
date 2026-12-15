@@ -131,6 +131,45 @@ export function compactActionRow(a: Row) {
  return s;
 }
 
+const PIPELINE_ACTIONABLE_STATUSES = ['running', 'paused', 'blocked', 'ready'];
+const PIPELINE_STATE_REASON_LIMIT = 300;
+
+function compactPipelineRow(p: Row, includeProjectId: boolean) {
+ const reason = typeof p.reason === 'string' && p.reason ? previewText(p.reason, PIPELINE_STATE_REASON_LIMIT) : '';
+ return {
+  id: p.id,
+  changeId: p.changeId,
+  ...(includeProjectId ? { projectId: p.projectId } : {}),
+  status: p.status,
+  stage: p.stage,
+  mode: p.mode,
+  stageCount: p.stageCount,
+  repairCycles: p.repairCycles,
+  currentJobId: p.currentJobId,
+  ...(reason ? { reason, ...(p.reason.length > PIPELINE_STATE_REASON_LIMIT ? { reasonTruncated: true } : {}) } : {}),
+  reviewPassed: p.reviewPassed,
+  evidenceCount: Array.isArray(p.evidence) ? p.evidence.length : 0,
+  updated: p.updated
+ };
+}
+
+/**
+ * Pipelines for compact state: by default only current work (running, or still attached to an
+ * open change); includeClosed opts into history. Actionable statuses sort first, newest first.
+ */
+function selectStatePipelines(rows: Row[], options: { includeClosed?: boolean; limit: number }, includeProjectId: boolean) {
+ const openChangeIds = new Set(all('changes').filter((c) => c.status === 'open').map((c) => c.id));
+ const current = options.includeClosed ? rows : rows.filter((p) => p.status === 'running' || openChangeIds.has(p.changeId));
+ const sorted = sortActiveFirstNewest(current, PIPELINE_ACTIONABLE_STATUSES);
+ const shown = sorted.slice(0, options.limit);
+ return {
+  rows: shown.map((p) => compactPipelineRow(p, includeProjectId)),
+  matching: sorted.length,
+  total: rows.length,
+  truncated: shown.length < sorted.length
+ };
+}
+
 export function compactWorkspaceState(options: { projectId?: string; includeClosed?: boolean; limit?: number } = {}) {
  const limit = Math.min(Math.max(1, Number(options.limit) || 40), 200);
  const byProject = (r: Row) => !options.projectId || r.projectId === options.projectId;
@@ -160,20 +199,8 @@ export function compactWorkspaceState(options: { projectId?: string; includeClos
  const allReleases = [...all('releases')].sort((a, b) => String(b.created).localeCompare(String(a.created)));
  const deployments = allReleases.slice(0, Math.min(limit, 20)).map(summarizeRelease);
 
- const pipelines = all('changePipelines').filter(byProject).map((p) => ({
-  id: p.id,
-  changeId: p.changeId,
-  projectId: p.projectId,
-  status: p.status,
-  stage: p.stage,
-  mode: p.mode,
-  stageCount: p.stageCount,
-  repairCycles: p.repairCycles,
-  currentJobId: p.currentJobId,
-  ...(p.reason ? { reason: p.reason } : {}),
-  reviewPassed: p.reviewPassed,
-  updated: p.updated
- }));
+ const pipelineState = selectStatePipelines(all('changePipelines').filter(byProject), { includeClosed: options.includeClosed, limit }, true);
+ const pipelines = pipelineState.rows;
 
  const workflows = all('workflows').filter(byProject).map((w) => ({
   id: w.id,
@@ -201,7 +228,9 @@ export function compactWorkspaceState(options: { projectId?: string; includeClos
   deployments,
   counts: {
    jobs: allJobs.length,
-   pipelines: pipelines.length,
+   pipelines: pipelineState.matching,
+   totalPipelinesInScope: pipelineState.total,
+   pipelinesTruncated: pipelineState.truncated,
    workflows: workflows.length,
    changes: sortedChanges.length,
    totalChangesInScope: all('changes').filter(byProject).length,
@@ -231,20 +260,8 @@ export function compactProjectState(
  const sortedChanges = sortActiveFirstNewest(rawChanges, ['open']);
  const changes = sortedChanges.slice(0, limit).map(compactChangeRow);
 
- const pipelines = rows('changePipelines').map((p) => ({
-  id: p.id,
-  changeId: p.changeId,
-  status: p.status,
-  stage: p.stage,
-  mode: p.mode,
-  stageCount: p.stageCount,
-  repairCycles: p.repairCycles,
-  currentJobId: p.currentJobId,
-  ...(p.reason ? { reason: p.reason } : {}),
-  reviewPassed: p.reviewPassed,
-  evidenceCount: Array.isArray(p.evidence) ? p.evidence.length : 0,
-  updated: p.updated
- }));
+ const pipelineState = selectStatePipelines(rows('changePipelines'), { includeClosed: options.includeClosed, limit }, false);
+ const pipelines = pipelineState.rows;
 
  const automations = rows('workflows').map((w) => ({
   id: w.id,
@@ -270,7 +287,10 @@ export function compactProjectState(
   counts: {
    jobs: allJobs.length,
    changes: sortedChanges.length,
-   totalProjectChanges: rows('changes').length
+   totalProjectChanges: rows('changes').length,
+   pipelines: pipelineState.matching,
+   totalProjectPipelines: pipelineState.total,
+   pipelinesTruncated: pipelineState.truncated
   }
  };
 }

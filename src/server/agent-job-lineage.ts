@@ -170,6 +170,13 @@ export function collectLineage(scope: AgentScope, includeChildren = true, includ
   return { jobs, pipelines, workflows, sessions, threadJobIds, runJobIds, threadPipelineIds, runPipelineIds, threadWorkflowIds, childJobMap };
 }
 
+/** Pipelines directly associated with the given jobs (job.pipelineId or pipeline.currentJobId). */
+export function pipelinesRelatedToJobs(jobs: Row[], pipelines: Row[]): Row[] {
+  const jobIds = new Set(jobs.map(j => j.id));
+  const pipelineIds = new Set(jobs.map(j => j.pipelineId).filter((id): id is string => typeof id === 'string' && id.length > 0));
+  return pipelines.filter(p => pipelineIds.has(p.id) || (p.currentJobId && jobIds.has(p.currentJobId)));
+}
+
 export function expandDescendantJobs(seedIds: string[], scopeProjectId?: string): Row[] {
   const allJobs = scopeProjectId ? all('jobs').filter(j => j.projectId === scopeProjectId) : all('jobs');
   const byId = new Map(allJobs.map(j => [j.id, j]));

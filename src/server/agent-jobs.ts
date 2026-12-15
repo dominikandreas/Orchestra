@@ -2,7 +2,7 @@ import { rejectWorkerOverrides } from './worker-routing.js';
 import { existsSync } from 'node:fs';
 import { z } from 'zod';
 import { all, get, put, audit, event, admin, canProject, canOperate, transaction, waitForStoreCondition, GLOBAL_WORKSPACE_PROJECT_ID, type Row } from './store.js';
-import { summarizePipeline } from './protocol.js';
+import { summarizePipeline, summarizePipelineBrief } from './protocol.js';
 import { usable } from './providers.js';
 import { jobActionRequiresAdmin, reactivateJobPipeline } from './job-action-policy.js';
 import { PIPELINE_STAGES, THINKING_LEVELS } from '../shared/constants.js';
@@ -15,6 +15,7 @@ import {
   buildJobCounts,
   canUseAdminTargets,
   expandDescendantJobs,
+  pipelinesRelatedToJobs,
   expandDescendantSessions,
   getScopedRecord,
   isGlobalWorkspaceScope,
@@ -361,9 +362,11 @@ export function createWorkspaceJobTools(session: Row, wrapTool: ToolWrapper) {
         const scopedProject = session.projectId === GLOBAL_WORKSPACE_PROJECT_ID ? undefined : session.projectId;
         const projectJobs = scopedProject ? all('jobs').filter(j => j.projectId === scopedProject) : all('jobs');
         let jobs = projectJobs;
+        let expandedExplicitJobs: Row[] = [];
         if (a.jobIds?.length) {
           const ids = a.jobIds.map(id => (scopedProject ? assertInProject('jobs', id, scopedProject) : (get('jobs', id) ?? (() => { throw Error(`Job "${id}" not found`); })())).id);
           jobs = expandDescendantJobs(ids, scopedProject);
+          expandedExplicitJobs = jobs;
         }
         if (a.status !== 'all') {
           jobs = jobs.filter(j => {
@@ -374,7 +377,8 @@ export function createWorkspaceJobTools(session: Row, wrapTool: ToolWrapper) {
           });
         }
         jobs.sort((x, y) => String(y.updated || y.created || '').localeCompare(String(x.updated || x.created || '')));
-        const pipelines = scopedProject ? all('changePipelines').filter(p => p.projectId === scopedProject) : all('changePipelines');
+        const projectPipelines = scopedProject ? all('changePipelines').filter(p => p.projectId === scopedProject) : all('changePipelines');
+        const pipelines = a.jobIds?.length ? pipelinesRelatedToJobs(expandedExplicitJobs, projectPipelines) : projectPipelines;
         const workflows = a.includeWorkflows ? (scopedProject ? all('workflows').filter(w => w.projectId === scopedProject) : all('workflows')) : [];
         const childSeeds = all('workspaceSessions').filter(s => (!scopedProject || s.projectId === scopedProject) && s.parentSessionId === session.id).map(s => s.id);
         const subagentRows = a.includeSubagents ? expandDescendantSessions(childSeeds, scopedProject) : [];
@@ -386,7 +390,7 @@ export function createWorkspaceJobTools(session: Row, wrapTool: ToolWrapper) {
           sessionId: session.id,
           summary: buildJobCounts(jobs, pipelines, subagents as Array<{ isActive: boolean }>, workflows, []),
           jobs: jobs.map(j => summarizeJobBriefForAgent(j, { scopeKind: 'workspace' })),
-          pipelines: pipelines.map(p => summarizePipeline(p)),
+          pipelines: pipelines.map(p => summarizePipelineBrief(p)),
           workflows: workflows.map(w => summarizeWorkflowForAgent(w, projectJobs)),
           subagents
         };

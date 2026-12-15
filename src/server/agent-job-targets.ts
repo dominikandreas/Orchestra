@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { all, get, allEvents, storeRevision, eventsRevision, GLOBAL_WORKSPACE_PROJECT_ID, type Row } from './store.js';
-import { summarizePipeline, summarizeRelease } from './protocol.js';
+import { summarizePipeline, summarizePipelineBrief, summarizeRelease } from './protocol.js';
 import { compactActionRow, sortActiveFirstNewest, summarizeJobForAgent as summarizeJobContextForAgent } from './agent-context.js';
 import {
   ACTIVE_JOB_STATUSES,
@@ -16,6 +16,7 @@ import {
   expandDescendantSessions,
   getScopedRecord,
   isGlobalWorkspaceScope,
+  pipelinesRelatedToJobs,
   resumeEligibility,
   scopedProjectIdOf,
   summarizeJobBriefForAgent,
@@ -86,6 +87,7 @@ export function checkAgentJobs(scope: AgentScope, rawArgs: unknown) {
 
   const lineage = collectLineage(scope, args.includeChildren, args.includeWorkflows);
   const explicitJobSet = new Set<string>();
+  let explicitJobRows: Row[] = [];
   if (args.jobIds?.length) {
     const expanded = [];
     for (const id of args.jobIds) {
@@ -94,6 +96,7 @@ export function checkAgentJobs(scope: AgentScope, rawArgs: unknown) {
     }
     const items = args.includeChildren ? expandDescendantJobs(expanded, scopeProjectId) : expanded.map(id => get('jobs', id)!);
     for (const j of items) explicitJobSet.add(j.id);
+    explicitJobRows = items;
   }
 
   let selectedJobs = lineage.jobs.filter(j => {
@@ -120,8 +123,14 @@ export function checkAgentJobs(scope: AgentScope, rawArgs: unknown) {
 
   selectedJobs = sortActiveFirstNewest(selectedJobs, ['queued', 'running', 'awaiting_approval', 'blocked']);
 
+  // Explicit jobIds: only pipelines associated with those jobs (and requested descendants).
+  // Project/thread history is not pulled into rows, counts, or flags.
+  const explicitPipelineIds = explicitJobSet.size > 0
+    ? new Set(pipelinesRelatedToJobs(explicitJobRows, lineage.pipelines).map(p => p.id))
+    : undefined;
   let selectedPipelines = lineage.pipelines.filter(p => {
     if (args.projectId && canCrossProject && p.projectId !== args.projectId) return false;
+    if (explicitPipelineIds) return explicitPipelineIds.has(p.id);
     if (effectiveScope === 'run') return lineage.runPipelineIds.has(p.id);
     if (effectiveScope === 'thread') return lineage.threadPipelineIds.has(p.id);
     return true;
@@ -208,7 +217,7 @@ export function checkAgentJobs(scope: AgentScope, rawArgs: unknown) {
         includeActions: allowAdminTargets
       })
     ),
-    pipelines: boundedPipelines.map(p => summarizePipeline(p)),
+    pipelines: boundedPipelines.map(p => summarizePipelineBrief(p)),
     workflows: boundedWorkflows.map(w => summarizeWorkflowForAgent(w, lineage.jobs, lineage.threadWorkflowIds)),
     subagents: boundedSubagents,
     ...(allowAdminTargets ? { actions: boundedActions, releases: scopedReleases } : {}),
@@ -590,7 +599,7 @@ function computeEvaluation(
     awaitingApprovalJobIds: uniqueAwaiting,
     items,
     jobs: [...jobMap.values()].map(j => summarizeJobBriefForAgent(j, { scopeKind: options.scopeKind, includeActions: allowAdminTargets })),
-    pipelines: pipelineRows.map(p => summarizePipeline(p)),
+    pipelines: pipelineRows.map(p => summarizePipelineBrief(p)),
     workflows: workflowRows.map(w => summarizeWorkflowForAgent(w, allJobs)),
     subagents: subagentRows,
     actions: actionRows,

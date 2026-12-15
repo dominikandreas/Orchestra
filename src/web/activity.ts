@@ -97,6 +97,7 @@ export function isChangeNeedingAttention(change: Item): boolean {
       change.ciStatus === 'failed' ||
       change.pipelineStatus === 'failed' ||
       change.pipelineStatus === 'awaiting_approval' ||
+      Boolean(changePipelineAttention(change)) ||
       change.needsAttention
   );
 }
@@ -210,4 +211,55 @@ export async function quickStartConversation(opts: {
 
   writePendingQuickPrompt(created.id, trimmed);
   return { session: created, dispatched: false };
+}
+
+export type ChangeAttention = {
+  /** Short badge text. */
+  badge: string;
+  tone: 'warn' | 'bad';
+  /** Extra detail (paused/blocked pipeline status, stage and sanitized reason), when available. */
+  detail?: string;
+};
+
+/** Pipeline summary projected by /api/state onto open changes (paused/blocked only). */
+export function changePipelineAttention(change: Item): { status: string; stage?: string; reason?: string } | null {
+  if (!change || change.status !== 'open') return null;
+  const p = change.pipeline;
+  if (!p || (p.status !== 'paused' && p.status !== 'blocked')) return null;
+  return { status: p.status, stage: typeof p.stage === 'string' ? p.stage : undefined, reason: typeof p.reason === 'string' ? p.reason : undefined };
+}
+
+export function pipelineDetail(change: Item): string {
+  const p = changePipelineAttention(change);
+  if (!p) return '';
+  return ['Pipeline ' + p.status, p.stage ? 'stage ' + p.stage : '', p.reason || ''].filter(Boolean).join(' \u00b7 ');
+}
+
+/**
+ * Single source of truth for why an open change appears under Needs attention. Returns one entry
+ * per change (never duplicates); conflicts and other alerts take the badge, pipeline detail is appended.
+ */
+export function describeChangeAttention(change: Item): ChangeAttention | null {
+  if (!isChangeNeedingAttention(change)) return null;
+  const pipeline = changePipelineAttention(change);
+  const badge =
+    change.conflict || change.conflicts
+      ? 'Conflict'
+      : change.reviewStatus === 'changes_requested'
+        ? 'Changes requested'
+        : change.checksStatus === 'failed' || change.ciStatus === 'failed'
+          ? 'Checks failed'
+          : change.pipelineStatus === 'awaiting_approval'
+            ? 'Awaiting approval'
+            : change.pipelineStatus === 'failed'
+              ? 'Pipeline failed'
+              : pipeline
+                ? (pipeline.status === 'blocked' ? 'Pipeline blocked' : 'Pipeline paused')
+                : 'Needs attention';
+  const detail = pipelineDetail(change);
+  return {
+    badge,
+    tone: change.conflict || change.conflicts || change.checksStatus === 'failed' || pipeline?.status === 'blocked' ? 'bad' : 'warn',
+    ...(detail ? { detail } : {})
+  };
 }

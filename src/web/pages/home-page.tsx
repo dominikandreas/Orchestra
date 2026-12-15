@@ -30,7 +30,7 @@ import {
 } from '../lib';
 import {
   getProjectLastActivity,
-  isChangeNeedingAttention,
+  describeChangeAttention,
   isEmptyCanonicalChangeConversation,
   itemBelongsToProject,
   pickMostActiveProject,
@@ -176,24 +176,15 @@ export function HomePage({
     }
 
     for (const c of openChanges) {
-      if (isChangeNeedingAttention(c)) {
-        const reason =
-          c.conflict || c.conflicts
-            ? 'Conflict'
-            : c.reviewStatus === 'changes_requested'
-              ? 'Changes requested'
-              : c.checksStatus === 'failed' || c.ciStatus === 'failed'
-                ? 'Checks failed'
-                : c.pipelineStatus === 'awaiting_approval'
-                  ? 'Awaiting approval'
-                  : 'Needs attention';
+      const attn = describeChangeAttention(c);
+      if (attn) {
         items.push({
-          key: `chg-${c.id}`,
+          key: 'chg-' + c.id,
           kind: 'change',
-          tone: c.conflict || c.conflicts || c.checksStatus === 'failed' ? 'bad' : 'warn',
+          tone: attn.tone,
           title: c.title || 'Change request',
-          meta: `${repoNameById.get(c.repoId) || projectNameById.get(c.projectId) || 'Repository'}${c.source ? ` · ${c.source}` : ''}`,
-          badge: reason,
+          meta: [(repoNameById.get(c.repoId) || projectNameById.get(c.projectId) || 'Repository') + (c.source ? ' \u00b7 ' + c.source : ''), attn.detail].filter(Boolean).join(' \u00b7 '),
+          badge: attn.badge,
           onClick: () => go('changes', c.id)
         });
       }

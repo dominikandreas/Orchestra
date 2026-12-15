@@ -34,7 +34,7 @@ import {
 } from './lib';
 import {
   getProjectLastActivity,
-  isChangeNeedingAttention,
+  describeChangeAttention,
   isEmptyCanonicalChangeConversation,
   itemBelongsToProject,
   quickStartConversation,
@@ -469,13 +469,14 @@ function SingleProjectWorkspace({
       }
     }
     for (const c of openChanges) {
-      if (isChangeNeedingAttention(c)) {
+      const attn = describeChangeAttention(c);
+      if (attn) {
         list.push({
-          key: `chg-${c.id}`,
-          tone: c.conflict || c.conflicts || c.checksStatus === 'failed' ? 'bad' : 'warn',
+          key: 'chg-' + c.id,
+          tone: attn.tone,
           title: c.title || 'Change request',
-          meta: `${allRepos.find((r) => r.id === c.repoId)?.name || 'Repository'}${c.source ? ` · ${c.source}` : ''}`,
-          badge: c.conflict || c.conflicts ? 'Conflict' : 'Attention',
+          meta: [(allRepos.find((r) => r.id === c.repoId)?.name || 'Repository') + (c.source ? ' \u00b7 ' + c.source : ''), attn.detail].filter(Boolean).join(' \u00b7 '),
+          badge: attn.badge === 'Needs attention' ? 'Attention' : attn.badge,
           onClick: () => go('changes', c.id)
         });
       }

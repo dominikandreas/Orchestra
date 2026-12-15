@@ -3271,3 +3271,19 @@ h1, h2, h3, h4, p {
     padding-bottom: calc(4px + env(safe-area-inset-bottom, 0px));
   }
 }
+
+/* Topbar job counts: compact, never push the toolbar off-screen on narrow viewports. */
+.topbar-job-count {
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+}
+@media (max-width: 640px) {
+  .topbar-compact-left .topbar-section,
+  .topbar-compact-left .crumb-sep {
+    display: none;
+  }
+  .topbar-job-count {
+    padding-inline: 6px;
+  }
+}

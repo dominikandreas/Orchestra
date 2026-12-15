@@ -244,3 +244,19 @@ export function formatLifetime(minutes?: number, defaultMinutes = 30) {
   if (effective < 1440) return `${Math.round(effective / 60)}h idle`;
   return `${Math.round(effective / 1440)}d idle`;
 }
+
+/** Session job filters that the dashboard counts link to. Shared so counts and destinations never diverge. */
+export type JobAttentionFilter='ongoing'|'attention';
+export function jobMatchesFilter(job:Item,filter:JobAttentionFilter):boolean{
+ if(!job||job.archived)return false;
+ return (filter==='ongoing'?activeStatuses:attentionStatuses).includes(job.status);
+}
+/** Jobs in a project scope ('' / 'all' / the global workspace mean every project). */
+export function jobsInScope(jobs:Item[]|undefined,project?:string|null):Item[]{
+ const pid=realProjectId(project);
+ return (jobs||[]).filter(j=>!pid||j.projectId===pid);
+}
+export function countJobsByFilter(jobs:Item[]|undefined,project?:string|null):{ongoing:number;attention:number}{
+ const scoped=jobsInScope(jobs,project);
+ return {ongoing:scoped.filter(j=>jobMatchesFilter(j,'ongoing')).length,attention:scoped.filter(j=>jobMatchesFilter(j,'attention')).length};
+}

@@ -311,18 +311,19 @@ function adaptiveStep(p: Row, job: Row, change: Row, repo: Row, user: Row, revie
   let next: PipelineDecision;
   let reason = '';
   let chosenBy: 'agent' | 'orchestra' = 'orchestra';
+  let notePrompt: string | null = null;
   if (stage === 'test') {
     if (!repo.testCommand || checks.some(c => c.status === 'not_run')) return pause(p, 'Tests are not configured or were not run', 'blocked');
     if (!checks.length) return pause(p, 'Test evidence is missing or stale');
     if (!checks.every(c => ['passed', 'failed'].includes(c.status))) return pause(p, 'Tests did not finish', 'blocked');
-    const decision=job.pipelineDecision;if(!decision||!PIPELINE_DECISIONS.includes(decision.stage)||!String(decision.reason||'').trim())return pause(p,'Test agent did not choose a valid follow-up','blocked');next=decision.stage;reason=decision.reason;chosenBy='agent';
+    const decision=job.pipelineDecision;if(!decision||!PIPELINE_DECISIONS.includes(decision.stage)||!String(decision.reason||'').trim())return pause(p,'Test agent did not choose a valid follow-up','blocked');next=decision.stage;reason=String(decision.reason).slice(0,2000);chosenBy='agent';notePrompt=decision.prompt?String(decision.prompt).slice(0,4000):null;
   } else {
     if ((stage === 'design' || stage === 'research') && !String(job.result || '').trim()) return pause(p, 'Planning artifact is missing');
     if (stage === 'review' && !reviews.length) return pause(p, 'Review evidence is missing or stale');
     const decision = job.pipelineDecision;
     if (decision && PIPELINE_DECISIONS.includes(decision.stage) && String(decision.reason||'').trim()) {
       next = decision.stage; reason = String(decision.reason || '').slice(0, 2000); chosenBy = 'agent';
-      if (decision.prompt) p = put('changePipelines', { id: p.id, nextPrompt: String(decision.prompt).slice(0, 4000) });
+      notePrompt = decision.prompt ? String(decision.prompt).slice(0, 4000) : null;
     } else {
       return pause(p, 'Agent did not supply a valid follow-up decision and reason; resume explicitly.', 'blocked');
     }
@@ -348,6 +349,7 @@ function adaptiveStep(p: Row, job: Row, change: Row, repo: Row, user: Row, revie
     reason = `${reason ? `${reason} — ` : ''}done rejected: ${!g.testsPassed ? 'passing tests' : 'an approved review'} for the current revision ${g.testsPassed ? 'is' : 'are'} missing`;
     next = !g.testsPassed ? 'test' : g.reviewed && !g.reviewApproved ? 'address' : 'review';
     chosenBy = 'orchestra';
+    notePrompt = null;
   }
   if (stage === 'review') p = put('changePipelines', { id: p.id, reviewPassed: reviews.every(r => r.verdict === 'approved'), reviewSourceSha: change.sourceSha, reviewTargetSha: change.targetSha });
   p = put('changePipelines', { id: p.id, decisions: [...(p.decisions || []), { from: stage, to: next, reason, chosenBy, jobId: job.id, at: new Date().toISOString() }] });
@@ -356,7 +358,7 @@ function adaptiveStep(p: Row, job: Row, change: Row, repo: Row, user: Row, revie
     if ((p.repairCycles ?? 0) >= (p.maxRepairCycles ?? 3)) return pause(p, `Maximum of ${p.maxRepairCycles ?? 3} repair cycles exhausted`, 'blocked');
     p = put('changePipelines', { id: p.id, repairCycles: (p.repairCycles ?? 0) + 1, reviewPassed: false });
   }
-  p = put('changePipelines', { id: p.id, stage: next, currentJobId: null });
+  p = put('changePipelines', { id: p.id, stage: next, currentJobId: null, nextPrompt: notePrompt });
   return dispatch(p, change, user, dependencies);
 }
 /** Resume a paused/blocked pipeline at a stage chosen by a human or coordinator. */

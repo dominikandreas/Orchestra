@@ -1,8 +1,8 @@
 import React from 'react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Plus, GitFork, Bot, ArrowRight, Search, Sparkles } from 'lucide-react';
 import {
-  ago, kindLabel, activeStatuses, attentionStatuses, realProjectId, thinkingLabel, type Item
+  ago, kindLabel, jobMatchesFilter, jobsInScope, thinkingLabel, type Item
 } from '../lib';
 import { Status, Dot, Empty, PageHeader, Segmented, useWorkspace } from '../ui';
 
@@ -31,14 +31,15 @@ export function SessionRow({job,repo,agent,onClick}:{job:Item,repo?:Item,agent?:
 }
 
 
-export function SessionsPage({initialFilter,onNewSession}:{initialFilter?:string,onNewSession:()=>void}){
+export function SessionsPage({initialFilter,navKey,onNewSession}:{initialFilter?:string,navKey?:unknown,onNewSession:()=>void}){
  const {state,project,go,canEdit}=useWorkspace();
  const [filter,setFilter]=useState<'all'|'ongoing'|'attention'|'idle'|'completed'|'archived'>((initialFilter as any)||'all');
+ // Dashboard links navigate to this page with a new ?filter while it may already be mounted.
+ useEffect(()=>{if(initialFilter&&['all','ongoing','attention','idle','completed','archived'].includes(initialFilter))setFilter(initialFilter as any);},[initialFilter,navKey]);
  const [agentFilter,setAgentFilter]=useState('');
  const [query,setQuery]=useState('');
 
- const filterProject=realProjectId(project);
- const allJobs=state.jobs.filter((j:Item)=>!filterProject||j.projectId===filterProject);
+ const allJobs=jobsInScope(state.jobs,project);
  const findRepo=(id:string)=>state.repos.find((r:Item)=>r.id===id);
  const findAgent=(id?:string)=>(state.agents||[]).find((a:Item)=>a.id===id);
 
@@ -46,8 +47,7 @@ export function SessionsPage({initialFilter,onNewSession}:{initialFilter?:string
   .filter((j:Item)=>{
    if(filter==='archived')return Boolean(j.archived);
    if(j.archived)return false;
-   if(filter==='ongoing')return activeStatuses.includes(j.status);
-   if(filter==='attention')return attentionStatuses.includes(j.status);
+   if(filter==='ongoing'||filter==='attention')return jobMatchesFilter(j,filter);
    if(filter==='idle')return j.status==='idle'||Boolean(j.forkedFrom);
    if(filter==='completed')return j.status==='completed';
    return true;
@@ -69,8 +69,8 @@ export function SessionsPage({initialFilter,onNewSession}:{initialFilter?:string
       onChange={setFilter}
       options={[
        {value:'all',label:'All'},
-       {value:'ongoing',label:`Ongoing (${allJobs.filter((j:Item)=>!j.archived&&activeStatuses.includes(j.status)).length})`},
-       {value:'attention',label:`Attention (${allJobs.filter((j:Item)=>!j.archived&&attentionStatuses.includes(j.status)).length})`},
+       {value:'ongoing',label:`Ongoing (${allJobs.filter((j:Item)=>jobMatchesFilter(j,'ongoing')).length})`},
+       {value:'attention',label:`Attention (${allJobs.filter((j:Item)=>jobMatchesFilter(j,'attention')).length})`},
        {value:'idle',label:'Forks & Idle'},
        {value:'completed',label:'Done'},
        {value:'archived',label:'Archived'}

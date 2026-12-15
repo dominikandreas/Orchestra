@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { safeMcpServer } from '../mcp.js';
+import { withPipelineSummaries } from '../change-pipeline-summary.js';
 import { safeRepository } from '../repository-projection.js';
 import {
   isChangeVisibleToUser,
@@ -107,7 +108,7 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
       revision: storeRevision(),
       projects: all('projects').filter((p) => canProject(u, p.id)),
       repos: all('repos').filter(visible).map(safeRepository),
-      changes: all('changes').filter(visible),
+      changes: withPipelineSummaries(all('changes').filter(visible)),
       jobs: summary ? rawJobs.map(summarizeJob) : rawJobs,
       workflows: all('workflows').filter(visible),
       agents: all('agents').filter((a) => !a.projectId || canProject(u, a.projectId)),

@@ -24,8 +24,6 @@ import {
   token,
   label,
   cx,
-  activeStatuses,
-  attentionStatuses,
   subscribeSse,
   emitInvalidate,
   realProjectId,
@@ -35,8 +33,9 @@ import {
 } from './lib';
 import { pickMostActiveProject } from './activity';
 import { ErrorBoundary } from './error-boundary';
-import { WorkspaceContext, Dot, Spinner } from './ui';
+import { WorkspaceContext, Spinner } from './ui';
 import { ChatWorkspace } from './chat-workspace';
+import { JobCountTags } from './job-counts';
 import { UnifiedSidebar, buildPrimaryNav, buildSystemNav, type PrimaryNavItem } from './sidebar';
 import { registerServiceWorker, syncThemeColor, usePwaInstall } from './pwa';
 import { HomePage } from './pages/home-page';
@@ -70,6 +69,7 @@ const STATE_KINDS = new Set([
   'projects',
   'repos',
   'changes',
+  'changePipelines',
   'jobs',
   'workflows',
   'agents',
@@ -587,9 +587,6 @@ export function App() {
     );
   }
 
-  const allOngoingJobs = (state.jobs || []).filter(
-    (j: Item) => (activeStatuses.includes(j.status) || attentionStatuses.includes(j.status)) && !j.archived
-  );
   const resolvedChatProject =
     project === 'all'
       ? defaultActiveProject || 'all'
@@ -666,17 +663,11 @@ export function App() {
               </button>
               <span className="crumb-sep">/</span>
               <span className="topbar-section">{page === 'home' ? 'Home' : label(page)}</span>
-              {allOngoingJobs.length > 0 && (
-                <button
-                  type="button"
-                  className="tag"
-                  onClick={() => navigate('sessions', null, 'all', { filter: 'ongoing' })}
-                  title="Active task runs"
-                >
-                  <Dot status="running" />
-                  <span>{allOngoingJobs.length} active</span>
-                </button>
-              )}
+              <JobCountTags
+                jobs={state.jobs}
+                project={project}
+                onNavigate={(filter) => navigate('sessions', null, project, { filter })}
+              />
             </div>
             <div className="toolbar-actions">
               <button
@@ -767,6 +758,7 @@ export function App() {
               ) : page === 'sessions' ? (
                 <SessionsPage
                   initialFilter={routeQuery.filter}
+                  navKey={routeQuery}
                   onNewSession={() => openNewSession()}
                 />
               ) : page === 'changes' ? (

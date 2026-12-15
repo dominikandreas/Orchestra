@@ -145,6 +145,46 @@ export function summarizePipeline(pipeline: Row | null): Record<string, any> | n
  };
 }
 
+export const PIPELINE_BRIEF_STRING_LIMIT = 300;
+
+/**
+ * Routine-status pipeline projection: scalar fields only, long strings truncated, and bulky
+ * structured fields (evidence, settings, prompts, nested objects) replaced by counts/markers.
+ * Full detail stays available through inspect_job / inspect_change (summarizePipeline).
+ */
+export function summarizePipelineBrief(pipeline: Row | null): Record<string, any> | null {
+  if (!pipeline) return null;
+  const out: Record<string, any> = {};
+  const omitted: string[] = [];
+  for (const [key, value] of Object.entries(pipeline)) {
+    if (key === 'evidence') {
+      out.evidenceCount = Array.isArray(value) ? value.length : 0;
+      continue;
+    }
+    if (/prompt/i.test(key)) {
+      // Prompts can be large and are detail-only; expose presence/length instead.
+      if (typeof value === 'string' && value) {
+        out['has' + key[0].toUpperCase() + key.slice(1)] = true;
+        out[key + 'Length'] = value.length;
+      }
+      continue;
+    }
+    if (value === null || value === undefined || typeof value === 'number' || typeof value === 'boolean') {
+      out[key] = value;
+    } else if (typeof value === 'string') {
+      if (value.length > PIPELINE_BRIEF_STRING_LIMIT) {
+        out[key] = `${value.slice(0, PIPELINE_BRIEF_STRING_LIMIT)}…`;
+        out[`${key}Truncated`] = true;
+        out[`${key}Length`] = value.length;
+      } else out[key] = value;
+    } else {
+      omitted.push(key);
+    }
+  }
+  if (omitted.length) out.omittedFields = omitted;
+  return out;
+}
+
 export function summarizeComment(comment: Row): Record<string, any> {
  const { images, attachments, ...rest } = comment;
  return {

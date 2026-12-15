@@ -1,13 +1,17 @@
-import { test, beforeAll } from 'bun:test';
+import { test, beforeAll, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
-import { createTempRoot } from './helpers/temp-dir.js';
+import { createTempRoot, cleanupTempRoot } from './helpers/temp-dir.js';
 
-await createTempRoot('orchestra-status-scope-');
+const root = await createTempRoot('orchestra-status-scope-');
 
 const s = await import('../src/server/store.js');
 const state = await import('../src/server/agent-context-state.js');
 const targets = await import('../src/server/agent-job-targets.js');
 const protocol = await import('../src/server/protocol.js');
+
+afterAll(async () => {
+ await cleanupTempRoot(root, s.db);
+});
 
 let project: any;
 let other: any;
@@ -54,6 +58,9 @@ beforeAll(() => {
   const ch = s.put('changes', { projectId: other.id, title: `other ${i}`, status: 'open' });
   pipelineFixture(other.id, 'blocked', ch.id);
  }
+ // Newer settled pipeline on a merged change: must sort after actionable rows with includeClosed.
+ const settledChange = s.put('changes', { projectId: project.id, title: 'settled', status: 'merged' });
+ pipelineFixture(project.id, 'finished', settledChange.id, { updated: '2999-01-01T00:00:00.000Z' });
 
  standalone = s.put('jobs', { projectId: project.id, kind: 'review', title: 'standalone review', status: 'running', workspaceSessionId: sess.id });
 
@@ -95,6 +102,18 @@ test('check_jobs for a linked job includes only its pipeline, compactly, plus ch
  assert.equal(detail.pipeline.evidence.length, 1);
 });
 
+test('global scope: projectId filter applies before jobIds pipeline scoping', () => {
+ const globalScope: any = { ...scope, projectId: s.GLOBAL_WORKSPACE_PROJECT_ID };
+ const matching: any = targets.checkAgentJobs(globalScope, { jobIds: [linkedJob.id], projectId: project.id });
+ assert.deepEqual(matching.pipelines.map((p: any) => p.id), [linkedPipeline.id]);
+ assert.equal(matching.summary.activePipelines, 1);
+ const conflicting: any = targets.checkAgentJobs(globalScope, { jobIds: [linkedJob.id], projectId: other.id });
+ assert.equal(conflicting.pipelines.length, 0);
+ assert.equal(conflicting.summary.activePipelines, 0);
+ assert.equal(conflicting.summary.pausedOrBlockedPipelines, 0);
+ assert.equal(conflicting.summary.hasFailuresOrBlocks, false);
+});
+
 test('check_jobs jobIds cannot cross projects', () => {
  const foreign = s.put('jobs', { projectId: other.id, kind: 'review', status: 'running' });
  assert.throws(() => targets.checkAgentJobs(scope, { jobIds: [foreign.id] }));
@@ -105,7 +124,7 @@ test('project_state defaults to current pipelines, honors limit/includeClosed, i
  assert.equal(ps.pipelines.length, 2); // live (paused, open change) + linked (running)
  assert.equal(ps.pipelines[0].status, 'running');
  assert.equal(ps.counts.pipelines, 2);
- assert.equal(ps.counts.totalProjectPipelines, 14);
+ assert.equal(ps.counts.totalProjectPipelines, 15);
  assert.equal(ps.counts.pipelinesTruncated, false);
 
  const limited: any = state.compactProjectState(project, { limit: 1 });
@@ -115,7 +134,7 @@ test('project_state defaults to current pipelines, honors limit/includeClosed, i
 
  const hist: any = state.compactProjectState(project, { includeClosed: true, limit: 5 });
  assert.equal(hist.pipelines.length, 5);
- assert.equal(hist.counts.pipelines, 14);
+ assert.equal(hist.counts.pipelines, 15);
  assert.equal(hist.counts.pipelinesTruncated, true);
  assert.ok(hist.pipelines.every((p: any) => p.status === 'running' || p.status === 'paused' || p.status === 'blocked'));
 
@@ -126,7 +145,7 @@ test('project_state defaults to current pipelines, honors limit/includeClosed, i
 test('workspace_state honors the same pipeline filters and stays bounded', () => {
  const ws: any = state.compactWorkspaceState({ projectId: project.id });
  assert.equal(ws.pipelines.length, 2);
- assert.equal(ws.counts.totalPipelinesInScope, 14);
+ assert.equal(ws.counts.totalPipelinesInScope, 15);
  assert.ok(ws.pipelines.every((p: any) => p.projectId === project.id));
  const all: any = state.compactWorkspaceState({ includeClosed: true, limit: 3 });
  assert.equal(all.pipelines.length, 3);

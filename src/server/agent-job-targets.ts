@@ -129,8 +129,8 @@ export function checkAgentJobs(scope: AgentScope, rawArgs: unknown) {
     ? new Set(pipelinesRelatedToJobs(explicitJobRows, lineage.pipelines).map(p => p.id))
     : undefined;
   let selectedPipelines = lineage.pipelines.filter(p => {
-    if (explicitPipelineIds) return explicitPipelineIds.has(p.id);
     if (args.projectId && canCrossProject && p.projectId !== args.projectId) return false;
+    if (explicitPipelineIds) return explicitPipelineIds.has(p.id);
     if (effectiveScope === 'run') return lineage.runPipelineIds.has(p.id);
     if (effectiveScope === 'thread') return lineage.threadPipelineIds.has(p.id);
     return true;

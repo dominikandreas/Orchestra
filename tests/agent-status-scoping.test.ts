@@ -2,7 +2,7 @@ import { test, beforeAll, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import { createTempRoot, cleanupTempRoot } from './helpers/temp-dir.js';
 
-const root = await createTempRoot('orchestra-status-scope-');
+const { root } = await createTempRoot('orchestra-status-scope-');
 
 const s = await import('../src/server/store.js');
 const state = await import('../src/server/agent-context-state.js');

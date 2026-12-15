@@ -318,3 +318,49 @@ test('pipeline dispatch references the canonical conversation without creating a
   assert.equal(f.job().projectThreadId, expected);
   assert.equal(f.job().workspaceSessionId, expected);
 });
+
+function testStage() {
+  const f = fixture();
+  f.start({ mode: 'adaptive', initialStage: 'test' });
+  assert.equal(f.state().stage, 'test');
+  return f;
+}
+const noteCount = (prompt: string, note: string) => prompt.split(`Coordinator note for this stage: ${note}`).length - 1;
+
+test('test-agent note is delivered once to review on pass and cleared afterwards', () => {
+  const f = testStage();
+  store.put('checks', { jobId: f.job().id, changeId: f.change.id, sourceSha: 'source', targetSha: 'target', status: 'passed', log: 'ok' });
+  f.complete({ pipelineDecision: { stage: 'review', reason: 'Tests passed', prompt: 'Focus on handoff' } });
+  assert.equal(f.state().stage, 'review');
+  assert.equal(noteCount(f.job().prompt, 'Focus on handoff'), 1);
+  assert.equal(f.state().nextPrompt, null);
+  store.put('reviews', { jobId: f.job().id, changeId: f.change.id, sourceSha: 'source', targetSha: 'target', verdict: 'approved', body: 'ok' });
+  f.complete({ pipelineDecision: { stage: 'test', reason: 'Again' } });
+  assert.equal(f.state().stage, 'test');
+  assert.ok(!f.job().prompt.includes('Focus on handoff'));
+});
+
+test('test-agent note reaches address on failure, is capped at 4000 chars, and absent without prompt', () => {
+  const f = testStage();
+  store.put('checks', { jobId: f.job().id, changeId: f.change.id, sourceSha: 'source', targetSha: 'target', status: 'failed', log: 'bad' });
+  f.complete({ status: 'failed', pipelineDecision: { stage: 'address', reason: 'Tests failed', prompt: 'x'.repeat(5000) } });
+  assert.equal(f.state().stage, 'address');
+  assert.ok(f.job().prompt.includes(`note for this stage: ${'x'.repeat(4000)}\n`));
+  const g = testStage();
+  store.put('checks', { jobId: g.job().id, changeId: g.change.id, sourceSha: 'source', targetSha: 'target', status: 'passed', log: 'ok' });
+  g.complete({ pipelineDecision: { stage: 'review', reason: 'Passed' } });
+  assert.ok(!g.job().prompt.includes('Coordinator note'));
+});
+
+test('test-agent note is not left behind after stop or invalid decisions', () => {
+  const f = testStage();
+  store.put('checks', { jobId: f.job().id, changeId: f.change.id, sourceSha: 'source', targetSha: 'target', status: 'passed', log: 'ok' });
+  f.complete({ pipelineDecision: { stage: 'stop', reason: 'Hand back', prompt: 'stale?' } });
+  assert.equal(f.state().status, 'paused');
+  assert.ok(!f.state().nextPrompt);
+  const g = testStage();
+  store.put('checks', { jobId: g.job().id, changeId: g.change.id, sourceSha: 'source', targetSha: 'target', status: 'passed', log: 'ok' });
+  g.complete({ pipelineDecision: { stage: 'review', reason: ' ', prompt: 'stale?' } });
+  assert.equal(g.state().status, 'blocked');
+  assert.ok(!g.state().nextPrompt);
+});

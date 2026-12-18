@@ -72,7 +72,7 @@ export function SearchCommandModal({
   if(!canEdit)return [];
   const trimmed=q.trim().toLowerCase();
   return [...(state.consoles||[])]
-   .filter((c:Item)=>!trimmed||[c.customName,c.branch,findRepoName(c.repoId),c.status,c.image,c.id].filter(Boolean).some(v=>String(v).toLowerCase().includes(trimmed)))
+   .filter((c:Item)=>!trimmed||[c.customName,c.previewSubdomain,c.branch,findRepoName(c.repoId),c.status,c.image,c.id].filter(Boolean).some(v=>String(v).toLowerCase().includes(trimmed)))
    .sort((a:Item,b:Item)=>String(b.updated||b.created||'').localeCompare(String(a.updated||a.created||'')))
    .slice(0,trimmed.length>=2?6:4);
  },[canEdit,state.consoles,findRepoName,q]);
@@ -262,7 +262,7 @@ export function SearchCommandModal({
          <Terminal size={14}/>
          <div className="palette-row-main">
           <div className="palette-row-title">
-           <strong>{c.customName||findRepoName(c.repoId)||'Console'}</strong>
+           <strong>{c.customName||c.previewSubdomain||findRepoName(c.repoId)||'Console'}</strong>
            <span className="muted-meta">{findRepoName(c.repoId)}{c.branch?` · ${c.branch}`:''}</span>
           </div>
          </div>

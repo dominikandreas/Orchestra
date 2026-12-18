@@ -880,7 +880,7 @@ function SingleProjectWorkspace({
                     >
                       <Dot status={d.status} />
                       <span className="pw-context-name">
-                        {d.branch || allRepos.find((r) => r.id === d.repoId)?.name || 'Deployment'}
+                        {d.customName || d.previewSubdomain || d.branch || allRepos.find((r) => r.id === d.repoId)?.name || 'Deployment'}
                       </span>
                       <Status value={d.status} />
                     </button>
@@ -919,7 +919,7 @@ function SingleProjectWorkspace({
                       >
                         <Dot status={c.status} />
                         <span className="pw-context-name">
-                          {c.customName || allRepos.find((r) => r.id === c.repoId)?.name || 'Console'}
+                          {c.customName || c.previewSubdomain || allRepos.find((r) => r.id === c.repoId)?.name || 'Console'}
                         </span>
                         <Status value={c.status} />
                       </button>

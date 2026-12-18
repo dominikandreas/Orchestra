@@ -24,6 +24,7 @@ import {
   api,
   cx,
   formatLifetime,
+  namedPreviewTarget,
   onInvalidate,
   realProjectId,
   short,
@@ -100,9 +101,13 @@ function ConsolesList() {
     if (query.trim()) {
       const q = query.toLowerCase().trim();
       const repo = findRepo(c.repoId);
+      const previewTarget = namedPreviewTarget(c.previewSubdomain, state.previewOrigin);
       const hay = [
         repo?.name,
         c.customName,
+        c.previewSubdomain,
+        previewTarget?.host,
+        previewTarget?.url,
         c.branch,
         c.sha,
         c.image,
@@ -129,6 +134,7 @@ function ConsolesList() {
     const running = c.status === 'running';
     const active = isActive(c);
     const offline = c.networkMode === 'none';
+    const previewTarget = namedPreviewTarget(c.previewSubdomain, state.previewOrigin);
 
     return (
       <div key={c.id} className="row-item-static">
@@ -148,6 +154,12 @@ function ConsolesList() {
               {branch}
             </code>
             {c.sha && <code className="muted-meta">{short(c.sha)}</code>}
+            {previewTarget && (
+              <span className="tag tag-accent" title={previewTarget.url || previewTarget.host}>
+                <Globe size={11} />
+                <code>{previewTarget.host}</code>
+              </span>
+            )}
             {c.image && (
               <span className="tag" title={c.imageId || c.image}>
                 {c.image}
@@ -568,6 +580,7 @@ function ConsoleDetail({ consoleId }: { consoleId: string }) {
   const isRunning = item.status === 'running';
   const isActive = ['running', 'starting'].includes(item.status);
   const offline = item.networkMode === 'none';
+  const previewTarget = namedPreviewTarget(item.previewSubdomain, state.previewOrigin);
 
   return (
     <div className="session-page">
@@ -700,6 +713,12 @@ function ConsoleDetail({ consoleId }: { consoleId: string }) {
             {item.customName || repo?.name || 'Console'}
           </h1>
           <div className="console-meta-strip">
+            {previewTarget && (
+              <span className="tag tag-accent" title={previewTarget.url || previewTarget.host}>
+                <Globe size={11} />
+                <code>{previewTarget.host}</code>
+              </span>
+            )}
             {item.image && (
               <span className="tag" title={item.imageId || item.image}>
                 Image: <code>{item.image}</code>

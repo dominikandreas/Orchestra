@@ -17,7 +17,12 @@ import {
 import { httpError } from './http-error.js';
 import { emitAutomation, stageJobChanges } from './jobs.js';
 import { defaultSandboxImage } from './sandbox-image.js';
-import { all, audit, dataDir, del, get, put, redact, type Row } from './store.js';
+import { all, audit, dataDir, del, get, put, redact, transaction, type Row } from './store.js';
+import {
+  resolvePreviewSubdomainForCreate,
+  resolvePreviewSubdomainForUpdate,
+  revokePreviewGrantsForTarget
+} from './deployment-preview-settings.js';
 import type { DiffOptions } from './structured-diff.js';
 import {
   structuredWorktreeDiff,
@@ -73,6 +78,8 @@ export type StartConsoleOptions = {
   branch?: string;
   sha?: string;
   customName?: string | null;
+  previewSubdomain?: string | null;
+  dashboardHost?: unknown;
   publishPort?: number | null;
   networkMode?: 'bridge' | 'none';
   lifetimeMinutes?: number;
@@ -200,6 +207,11 @@ export async function startConsole(opts: StartConsoleOptions): Promise<Row> {
     throw httpError(400, 'Invalid lifetimeMinutes');
   }
   const customName = opts.customName ? opts.customName.trim() || undefined : undefined;
+  resolvePreviewSubdomainForCreate({
+    previewSubdomain: opts.previewSubdomain,
+    customName,
+    dashboardHost: opts.dashboardHost
+  });
   const { branch, sha } = await resolveConsoleTarget(opts);
   const image = await resolveConsoleImage(repo, job);
 
@@ -209,26 +221,34 @@ export async function startConsole(opts: StartConsoleOptions): Promise<Row> {
   const worktreePath = join(dataDir, 'worktrees', worktreeName);
   const now = Date.now();
 
-  put('consoles', {
-    id,
-    projectId: repo.projectId,
-    repoId: repo.id,
-    ...(change ? { changeId: change.id } : {}),
-    ...(job ? { jobId: job.id } : {}),
-    userId: user.id,
-    branch,
-    sha,
-    ...(customName ? { customName } : {}),
-    name,
-    path: worktreePath,
-    image,
-    networkMode,
-    publishPort,
-    port: null,
-    lifetimeMinutes,
-    lastUsed: now,
-    status: 'starting',
-    error: null
+  transaction(() => {
+    const resolvedSubdomain = resolvePreviewSubdomainForCreate({
+      previewSubdomain: opts.previewSubdomain,
+      customName,
+      dashboardHost: opts.dashboardHost
+    });
+    put('consoles', {
+      id,
+      projectId: repo.projectId,
+      repoId: repo.id,
+      ...(change ? { changeId: change.id } : {}),
+      ...(job ? { jobId: job.id } : {}),
+      userId: user.id,
+      branch,
+      sha,
+      ...(customName ? { customName } : {}),
+      previewSubdomain: resolvedSubdomain,
+      name,
+      path: worktreePath,
+      image,
+      networkMode,
+      publishPort,
+      port: null,
+      lifetimeMinutes,
+      lastUsed: now,
+      status: 'starting',
+      error: null
+    });
   });
   recordConsoleLastUsed(id, now);
 
@@ -415,18 +435,32 @@ export async function restartConsole(id: string): Promise<Row> {
 
 export function configureConsole(
   id: string,
-  config: { customName?: string | null; lifetimeMinutes?: number }
+  config: { customName?: string | null; lifetimeMinutes?: number; previewSubdomain?: string | null },
+  opts?: { dashboardHost?: unknown }
 ): Row {
-  const c = get('consoles', id);
-  if (!c) throw httpError(404, 'Console not found');
-  const patch: { id: string } & Record<string, any> = { id: c.id };
-  if (config.lifetimeMinutes !== undefined) {
-    patch.lifetimeMinutes = config.lifetimeMinutes;
-  }
-  if (config.customName !== undefined) {
-    patch.customName = config.customName ? config.customName.trim() || null : null;
-  }
-  return put('consoles', patch);
+  return transaction(() => {
+    const c = get('consoles', id);
+    if (!c) throw httpError(404, 'Console not found');
+    const patch: { id: string } & Record<string, any> = { id: c.id };
+    if (config.lifetimeMinutes !== undefined) {
+      patch.lifetimeMinutes = config.lifetimeMinutes;
+    }
+    if (config.customName !== undefined) {
+      patch.customName = config.customName ? config.customName.trim() || null : null;
+    }
+    if (config.previewSubdomain !== undefined) {
+      const resolvedSubdomain = resolvePreviewSubdomainForUpdate({
+        previewSubdomain: config.previewSubdomain,
+        dashboardHost: opts?.dashboardHost,
+        self: { kind: 'console', id: c.id }
+      });
+      patch.previewSubdomain = resolvedSubdomain;
+      if ((c.previewSubdomain ?? null) !== resolvedSubdomain) {
+        revokePreviewGrantsForTarget({ kind: 'console', id: c.id });
+      }
+    }
+    return put('consoles', patch);
+  });
 }
 
 export async function removeConsole(id: string): Promise<{ ok: true; id?: string }> {

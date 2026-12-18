@@ -1005,3 +1005,113 @@ test('Self-repo admin gates enforce admin on create_change/merge_change/close_ch
     s.put('workspaceTurns', { id: adminTurn.id, status: 'completed' });
   }
 });
+
+test('deploy_app, redeploy_app, and list_deployments handle previewSubdomain transfer, clear, in-place update, conflict safety, and previewOrigin metadata', async () => {
+  const paSession = w.createSession(owner.id, ownerDevice.id, project.id, { scopeId: scope.id });
+  const turn = s.put('workspaceTurns', {
+    sessionId: paSession.id,
+    projectId: project.id,
+    authorId: owner.id,
+    deviceId: ownerDevice.id,
+    scopeRevision: scope.revision,
+    connectionId: connection.id,
+    model: 'fixture',
+    status: 'running'
+  });
+  const invoke = toolInvoke(w.workspaceTools(turn, await d.resolveScope(project.id, scope.id), new AbortController().signal));
+  const createdIds: string[] = [];
+
+  const prevBase = process.env.ORCHESTRA_BASE_URL;
+  const prevPreview = process.env.ORCHESTRA_PREVIEW_BASE_URL;
+  const prevRelayPreview = process.env.RELAY_PREVIEW_BASE_URL;
+  delete process.env.RELAY_PREVIEW_BASE_URL;
+  try {
+    // 1. Unconfigured preview origin omits previewOrigin while keeping previewSubdomain and /deployment/:id/open url
+    delete process.env.ORCHESTRA_PREVIEW_BASE_URL;
+    process.env.ORCHESTRA_BASE_URL = 'https://dashboard.example.test';
+    const unconfDep = await invoke('deploy_app', { branch: 'main', customName: 'Unconf App', previewSubdomain: 'unconf-app' });
+    createdIds.push(unconfDep.id);
+    assert.equal(unconfDep.previewSubdomain, 'unconf-app');
+    assert.equal(unconfDep.previewOrigin, undefined);
+    assert.equal(unconfDep.url, `/deployment/${unconfDep.id}/open`);
+
+    // 2. Origin mode active exposes previewOrigin in deploy_app, list_deployments, and redeploy_app
+    process.env.ORCHESTRA_PREVIEW_BASE_URL = 'https://preview.example.test';
+    const namedDep = await invoke('deploy_app', { branch: 'main', customName: 'Portal Web', previewSubdomain: 'portal-web' });
+    createdIds.push(namedDep.id);
+    assert.equal(namedDep.previewSubdomain, 'portal-web');
+    assert.equal(namedDep.previewOrigin, 'https://portal-web.preview.example.test');
+    assert.equal(namedDep.url, `/deployment/${namedDep.id}/open`);
+
+    const otherDep = await invoke('deploy_app', { branch: 'main', previewSubdomain: 'taken-elsewhere' });
+    createdIds.push(otherDep.id);
+
+    // Explicit "" disables auto-derivation from customName
+    const disabledAutoDep = await invoke('deploy_app', { branch: 'main', customName: 'Should Not Slugify', previewSubdomain: '' });
+    createdIds.push(disabledAutoDep.id);
+    assert.equal(disabledAutoDep.previewSubdomain, null);
+    assert.match(disabledAutoDep.previewOrigin, /^https:\/\/d-[0-9a-f]{32}\.preview\.example\.test$/);
+
+    const listed = await invoke('list_deployments', {});
+    const listedNamed = listed.dockerDeployments.find((x: any) => x.id === namedDep.id);
+    assert.ok(listedNamed);
+    assert.equal(listedNamed.previewSubdomain, 'portal-web');
+    assert.equal(listedNamed.previewOrigin, 'https://portal-web.preview.example.test');
+    assert.equal(listedNamed.url, `/deployment/${namedDep.id}/open`);
+
+    // 3. Cold restart with conflicting previewSubdomain fails BEFORE stopping the running deployment
+    await assert.rejects(
+      () => invoke('redeploy_app', { deploymentId: namedDep.id, forceRestart: true, previewSubdomain: 'taken-elsewhere' }),
+      /already in use/
+    );
+    assert.equal(s.get('deployments', namedDep.id)?.status, 'running');
+    assert.equal(s.get('deployments', namedDep.id)?.previewSubdomain, 'portal-web');
+
+    // 4. Cold restart without previewSubdomain atomically transfers old deployment's subdomain & revokes old grants
+    s.put('previewGrants', { deploymentId: namedDep.id, userId: owner.id, host: 'portal-web.preview.example.test', hash: s.hash('old-tok'), expires: Date.now() + 60_000 });
+    const coldRestarted = await invoke('redeploy_app', { deploymentId: namedDep.id, forceRestart: true });
+    createdIds.push(coldRestarted.deployment.id);
+    assert.equal(coldRestarted.mode, 'restarted');
+    assert.notEqual(coldRestarted.deployment.id, namedDep.id);
+    assert.equal(coldRestarted.previewSubdomain, 'portal-web');
+    assert.equal(coldRestarted.previewOrigin, 'https://portal-web.preview.example.test');
+    assert.equal(coldRestarted.url, `/deployment/${coldRestarted.deployment.id}/open`);
+    assert.equal(s.get('deployments', namedDep.id)?.previewSubdomain, null);
+    assert.equal(s.all('previewGrants').filter((g: any) => g.deploymentId === namedDep.id).length, 0);
+
+    // 5. In-place update (SHA advanced) supports changing previewSubdomain
+    const wt = await g.createWorktree(repo, `pa-sub-adv-${Date.now()}`, 'main');
+    try {
+      await writeFile(join(wt, 'sub.txt'), 'v4\n');
+      await g.git(wt, 'config', 'user.name', 'Updater');
+      await g.git(wt, 'config', 'user.email', 'upd@local');
+      await g.git(wt, 'add', '.');
+      await g.git(wt, 'commit', '-m', 'release v4');
+      const nextSha = await g.git(wt, 'rev-parse', 'HEAD');
+      await g.git(repo.path, 'update-ref', 'refs/heads/main', nextSha, coldRestarted.deployment.sha);
+    } finally {
+      await g.git(repo.path, 'worktree', 'remove', '--force', wt).catch(() => {});
+    }
+
+    const updatedInPlace = await invoke('redeploy_app', { deploymentId: coldRestarted.deployment.id, previewSubdomain: 'portal-v2' });
+    assert.equal(updatedInPlace.mode, 'updated');
+    assert.equal(updatedInPlace.deployment.id, coldRestarted.deployment.id);
+    assert.equal(updatedInPlace.previewSubdomain, 'portal-v2');
+    assert.equal(updatedInPlace.previewOrigin, 'https://portal-v2.preview.example.test');
+
+    // 6. Cold restart with previewSubdomain="" clears old deployment's subdomain and leaves new deployment with null
+    const clearedRestart = await invoke('redeploy_app', { deploymentId: updatedInPlace.deployment.id, forceRestart: true, previewSubdomain: '' });
+    createdIds.push(clearedRestart.deployment.id);
+    assert.equal(clearedRestart.mode, 'restarted');
+    assert.equal(clearedRestart.previewSubdomain, null);
+    assert.match(clearedRestart.previewOrigin, /^https:\/\/d-[0-9a-f]{32}\.preview\.example\.test$/);
+    assert.equal(s.get('deployments', updatedInPlace.deployment.id)?.previewSubdomain, null);
+  } finally {
+    if (prevBase === undefined) delete process.env.ORCHESTRA_BASE_URL; else process.env.ORCHESTRA_BASE_URL = prevBase;
+    if (prevPreview === undefined) delete process.env.ORCHESTRA_PREVIEW_BASE_URL; else process.env.ORCHESTRA_PREVIEW_BASE_URL = prevPreview;
+    if (prevRelayPreview === undefined) delete process.env.RELAY_PREVIEW_BASE_URL; else process.env.RELAY_PREVIEW_BASE_URL = prevRelayPreview;
+    const { removeDeployment } = await import('../src/server/deployments.js');
+    for (const id of createdIds) await removeDeployment(id).catch(() => {});
+    s.put('workspaceTurns', { id: turn.id, status: 'completed' });
+  }
+});

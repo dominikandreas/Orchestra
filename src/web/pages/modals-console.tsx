@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, GitPullRequest, RotateCw, ShieldAlert, Terminal } from 'lucide-react';
-import { api, ago, lifetimeOptionsFor, realProjectId, short, shortDigest, type Item } from '../lib';
+import { api, ago, lifetimeOptionsFor, namedPreviewTarget, previewSubdomainFieldHint, realProjectId, short, shortDigest, validatePreviewSubdomain, type Item } from '../lib';
 import { ErrorNote, Field, Modal, Status, useSubmit, useWorkspace } from '../ui';
 import { TerminalView } from '../terminal-view';
 
@@ -66,12 +66,14 @@ export function NewConsoleModal({
     defaultSha || pinnedChange?.sourceSha || pinnedJob?.sourceSha || ''
   );
   const [customName, setCustomName] = useState(defaultName || '');
+  const [previewSubdomain, setPreviewSubdomain] = useState('');
   const [networkMode, setNetworkMode] = useState<'bridge' | 'none'>('bridge');
   const [publishEnabled, setPublishEnabled] = useState(true);
   const [publishPort, setPublishPort] = useState<string>(String(repo?.port || 5173));
   const [portDirty, setPortDirty] = useState(false);
   const [lifetimeMinutes, setLifetimeMinutes] = useState<number>(60);
   const { busy, error, submit } = useSubmit();
+  const subdomainMeta = previewSubdomainFieldHint(previewSubdomain, customName, state.previewOrigin, 'create', 'console');
 
   const isPinnedTarget = Boolean(defaultChangeId || defaultJobId);
   const reposRef = useRef(state.repos);
@@ -176,6 +178,13 @@ export function NewConsoleModal({
                 if (!isPinnedTarget && trimmedSha && !/^[0-9a-f]{40,64}$/i.test(trimmedSha)) {
                   throw Error('Commit SHA must be 40–64 hexadecimal characters');
                 }
+                const trimmedSubdomain = previewSubdomain.trim();
+                let validatedSubdomain: string | undefined;
+                if (trimmedSubdomain) {
+                  const check = validatePreviewSubdomain(trimmedSubdomain);
+                  if (!check.ok) throw Error(check.error);
+                  if (check.value) validatedSubdomain = check.value;
+                }
                 const payload: Record<string, unknown> = {
                   repoId,
                   ...(defaultChangeId ? { changeId: defaultChangeId } : {}),
@@ -183,6 +192,7 @@ export function NewConsoleModal({
                   ...(!isPinnedTarget && branch.trim() ? { branch: branch.trim() } : {}),
                   ...(!isPinnedTarget && trimmedSha ? { sha: trimmedSha } : {}),
                   ...(customName.trim() ? { customName: customName.trim() } : {}),
+                  ...(validatedSubdomain ? { previewSubdomain: validatedSubdomain } : {}),
                   networkMode,
                   publishPort: portPayload,
                   lifetimeMinutes
@@ -305,6 +315,17 @@ export function NewConsoleModal({
         />
       </Field>
 
+      <Field label="Preview subdomain (optional)" hint={subdomainMeta.hint}>
+        <input
+          aria-label="Preview subdomain"
+          value={previewSubdomain}
+          onChange={(e) => setPreviewSubdomain(e.target.value)}
+          placeholder="e.g. dev-preview"
+          spellCheck={false}
+          autoCapitalize="none"
+        />
+      </Field>
+
       <div className="form-grid-2">
         <Field label="Network mode">
           <select
@@ -383,11 +404,15 @@ export function ConfigureConsoleModal({
   const { state, refresh, notify } = useWorkspace();
   const repo = (state.repos || []).find((r: Item) => r.id === consoleItem.repoId);
   const [customName, setCustomName] = useState(consoleItem.customName || '');
+  const [previewSubdomain, setPreviewSubdomain] = useState(consoleItem.previewSubdomain || '');
+  const [subdomainDirty, setSubdomainDirty] = useState(false);
   const [lifetimeMinutes, setLifetimeMinutes] = useState<number>(
     consoleItem.lifetimeMinutes ?? 60
   );
   const { busy, error, submit } = useSubmit();
   const consoleLifetimeOpts = lifetimeOptionsFor(60);
+  const subdomainMeta = previewSubdomainFieldHint(previewSubdomain, customName, state.previewOrigin, 'edit', 'console');
+  const currentTarget = namedPreviewTarget(consoleItem.previewSubdomain, state.previewOrigin);
 
   return (
     <Modal
@@ -404,8 +429,22 @@ export function ConfigureConsoleModal({
             disabled={busy}
             onClick={() =>
               void submit(async () => {
+                let previewSubdomainPatch: string | null | undefined;
+                if (subdomainDirty) {
+                  const trimmedSubdomain = previewSubdomain.trim();
+                  if (!trimmedSubdomain) {
+                    if (consoleItem.previewSubdomain) previewSubdomainPatch = null;
+                  } else {
+                    const check = validatePreviewSubdomain(trimmedSubdomain);
+                    if (!check.ok) throw Error(check.error);
+                    if (check.value !== (consoleItem.previewSubdomain ?? null)) {
+                      previewSubdomainPatch = check.value;
+                    }
+                  }
+                }
                 const updated = await api(`/consoles/${encodeURIComponent(consoleItem.id)}`, 'PATCH', {
                   customName: customName.trim() || null,
+                  ...(previewSubdomainPatch !== undefined ? { previewSubdomain: previewSubdomainPatch } : {}),
                   lifetimeMinutes
                 });
                 await refresh();
@@ -458,6 +497,11 @@ export function ConfigureConsoleModal({
             Worktree: <code>{consoleItem.path}</code>
           </div>
         )}
+        {currentTarget && (
+          <div className="muted-meta">
+            Preview host: <code>{currentTarget.host}</code>
+          </div>
+        )}
       </div>
 
       <Field label="Custom label" hint="Optional recognizable name for this console.">
@@ -466,6 +510,20 @@ export function ConfigureConsoleModal({
           value={customName}
           onChange={(e) => setCustomName(e.target.value)}
           placeholder={repo?.name || 'Console name'}
+        />
+      </Field>
+
+      <Field label="Preview subdomain (optional)" hint={subdomainMeta.hint}>
+        <input
+          aria-label="Preview subdomain"
+          value={previewSubdomain}
+          onChange={(e) => {
+            setSubdomainDirty(true);
+            setPreviewSubdomain(e.target.value);
+          }}
+          placeholder="e.g. dev-preview"
+          spellCheck={false}
+          autoCapitalize="none"
         />
       </Field>
 

@@ -1,7 +1,10 @@
 import {requestOptions} from './request';
 export type Item=Record<string,any>;
 // Shared wire DTOs (types only; zero runtime weight in the web bundle).
-export type { ApiRow, ApiJob, ApiChange, ApiRepo, ApiConsole, ApiDeployment, ApiSession, ApiTurn, ApiApproval, ApiMcpServer, ApiProject, ApiWorkflow, ApiAgent, ApiUser, ApiDevice, ApiPipelineDecision } from '../shared/api-types';
+export type { ApiRow, ApiJob, ApiChange, ApiRepo, ApiConsole, ApiDeployment, ApiPreviewOrigin, ApiSession, ApiTurn, ApiApproval, ApiMcpServer, ApiProject, ApiWorkflow, ApiAgent, ApiUser, ApiDevice, ApiPipelineDecision } from '../shared/api-types';
+import type { ApiPreviewOrigin } from '../shared/api-types';
+import { slugifyPreviewSubdomain, validatePreviewSubdomain } from '../shared/preview-subdomain';
+export { slugifyPreviewSubdomain, validatePreviewSubdomain };
 import { GLOBAL_WORKSPACE_PROJECT_ID, THINKING_LEVELS, type ThinkingLevel } from '../shared/constants';
 export { GLOBAL_WORKSPACE_PROJECT_ID, THINKING_LEVELS, type ThinkingLevel };
 export function realProjectId(project?:string|null):string{
@@ -259,4 +262,53 @@ export function jobsInScope(jobs:Item[]|undefined,project?:string|null):Item[]{
 export function countJobsByFilter(jobs:Item[]|undefined,project?:string|null):{ongoing:number;attention:number}{
  const scoped=jobsInScope(jobs,project);
  return {ongoing:scoped.filter(j=>jobMatchesFilter(j,'ongoing')).length,attention:scoped.filter(j=>jobMatchesFilter(j,'attention')).length};
+}
+
+export function namedPreviewTarget(
+  previewSubdomain?: string | null,
+  previewOrigin?: ApiPreviewOrigin | null
+): { subdomain: string; host: string; url?: string } | null {
+  if (!previewSubdomain) return null;
+  if (previewOrigin?.mode === 'origin' && previewOrigin.suffix) {
+    const host = `${previewSubdomain}.${previewOrigin.suffix}`;
+    return { subdomain: previewSubdomain, host, url: `${previewOrigin.scheme}://${host}` };
+  }
+  return { subdomain: previewSubdomain, host: previewSubdomain };
+}
+
+export function previewSubdomainFieldHint(
+  input: string,
+  customName: string,
+  previewOrigin: ApiPreviewOrigin | undefined,
+  mode: 'create' | 'edit',
+  targetKind: 'deployment' | 'console'
+): { hint: string; error: string | null } {
+  const trimmed = input.trim();
+  if (trimmed) {
+    const check = validatePreviewSubdomain(trimmed);
+    if (!check.ok) return { hint: check.error, error: check.error };
+    if (previewOrigin?.mode === 'origin' && previewOrigin.suffix) {
+      return { hint: `Preview URL: ${previewOrigin.scheme}://${check.value}.${previewOrigin.suffix}`, error: null };
+    }
+    return { hint: `Named subdomain: ${check.value} (used in per-deployment origin mode).`, error: null };
+  }
+  if (mode === 'create') {
+    const autoSlug = slugifyPreviewSubdomain(customName);
+    if (autoSlug) {
+      if (previewOrigin?.mode === 'origin' && previewOrigin.suffix) {
+        return { hint: `Leave blank to auto-assign ${previewOrigin.scheme}://${autoSlug}.${previewOrigin.suffix} if available.`, error: null };
+      }
+      return { hint: `Leave blank to auto-derive "${autoSlug}" from custom label if available.`, error: null };
+    }
+  }
+  if (previewOrigin?.mode === 'origin' && previewOrigin.suffix) {
+    return {
+      hint: `Optional single DNS label for ${previewOrigin.scheme}://<name>.${previewOrigin.suffix}. Leave blank to use a generated ${targetKind} ID subdomain.`,
+      error: null
+    };
+  }
+  return {
+    hint: `Optional single DNS label (lowercase letters, digits, hyphens). Leave blank to use a generated ${targetKind} ID subdomain.`,
+    error: null
+  };
 }

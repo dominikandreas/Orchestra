@@ -71,6 +71,7 @@ export function registerConsoleRoutes(app: FastifyInstance, ctx: AppContext): vo
         branch: str.optional(),
         sha: z.string().trim().regex(/^[0-9a-f]{40,64}$/i).optional(),
         customName: z.string().trim().max(200).nullable().optional(),
+        previewSubdomain: z.string().max(200).nullable().optional(),
         publishPort: z.number().int().min(1).max(65535).nullable().optional(),
         networkMode: z.enum(['bridge', 'none']).default('bridge'),
         lifetimeMinutes: z.number().int().min(0).max(525600).default(60)
@@ -93,6 +94,8 @@ export function registerConsoleRoutes(app: FastifyInstance, ctx: AppContext): vo
       branch: b.branch,
       sha: b.sha,
       customName: b.customName,
+      previewSubdomain: b.previewSubdomain,
+      dashboardHost: req.headers.host,
       publishPort: b.publishPort,
       networkMode: b.networkMode,
       lifetimeMinutes: b.lifetimeMinutes
@@ -107,10 +110,11 @@ export function registerConsoleRoutes(app: FastifyInstance, ctx: AppContext): vo
       req,
       z.object({
         customName: z.string().max(200).nullable().optional(),
+        previewSubdomain: z.string().max(200).nullable().optional(),
         lifetimeMinutes: z.number().int().min(0).max(525600).optional()
       })
     );
-    return configureConsole(req.params.id, b);
+    return configureConsole(req.params.id, b, { dashboardHost: req.headers.host });
   });
 
   app.post('/api/consoles/:id/stop', async (req: any) => {

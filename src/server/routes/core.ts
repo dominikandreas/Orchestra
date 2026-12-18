@@ -14,6 +14,7 @@ import {
   summarizePlugin,
   summarizeResource
 } from '../protocol.js';
+import { getPublicPreviewOrigin } from '../deployment-preview-settings.js';
 import { hasHostConfiguredAuth, isCliProvider, runtime, safeConnection } from '../providers.js';
 import {
   admin,
@@ -80,7 +81,8 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
         : Boolean(s.projectId && canProject(u, s.projectId))
     );
     const { sessions: enrichedWorkspaceSessions, latestEventTs } = enrichWorkspaceSessions(visibleWorkspaceSessions);
-    const etag = makeEtag('state', storeRevision(), latestEventTs, u.id, u.role, u.projects || [], summary ? 'summary' : 'full', includeProviders ? 'p1' : 'p0');
+    const previewOrigin = getPublicPreviewOrigin(req.headers.host);
+    const etag = makeEtag('state', storeRevision(), latestEventTs, u.id, u.role, u.projects || [], summary ? 'summary' : 'full', includeProviders ? 'p1' : 'p0', previewOrigin);
     if (sendNotModifiedIfMatch(req, reply, etag)) return;
     const visible = (x: Row) => Boolean(x.projectId && canProject(u, x.projectId));
     const r = includeProviders ? await runtime() : undefined;
@@ -131,6 +133,7 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
             }
           }
         : {}),
+      previewOrigin,
       previews: summary ? [] : rawDeployments,
       deployments: rawDeployments,
       consoles: rawConsoles,

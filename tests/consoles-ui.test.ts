@@ -1657,3 +1657,168 @@ test('ConsolesPage & NewConsoleModal handle non-admin cleanup across projects, r
     tEnv.close();
   }
 });
+
+test('NewConsoleModal, ConfigureConsoleModal, and ConsolesPage support named preview subdomains, hints, badges, and search', async () => {
+  const env = createJsdomEnv({ url: 'http://localhost/consoles' });
+  const { dom } = env;
+  const { createRoot } = await import('react-dom/client');
+  const { clearApiCache } = await import('../src/web/lib.js');
+  const { WorkspaceContext } = await import('../src/web/ui.js');
+
+  const origFetch = globalThis.fetch;
+  const calls: Array<{ url: string; method: string; body?: any }> = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = (init?.method || 'GET').toUpperCase();
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    calls.push({ url, method, body });
+    if (url.endsWith('/inspect')) {
+      return jsonResponse({ branches: ['main', 'release'] });
+    }
+    if (url === '/api/consoles' && method === 'POST') {
+      return jsonResponse({ ok: true, console: { id: 'con-named', status: 'running', ...body } });
+    }
+    if (url === '/api/consoles/con-named' && method === 'PATCH') {
+      return jsonResponse({ id: 'con-named', ...body });
+    }
+    if (url === '/api/consoles/con-named' && method === 'GET') {
+      return jsonResponse({
+        id: 'con-named',
+        projectId: 'p1',
+        repoId: 'r1',
+        status: 'stopped',
+        branch: 'main',
+        previewSubdomain: 'shell-lab',
+        networkMode: 'bridge',
+        lifetimeMinutes: 60
+      });
+    }
+    return jsonResponse({});
+  }) as typeof fetch;
+
+  const host = env.host;
+  const root = createRoot(host);
+  const previewOrigin = {
+    mode: 'origin',
+    baseOrigin: 'https://preview.example.com',
+    suffix: 'preview.example.com',
+    scheme: 'https'
+  };
+
+  try {
+    clearApiCache();
+
+    // 1. NewConsoleModal shows previewOrigin hint and submits previewSubdomain when provided
+    await act(async () => {
+      root.render(
+        React.createElement(
+          WorkspaceContext.Provider,
+          {
+            value: makeWorkspaceValue({
+              state: { ...makeWorkspaceValue().state, previewOrigin }
+            })
+          },
+          React.createElement(NewConsoleModal, { key: 'con-new', defaultRepoId: 'r1', onClose: () => {} })
+        )
+      );
+    });
+    const subdomainInput = host.querySelector('input[aria-label="Preview subdomain"]') as HTMLInputElement;
+    assert.ok(subdomainInput);
+    await act(async () => {
+      setControlValue(dom, subdomainInput, 'Shell-Lab', 'both');
+    });
+    assert.match(host.textContent!, /Preview URL: https:\/\/shell-lab\.preview\.example\.com/);
+
+    const startBtn = [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('Start console')) as HTMLButtonElement;
+    await act(async () => {
+      startBtn.click();
+    });
+    const postCall = calls.find((c) => c.url === '/api/consoles' && c.method === 'POST')!;
+    assert.equal(postCall.body.previewSubdomain, 'shell-lab');
+
+    // 2. ConfigureConsoleModal updates and clears previewSubdomain
+    const conItem = {
+      id: 'con-named',
+      repoId: 'r1',
+      projectId: 'p1',
+      status: 'running',
+      branch: 'main',
+      previewSubdomain: 'shell-lab',
+      lifetimeMinutes: 60,
+      created: '2026-12-09T10:00:00Z'
+    };
+    await act(async () => {
+      root.render(
+        React.createElement(
+          WorkspaceContext.Provider,
+          { value: makeWorkspaceValue({ state: { ...makeWorkspaceValue().state, previewOrigin } }) },
+          React.createElement(ConfigureConsoleModal, { key: 'con-cfg', consoleItem: conItem, onClose: () => {} })
+        )
+      );
+    });
+    assert.match(host.textContent!, /shell-lab\.preview\.example\.com/);
+    const cfgSubInput = host.querySelector('input[aria-label="Preview subdomain"]') as HTMLInputElement;
+    await act(async () => {
+      setControlValue(dom, cfgSubInput, 'shell-v2', 'both');
+    });
+    const saveBtn = [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('Save changes')) as HTMLButtonElement;
+    await act(async () => {
+      saveBtn.click();
+    });
+    assert.equal(calls.filter((c) => c.url === '/api/consoles/con-named' && c.method === 'PATCH').at(-1)!.body.previewSubdomain, 'shell-v2');
+
+    await act(async () => {
+      setControlValue(dom, cfgSubInput, '', 'both');
+    });
+    await act(async () => {
+      saveBtn.click();
+    });
+    assert.equal(calls.filter((c) => c.url === '/api/consoles/con-named' && c.method === 'PATCH').at(-1)!.body.previewSubdomain, null);
+
+    // 3. ConsolesPage shows badge and searches by previewSubdomain/host, and ConsoleDetail displays badge
+    const cNamed = { id: 'con-named', projectId: 'p1', repoId: 'r1', status: 'running', branch: 'main', previewSubdomain: 'shell-lab', created: '2026-12-09T10:00:00Z' };
+    const cOther = { id: 'con-other', projectId: 'p1', repoId: 'r1', status: 'running', branch: 'feat/plain', created: '2026-12-09T10:00:00Z' };
+    await act(async () => {
+      root.render(
+        React.createElement(
+          WorkspaceContext.Provider,
+          {
+            value: makeWorkspaceValue({
+              state: { ...makeWorkspaceValue().state, consoles: [cNamed, cOther], previewOrigin }
+            })
+          },
+          React.createElement(ConsolesPage)
+        )
+      );
+    });
+    assert.match(host.textContent!, /shell-lab\.preview\.example\.com/);
+    const searchInput = host.querySelector('input[placeholder="Filter consoles…"]') as HTMLInputElement;
+    await act(async () => {
+      setControlValue(dom, searchInput, 'shell-lab.preview', 'both');
+    });
+    assert.match(host.textContent!, /shell-lab\.preview\.example\.com/);
+    assert.doesNotMatch(host.textContent!, /feat\/plain/);
+
+    await act(async () => {
+      root.render(
+        React.createElement(
+          WorkspaceContext.Provider,
+          {
+            value: makeWorkspaceValue({
+              state: { ...makeWorkspaceValue().state, previewOrigin }
+            })
+          },
+          React.createElement(ConsolesPage, { consoleId: 'con-named' })
+        )
+      );
+      await new Promise((r) => setTimeout(r, 25));
+    });
+    assert.match(host.textContent!, /shell-lab\.preview\.example\.com/);
+  } finally {
+    globalThis.fetch = origFetch;
+    await act(async () => {
+      root.unmount();
+    });
+    env.close();
+  }
+});

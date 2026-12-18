@@ -1,6 +1,25 @@
 import type http from 'node:http';
 import { tlsCertPath } from './env.js';
 import { MAX_PREVIEW_BASE_ORIGIN_LENGTH } from '../shared/deployment-preview-settings.js';
+import {
+  PREVIEW_SUBDOMAIN_LABEL_RE,
+  RESERVED_SYSTEM_PREVIEW_LABEL_RE,
+  isValidNamedPreviewLabel,
+  normalizePreviewSubdomain,
+  slugifyPreviewSubdomain,
+  validatePreviewSubdomain,
+  type PreviewSubdomainValidationResult
+} from '../shared/preview-subdomain.js';
+
+export {
+  PREVIEW_SUBDOMAIN_LABEL_RE,
+  RESERVED_SYSTEM_PREVIEW_LABEL_RE,
+  isValidNamedPreviewLabel,
+  normalizePreviewSubdomain,
+  slugifyPreviewSubdomain,
+  validatePreviewSubdomain,
+  type PreviewSubdomainValidationResult
+};
 
 /**
  * Per-deployment preview origins.
@@ -15,7 +34,6 @@ import { MAX_PREVIEW_BASE_ORIGIN_LENGTH } from '../shared/deployment-preview-set
  */
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const LABEL_REGEX = /^d-([0-9a-f]{32})$/;
 const CONSOLE_LABEL_REGEX = /^c-([0-9a-f]{32})$/;
 
@@ -46,7 +64,7 @@ function env(name: string): string {
 export function isValidPreviewHostname(hostname: string): boolean {
   if (!hostname || hostname.length > 200) return false;
   const labels = hostname.split('.');
-  if (!labels.every(l => DNS_LABEL.test(l))) return false;
+  if (!labels.every(l => PREVIEW_SUBDOMAIN_LABEL_RE.test(l))) return false;
   // Reject IPv4-looking names: wildcard subdomains cannot exist on an IP.
   if (/^\d+$/.test(labels[labels.length - 1])) return false;
   return true;
@@ -124,18 +142,25 @@ export function consoleIdFromLabel(label: string): string | undefined {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 
+export type NamedPreviewTarget = { kind: 'deployment' | 'console'; id: string };
+export type ResolveNamedPreviewTarget = (label: string) => NamedPreviewTarget | undefined;
+
 export type ResolvedPreviewHost =
-  | { kind: 'deployment'; id: string; label: string; host: string; origin: string }
-  | { kind: 'console'; id: string; label: string; host: string; origin: string }
+  | { kind: 'deployment'; id: string; label: string; host: string; origin: string; isUuidLabel: boolean }
+  | { kind: 'console'; id: string; label: string; host: string; origin: string; isUuidLabel: boolean }
   | { kind: 'base' }
   | { kind: 'unknown' };
 
 /**
- * Exact Host matching. Only `<d-label>.<hostname>[:port]` for the configured base is
+ * Exact Host matching. Only `<label>.<hostname>[:port]` for the configured base is
  * accepted: no other port, no trailing dot, no upper case, no extra labels. X-Forwarded-Host
  * is never consulted; a reverse proxy must preserve the public Host header.
  */
-export function resolvePreviewHost(hostHeader: unknown, cfg: Extract<PreviewOriginConfig, { mode: 'origin' }>): ResolvedPreviewHost {
+export function resolvePreviewHost(
+  hostHeader: unknown,
+  cfg: Extract<PreviewOriginConfig, { mode: 'origin' }>,
+  resolveNamed?: ResolveNamedPreviewTarget
+): ResolvedPreviewHost {
   if (typeof hostHeader !== 'string' || hostHeader.length === 0 || hostHeader.length > 300) return { kind: 'unknown' };
   if (hostHeader !== hostHeader.toLowerCase()) return { kind: 'unknown' };
   if (hostHeader === cfg.suffix) return { kind: 'base' };
@@ -143,9 +168,15 @@ export function resolvePreviewHost(hostHeader: unknown, cfg: Extract<PreviewOrig
   if (dot < 1 || hostHeader.slice(dot + 1) !== cfg.suffix) return { kind: 'unknown' };
   const label = hostHeader.slice(0, dot);
   const depId = deploymentIdFromLabel(label);
-  if (depId) return { kind: 'deployment', id: depId, label, host: hostHeader, origin: `${cfg.scheme}://${hostHeader}` };
+  if (depId) return { kind: 'deployment', id: depId, label, host: hostHeader, origin: `${cfg.scheme}://${hostHeader}`, isUuidLabel: true };
   const conId = consoleIdFromLabel(label);
-  if (conId) return { kind: 'console', id: conId, label, host: hostHeader, origin: `${cfg.scheme}://${hostHeader}` };
+  if (conId) return { kind: 'console', id: conId, label, host: hostHeader, origin: `${cfg.scheme}://${hostHeader}`, isUuidLabel: true };
+  if (resolveNamed && isValidNamedPreviewLabel(label)) {
+    const target = resolveNamed(label);
+    if (target && (target.kind === 'deployment' || target.kind === 'console') && target.id) {
+      return { kind: target.kind, id: target.id, label, host: hostHeader, origin: `${cfg.scheme}://${hostHeader}`, isUuidLabel: false };
+    }
+  }
   return { kind: 'unknown' };
 }
 

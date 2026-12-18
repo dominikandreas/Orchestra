@@ -598,3 +598,113 @@ test('reapContainerExec falls back to POSIX sh when bash is absent in container'
   const code = await child.exited;
   assert.notEqual(code, 0);
 });
+
+test('named console previews support auto-derivation, uniqueness, canonical named origin enforcement, and grant invalidation on PATCH', async () => {
+  const createdConsoleIds: string[] = [];
+  let depTakenId: string | undefined;
+  let previewServer: ReturnType<typeof serveDeployments> | undefined;
+
+  try {
+    const c1Res = await api('POST', '/api/consoles', operatorAToken, {
+      repoId: repoA.id,
+      customName: 'Debug Box',
+      previewSubdomain: 'dev-shell'
+    });
+    assert.equal(c1Res.statusCode, 200, c1Res.body);
+    const c1 = c1Res.json().console;
+    createdConsoleIds.push(c1.id);
+    assert.equal(c1.previewSubdomain, 'dev-shell');
+
+    const cAuto1Res = await api('POST', '/api/consoles', operatorAToken, { repoId: repoA.id, customName: 'Debug Box' });
+    assert.equal(cAuto1Res.statusCode, 200, cAuto1Res.body);
+    const cAuto1 = cAuto1Res.json().console;
+    createdConsoleIds.push(cAuto1.id);
+    assert.equal(cAuto1.previewSubdomain, 'debug-box');
+
+    const cAutoDupRes = await api('POST', '/api/consoles', operatorAToken, { repoId: repoA.id, customName: 'Debug Box' });
+    assert.equal(cAutoDupRes.statusCode, 200, cAutoDupRes.body);
+    const cAutoDup = cAutoDupRes.json().console;
+    createdConsoleIds.push(cAutoDup.id);
+    assert.equal(cAutoDup.previewSubdomain, null);
+
+    const cDisabledRes = await api('POST', '/api/consoles', operatorAToken, { repoId: repoA.id, customName: 'Explicit Off', previewSubdomain: '' });
+    assert.equal(cDisabledRes.statusCode, 200, cDisabledRes.body);
+    const cDisabled = cDisabledRes.json().console;
+    createdConsoleIds.push(cDisabled.id);
+    assert.equal(cDisabled.previewSubdomain, null);
+
+    // Explicit conflict against existing console or deployment returns 409; invalid whitespace/reserved returns 400
+    const depTaken = store.put('deployments', { repoId: repoA.id, projectId: projectA.id, userId: owner.id, status: 'stopped', previewSubdomain: 'taken-by-dep' });
+    depTakenId = depTaken.id;
+    assert.equal((await api('POST', '/api/consoles', operatorAToken, { repoId: repoA.id, previewSubdomain: 'dev-shell' })).statusCode, 409);
+    assert.equal((await api('POST', '/api/consoles', operatorAToken, { repoId: repoA.id, previewSubdomain: 'taken-by-dep' })).statusCode, 409);
+    assert.equal((await api('POST', '/api/consoles', operatorAToken, { repoId: repoA.id, previewSubdomain: '   ' })).statusCode, 400);
+    assert.equal((await api('POST', '/api/consoles', operatorAToken, { repoId: repoA.id, previewSubdomain: `c-${'a'.repeat(32)}` })).statusCode, 400);
+
+    previewServer = await withEnv({ RELAY_PREVIEW_PORT: '0' }, async () => {
+      const s = serveDeployments('127.0.0.1');
+      await new Promise<void>((r) => s.once('listening', () => r()));
+      return s;
+    });
+    const pPort = (previewServer.address() as any).port;
+    await withEnv({ ORCHESTRA_BASE_URL: appOrigin, ORCHESTRA_PREVIEW_BASE_URL: `http://localhost:${pPort}` }, async () => {
+      const namedHost = `dev-shell.localhost:${pPort}`;
+      const namedOrigin = `http://${namedHost}`;
+      const uuidHost = `${origin.consoleLabel(c1.id)}.localhost:${pPort}`;
+
+      const linkRes = await api('POST', `/api/consoles/${c1.id}/preview-link`, operatorAToken);
+      assert.equal(linkRes.statusCode, 200, linkRes.body);
+      const linkUrl = new URL(linkRes.json().url);
+      assert.equal(linkUrl.origin, namedOrigin);
+
+      // Canonical origin enforcement: UUID host rejects with 421
+      assert.equal((await rawHttp(pPort, { host: uuidHost, path: '/' })).status, 421);
+      assert.equal((await rawHttp(pPort, { host: uuidHost, path: '/__orchestra/open' })).status, 421);
+
+      const claim = await rawHttp(pPort, { host: namedHost, path: '/__orchestra/claim', method: 'POST', body: linkUrl.hash.slice(1), headers: { origin: namedOrigin } });
+      assert.equal(claim.status, 200);
+      const cookie = (([] as string[]).concat(claim.headers['set-cookie'] || [])[0] || '').split(';')[0];
+      assert.ok(cookie.startsWith('orch_pv2_dev-shell='));
+      assert.equal((await rawHttp(pPort, { host: namedHost, path: '/named', headers: { cookie } })).status, 200);
+      assert.match(await wsRawHandshake(pPort, namedHost, cookie, namedOrigin, '/hmr'), /101 Switching Protocols/);
+
+      // PATCH customName only keeps previewSubdomain and existing grants valid
+      const patchCustomOnly = await api('PATCH', `/api/consoles/${c1.id}`, operatorAToken, { customName: 'Updated Label' });
+      assert.equal(patchCustomOnly.statusCode, 200);
+      assert.equal(patchCustomOnly.json().previewSubdomain, 'dev-shell');
+      assert.equal((await rawHttp(pPort, { host: namedHost, path: '/still-ok', headers: { cookie } })).status, 200);
+
+      // PATCH changing previewSubdomain to conflict returns 409 without disturbing existing grants
+      assert.equal((await api('PATCH', `/api/consoles/${c1.id}`, operatorAToken, { previewSubdomain: 'taken-by-dep' })).statusCode, 409);
+      assert.equal((await rawHttp(pPort, { host: namedHost, path: '/still-ok-2', headers: { cookie } })).status, 200);
+
+      // PATCH renaming previewSubdomain deletes grants immediately and old host returns 421
+      const renameRes = await api('PATCH', `/api/consoles/${c1.id}`, operatorAToken, { previewSubdomain: 'dev-shell-v2' });
+      assert.equal(renameRes.statusCode, 200);
+      assert.equal(renameRes.json().previewSubdomain, 'dev-shell-v2');
+      assert.equal(store.all('previewGrants').filter((g) => g.consoleId === c1.id).length, 0);
+      assert.equal((await rawHttp(pPort, { host: namedHost, path: '/', headers: { cookie } })).status, 421);
+
+      const renamedLink = new URL((await api('POST', `/api/consoles/${c1.id}/preview-link`, operatorAToken)).json().url);
+      assert.equal(renamedLink.origin, `http://dev-shell-v2.localhost:${pPort}`);
+      const renamedClaim = await rawHttp(pPort, { host: renamedLink.host, path: '/__orchestra/claim', method: 'POST', body: renamedLink.hash.slice(1), headers: { origin: renamedLink.origin } });
+      assert.equal(renamedClaim.status, 200);
+
+      // PATCH clearing previewSubdomain deletes grants and restores canonical c-<uuid> host
+      const clearRes = await api('PATCH', `/api/consoles/${c1.id}`, operatorAToken, { previewSubdomain: null });
+      assert.equal(clearRes.statusCode, 200);
+      assert.equal(clearRes.json().previewSubdomain, null);
+      assert.equal(store.all('previewGrants').filter((g) => g.consoleId === c1.id).length, 0);
+      assert.equal((await rawHttp(pPort, { host: renamedLink.host, path: '/' })).status, 421);
+
+      const uuidLink = new URL((await api('POST', `/api/consoles/${c1.id}/preview-link`, operatorAToken)).json().url);
+      assert.equal(uuidLink.host, uuidHost);
+      const uuidClaim = await rawHttp(pPort, { host: uuidHost, path: '/__orchestra/claim', method: 'POST', body: uuidLink.hash.slice(1), headers: { origin: uuidLink.origin } });
+      assert.equal(uuidClaim.status, 200);
+    });
+  } finally {
+    if (previewServer) await new Promise<void>((r) => previewServer!.close(() => r()));
+    for (const id of createdConsoleIds) await consolesMod.removeConsole(id).catch(() => {});
+    if (depTakenId) store.del('deployments', depTakenId);
+  }
+});

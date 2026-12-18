@@ -756,3 +756,475 @@ test('forwarded isolated previews require a declared dashboard URL and reject pu
   await closeServer(previewServer);
  }
 });
+
+test('named preview subdomain helpers normalize, validate, slugify, and resolve hosts cleanly', () => {
+  assert.equal(origin.normalizePreviewSubdomain('  My-App  '), 'my-app');
+  assert.equal(origin.normalizePreviewSubdomain('   '), null);
+  assert.equal(origin.normalizePreviewSubdomain(null), null);
+  assert.equal(origin.normalizePreviewSubdomain(123), null);
+
+  assert.equal(origin.isValidNamedPreviewLabel('a'), true);
+  assert.equal(origin.isValidNamedPreviewLabel('prod-app-01'), true);
+  assert.equal(origin.isValidNamedPreviewLabel('a'.repeat(63)), true);
+  assert.equal(origin.isValidNamedPreviewLabel(''), false);
+  assert.equal(origin.isValidNamedPreviewLabel('Prod'), false);
+  assert.equal(origin.isValidNamedPreviewLabel('a.b'), false);
+  assert.equal(origin.isValidNamedPreviewLabel('a_b'), false);
+  assert.equal(origin.isValidNamedPreviewLabel('-a'), false);
+  assert.equal(origin.isValidNamedPreviewLabel('a-'), false);
+  assert.equal(origin.isValidNamedPreviewLabel('a'.repeat(64)), false);
+  assert.equal(origin.isValidNamedPreviewLabel(`d-${'a'.repeat(32)}`), false);
+  assert.equal(origin.isValidNamedPreviewLabel(`c-${'0'.repeat(32)}`), false);
+
+  assert.deepEqual(origin.validatePreviewSubdomain(undefined), { ok: true, value: null });
+  assert.deepEqual(origin.validatePreviewSubdomain(null), { ok: true, value: null });
+  assert.deepEqual(origin.validatePreviewSubdomain(''), { ok: true, value: null });
+  assert.equal(origin.validatePreviewSubdomain('   ').ok, false);
+  assert.equal(origin.validatePreviewSubdomain(42).ok, false);
+  assert.deepEqual(origin.validatePreviewSubdomain('  Prod-App  '), { ok: true, value: 'prod-app' });
+  assert.equal(origin.validatePreviewSubdomain('a.b').ok, false);
+  assert.equal(origin.validatePreviewSubdomain('bad_name').ok, false);
+  assert.equal(origin.validatePreviewSubdomain('-lead').ok, false);
+  assert.equal(origin.validatePreviewSubdomain('trail-').ok, false);
+  assert.equal(origin.validatePreviewSubdomain('a'.repeat(64)).ok, false);
+  assert.equal(origin.validatePreviewSubdomain(`D-${'A'.repeat(32)}`).ok, false);
+  assert.equal(origin.validatePreviewSubdomain(`c-${'f'.repeat(32)}`).ok, false);
+
+  assert.equal(origin.slugifyPreviewSubdomain('Prod App'), 'prod-app');
+  assert.equal(origin.slugifyPreviewSubdomain('Café UI / v2!'), 'cafe-ui-v2');
+  assert.equal(origin.slugifyPreviewSubdomain('---hello---'), 'hello');
+  assert.equal(origin.slugifyPreviewSubdomain('!!!'), null);
+  assert.equal(origin.slugifyPreviewSubdomain(`d-${'a'.repeat(32)}`), null);
+  assert.equal(origin.slugifyPreviewSubdomain(`c_${'b'.repeat(32)}`), null);
+  assert.equal(origin.slugifyPreviewSubdomain('a'.repeat(80)), 'a'.repeat(63));
+  assert.equal(origin.slugifyPreviewSubdomain(`${'a'.repeat(62)} b`), 'a'.repeat(62));
+
+  const cfg: any = { mode: 'origin', scheme: 'https', hostname: 'preview.example.com', suffix: 'preview.example.com', baseOrigin: 'https://preview.example.com', secure: true };
+  const depId = '123e4567-e89b-42d3-a456-426614174000';
+  const conId = '223e4567-e89b-42d3-a456-426614174000';
+  const lookup = (label: string) => {
+    if (label === 'prod-app') return { kind: 'deployment' as const, id: depId };
+    if (label === 'dev-box') return { kind: 'console' as const, id: conId };
+    return undefined;
+  };
+  assert.deepEqual(origin.resolvePreviewHost(`${origin.deploymentLabel(depId)}.preview.example.com`, cfg, lookup), {
+    kind: 'deployment', id: depId, label: origin.deploymentLabel(depId),
+    host: `${origin.deploymentLabel(depId)}.preview.example.com`,
+    origin: `https://${origin.deploymentLabel(depId)}.preview.example.com`, isUuidLabel: true
+  });
+  assert.deepEqual(origin.resolvePreviewHost(`${origin.consoleLabel(conId)}.preview.example.com`, cfg, lookup), {
+    kind: 'console', id: conId, label: origin.consoleLabel(conId),
+    host: `${origin.consoleLabel(conId)}.preview.example.com`,
+    origin: `https://${origin.consoleLabel(conId)}.preview.example.com`, isUuidLabel: true
+  });
+  assert.deepEqual(origin.resolvePreviewHost('prod-app.preview.example.com', cfg, lookup), {
+    kind: 'deployment', id: depId, label: 'prod-app',
+    host: 'prod-app.preview.example.com',
+    origin: 'https://prod-app.preview.example.com', isUuidLabel: false
+  });
+  assert.deepEqual(origin.resolvePreviewHost('dev-box.preview.example.com', cfg, lookup), {
+    kind: 'console', id: conId, label: 'dev-box',
+    host: 'dev-box.preview.example.com',
+    origin: 'https://dev-box.preview.example.com', isUuidLabel: false
+  });
+  assert.equal(origin.resolvePreviewHost('unknown.preview.example.com', cfg, lookup).kind, 'unknown');
+  assert.equal(origin.resolvePreviewHost('prod-app.preview.example.com', cfg).kind, 'unknown');
+  assert.equal(origin.resolvePreviewHost('Prod-App.preview.example.com', cfg, lookup).kind, 'unknown');
+});
+
+test('named deployment previews serve from canonical named origins, block UUID origins with 421, and revoke grants on rename/clear', async () => {
+  const { configureDeployment } = await import('../src/server/deployments.js');
+  const namedDep = store.put('deployments', {
+    repoId: repo.id,
+    projectId: project.id,
+    userId: user.id,
+    status: 'running',
+    port: mockAppPort,
+    name: 'named-dep',
+    previewSubdomain: 'staging-app'
+  });
+  const uuidDep = store.put('deployments', {
+    repoId: repo.id,
+    projectId: project.id,
+    userId: user.id,
+    status: 'running',
+    port: mockAppPort,
+    name: 'uuid-dep'
+  });
+  const previewServer = await startPreviewServer();
+  const port = (previewServer.address() as net.AddressInfo).port;
+  try {
+    await withEnv({ ...clearBaseEnv(), ORCHESTRA_BASE_URL: 'https://dashboard.example.com', ORCHESTRA_PREVIEW_BASE_URL: `https://preview.example.com:${port}` }, async () => {
+      const namedHost = `staging-app.preview.example.com:${port}`;
+      const namedOrigin = `https://${namedHost}`;
+      const uuidHost = `${origin.deploymentLabel(namedDep.id)}.preview.example.com:${port}`;
+
+      // 1. deploymentLink uses named subdomain, fixed-host mode stays unchanged
+      const linkRes = await app.inject({ method: 'POST', url: `/api/deployments/${namedDep.id}/link`, headers: { authorization: `Bearer ${ownerToken}` } });
+      assert.equal(linkRes.statusCode, 200, linkRes.body);
+      const linkUrl = new URL(linkRes.json().url);
+      assert.equal(linkUrl.origin, namedOrigin);
+      assert.equal(linkUrl.pathname, '/__orchestra/open');
+
+      // 2. Canonical UUID host is rejected with 421 on /, /__orchestra/open, /__orchestra/claim, and WS upgrade
+      for (const [method, path, body] of [['GET', '/', undefined], ['GET', '/__orchestra/open', undefined], ['POST', '/__orchestra/claim', linkUrl.hash.slice(1)]] as const) {
+        const res = await rawRequest(port, { host: uuidHost, path, method, body, headers: { origin: `https://${uuidHost}` } });
+        assert.equal(res.status, 421, `${method} ${path} on UUID host must return 421`);
+      }
+
+      // 3. Named origin serves open, claim, HTTP proxy, and WS upgrade
+      assert.equal((await rawRequest(port, { host: namedHost, path: '/__orchestra/open' })).status, 200);
+      const claim = await rawRequest(port, { host: namedHost, path: '/__orchestra/claim', method: 'POST', body: linkUrl.hash.slice(1), headers: { origin: namedOrigin, 'sec-fetch-site': 'same-origin' } });
+      assert.equal(claim.status, 200);
+      const setCookie = ([] as string[]).concat(claim.headers['set-cookie'] || [])[0] || '';
+      assert.ok(setCookie.startsWith('__Host-orch_pv2_staging-app='), setCookie);
+      const cookie = setCookie.split(';')[0];
+
+      assert.equal((await rawRequest(port, { host: namedHost, path: '/', headers: { cookie } })).status, 200);
+      assert.match(await wsHandshake(port, namedHost, cookie, namedOrigin), /101 Switching Protocols/);
+      // UUID host rejects WS upgrade even with a spoofed cookie or origin
+      assert.doesNotMatch(await wsHandshake(port, uuidHost, `${origin.isolatedCookieName(origin.deploymentLabel(namedDep.id), true)}=${cookie.split('=')[1]}`, `https://${uuidHost}`), /101 Switching Protocols/);
+
+      // 4. Patching customName only (omitting previewSubdomain) preserves previewSubdomain and existing grants
+      const customPatch = await app.inject({
+        method: 'PATCH',
+        url: `/api/deployments/${namedDep.id}`,
+        headers: { authorization: `Bearer ${ownerToken}` },
+        payload: { customName: 'Staging Renamed Label' }
+      });
+      assert.equal(customPatch.statusCode, 200);
+      assert.equal(customPatch.json().previewSubdomain, 'staging-app');
+      assert.equal((await rawRequest(port, { host: namedHost, path: '/', headers: { cookie } })).status, 200);
+
+      // 5. Renaming previewSubdomain immediately invalidates old previewGrants and old host returns 421
+      const grantsBeforeRename = store.all('previewGrants').filter((g) => g.deploymentId === namedDep.id);
+      assert.ok(grantsBeforeRename.length >= 1);
+      const renameRes = await app.inject({
+        method: 'PATCH',
+        url: `/api/deployments/${namedDep.id}`,
+        headers: { authorization: `Bearer ${ownerToken}` },
+        payload: { previewSubdomain: 'prod-app' }
+      });
+      assert.equal(renameRes.statusCode, 200, renameRes.body);
+      assert.equal(renameRes.json().previewSubdomain, 'prod-app');
+      assert.equal(store.all('previewGrants').filter((g) => g.deploymentId === namedDep.id).length, 0);
+      assert.equal((await rawRequest(port, { host: namedHost, path: '/', headers: { cookie } })).status, 421);
+      assert.equal((await rawRequest(port, { host: uuidHost, path: '/' })).status, 421);
+
+      const newLink = new URL((await app.inject({ method: 'POST', url: `/api/deployments/${namedDep.id}/link`, headers: { authorization: `Bearer ${ownerToken}` } })).json().url);
+      assert.equal(newLink.origin, `https://prod-app.preview.example.com:${port}`);
+      const newClaim = await rawRequest(port, { host: newLink.host, path: '/__orchestra/claim', method: 'POST', body: newLink.hash.slice(1), headers: { origin: newLink.origin } });
+      assert.equal(newClaim.status, 200);
+      const prodCookie = newClaim.headers['set-cookie']![0].split(';')[0];
+      assert.equal((await rawRequest(port, { host: newLink.host, path: '/', headers: { cookie: prodCookie } })).status, 200);
+
+      // 6. Clearing previewSubdomain (null or "") deletes grants and restores canonical UUID host
+      const clearRes = await configureDeployment(namedDep.id, { previewSubdomain: null });
+      assert.equal(clearRes?.previewSubdomain, null);
+      assert.equal(store.all('previewGrants').filter((g) => g.deploymentId === namedDep.id).length, 0);
+      assert.equal((await rawRequest(port, { host: newLink.host, path: '/', headers: { cookie: prodCookie } })).status, 421);
+
+      const uuidLink = new URL((await app.inject({ method: 'POST', url: `/api/deployments/${namedDep.id}/link`, headers: { authorization: `Bearer ${ownerToken}` } })).json().url);
+      assert.equal(uuidLink.host, uuidHost);
+      const uuidClaim = await rawRequest(port, { host: uuidHost, path: '/__orchestra/claim', method: 'POST', body: uuidLink.hash.slice(1), headers: { origin: uuidLink.origin } });
+      assert.equal(uuidClaim.status, 200);
+
+      // 7. Unset previewSubdomain deployment continues using UUID host
+      const otherUrl = new URL((await app.inject({ method: 'POST', url: `/api/deployments/${uuidDep.id}/link`, headers: { authorization: `Bearer ${ownerToken}` } })).json().url);
+      assert.equal(otherUrl.host, `${origin.deploymentLabel(uuidDep.id)}.preview.example.com:${port}`);
+
+      // 8. Fixed-host mode stays unchanged and ignores previewSubdomain
+      store.put('deployments', { id: namedDep.id, previewSubdomain: 'fixed-ignored', previewInstance: '123e4567-e89b-42d3-a456-426614174099', containerId: 'a'.repeat(64), containerPort: mockAppPort });
+      store.put('system', { id: 'deploymentPreviews', mode: 'fixed', baseOrigin: `https://fixed.example.com:${port}`, generation: 'a'.repeat(43) });
+      try {
+        const fixedLink = await app.inject({ method: 'POST', url: `/api/deployments/${namedDep.id}/link`, headers: { authorization: `Bearer ${ownerToken}` } });
+        assert.equal(fixedLink.statusCode, 200, fixedLink.body);
+        assert.ok(fixedLink.json().url.startsWith(`https://fixed.example.com:${port}/__orchestra/fixed/open#`));
+      } finally {
+        store.del('system', 'deploymentPreviews');
+      }
+    });
+  } finally {
+    store.del('deployments', namedDep.id);
+    store.del('deployments', uuidDep.id);
+    await closeServer(previewServer);
+  }
+});
+
+test('named preview validation, global uniqueness across deployments and consoles, dashboard collisions, auto-derivation, concurrency, and /api/state previewOrigin', async () => {
+  const { chmod, mkdir, rm, writeFile } = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  const { initGitSourceRepo } = await import('./helpers/git-fixture.js');
+  const git = await import('../src/server/git.js');
+  const { removeDeployment } = await import('../src/server/deployments.js');
+  const { removeConsole } = await import('../src/server/consoles.js');
+
+  const workDir = join(dir, 'named-api-fixture');
+  const binDir = join(workDir, 'bin');
+  const srcDir = join(workDir, 'src');
+  await mkdir(binDir, { recursive: true });
+  await writeFile(join(binDir, 'docker'), `#!/bin/sh
+case "$1" in
+  port) printf '127.0.0.1:${mockAppPort}\\n'; exit 0 ;;
+  inspect) printf '{"Mounts":[{"Type":"bind","Source":"/dev/null","Destination":"/workspace/.git","Mode":"","RW":false}],"HostConfig":{"Tmpfs":{}},"Pid":0,"Running":true,"Id":"cid-named","Image":"sha256:named"}'; exit 0 ;;
+  *) exit 0 ;;
+esac
+`, { mode: 0o755 });
+  await chmod(join(binDir, 'docker'), 0o755);
+
+  await initGitSourceRepo(srcDir, {
+    userName: 'Tester',
+    userEmail: 'tester@example.com',
+    files: { 'index.ts': 'console.log("ok");\n' },
+    commitMessage: 'init'
+  });
+  const gitRepo = await git.importRepository(srcDir, 'named-repo', project.id);
+  const readyRepo = store.put('repos', { id: gitRepo.id, port: mockAppPort, previewCommand: 'echo ready' });
+
+  const origPath = process.env.PATH || '';
+  const createdDepIds: string[] = [];
+  const createdConIds: string[] = [];
+  const waitForDeploymentSettled = async (id: string, timeoutMs = 15_000) => {
+    const deadline = Date.now() + timeoutMs;
+    let cur = store.get('deployments', id);
+    while (cur && cur.status === 'starting' && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+      cur = store.get('deployments', id);
+    }
+    return cur;
+  };
+  process.env.PATH = `${binDir}:${origPath}`;
+  try {
+    await withEnv({ ...clearBaseEnv(), ORCHESTRA_BASE_URL: 'https://app.preview.example.com', ORCHESTRA_PREVIEW_BASE_URL: 'https://preview.example.com' }, async () => {
+      // 1. Dashboard single-label collision in settings & subdomain validation
+      const collideSettings = await putPreviewOrigin('https://preview.example.com');
+      assert.equal(collideSettings.statusCode, 400);
+      assert.match(collideSettings.json().error, /dashboard origin/);
+
+      // /api/state exposes safe public previewOrigin metadata without leaking errors or secrets
+      const invalidState = await app.inject({ method: 'GET', url: '/api/state?view=summary', headers: { authorization: `Bearer ${ownerToken}` } });
+      assert.equal(invalidState.statusCode, 200);
+      assert.deepEqual(invalidState.json().previewOrigin, { mode: 'invalid' });
+      assert.doesNotMatch(invalidState.body, /dashboard origin/);
+
+      await withEnv({ ORCHESTRA_BASE_URL: 'https://dashboard.example.com', RELAY_PREVIEW_BASE_URL: 'https://secret-user@bad.example.com' }, async () => {
+        const secretState = await app.inject({ method: 'GET', url: '/api/state?view=summary', headers: { authorization: `Bearer ${ownerToken}` } });
+        assert.deepEqual(secretState.json().previewOrigin, { mode: 'invalid' });
+        assert.doesNotMatch(secretState.body, /secret-user/);
+      });
+
+      await withEnv({ ORCHESTRA_BASE_URL: 'https://dashboard.example.com', ORCHESTRA_PREVIEW_BASE_URL: undefined, RELAY_PREVIEW_BASE_URL: undefined }, async () => {
+        const unconfiguredState = await app.inject({ method: 'GET', url: '/api/state?view=summary', headers: { authorization: `Bearer ${ownerToken}` } });
+        assert.deepEqual(unconfiguredState.json().previewOrigin, { mode: 'unconfigured' });
+
+        store.put('system', { id: 'deploymentPreviews', mode: 'fixed', baseOrigin: 'https://fixed.example.com', generation: 's'.repeat(43) });
+        try {
+          const fixedState = await app.inject({ method: 'GET', url: '/api/state?view=summary', headers: { authorization: `Bearer ${ownerToken}` } });
+          assert.deepEqual(fixedState.json().previewOrigin, { mode: 'fixed' });
+          assert.doesNotMatch(fixedState.body, new RegExp('s'.repeat(20)));
+        } finally {
+          store.del('system', 'deploymentPreviews');
+        }
+      });
+
+      // Valid origin state & ETag invalidation on preview origin env change
+      await withEnv({ ORCHESTRA_BASE_URL: 'https://dashboard.example.com', ORCHESTRA_PREVIEW_BASE_URL: 'https://preview.example.com' }, async () => {
+        const state1 = await app.inject({ method: 'GET', url: '/api/state?view=summary', headers: { authorization: `Bearer ${ownerToken}` } });
+        assert.deepEqual(state1.json().previewOrigin, {
+          mode: 'origin',
+          baseOrigin: 'https://preview.example.com',
+          suffix: 'preview.example.com',
+          scheme: 'https'
+        });
+        const etag1 = state1.headers.etag as string;
+        assert.equal((await app.inject({ method: 'GET', url: '/api/state?view=summary', headers: { authorization: `Bearer ${ownerToken}`, 'if-none-match': etag1 } })).statusCode, 304);
+        await withEnv({ ORCHESTRA_PREVIEW_BASE_URL: 'https://other-preview.example.com' }, async () => {
+          const state2 = await app.inject({ method: 'GET', url: '/api/state?view=summary', headers: { authorization: `Bearer ${ownerToken}`, 'if-none-match': etag1 } });
+          assert.equal(state2.statusCode, 200);
+          assert.equal(state2.json().previewOrigin.baseOrigin, 'https://other-preview.example.com');
+        });
+      });
+
+      // 2. Dashboard collision rejects explicit previewSubdomain matching ORCHESTRA_BASE_URL or request Host (ignores X-Forwarded-Host)
+      const dashColExplicit = await app.inject({
+        method: 'POST',
+        url: '/api/deployments',
+        headers: { authorization: `Bearer ${ownerToken}` },
+        payload: { repoId: readyRepo.id, previewSubdomain: 'app' }
+      });
+      assert.equal(dashColExplicit.statusCode, 400);
+      assert.match(dashColExplicit.json().error, /dashboard hostname/);
+
+      await withEnv({ ORCHESTRA_BASE_URL: 'https://dashboard.example.com' }, async () => {
+        const reqHostCollision = await app.inject({
+          method: 'POST',
+          url: '/api/deployments',
+          headers: { authorization: `Bearer ${ownerToken}`, host: 'portal.preview.example.com:8443' },
+          payload: { repoId: readyRepo.id, previewSubdomain: 'portal' }
+        });
+        assert.equal(reqHostCollision.statusCode, 400);
+
+        // X-Forwarded-Host is never trusted for collision checks
+        const xfhRes = await app.inject({
+          method: 'POST',
+          url: '/api/previews',
+          headers: { authorization: `Bearer ${ownerToken}`, host: 'dashboard.example.com', 'x-forwarded-host': 'edge.preview.example.com' },
+          payload: { repoId: readyRepo.id, previewSubdomain: 'edge' }
+        });
+        assert.equal(xfhRes.statusCode, 200, xfhRes.body);
+        createdDepIds.push(xfhRes.json().deployment.id);
+        assert.equal(xfhRes.json().deployment.previewSubdomain, 'edge');
+      });
+
+      // Auto-derivation colliding with dashboard falls back cleanly to null
+      const dashAutoFallback = await app.inject({
+        method: 'POST',
+        url: '/api/deployments',
+        headers: { authorization: `Bearer ${ownerToken}` },
+        payload: { repoId: readyRepo.id, customName: 'App' }
+      });
+      assert.equal(dashAutoFallback.statusCode, 200, dashAutoFallback.body);
+      createdDepIds.push(dashAutoFallback.json().deployment.id);
+      assert.equal(dashAutoFallback.json().deployment.previewSubdomain, null);
+
+      // 3. Auto-derivation, duplicate customName fallback, and explicit ""/null disable
+      const auto1 = await app.inject({
+        method: 'POST',
+        url: '/api/deployments',
+        headers: { authorization: `Bearer ${ownerToken}` },
+        payload: { repoId: readyRepo.id, customName: 'Staging UI' }
+      });
+      assert.equal(auto1.statusCode, 200, auto1.body);
+      createdDepIds.push(auto1.json().deployment.id);
+      assert.equal(auto1.json().deployment.previewSubdomain, 'staging-ui');
+
+      const autoDup = await app.inject({
+        method: 'POST',
+        url: '/api/deployments',
+        headers: { authorization: `Bearer ${ownerToken}` },
+        payload: { repoId: readyRepo.id, customName: 'Staging UI' }
+      });
+      assert.equal(autoDup.statusCode, 200, autoDup.body);
+      createdDepIds.push(autoDup.json().deployment.id);
+      assert.equal(autoDup.json().deployment.previewSubdomain, null);
+
+      const disabledBlank = await app.inject({
+        method: 'POST',
+        url: '/api/deployments',
+        headers: { authorization: `Bearer ${ownerToken}` },
+        payload: { repoId: readyRepo.id, customName: 'Disabled Name', previewSubdomain: '' }
+      });
+      assert.equal(disabledBlank.statusCode, 200);
+      createdDepIds.push(disabledBlank.json().deployment.id);
+      assert.equal(disabledBlank.json().deployment.previewSubdomain, null);
+
+      const disabledNull = await app.inject({
+        method: 'POST',
+        url: '/api/deployments',
+        headers: { authorization: `Bearer ${ownerToken}` },
+        payload: { repoId: readyRepo.id, customName: 'Disabled Null', previewSubdomain: null }
+      });
+      assert.equal(disabledNull.statusCode, 200);
+      createdDepIds.push(disabledNull.json().deployment.id);
+      assert.equal(disabledNull.json().deployment.previewSubdomain, null);
+
+      // Whitespace-only, reserved labels, and multi-label inputs return 400
+      for (const bad of ['   ', 'bad.host', 'bad_label', '-bad', 'bad-', `d-${'a'.repeat(32)}`, `c-${'b'.repeat(32)}`]) {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/api/deployments',
+          headers: { authorization: `Bearer ${ownerToken}` },
+          payload: { repoId: readyRepo.id, previewSubdomain: bad }
+        });
+        assert.equal(res.statusCode, 400, `Expected 400 for ${JSON.stringify(bad)}`);
+      }
+
+      // 4. Global uniqueness across deployments & consoles (running & stopped) -> 409 Conflict
+      const auto1Id = auto1.json().deployment.id;
+      const auto1Settled = await waitForDeploymentSettled(auto1Id);
+      assert.notEqual(auto1Settled?.status, 'starting', 'auto1 deployment did not settle before stop');
+      const stopAuto1Res = await app.inject({ method: 'POST', url: `/api/deployments/${auto1Id}/stop`, headers: { authorization: `Bearer ${ownerToken}` } });
+      assert.equal(stopAuto1Res.statusCode, 200);
+      assert.equal(store.get('deployments', auto1Id)?.status, 'stopped');
+      const conflictDep = await app.inject({
+        method: 'POST',
+        url: '/api/deployments',
+        headers: { authorization: `Bearer ${ownerToken}` },
+        payload: { repoId: readyRepo.id, previewSubdomain: 'staging-ui' }
+      });
+      assert.equal(conflictDep.statusCode, 409);
+
+      const conflictCon = await app.inject({
+        method: 'POST',
+        url: '/api/consoles',
+        headers: { authorization: `Bearer ${ownerToken}` },
+        payload: { repoId: readyRepo.id, previewSubdomain: 'staging-ui' }
+      });
+      assert.equal(conflictCon.statusCode, 409);
+
+      // Console claims a subdomain, deployment PATCH colliding with console returns 409
+      const conRes = await app.inject({
+        method: 'POST',
+        url: '/api/consoles',
+        headers: { authorization: `Bearer ${ownerToken}` },
+        payload: { repoId: readyRepo.id, previewSubdomain: 'console-alpha' }
+      });
+      assert.equal(conRes.statusCode, 200, conRes.body);
+      createdConIds.push(conRes.json().console.id);
+      assert.equal(conRes.json().console.previewSubdomain, 'console-alpha');
+
+      const patchConflict = await app.inject({
+        method: 'PATCH',
+        url: `/api/deployments/${autoDup.json().deployment.id}`,
+        headers: { authorization: `Bearer ${ownerToken}` },
+        payload: { previewSubdomain: 'console-alpha' }
+      });
+      assert.equal(patchConflict.statusCode, 409);
+
+      // Self PATCH with own existing subdomain succeeds
+      const patchSelf = await app.inject({
+        method: 'PATCH',
+        url: `/api/deployments/${auto1.json().deployment.id}`,
+        headers: { authorization: `Bearer ${ownerToken}` },
+        payload: { previewSubdomain: 'STAGING-UI' }
+      });
+      assert.equal(patchSelf.statusCode, 200);
+      assert.equal(patchSelf.json().previewSubdomain, 'staging-ui');
+
+      // 5. Concurrent creation race: same explicit previewSubdomain -> exactly one 200 and one 409
+      const [raceDep, raceCon] = await Promise.all([
+        app.inject({
+          method: 'POST',
+          url: '/api/deployments',
+          headers: { authorization: `Bearer ${ownerToken}` },
+          payload: { repoId: readyRepo.id, previewSubdomain: 'race-winner' }
+        }),
+        app.inject({
+          method: 'POST',
+          url: '/api/consoles',
+          headers: { authorization: `Bearer ${ownerToken}` },
+          payload: { repoId: readyRepo.id, previewSubdomain: 'race-winner' }
+        })
+      ]);
+      if (raceDep.statusCode === 200) createdDepIds.push(raceDep.json().deployment.id);
+      if (raceCon.statusCode === 200) createdConIds.push(raceCon.json().console.id);
+      assert.deepEqual([raceDep.statusCode, raceCon.statusCode].sort(), [200, 409]);
+
+      // Wait for all background deployment launches to settle before teardown
+      for (const id of createdDepIds) {
+        const settled = await waitForDeploymentSettled(id);
+        assert.notEqual(settled?.status, 'starting', `Deployment ${id} did not settle before teardown`);
+      }
+    });
+  } finally {
+    // Ensure all background launches and mock docker teardown finish before restoring PATH/removing fixtures
+    for (const id of createdDepIds) {
+      await waitForDeploymentSettled(id).catch(() => {});
+    }
+    for (const id of createdDepIds) await removeDeployment(id).catch(() => {});
+    for (const id of createdConIds) await removeConsole(id).catch(() => {});
+    process.env.PATH = origPath;
+    store.del('repos', readyRepo.id);
+    await rm(workDir, { recursive: true, force: true }).catch(() => {});
+  }
+});

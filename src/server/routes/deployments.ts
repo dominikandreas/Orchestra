@@ -49,7 +49,8 @@ export function registerDeploymentRoutes(app: FastifyInstance, ctx: AppContext):
         jobId: id.optional(),
         branch: str.optional(),
         lifetimeMinutes: z.number().int().min(0).max(525600).optional(),
-        customName: str.optional()
+        customName: str.optional(),
+        previewSubdomain: z.string().max(200).nullable().optional()
       })
     );
     const r = ctx.entity(req, 'repos', b.repoId, true);
@@ -58,7 +59,9 @@ export function registerDeploymentRoutes(app: FastifyInstance, ctx: AppContext):
     const prepared = await prepareDeploymentStart(r, j, ctx.user(req).id, {
       branch: b.branch,
       lifetimeMinutes: b.lifetimeMinutes,
-      customName: b.customName
+      customName: b.customName,
+      previewSubdomain: b.previewSubdomain,
+      dashboardHost: req.headers.host
     });
     void launchDeploymentContainer(prepared.deployment, r, j, prepared.image, prepared.containerPort).catch(() => {});
     return { ok: true, deployment: prepared.deployment };
@@ -111,10 +114,11 @@ export function registerDeploymentRoutes(app: FastifyInstance, ctx: AppContext):
       z.object({
         branch: str.optional(),
         lifetimeMinutes: z.number().int().min(0).max(525600).optional(),
-        customName: z.string().max(200).nullable().optional()
+        customName: z.string().max(200).nullable().optional(),
+        previewSubdomain: z.string().max(200).nullable().optional()
       })
     );
-    return configureDeployment(req.params.id, b);
+    return configureDeployment(req.params.id, b, { dashboardHost: req.headers.host });
   };
   app.patch('/api/deployments/:id', handleDeploymentConfigure);
   app.patch('/api/previews/:id', handleDeploymentConfigure);

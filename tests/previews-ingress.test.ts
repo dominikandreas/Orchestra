@@ -984,6 +984,15 @@ esac
   const origPath = process.env.PATH || '';
   const createdDepIds: string[] = [];
   const createdConIds: string[] = [];
+  const waitForDeploymentSettled = async (id: string, timeoutMs = 15_000) => {
+    const deadline = Date.now() + timeoutMs;
+    let cur = store.get('deployments', id);
+    while (cur && cur.status === 'starting' && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+      cur = store.get('deployments', id);
+    }
+    return cur;
+  };
   process.env.PATH = `${binDir}:${origPath}`;
   try {
     await withEnv({ ...clearBaseEnv(), ORCHESTRA_BASE_URL: 'https://app.preview.example.com', ORCHESTRA_PREVIEW_BASE_URL: 'https://preview.example.com' }, async () => {
@@ -1131,7 +1140,12 @@ esac
       }
 
       // 4. Global uniqueness across deployments & consoles (running & stopped) -> 409 Conflict
-      await app.inject({ method: 'POST', url: `/api/deployments/${auto1.json().deployment.id}/stop`, headers: { authorization: `Bearer ${ownerToken}` } });
+      const auto1Id = auto1.json().deployment.id;
+      const auto1Settled = await waitForDeploymentSettled(auto1Id);
+      assert.notEqual(auto1Settled?.status, 'starting', 'auto1 deployment did not settle before stop');
+      const stopAuto1Res = await app.inject({ method: 'POST', url: `/api/deployments/${auto1Id}/stop`, headers: { authorization: `Bearer ${ownerToken}` } });
+      assert.equal(stopAuto1Res.statusCode, 200);
+      assert.equal(store.get('deployments', auto1Id)?.status, 'stopped');
       const conflictDep = await app.inject({
         method: 'POST',
         url: '/api/deployments',
@@ -1196,13 +1210,20 @@ esac
       if (raceCon.statusCode === 200) createdConIds.push(raceCon.json().console.id);
       assert.deepEqual([raceDep.statusCode, raceCon.statusCode].sort(), [200, 409]);
 
-      // Wait briefly for background deployment launches before cleanup
-      await new Promise((r) => setTimeout(r, 150));
+      // Wait for all background deployment launches to settle before teardown
+      for (const id of createdDepIds) {
+        const settled = await waitForDeploymentSettled(id);
+        assert.notEqual(settled?.status, 'starting', `Deployment ${id} did not settle before teardown`);
+      }
     });
   } finally {
-    process.env.PATH = origPath;
+    // Ensure all background launches and mock docker teardown finish before restoring PATH/removing fixtures
+    for (const id of createdDepIds) {
+      await waitForDeploymentSettled(id).catch(() => {});
+    }
     for (const id of createdDepIds) await removeDeployment(id).catch(() => {});
     for (const id of createdConIds) await removeConsole(id).catch(() => {});
+    process.env.PATH = origPath;
     store.del('repos', readyRepo.id);
     await rm(workDir, { recursive: true, force: true }).catch(() => {});
   }

@@ -600,38 +600,52 @@ test('reapContainerExec falls back to POSIX sh when bash is absent in container'
 });
 
 test('named console previews support auto-derivation, uniqueness, canonical named origin enforcement, and grant invalidation on PATCH', async () => {
-  const c1Res = await api('POST', '/api/consoles', operatorAToken, {
-    repoId: repoA.id,
-    customName: 'Debug Box',
-    previewSubdomain: 'dev-shell'
-  });
-  assert.equal(c1Res.statusCode, 200, c1Res.body);
-  const c1 = c1Res.json().console;
-  assert.equal(c1.previewSubdomain, 'dev-shell');
-
-  const cAuto1 = (await api('POST', '/api/consoles', operatorAToken, { repoId: repoA.id, customName: 'Debug Box' })).json().console;
-  assert.equal(cAuto1.previewSubdomain, 'debug-box');
-
-  const cAutoDup = (await api('POST', '/api/consoles', operatorAToken, { repoId: repoA.id, customName: 'Debug Box' })).json().console;
-  assert.equal(cAutoDup.previewSubdomain, null);
-
-  const cDisabled = (await api('POST', '/api/consoles', operatorAToken, { repoId: repoA.id, customName: 'Explicit Off', previewSubdomain: '' })).json().console;
-  assert.equal(cDisabled.previewSubdomain, null);
-
-  // Explicit conflict against existing console or deployment returns 409; invalid whitespace/reserved returns 400
-  const depTaken = store.put('deployments', { repoId: repoA.id, projectId: projectA.id, userId: owner.id, status: 'stopped', previewSubdomain: 'taken-by-dep' });
-  assert.equal((await api('POST', '/api/consoles', operatorAToken, { repoId: repoA.id, previewSubdomain: 'dev-shell' })).statusCode, 409);
-  assert.equal((await api('POST', '/api/consoles', operatorAToken, { repoId: repoA.id, previewSubdomain: 'taken-by-dep' })).statusCode, 409);
-  assert.equal((await api('POST', '/api/consoles', operatorAToken, { repoId: repoA.id, previewSubdomain: '   ' })).statusCode, 400);
-  assert.equal((await api('POST', '/api/consoles', operatorAToken, { repoId: repoA.id, previewSubdomain: `c-${'a'.repeat(32)}` })).statusCode, 400);
-
-  const previewServer = await withEnv({ RELAY_PREVIEW_PORT: '0' }, async () => {
-    const s = serveDeployments('127.0.0.1');
-    await new Promise<void>((r) => s.once('listening', () => r()));
-    return s;
-  });
+  const createdConsoleIds: string[] = [];
+  let depTakenId: string | undefined;
+  let previewServer: ReturnType<typeof serveDeployments> | undefined;
 
   try {
+    const c1Res = await api('POST', '/api/consoles', operatorAToken, {
+      repoId: repoA.id,
+      customName: 'Debug Box',
+      previewSubdomain: 'dev-shell'
+    });
+    assert.equal(c1Res.statusCode, 200, c1Res.body);
+    const c1 = c1Res.json().console;
+    createdConsoleIds.push(c1.id);
+    assert.equal(c1.previewSubdomain, 'dev-shell');
+
+    const cAuto1Res = await api('POST', '/api/consoles', operatorAToken, { repoId: repoA.id, customName: 'Debug Box' });
+    assert.equal(cAuto1Res.statusCode, 200, cAuto1Res.body);
+    const cAuto1 = cAuto1Res.json().console;
+    createdConsoleIds.push(cAuto1.id);
+    assert.equal(cAuto1.previewSubdomain, 'debug-box');
+
+    const cAutoDupRes = await api('POST', '/api/consoles', operatorAToken, { repoId: repoA.id, customName: 'Debug Box' });
+    assert.equal(cAutoDupRes.statusCode, 200, cAutoDupRes.body);
+    const cAutoDup = cAutoDupRes.json().console;
+    createdConsoleIds.push(cAutoDup.id);
+    assert.equal(cAutoDup.previewSubdomain, null);
+
+    const cDisabledRes = await api('POST', '/api/consoles', operatorAToken, { repoId: repoA.id, customName: 'Explicit Off', previewSubdomain: '' });
+    assert.equal(cDisabledRes.statusCode, 200, cDisabledRes.body);
+    const cDisabled = cDisabledRes.json().console;
+    createdConsoleIds.push(cDisabled.id);
+    assert.equal(cDisabled.previewSubdomain, null);
+
+    // Explicit conflict against existing console or deployment returns 409; invalid whitespace/reserved returns 400
+    const depTaken = store.put('deployments', { repoId: repoA.id, projectId: projectA.id, userId: owner.id, status: 'stopped', previewSubdomain: 'taken-by-dep' });
+    depTakenId = depTaken.id;
+    assert.equal((await api('POST', '/api/consoles', operatorAToken, { repoId: repoA.id, previewSubdomain: 'dev-shell' })).statusCode, 409);
+    assert.equal((await api('POST', '/api/consoles', operatorAToken, { repoId: repoA.id, previewSubdomain: 'taken-by-dep' })).statusCode, 409);
+    assert.equal((await api('POST', '/api/consoles', operatorAToken, { repoId: repoA.id, previewSubdomain: '   ' })).statusCode, 400);
+    assert.equal((await api('POST', '/api/consoles', operatorAToken, { repoId: repoA.id, previewSubdomain: `c-${'a'.repeat(32)}` })).statusCode, 400);
+
+    previewServer = await withEnv({ RELAY_PREVIEW_PORT: '0' }, async () => {
+      const s = serveDeployments('127.0.0.1');
+      await new Promise<void>((r) => s.once('listening', () => r()));
+      return s;
+    });
     const pPort = (previewServer.address() as any).port;
     await withEnv({ ORCHESTRA_BASE_URL: appOrigin, ORCHESTRA_PREVIEW_BASE_URL: `http://localhost:${pPort}` }, async () => {
       const namedHost = `dev-shell.localhost:${pPort}`;
@@ -689,11 +703,8 @@ test('named console previews support auto-derivation, uniqueness, canonical name
       assert.equal(uuidClaim.status, 200);
     });
   } finally {
-    await new Promise<void>((r) => previewServer.close(() => r()));
-    await consolesMod.removeConsole(c1.id);
-    await consolesMod.removeConsole(cAuto1.id);
-    await consolesMod.removeConsole(cAutoDup.id);
-    await consolesMod.removeConsole(cDisabled.id);
-    store.del('deployments', depTaken.id);
+    if (previewServer) await new Promise<void>((r) => previewServer!.close(() => r()));
+    for (const id of createdConsoleIds) await consolesMod.removeConsole(id).catch(() => {});
+    if (depTakenId) store.del('deployments', depTakenId);
   }
 });

@@ -2,7 +2,9 @@ import { Type } from 'typebox';
 import { z } from 'zod';
 import { all, get, admin, audit, waitForStoreCondition } from './store.js';
 import { revision, command } from './git.js';
-import { startDeployment, updateDeployment, stopDeployment } from './deployments.js';
+import { configureDeployment, startDeployment, updateDeployment, stopDeployment } from './deployments.js';
+import { effectivePreviewConfig, resolvePreviewSubdomainForCreate } from './deployment-preview-settings.js';
+import { deploymentLabel, isValidNamedPreviewLabel } from './preview-origin.js';
 import { externalAccess, operationSchema, requestExternalOperation } from './external.js';
 import type { ProjectToolRuntime } from './workspace-project-tool-helpers.js';
 import { zodToTypeBox } from '../shared/tool-schema.js';
@@ -25,6 +27,20 @@ const DEPLOY_WAIT_KINDS = [
   'workspaceScopes',
   'connections'
 ] as const;
+
+function previewOriginForDeployment(d: { id: string; previewSubdomain?: string | null }): string | undefined {
+  const cfg = effectivePreviewConfig();
+  if (cfg.mode !== 'origin') return undefined;
+  if (typeof d.previewSubdomain === 'string' && d.previewSubdomain.length > 0) {
+    if (!isValidNamedPreviewLabel(d.previewSubdomain)) return undefined;
+    return `${cfg.scheme}://${d.previewSubdomain}.${cfg.suffix}`;
+  }
+  try {
+    return `${cfg.scheme}://${deploymentLabel(d.id)}.${cfg.suffix}`;
+  } catch {
+    return undefined;
+  }
+}
 
 export function createProjectDeployTools(rt: ProjectToolRuntime) {
   const {
@@ -53,20 +69,25 @@ export function createProjectDeployTools(rt: ProjectToolRuntime) {
         const dockerDeployments = all('deployments')
           .filter((d) => (isGlobal || d.projectId === session.projectId) && (!a?.repoId || d.repoId === a.repoId))
           .sort((x, y) => String(y.updated || y.created || '').localeCompare(String(x.updated || x.created || '')))
-          .map((d) => ({
-            id: d.id,
-            repoId: d.repoId,
-            branch: d.branch,
-            sha: d.sha,
-            status: d.status,
-            port: d.port,
-            name: d.name,
-            customName: d.customName,
-            url: d.status === 'running' ? `/deployment/${d.id}/open` : undefined,
-            error: d.error,
-            updated: d.updated,
-            created: d.created
-          }));
+          .map((d) => {
+            const previewOrigin = previewOriginForDeployment(d);
+            return {
+              id: d.id,
+              repoId: d.repoId,
+              branch: d.branch,
+              sha: d.sha,
+              status: d.status,
+              port: d.port,
+              name: d.name,
+              customName: d.customName,
+              previewSubdomain: d.previewSubdomain ?? null,
+              ...(previewOrigin ? { previewOrigin } : {}),
+              url: d.status === 'running' ? `/deployment/${d.id}/open` : undefined,
+              error: d.error,
+              updated: d.updated,
+              created: d.created
+            };
+          });
         const externalDeployments = all('externalDeployments')
           .filter((d) => (isGlobal || d.projectId === session.projectId) && (!a?.repoId || d.repoId === a.repoId))
           .map((d) => ({
@@ -99,7 +120,8 @@ export function createProjectDeployTools(rt: ProjectToolRuntime) {
         repoId: Type.Optional(Type.String()),
         branch: Type.Optional(Type.String()),
         lifetimeMinutes: Type.Optional(Type.Number()),
-        customName: Type.Optional(Type.String())
+        customName: Type.Optional(Type.String()),
+        previewSubdomain: Type.Optional(Type.String())
       }),
       async (a) => {
         const { user } = guardFn();
@@ -107,11 +129,15 @@ export function createProjectDeployTools(rt: ProjectToolRuntime) {
         const dep = await startDeployment(repo, undefined, user.id, {
           branch: a?.branch,
           lifetimeMinutes: a?.lifetimeMinutes,
-          customName: a?.customName
+          customName: a?.customName,
+          previewSubdomain: a?.previewSubdomain
         });
         audit(user.id, 'deployment.start', dep.id);
+        const previewOrigin = previewOriginForDeployment(dep);
         return {
           ...dep,
+          previewSubdomain: dep.previewSubdomain ?? null,
+          ...(previewOrigin ? { previewOrigin } : {}),
           url: dep.status === 'running' ? `/deployment/${dep.id}/open` : undefined
         };
       }
@@ -124,7 +150,8 @@ export function createProjectDeployTools(rt: ProjectToolRuntime) {
         branch: Type.Optional(Type.String()),
         forceRestart: Type.Optional(Type.Boolean()),
         lifetimeMinutes: Type.Optional(Type.Number()),
-        customName: Type.Optional(Type.String())
+        customName: Type.Optional(Type.String()),
+        previewSubdomain: Type.Optional(Type.String())
       }),
       async (a) => {
         const { user } = guardFn();
@@ -132,19 +159,39 @@ export function createProjectDeployTools(rt: ProjectToolRuntime) {
         const targetBranch = a.branch?.trim() || d.branch || repo.base || 'main';
         const currentSha = await revision(repo, targetBranch);
         if (!a.forceRestart && d.status === 'running' && d.path && (!a.branch || a.branch === d.branch) && currentSha !== d.sha) {
+          if (a.previewSubdomain !== undefined) {
+            await configureDeployment(d.id, { previewSubdomain: a.previewSubdomain });
+          }
           await updateDeployment(d.id, currentSha);
           const fresh = get('deployments', d.id);
           if (!fresh || fresh.status === 'failed') {
             throw Error(fresh?.error || 'Redeployment failed');
           }
           audit(user.id, 'deployment.redeploy', fresh.id);
+          const previewOrigin = previewOriginForDeployment(fresh);
           return {
             mode: 'updated',
             previousDeploymentId: d.id,
             previousSha: d.sha,
             deployment: fresh,
+            previewSubdomain: fresh.previewSubdomain ?? null,
+            ...(previewOrigin ? { previewOrigin } : {}),
             url: `/deployment/${fresh.id}/open`
           };
+        }
+        const targetPreviewSubdomain =
+          a.previewSubdomain !== undefined
+            ? a.previewSubdomain
+            : d.previewSubdomain !== undefined
+              ? d.previewSubdomain
+              : undefined;
+        const nextCustomName = a.customName ?? d.customName;
+        if (targetPreviewSubdomain !== undefined) {
+          resolvePreviewSubdomainForCreate({
+            previewSubdomain: targetPreviewSubdomain,
+            customName: nextCustomName,
+            exclude: { kind: 'deployment', id: d.id }
+          });
         }
         if (d.status !== 'stopped') {
           await stopDeployment(d.id).catch(() => {});
@@ -152,14 +199,19 @@ export function createProjectDeployTools(rt: ProjectToolRuntime) {
         const created = await startDeployment(repo, d.jobId ? get('jobs', d.jobId) : undefined, user.id, {
           branch: targetBranch,
           lifetimeMinutes: a.lifetimeMinutes ?? d.lifetimeMinutes,
-          customName: a.customName ?? d.customName
+          customName: nextCustomName,
+          previewSubdomain: targetPreviewSubdomain,
+          supersedesDeploymentId: d.id
         });
         audit(user.id, 'deployment.redeploy', created.id);
+        const previewOrigin = previewOriginForDeployment(created);
         return {
           mode: 'restarted',
           previousDeploymentId: d.id,
           previousSha: d.sha,
           deployment: created,
+          previewSubdomain: created.previewSubdomain ?? null,
+          ...(previewOrigin ? { previewOrigin } : {}),
           url: created.status === 'running' ? `/deployment/${created.id}/open` : undefined
         };
       }

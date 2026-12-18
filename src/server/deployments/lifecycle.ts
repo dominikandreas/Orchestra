@@ -1,7 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
-import { all, get, put, del, type Row } from '../store.js';
+import { all, get, put, del, transaction, type Row } from '../store.js';
+import {
+  resolvePreviewSubdomainForCreate,
+  resolvePreviewSubdomainForUpdate,
+  revokePreviewGrantsForTarget,
+  type PreviewTargetRef
+} from '../deployment-preview-settings.js';
+import { httpError } from '../http-error.js';
 import { command, createWorktree, revision, locked, branches, git, onBranchUpdated } from '../git.js';
 import { defaultSandboxImage } from '../sandbox-image.js';
 export const IMAGE_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._/:@-]+$/;
@@ -13,6 +20,9 @@ export type DeploymentOptions = {
   branch?: string;
   lifetimeMinutes?: number;
   customName?: string | null;
+  previewSubdomain?: string | null;
+  dashboardHost?: unknown;
+  supersedesDeploymentId?: string;
 };
 
 type DeploymentClosedListener = (id: string) => void;
@@ -115,6 +125,9 @@ export async function prepareDeploymentStart(
   let branch: string | undefined;
   let lifetimeMinutes = 30;
   let customName: string | undefined;
+  let previewSubdomain: string | null | undefined;
+  let dashboardHost: unknown;
+  let supersedesDeploymentId: string | undefined;
 
   if (typeof branchOrOpts === 'string') {
     branch = branchOrOpts;
@@ -122,7 +135,24 @@ export async function prepareDeploymentStart(
     branch = branchOrOpts.branch;
     if (branchOrOpts.lifetimeMinutes !== undefined) lifetimeMinutes = branchOrOpts.lifetimeMinutes;
     customName = branchOrOpts.customName?.trim() || undefined;
+    previewSubdomain = branchOrOpts.previewSubdomain;
+    dashboardHost = branchOrOpts.dashboardHost;
+    supersedesDeploymentId = branchOrOpts.supersedesDeploymentId;
   }
+
+  const excludeTarget: PreviewTargetRef | undefined = existingId
+    ? { kind: 'deployment', id: existingId }
+    : supersedesDeploymentId
+      ? { kind: 'deployment', id: supersedesDeploymentId }
+      : undefined;
+
+  // Pre-validate explicit subdomain before running git revision checks.
+  resolvePreviewSubdomainForCreate({
+    previewSubdomain,
+    customName,
+    dashboardHost,
+    exclude: excludeTarget
+  });
 
   let targetBranch = branch || (job?.sourceBranch && job.sourceBranch !== 'auto' ? job.sourceBranch : undefined) || repo.base || 'main';
   let targetSha: string | undefined;
@@ -140,19 +170,35 @@ export async function prepareDeploymentStart(
   if (!targetSha) throw Object.assign(Error(`Branch "${targetBranch}" not found in repository`), { statusCode: 400 });
 
   const now = Date.now();
-  const p = put('deployments', {
-    ...(existingId ? { id: existingId } : {}),
-    repoId: repo.id,
-    projectId: repo.projectId,
-    jobId: job?.id,
-    branch: targetBranch,
-    sha: targetSha,
-    userId,
-    status: 'starting',
-    lifetimeMinutes,
-    customName: customName ?? (existingId ? null : undefined),
-    error: null,
-    lastUsed: now
+  const p = transaction(() => {
+    const resolvedSubdomain = resolvePreviewSubdomainForCreate({
+      previewSubdomain,
+      customName,
+      dashboardHost,
+      exclude: excludeTarget
+    });
+    if (supersedesDeploymentId && supersedesDeploymentId !== existingId) {
+      const superseded = get('deployments', supersedesDeploymentId);
+      if (superseded && superseded.previewSubdomain != null) {
+        put('deployments', { id: supersedesDeploymentId, previewSubdomain: null });
+        revokePreviewGrantsForTarget({ kind: 'deployment', id: supersedesDeploymentId });
+      }
+    }
+    return put('deployments', {
+      ...(existingId ? { id: existingId } : {}),
+      repoId: repo.id,
+      projectId: repo.projectId,
+      jobId: job?.id,
+      branch: targetBranch,
+      sha: targetSha,
+      userId,
+      status: 'starting',
+      lifetimeMinutes,
+      customName: customName ?? (existingId ? null : undefined),
+      previewSubdomain: resolvedSubdomain,
+      error: null,
+      lastUsed: now
+    });
   });
   recordDeploymentLastUsed(p.id, now);
 
@@ -318,7 +364,8 @@ export async function prepareDeploymentRestart(id: string) {
     {
       branch: p.branch,
       lifetimeMinutes: p.lifetimeMinutes,
-      customName: p.customName ?? undefined
+      customName: p.customName ?? undefined,
+      previewSubdomain: p.previewSubdomain ?? null
     },
     p.id
   );
@@ -336,18 +383,22 @@ export async function restartDeployment(id: string) {
   );
 }
 
-export async function configureDeployment(id: string, config: { branch?: string; lifetimeMinutes?: number; customName?: string | null }) {
+export async function configureDeployment(
+  id: string,
+  config: { branch?: string; lifetimeMinutes?: number; customName?: string | null; previewSubdomain?: string | null },
+  opts?: { dashboardHost?: unknown }
+) {
   const d = get('deployments', id);
-  if (!d) throw Error('Deployment not found');
+  if (!d) throw httpError(404, 'Deployment not found');
   const repo = get('repos', d.repoId);
   if (!repo) throw Error('Repository not found');
 
-  const patch: { id: string } & Record<string, any> = { id: d.id };
-  if (config.lifetimeMinutes !== undefined) {
-    patch.lifetimeMinutes = config.lifetimeMinutes;
-  }
-  if (config.customName !== undefined) {
-    patch.customName = config.customName ? config.customName.trim() || null : null;
+  if (config.previewSubdomain !== undefined) {
+    resolvePreviewSubdomainForUpdate({
+      previewSubdomain: config.previewSubdomain,
+      dashboardHost: opts?.dashboardHost,
+      self: { kind: 'deployment', id: d.id }
+    });
   }
 
   let branchChanged = false;
@@ -355,18 +406,45 @@ export async function configureDeployment(id: string, config: { branch?: string;
   if (config.branch && config.branch !== d.branch) {
     targetSha = await revision(repo, config.branch).catch(() => undefined);
     if (!targetSha) throw Error(`Branch "${config.branch}" not found in repository`);
-    patch.branch = config.branch;
     branchChanged = true;
-    // Do not pre-overwrite d.sha when updateDeployment will run and compare SHAs.
-    if (d.status !== 'running' || !d.path) {
-      patch.sha = targetSha;
-    }
   }
 
-  put('deployments', patch);
+  const shouldUpdateRunning = transaction(() => {
+    const fresh = get('deployments', id);
+    if (!fresh) throw httpError(404, 'Deployment not found');
 
-  if (branchChanged && d.status === 'running' && d.path) {
-    void updateDeployment(d.id, targetSha).catch(() => {});
+    const patch: { id: string } & Record<string, any> = { id: fresh.id };
+    if (config.lifetimeMinutes !== undefined) {
+      patch.lifetimeMinutes = config.lifetimeMinutes;
+    }
+    if (config.customName !== undefined) {
+      patch.customName = config.customName ? config.customName.trim() || null : null;
+    }
+    if (config.previewSubdomain !== undefined) {
+      const resolvedSubdomain = resolvePreviewSubdomainForUpdate({
+        previewSubdomain: config.previewSubdomain,
+        dashboardHost: opts?.dashboardHost,
+        self: { kind: 'deployment', id: fresh.id }
+      });
+      patch.previewSubdomain = resolvedSubdomain;
+      if ((fresh.previewSubdomain ?? null) !== resolvedSubdomain) {
+        revokePreviewGrantsForTarget({ kind: 'deployment', id: fresh.id });
+      }
+    }
+    const willUpdateRunning = branchChanged && fresh.status === 'running' && Boolean(fresh.path);
+    if (branchChanged && targetSha) {
+      patch.branch = config.branch;
+      // Do not pre-overwrite d.sha when updateDeployment will run and compare SHAs.
+      if (!willUpdateRunning) {
+        patch.sha = targetSha;
+      }
+    }
+    put('deployments', patch);
+    return willUpdateRunning;
+  });
+
+  if (shouldUpdateRunning && targetSha) {
+    void updateDeployment(id, targetSha).catch(() => {});
   }
 
   return get('deployments', id);

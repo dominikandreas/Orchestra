@@ -1,9 +1,14 @@
 import { dashboardListenerPort, previewListenerPort, tlsCertPath } from './env.js';
 import {
-  consoleIdFromLabel, deploymentIdFromLabel, parsePreviewBaseOrigin, previewOriginConfig,
+  PREVIEW_SUBDOMAIN_LABEL_RE,
+  parsePreviewBaseOrigin,
+  previewOriginConfig,
+  slugifyPreviewSubdomain,
+  validatePreviewSubdomain,
   type PreviewOriginConfig
 } from './preview-origin.js';
-import { audit, del, get, put, token, transaction } from './store.js';
+import { all, audit, del, get, put, token, transaction } from './store.js';
+import type { ApiPreviewOrigin } from '../shared/api-types.js';
 import type { DeploymentPreviewSettings } from '../shared/deployment-preview-settings.js';
 
 const SETTINGS_ID = 'deploymentPreviews';
@@ -32,11 +37,113 @@ function effectivePort(url: URL): number {
 function collidesWithDashboard(cfg: IsolatedConfig, candidate: URL): boolean {
   const hostname = candidate.hostname.replace(/\.$/, '');
   const dot = hostname.indexOf('.');
-  const label = hostname.slice(0, dot);
-  // A generated hostname is unsafe even on a different port: cookies are not port-scoped.
+  const label = dot > 0 ? hostname.slice(0, dot) : '';
+  // A generated or named preview hostname is unsafe even on a different port: cookies are not port-scoped.
   return (hostname === cfg.hostname && effectivePort(candidate) === (cfg.port ?? (cfg.secure ? 443 : 80))) ||
-    (dot > 0 && hostname.slice(dot + 1) === cfg.hostname &&
-      Boolean(deploymentIdFromLabel(label) || consoleIdFromLabel(label)));
+    (dot > 0 && hostname.slice(dot + 1) === cfg.hostname && PREVIEW_SUBDOMAIN_LABEL_RE.test(label));
+}
+
+export type PreviewTargetRef = { kind: 'deployment' | 'console'; id: string };
+
+/** Safe public preview-origin metadata exposed in /api/state without leaking invalid errors or secrets. */
+export function getPublicPreviewOrigin(host?: unknown): ApiPreviewOrigin {
+  const cfg = effectivePreviewConfig(host !== undefined ? { host } : undefined);
+  if (cfg.mode === 'origin') {
+    return { mode: 'origin', baseOrigin: cfg.baseOrigin, suffix: cfg.suffix, scheme: cfg.scheme };
+  }
+  return { mode: cfg.mode };
+}
+
+function previewBaseHostname(): string | undefined {
+  const stored = get('system', SETTINGS_ID);
+  if (stored?.mode === 'fixed') return undefined;
+  if (stored?.mode !== undefined && stored.mode !== 'origin') return undefined;
+  const cfg = stored ? parsePreviewBaseOrigin(stored.baseOrigin) : previewOriginConfig();
+  return cfg.mode === 'origin' ? cfg.hostname : undefined;
+}
+
+export function previewSubdomainCollidesWithDashboard(label: string, dashboardHost?: unknown): boolean {
+  const baseHostname = previewBaseHostname();
+  if (!baseHostname) return false;
+  const candidateHost = `${label}.${baseHostname}`;
+  const configured = process.env.ORCHESTRA_BASE_URL || process.env.RELAY_BASE_URL;
+  const dashboard = configured ? parseDashboardUrl(configured) : undefined;
+  if (dashboard && dashboard.hostname.replace(/\.$/, '').toLowerCase() === candidateHost) {
+    return true;
+  }
+  if (typeof dashboardHost === 'string' && HOST_HEADER.test(dashboardHost)) {
+    const reqOrigin = parseDashboardUrl(`http://${dashboardHost}`);
+    if (reqOrigin && reqOrigin.hostname.replace(/\.$/, '').toLowerCase() === candidateHost) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function isPreviewSubdomainTaken(label: string, exclude?: PreviewTargetRef): boolean {
+  for (const d of all('deployments')) {
+    if (exclude?.kind === 'deployment' && d.id === exclude.id) continue;
+    if (d.previewSubdomain === label) return true;
+  }
+  for (const c of all('consoles')) {
+    if (exclude?.kind === 'console' && c.id === exclude.id) continue;
+    if (c.previewSubdomain === label) return true;
+  }
+  return false;
+}
+
+export function resolvePreviewSubdomainForCreate(params: {
+  previewSubdomain?: string | null;
+  customName?: string | null;
+  dashboardHost?: unknown;
+  exclude?: PreviewTargetRef;
+}): string | null {
+  if (params.previewSubdomain !== undefined) {
+    const check = validatePreviewSubdomain(params.previewSubdomain);
+    if (!check.ok) throw Object.assign(Error(check.error), { statusCode: 400 });
+    if (check.value === null) return null;
+    if (previewSubdomainCollidesWithDashboard(check.value, params.dashboardHost)) {
+      throw Object.assign(Error('Preview subdomain collides with the dashboard hostname.'), { statusCode: 400 });
+    }
+    if (isPreviewSubdomainTaken(check.value, params.exclude)) {
+      throw Object.assign(Error(`Preview subdomain "${check.value}" is already in use.`), { statusCode: 409 });
+    }
+    return check.value;
+  }
+  const slug = slugifyPreviewSubdomain(params.customName);
+  if (!slug) return null;
+  if (previewSubdomainCollidesWithDashboard(slug, params.dashboardHost)) return null;
+  if (isPreviewSubdomainTaken(slug, params.exclude)) return null;
+  return slug;
+}
+
+export function resolvePreviewSubdomainForUpdate(params: {
+  previewSubdomain: string | null;
+  dashboardHost?: unknown;
+  self: PreviewTargetRef;
+}): string | null {
+  const check = validatePreviewSubdomain(params.previewSubdomain);
+  if (!check.ok) throw Object.assign(Error(check.error), { statusCode: 400 });
+  if (check.value === null) return null;
+  if (previewSubdomainCollidesWithDashboard(check.value, params.dashboardHost)) {
+    throw Object.assign(Error('Preview subdomain collides with the dashboard hostname.'), { statusCode: 400 });
+  }
+  if (isPreviewSubdomainTaken(check.value, params.self)) {
+    throw Object.assign(Error(`Preview subdomain "${check.value}" is already in use.`), { statusCode: 409 });
+  }
+  return check.value;
+}
+
+export function revokePreviewGrantsForTarget(target: PreviewTargetRef): void {
+  for (const g of all('previewGrants')) {
+    if (target.kind === 'console') {
+      if (g.consoleId === target.id && !g.deploymentId && !g.previewId) {
+        del('previewGrants', g.id);
+      }
+    } else if ((g.deploymentId === target.id || g.previewId === target.id) && !g.consoleId) {
+      del('previewGrants', g.id);
+    }
+  }
 }
 
 function dashboardSeparationError(cfg: IsolatedConfig, request?: { host: unknown }): string | undefined {

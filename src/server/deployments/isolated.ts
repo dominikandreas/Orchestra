@@ -15,6 +15,7 @@ import {
   isolatedSessionCookie,
   isolatedWebSocketOriginValid,
   resolvePreviewHost,
+  type NamedPreviewTarget,
   type PreviewOriginConfig,
   type ResolvedPreviewHost
 } from '../preview-origin.js';
@@ -31,6 +32,19 @@ type IsolatedConfig = Extract<PreviewOriginConfig, { mode: 'origin' }>;
 type IsolatedHost = Extract<ResolvedPreviewHost, { kind: 'deployment' | 'console' }>;
 type DeploymentProxy = ReturnType<typeof createDeploymentProxy>;
 
+function resolveNamedTarget(label: string): NamedPreviewTarget | undefined {
+  const dep = all('deployments').find((d) => d.previewSubdomain === label);
+  if (dep) return { kind: 'deployment', id: dep.id };
+  const con = all('consoles').find((c) => c.previewSubdomain === label);
+  if (con) return { kind: 'console', id: con.id };
+  return undefined;
+}
+
+function isCanonicalHostForRecord(h: IsolatedHost, record: Row): boolean {
+  if (h.isUuidLabel) return !record.previewSubdomain;
+  return record.previewSubdomain === h.label;
+}
+
 /**
  * Session authorization for a deployment or console origin. Only the fresh-namespace cookie
  * for this exact label is considered; legacy relay_* cookies, Authorization headers and
@@ -42,7 +56,7 @@ function authorizeIsolatedRequest(req: http.IncomingMessage, cfg: IsolatedConfig
 
   if (h.kind === 'console') {
     const c = get('consoles', h.id);
-    if (!c || c.status !== 'running' || typeof c.port !== 'number' || c.port <= 0) return null;
+    if (!c || c.status !== 'running' || typeof c.port !== 'number' || c.port <= 0 || !isCanonicalHostForRecord(h, c)) return null;
     const grants = all('previewGrants');
     const now = Date.now();
     for (const secret of secrets) {
@@ -66,7 +80,7 @@ function authorizeIsolatedRequest(req: http.IncomingMessage, cfg: IsolatedConfig
   }
 
   const p = get('deployments', h.id);
-  if (!p || p.status !== 'running') return null;
+  if (!p || p.status !== 'running' || !isCanonicalHostForRecord(h, p)) return null;
   const grants = all('previewGrants');
   const now = Date.now();
   for (const secret of secrets) {
@@ -110,6 +124,7 @@ function claimIsolatedGrant(cfg: IsolatedConfig, h: IsolatedHost, rawToken: stri
         c.status !== 'running' ||
         typeof c.port !== 'number' ||
         c.port <= 0 ||
+        !isCanonicalHostForRecord(h, c) ||
         !isAuthorizedForConsoleUser(get('users', g.userId), c)
       ) {
         return null;
@@ -130,7 +145,7 @@ function claimIsolatedGrant(cfg: IsolatedConfig, h: IsolatedHost, rawToken: stri
     );
     if (!g) return null;
     const p = get('deployments', h.id);
-    if (!p || p.status !== 'running' || !isAuthorizedForDeploymentUser(get('users', g.userId), p)) return null;
+    if (!p || p.status !== 'running' || !isCanonicalHostForRecord(h, p) || !isAuthorizedForDeploymentUser(get('users', g.userId), p)) return null;
     const sessionSecret = token();
     put('previewGrants', { ...g, hash: hash(sessionSecret), claimed: true, expires: Date.now() + 8 * 3600000 });
     return sessionSecret;
@@ -154,7 +169,7 @@ async function handleIsolatedRequest(
   proxy: DeploymentProxy,
   cfg: IsolatedConfig
 ) {
-  const h = resolvePreviewHost(req.headers.host, cfg);
+  const h = resolvePreviewHost(req.headers.host, cfg, resolveNamedTarget);
   if (h.kind === 'base') {
     sendIsolatedError(res, 421, 'No deployment is served from this host.');
     return;
@@ -170,6 +185,10 @@ async function handleIsolatedRequest(
   const existing = get(h.kind === 'console' ? 'consoles' : 'deployments', h.id);
   if (!existing) {
     sendIsolatedError(res, 404, h.kind === 'console' ? 'Console not found' : 'Deployment not found');
+    return;
+  }
+  if (!isCanonicalHostForRecord(h, existing)) {
+    sendIsolatedError(res, 421, 'This preview must be accessed from its configured named origin.');
     return;
   }
   const pathname = (req.url || '/').split(/[?#]/)[0];
@@ -234,7 +253,7 @@ function handleIsolatedUpgrade(
   proxy: DeploymentProxy,
   cfg: IsolatedConfig
 ) {
-  const h = resolvePreviewHost(req.headers.host, cfg);
+  const h = resolvePreviewHost(req.headers.host, cfg, resolveNamedTarget);
   if ((h.kind !== 'deployment' && h.kind !== 'console') || !isolatedWebSocketOriginValid(req, h.origin)) {
     socket.destroy();
     return;

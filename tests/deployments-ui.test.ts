@@ -449,3 +449,251 @@ test('RepositoriesPage renders Deploy action on ready repositories and opens New
     env.close();
   }
 });
+
+test('NewDeploymentModal, ConfigureDeploymentModal, DeploymentsPage, and ProjectWorkspace support named preview subdomains and hints', async () => {
+  const env = createJsdomEnv({ url: 'http://localhost/deployments' });
+  const { dom } = env;
+  const { register } = await import('node:module');
+  const { createRoot } = await import('react-dom/client');
+  const { WorkspaceContext } = await import('../src/web/ui.js');
+  const { clearApiCache } = await import('../src/web/lib.js');
+  const { NewDeploymentModal, ConfigureDeploymentModal, DeploymentsPage } = await import('../src/web/pages.js');
+  const { setControlValue } = await import('./helpers/jsdom-react.js');
+
+  const origFetch = globalThis.fetch;
+  const calls: Array<{ url: string; method: string; body?: any }> = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = (init?.method || 'GET').toUpperCase();
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    calls.push({ url, method, body });
+    if (url.endsWith('/inspect')) {
+      return new Response(JSON.stringify({ branches: ['main', 'staging-ui'] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      });
+    }
+    if (url === '/api/deployments' && method === 'POST') {
+      return new Response(JSON.stringify({ ok: true, deployment: { id: 'dep-new', status: 'starting', ...body } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      });
+    }
+    if (url.startsWith('/api/deployments/') && method === 'PATCH') {
+      return new Response(JSON.stringify({ id: 'dep-1', ...body }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      });
+    }
+    if (url.startsWith('/api/workspace/projects/')) {
+      return new Response(JSON.stringify({ sessions: [], scopes: [], agents: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      });
+    }
+    if (url.includes('/knowledge?includeContent=false')) {
+      return new Response(JSON.stringify({ files: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      });
+    }
+    return new Response(JSON.stringify({}), {
+      status: 200,
+      headers: { 'content-type': 'application/json' }
+    });
+  }) as typeof fetch;
+
+  const host = document.getElementById('root')!;
+  const root = createRoot(host);
+  const previewOrigin = {
+    mode: 'origin',
+    baseOrigin: 'https://preview.example.com',
+    suffix: 'preview.example.com',
+    scheme: 'https'
+  };
+  const readyRepo = {
+    id: 'r1',
+    name: 'web-client',
+    projectId: 'p1',
+    status: 'ready',
+    base: 'main',
+    previewCommand: 'npm run dev',
+    port: 3000
+  };
+
+  try {
+    clearApiCache();
+
+    // 1. NewDeploymentModal: placeholder[*="staging"] stays unique, live previewOrigin hint updates, submits normalized previewSubdomain
+    await act(async () => {
+      root.render(
+        React.createElement(
+          WorkspaceContext.Provider,
+          {
+            value: makeWorkspaceValue({
+              state: {
+                ...makeWorkspaceValue().state,
+                repos: [readyRepo],
+                previewOrigin
+              }
+            })
+          },
+          React.createElement(NewDeploymentModal, { key: 'named-new', defaultRepoId: 'r1', onClose: () => {} })
+        )
+      );
+    });
+
+    const stagingMatches = host.querySelectorAll('input[placeholder*="staging"]');
+    assert.equal(stagingMatches.length, 1);
+    const customInput = stagingMatches[0] as HTMLInputElement;
+    const subdomainInput = host.querySelector('input[aria-label="Preview subdomain"]') as HTMLInputElement;
+    assert.ok(subdomainInput);
+
+    await act(async () => {
+      setControlValue(dom, customInput, 'Staging UI', 'both');
+    });
+    assert.match(host.textContent!, /https:\/\/staging-ui\.preview\.example\.com/);
+
+    await act(async () => {
+      setControlValue(dom, subdomainInput, 'Prod-Web', 'both');
+    });
+    assert.match(host.textContent!, /Preview URL: https:\/\/prod-web\.preview\.example\.com/);
+
+    const startBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Start deployment')) as HTMLButtonElement;
+    await act(async () => {
+      startBtn.click();
+    });
+    const postCall = calls.find(c => c.url === '/api/deployments' && c.method === 'POST')!;
+    assert.deepEqual(postCall.body, {
+      repoId: 'r1',
+      branch: 'main',
+      customName: 'Staging UI',
+      previewSubdomain: 'prod-web',
+      lifetimeMinutes: 30
+    });
+
+    // 2. ConfigureDeploymentModal: omits previewSubdomain when untouched, sends updated value, and sends null when cleared
+    const namedDep = {
+      id: 'dep-1',
+      repoId: 'r1',
+      projectId: 'p1',
+      status: 'running',
+      branch: 'main',
+      customName: 'Prod',
+      previewSubdomain: 'prod-web',
+      lifetimeMinutes: 30,
+      created: '2026-12-09T10:00:00Z'
+    };
+    await act(async () => {
+      root.render(
+        React.createElement(
+          WorkspaceContext.Provider,
+          {
+            value: makeWorkspaceValue({
+              state: { ...makeWorkspaceValue().state, repos: [readyRepo], previewOrigin }
+            })
+          },
+          React.createElement(ConfigureDeploymentModal, { key: 'cfg-untouched', deployment: namedDep, onClose: () => {} })
+        )
+      );
+    });
+    assert.match(host.textContent!, /prod-web\.preview\.example\.com/);
+    const saveUntouched = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Save changes')) as HTMLButtonElement;
+    await act(async () => {
+      saveUntouched.click();
+    });
+    const patchUntouched = calls.filter(c => c.url === '/api/deployments/dep-1' && c.method === 'PATCH').at(-1)!;
+    assert.equal('previewSubdomain' in patchUntouched.body, false);
+
+    const cfgInput = host.querySelector('input[aria-label="Preview subdomain"]') as HTMLInputElement;
+    await act(async () => {
+      setControlValue(dom, cfgInput, '', 'both');
+    });
+    await act(async () => {
+      saveUntouched.click();
+    });
+    const patchCleared = calls.filter(c => c.url === '/api/deployments/dep-1' && c.method === 'PATCH').at(-1)!;
+    assert.equal(patchCleared.body.previewSubdomain, null);
+
+    // 3. DeploymentsPage shows named preview host badge and filters by previewSubdomain / host
+    const depNamed = {
+      id: 'd-named',
+      repoId: 'r1',
+      projectId: 'p1',
+      status: 'running',
+      branch: 'main',
+      previewSubdomain: 'canary-edge',
+      created: '2026-12-09T10:00:00Z'
+    };
+    const depPlain = {
+      id: 'd-plain',
+      repoId: 'r1',
+      projectId: 'p1',
+      status: 'running',
+      branch: 'feature-x',
+      created: '2026-12-09T10:00:00Z'
+    };
+    await act(async () => {
+      root.render(
+        React.createElement(
+          WorkspaceContext.Provider,
+          {
+            value: makeWorkspaceValue({
+              state: {
+                ...makeWorkspaceValue().state,
+                repos: [readyRepo],
+                deployments: [depNamed, depPlain],
+                previewOrigin
+              }
+            })
+          },
+          React.createElement(DeploymentsPage)
+        )
+      );
+    });
+    assert.match(host.textContent!, /canary-edge\.preview\.example\.com/);
+
+    const filterInput = host.querySelector('input[placeholder="Filter deployments…"]') as HTMLInputElement;
+    await act(async () => {
+      setControlValue(dom, filterInput, 'canary-edge.preview', 'both');
+    });
+    assert.match(host.textContent!, /canary-edge\.preview\.example\.com/);
+    assert.doesNotMatch(host.textContent!, /feature-x/);
+
+    // 4. ProjectWorkspace Live Deployments sidebar shows d.customName || d.previewSubdomain || d.branch
+    register(
+      'data:text/javascript,' +
+        encodeURIComponent(
+          'export async function load(url, context, nextLoad) { if (url.endsWith(".css")) return { format: "module", shortCircuit: true, source: "" }; return nextLoad(url, context); }'
+        )
+    );
+    const { ProjectWorkspace } = await import('../src/web/project-workspace.js');
+    await act(async () => {
+      root.render(
+        React.createElement(
+          WorkspaceContext.Provider,
+          {
+            value: makeWorkspaceValue({
+              state: {
+                ...makeWorkspaceValue().state,
+                repos: [readyRepo],
+                deployments: [depNamed, depPlain],
+                consoles: [],
+                previewOrigin
+              }
+            })
+          },
+          React.createElement(ProjectWorkspace, { projectIdOverride: 'p1' })
+        )
+      );
+      await new Promise(r => setTimeout(r, 20));
+    });
+    const sidebarNames = [...host.querySelectorAll('.pw-context-name')].map(el => el.textContent);
+    assert.ok(sidebarNames.includes('canary-edge'), `Expected canary-edge in sidebar names: ${JSON.stringify(sidebarNames)}`);
+    assert.ok(sidebarNames.includes('feature-x'), `Expected feature-x in sidebar names: ${JSON.stringify(sidebarNames)}`);
+  } finally {
+    globalThis.fetch = origFetch;
+    await act(async () => root.unmount());
+    env.close();
+  }
+});

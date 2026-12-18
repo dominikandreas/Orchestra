@@ -72,6 +72,7 @@ const { default: crypto } = await import('node:crypto');
 const store = await import('../../src/server/store.ts');
 const { createApp } = await import('../../src/server/app.ts');
 const { deploymentLink, serveDeployments } = await import('../../src/server/deployments.ts');
+const { deploymentLabel } = await import('../../src/server/preview-origin.ts');
 
 let failures = 0;
 let checks = 0;
@@ -130,6 +131,8 @@ const project = store.put('projects', { name: 'Browser Isolation Project' });
 const repo = store.put('repos', { name: 'browser-repo', projectId: project.id, base: 'main', port: upA.port });
 const depA = store.put('deployments', { repoId: repo.id, projectId: project.id, userId: user.id, status: 'running', port: upA.port, name: 'hostile-a' });
 const depB = store.put('deployments', { repoId: repo.id, projectId: project.id, userId: user.id, status: 'running', port: upB.port, name: 'hostile-b' });
+const namedA = store.put('deployments', { repoId: repo.id, projectId: project.id, userId: user.id, status: 'running', port: upA.port, name: 'named-a', previewSubdomain: 'named-a' });
+const namedB = store.put('deployments', { repoId: repo.id, projectId: project.id, userId: user.id, status: 'running', port: upB.port, name: 'named-b', previewSubdomain: 'named-b' });
 
 // Dashboard app on a real port + preview server on a fixed free port.
 const app = await createApp();
@@ -150,6 +153,11 @@ const originB = new URL(linkB).origin;
 console.log(`dashboard ${dashboardOrigin}\noriginA ${originA}\noriginB ${originB}`);
 check(new URL(linkA).hostname.endsWith('.preview.localhost') && new URL(linkB).hostname.endsWith('.preview.localhost'), 'per-deployment origins issued');
 check(new URL(linkA).hostname !== new URL(linkB).hostname, 'deployments get distinct origins');
+const linkNamedA = deploymentLink(namedA, user.id);
+const linkNamedB = deploymentLink(namedB, user.id);
+const originNamedA = new URL(linkNamedA).origin;
+const originNamedB = new URL(linkNamedB).origin;
+check(new URL(linkNamedA).hostname === 'named-a.preview.localhost' && new URL(linkNamedB).hostname === 'named-b.preview.localhost', 'named deployments get named preview origins');
 
 // ---- launch Chrome ----------------------------------------------------------
 function launchChrome(debugPort) {
@@ -258,7 +266,7 @@ async function evaluate(session, expression) {
   return r.result?.value;
 }
 
-let tabA, tabB;
+let tabA, tabB, tabNamedA, tabNamedB;
 try {
   tabA = await newTab(linkA);
   tabB = await newTab(linkB);
@@ -301,9 +309,36 @@ try {
   check(wrongHost === 404 || wrongHost === 421, 'unknown preview host refused', String(wrongHost));
   const base = await fetch(`http://127.0.0.1:${previewPort}/`, { headers: { Host: `preview.localhost:${previewPort}` } }).then((r) => r.status).catch(() => -1);
   check(base === 421, 'bare preview base serves nothing', String(base));
+
+  // 9. Named preview origins work in Chrome while staying isolated from sibling named/UUID origins and enforcing canonical 421 on UUID host.
+  tabNamedA = await newTab(linkNamedA);
+  tabNamedB = await newTab(linkNamedB);
+  const namedOwn = await evaluate(tabNamedA, `(async () => { const r = await fetch('/api/whoami', { credentials: 'include' }); return { status: r.status, body: await r.text() }; })()`);
+  check(namedOwn.status === 200 && String(namedOwn.body).includes('"deploy":"a"'), 'named preview origin serves authorized tab', JSON.stringify(namedOwn).slice(0, 200));
+
+  const namedCross = await evaluate(tabNamedA, `(async () => { try { const r = await fetch(${JSON.stringify(originNamedB + '/api/secret')}, { credentials: 'include' }); const t = await r.text(); return { status: r.status, leaked: t.includes(${JSON.stringify(sentinelB)}) }; } catch (e) { return { status: 'blocked', leaked: false }; } })()`);
+  check(namedCross.leaked === false, 'named preview A cannot read named preview B over fetch', JSON.stringify(namedCross).slice(0, 200));
+
+  const namedWs = await evaluate(tabNamedA, `(async () => { const u = ${JSON.stringify(originNamedB.replace(/^http/, 'ws') + '/socket')}; return await new Promise((res) => { let done = false; const finish = (v) => { if (!done) { done = true; res(v); } }; try { const s = new WebSocket(u); const t = setTimeout(() => { try { s.close(); } catch {} finish({ opened: false }); }, 8000); s.onopen = () => { clearTimeout(t); try { s.close(); } catch {} finish({ opened: true }); }; s.onerror = () => { clearTimeout(t); finish({ opened: false }); }; s.onclose = () => { clearTimeout(t); finish({ opened: false }); }; } catch (e) { finish({ opened: false }); } }); })()`);
+  check(namedWs.opened === false, 'cross-named-preview WebSocket does not open', JSON.stringify(namedWs));
+
+  await evaluate(tabNamedA, `localStorage.setItem('namedTab', 'named-A')`);
+  const namedStorage = await evaluate(tabNamedB, `localStorage.getItem('namedTab')`);
+  check(namedStorage === null, 'localStorage is partitioned between named preview origins', String(namedStorage));
+
+  const namedCookies = await tabNamedA.send('Network.getCookies');
+  const namedSession = (namedCookies.cookies || []).filter((c) => c.name === 'orch_pv2_named-a');
+  check(namedSession.length > 0 && namedSession.every((c) => c.domain.includes('named-a.preview.localhost')), 'named grant cookie is scoped to named host', JSON.stringify(namedSession.map((c) => c.domain + c.name)));
+
+  const canonicalUuidStatus = await fetch(`http://127.0.0.1:${previewPort}/`, { headers: { Host: `${deploymentLabel(namedA.id)}.preview.localhost:${previewPort}` } }).then((r) => r.status).catch(() => -1);
+  check(canonicalUuidStatus === 421, 'UUID host for named deployment returns 421', String(canonicalUuidStatus));
+  const unknownNamedStatus = await fetch(`http://127.0.0.1:${previewPort}/`, { headers: { Host: `no-such-app.preview.localhost:${previewPort}` } }).then((r) => r.status).catch(() => -1);
+  check(unknownNamedStatus === 421, 'unknown named preview host returns 421', String(unknownNamedStatus));
 } finally {
   try { tabA?.close(); } catch {}
   try { tabB?.close(); } catch {}
+  try { tabNamedA?.close(); } catch {}
+  try { tabNamedB?.close(); } catch {}
   try { await stopChrome(chromeProc); } catch {}
   await app.close();
   await new Promise((res) => previewServer.close(() => res()));

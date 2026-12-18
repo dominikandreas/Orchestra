@@ -15,7 +15,7 @@ function describeEffective({ effective }: DeploymentPreviewSettings): string {
 }
 
 export function DeploymentPreviewSettingsPanel() {
-  const { notify } = useWorkspace();
+  const { notify, refresh } = useWorkspace();
   const [settings, setSettings] = useState<DeploymentPreviewSettings | null>(null);
   const [value, setValue] = useState('');
   const [mode, setMode] = useState<'origin' | 'fixed'>('origin');
@@ -45,6 +45,7 @@ export function DeploymentPreviewSettingsPanel() {
     setError('');
     try {
       apply(await api(PATH, 'PUT', { baseOrigin, mode }));
+      await refresh().catch(() => {});
       notify(baseOrigin === null ? 'Deployment preview override cleared.' : 'Deployment preview origin saved.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not update the deployment preview setting.');

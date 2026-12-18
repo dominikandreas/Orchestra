@@ -88,6 +88,7 @@ export interface ApiConsole extends ApiRow {
   branch?: string;
   sha?: string;
   customName?: string | null;
+  previewSubdomain?: string | null;
   name?: string;
   path?: string;
   image?: string;
@@ -104,15 +105,26 @@ export interface ApiConsole extends ApiRow {
 }
 
 export interface ApiDeployment extends ApiRow {
+  projectId?: string;
   repoId?: string;
   changeId?: string;
   jobId?: string;
+  branch?: string;
+  sha?: string;
+  customName?: string | null;
+  previewSubdomain?: string | null;
+  port?: number;
+  lifetimeMinutes?: number;
   status?: string;
   url?: string;
   error?: string;
   lastUsed?: number;
   [key: string]: unknown;
 }
+
+export type ApiPreviewOrigin =
+  | { mode: 'origin'; baseOrigin: string; suffix: string; scheme: 'http' | 'https' }
+  | { mode: 'fixed' | 'invalid' | 'unconfigured' };
 
 export interface ApiSession extends ApiRow {
   projectId?: string;

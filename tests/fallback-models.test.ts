@@ -1,4 +1,4 @@
-import { test, beforeAll, afterAll } from 'bun:test';
+import { test, beforeAll, afterAll, spyOn } from 'bun:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { createServer, type Server } from 'node:http';
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai';
 import type { WorkerFailureDetail } from '../src/server/fallback-error-classifier.js';
+import { startOpenAISseMock, type OpenAISseMock } from './helpers/openai-sse-mock.js';
 
 const root = await mkdtemp(join(tmpdir(), 'orchestra-fallback-models-'));
 process.env.RELAY_DATA_DIR = join(root, 'data');
@@ -31,9 +32,11 @@ const {
 } = await import('../src/shared/fallback-models.js');
 const { updateRepositorySettings } = await import('../src/server/repo-settings.js');
 const { summarizeJob, summarizeJobDetail } = await import('../src/server/protocol.js');
-const { pickNextEligibleFallback, resolveFallbackThinkingLevel, forkJob } = await import('../src/server/jobs/execute.js');
+const { pickNextEligibleFallback, resolveFallbackThinkingLevel, forkJob, runJob } = await import('../src/server/jobs/execute.js');
 const { resumeInterruptedJobs } = await import('../src/server/jobs/scheduler.js');
-const { grantJobCapability, revokeJobCapability, verifyJobCapability } = await import('../src/server/owner-caps.js');
+const ownerCaps = await import('../src/server/owner-caps.js');
+const { grantJobCapability, revokeJobCapability, verifyJobCapability } = ownerCaps;
+const { ownerCall, ownerSocketPath } = await import('../src/server/owner-client.js');
 
 let app: any;
 let adminUser: any;
@@ -293,6 +296,16 @@ test('classifyFallbackError accepts rate, quota, resource_exhausted, and TPM/RPM
       detail: { source: 'provider_decision', phase: 'decision', fromProvider: true, statusCode: 429, message: 'HTTP 429 Too Many Requests' },
       code: 'rate_limit',
       phase: 'decision'
+    },
+    {
+      detail: { source: 'provider', phase: 'prompt', fromProvider: true, message: '429 status code (no body)' },
+      code: 'rate_limit',
+      phase: 'prompt'
+    },
+    {
+      detail: { source: 'provider', phase: 'prompt', fromProvider: true, message: '429 Resource has been exhausted' },
+      code: 'resource_exhausted',
+      phase: 'prompt'
     }
   ];
 
@@ -336,6 +349,15 @@ test('classifyFallbackError fails closed on missing detail, non-provider sources
     }),
     { eligible: false }
   );
+
+  // Arbitrary numbers containing 429 must not trigger fallback
+  for (const message of ['error 1429 occurred', 'processed 429 items']) {
+    assert.deepEqual(
+      classifyFallbackError({ source: 'provider', phase: 'prompt', fromProvider: true, message }),
+      { eligible: false },
+      `unexpected eligible for ${message}`
+    );
+  }
 
   // Explicit exclusions for provider errors
   const rejectedProviderCases: WorkerFailureDetail[] = [
@@ -759,6 +781,7 @@ test('forkJob resets fallback history; manual resume & PATCH clear resumePhase w
     initialModel: 'model-a1',
     fallbackAttempts: attempts,
     resumePhase: 'decision',
+    result: 'Prior prompt output',
     promptPersisted: true,
     status: 'interrupted',
     restartPending: true,
@@ -771,6 +794,427 @@ test('forkJob resets fallback history; manual resume & PATCH clear resumePhase w
   assert.equal(matched.connectionId, connB.id);
   assert.equal(matched.resumePhase, 'decision');
   assert.equal(matched.resumePrompt, null);
+  assert.equal(matched.result, 'Prior prompt output');
   assert.equal(matched.fallbackAttempts.length, 1);
   assert.equal(matched.initialModel, 'model-a1');
+});
+
+
+// ---------------------------------------------------------------------------
+// 6. End-to-end continuation tests (runJob + spawned worker.ts + mock SSE)
+// ---------------------------------------------------------------------------
+
+async function withDockerShim<T>(fn: () => Promise<T>): Promise<T> {
+  const bin = join(root, 'docker-bin');
+  await mkdir(bin, { recursive: true });
+  await writeFile(
+    join(bin, 'docker'),
+    `#!/bin/sh\nif [ "$1" = inspect ]; then printf '{"Mounts":[{"Type":"bind","Source":"/dev/null","Destination":"/workspace/.git","Mode":"","RW":false}],"Tmpfs":null,"Pid":0,"Running":true}'; fi\n`,
+    { mode: 0o700 }
+  );
+  const prevPath = process.env.PATH;
+  process.env.PATH = `${bin}:${prevPath}`;
+  try {
+    return await fn();
+  } finally {
+    process.env.PATH = prevPath;
+  }
+}
+
+function makeE2eRepo(name: string, connectionId: string, model: string, fallbackModels: Array<{ connectionId: string; model: string }>) {
+  const { id: _id, created: _c, updated: _u, ...repoBase } = repo;
+  return s.put('repos', {
+    ...repoBase,
+    name,
+    connectionId,
+    model,
+    fallbackModels
+  });
+}
+
+function makeE2eConnection(opts: {
+  provider: string;
+  baseUrl: string;
+  apiKey: string;
+  models: string[];
+  projectId?: string;
+}) {
+  return s.put('connections', {
+    name: `${opts.provider}-${opts.apiKey}`,
+    provider: opts.provider,
+    status: 'connected',
+    ownerId: adminUser.id,
+    shared: true,
+    projects: [opts.projectId ?? project.id],
+    secret: s.encrypt({ type: 'api_key', key: opts.apiKey }),
+    config: {
+      name: opts.provider,
+      api: 'openai-completions',
+      baseUrl: opts.baseUrl,
+      models: opts.models.map((id) => makeModelDef(id, false))
+    }
+  });
+}
+
+test('e2e: 429 fallback across connections reopens sessionFile and hands off owner-ipc capability', { timeout: 60000 }, async () => {
+  const requests: Array<{ model: string; auth: string | undefined; hasPriorUser: boolean; hasContinuation: boolean }> = [];
+  const capTokens: string[] = [];
+  const ipcChecks: { oldRejected?: boolean; newPingOk?: boolean; newOldConnRejected?: boolean; newConnLeaseOk?: boolean } = {};
+  let hop1JobId = '';
+  let connAId = '';
+  let connAProvider = '';
+  let connBId = '';
+  let connBProvider = '';
+
+  const origGrant = ownerCaps.grantJobCapability;
+  const grantSpy = spyOn(ownerCaps, 'grantJobCapability').mockImplementation((cap) => {
+    const tok = origGrant(cap);
+    if (cap.jobId === hop1JobId) capTokens.push(tok);
+    return tok;
+  });
+
+  const mock: OpenAISseMock = await startOpenAISseMock(async ({ req, res, body, sendText }) => {
+    const model = body?.model;
+    const msgs: any[] = Array.isArray(body?.messages) ? body.messages : [];
+    const userText = msgs
+      .filter((m) => m.role === 'user')
+      .map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content)))
+      .join('\n');
+    requests.push({
+      model,
+      auth: req.headers.authorization,
+      hasPriorUser: userText.includes('Initial e2e task'),
+      hasContinuation: userText.includes('Automatic model fallback continuation')
+    });
+
+    if (model === 'e2e-model-a') {
+      res.writeHead(429, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'Rate limit exceeded (RPM)', type: 'rate_limit_error', code: 'rate_limit_exceeded' } }));
+      return;
+    }
+
+    if (model === 'e2e-model-b' && capTokens.length === 2) {
+      const sock = ownerSocketPath(s.dataDir);
+      try {
+        await ownerCall(sock, { kind: 'job', jobId: hop1JobId, token: capTokens[0] }, 'ping');
+        ipcChecks.oldRejected = false;
+      } catch (err: any) {
+        ipcChecks.oldRejected = err?.status === 401 || err?.status === 403 || /reject|unauthorized|invalid/i.test(String(err));
+      }
+      const ping = await ownerCall<{ ok: boolean; jobId: string }>(sock, { kind: 'job', jobId: hop1JobId, token: capTokens[1] }, 'ping');
+      ipcChecks.newPingOk = ping.ok === true && ping.jobId === hop1JobId;
+
+      try {
+        await ownerCall(sock, { kind: 'job', jobId: hop1JobId, token: capTokens[1] }, 'credentialLease', {
+          connectionId: connAId,
+          providerId: connAProvider
+        });
+        ipcChecks.newOldConnRejected = false;
+      } catch (err: any) {
+        ipcChecks.newOldConnRejected = err?.status === 403;
+      }
+
+      const lease = await ownerCall<{ leaseId: string }>(sock, { kind: 'job', jobId: hop1JobId, token: capTokens[1] }, 'credentialLease', {
+        connectionId: connBId,
+        providerId: connBProvider
+      });
+      ipcChecks.newConnLeaseOk = Boolean(lease.leaseId);
+      await ownerCall(sock, { kind: 'job', jobId: hop1JobId, token: capTokens[1] }, 'credentialRelease', {
+        connectionId: connBId,
+        providerId: connBProvider,
+        leaseId: lease.leaseId
+      });
+    }
+
+    sendText('Completed on fallback B');
+  });
+
+  try {
+    const e2eConnA = makeE2eConnection({ provider: 'e2e-prov-a', baseUrl: mock.baseUrl, apiKey: 'key-a', models: ['e2e-model-a'] });
+    const e2eConnB = makeE2eConnection({ provider: 'e2e-prov-b', baseUrl: mock.baseUrl, apiKey: 'key-b', models: ['e2e-model-b'] });
+    connAId = e2eConnA.id;
+    connAProvider = e2eConnA.provider;
+    connBId = e2eConnB.id;
+    connBProvider = e2eConnB.provider;
+
+    const e2eRepo = makeE2eRepo('e2e-fb-repo', e2eConnA.id, 'e2e-model-a', [{ connectionId: e2eConnB.id, model: 'e2e-model-b' }]);
+    const job = s.put('jobs', {
+      repoId: e2eRepo.id,
+      projectId: project.id,
+      authorId: adminUser.id,
+      kind: 'review',
+      title: 'E2E fallback handoff',
+      prompt: 'Initial e2e task',
+      connectionId: e2eConnA.id,
+      provider: e2eConnA.provider,
+      model: 'e2e-model-a',
+      thinkingLevel: 'off',
+      status: 'queued'
+    });
+    hop1JobId = job.id;
+
+    await withDockerShim(() => runJob(job));
+
+    const finished = s.get('jobs', job.id)!;
+    assert.equal(finished.status, 'completed', finished.error);
+    assert.equal(finished.initialConnectionId, e2eConnA.id);
+    assert.equal(finished.initialModel, 'e2e-model-a');
+    assert.equal(finished.connectionId, e2eConnB.id);
+    assert.equal(finished.model, 'e2e-model-b');
+    assert.equal(finished.result, 'Completed on fallback B');
+    assert.equal(finished.fallbackAttempts?.length, 1);
+    assert.equal(finished.fallbackAttempts[0].code, 'rate_limit');
+    assert.equal(finished.fallbackAttempts[0].phase, 'prompt');
+    assert.ok(finished.sessionFile, 'sessionFile should be preserved');
+
+    const bReq = requests.find((r) => r.model === 'e2e-model-b');
+    assert.ok(bReq, 'expected request to fallback model');
+    assert.equal(bReq.auth, 'Bearer key-b');
+    assert.equal(bReq.hasPriorUser, true, 'reopened sessionFile should preserve prior user prompt');
+    assert.equal(bReq.hasContinuation, true, 'continuation prompt should be appended');
+
+    assert.equal(capTokens.length, 2, 'expected two connection-bound capability tokens');
+    assert.notEqual(capTokens[0], capTokens[1]);
+    assert.deepEqual(ipcChecks, {
+      oldRejected: true,
+      newPingOk: true,
+      newOldConnRejected: true,
+      newConnLeaseOk: true
+    });
+
+    const notices = s.eventsByType(job.id, 'notice').map((e) => String(e.data));
+    assert.ok(notices.some((n) => n.includes('Fallback switch (1/10):')), 'expected fallback notice event');
+  } finally {
+    grantSpy.mockRestore();
+    await mock.close();
+  }
+});
+
+test('e2e: fallback between two connections sharing provider and model ID switches endpoint and handles empty-body 429', { timeout: 60000 }, async () => {
+  const conn1Hits: string[] = [];
+  const conn2Hits: Array<string | undefined> = [];
+
+  const mock1 = await startOpenAISseMock(({ req, res }) => {
+    conn1Hits.push(String(req.headers.authorization || ''));
+    // Standard OpenAI SDK empty-body 429 ("429 status code (no body)")
+    res.writeHead(429);
+    res.end();
+  });
+  const mock2 = await startOpenAISseMock(({ req, sendText }) => {
+    conn2Hits.push(req.headers.authorization);
+    sendText('Completed on shared-model conn 2');
+  });
+
+  try {
+    const sharedConn1 = makeE2eConnection({ provider: 'shared-prov', baseUrl: mock1.baseUrl, apiKey: 'key-shared-1', models: ['shared-model'] });
+    const sharedConn2 = makeE2eConnection({ provider: 'shared-prov', baseUrl: mock2.baseUrl, apiKey: 'key-shared-2', models: ['shared-model'] });
+    const e2eRepo = makeE2eRepo('e2e-shared-repo', sharedConn1.id, 'shared-model', [{ connectionId: sharedConn2.id, model: 'shared-model' }]);
+    const job = s.put('jobs', {
+      repoId: e2eRepo.id,
+      projectId: project.id,
+      authorId: adminUser.id,
+      kind: 'review',
+      title: 'E2E shared provider/model',
+      prompt: 'Check shared model fallback',
+      connectionId: sharedConn1.id,
+      provider: sharedConn1.provider,
+      model: 'shared-model',
+      thinkingLevel: 'off',
+      status: 'queued'
+    });
+
+    await withDockerShim(() => runJob(job));
+
+    const finished = s.get('jobs', job.id)!;
+    assert.equal(finished.status, 'completed', finished.error);
+    assert.equal(finished.initialConnectionId, sharedConn1.id);
+    assert.equal(finished.connectionId, sharedConn2.id);
+    assert.equal(finished.provider, 'shared-prov');
+    assert.equal(finished.model, 'shared-model');
+    assert.equal(finished.result, 'Completed on shared-model conn 2');
+    assert.ok(conn1Hits.length >= 1, 'conn 1 should receive initial request');
+    assert.deepEqual(conn2Hits, ['Bearer key-shared-2'], 'session.setModel must switch to conn 2 even with same provider/model ID');
+  } finally {
+    await mock1.close();
+    await mock2.close();
+  }
+});
+
+test('e2e: adaptive decision-phase 429 switches model with resumePhase=decision and preserves prior result without duplicate events', { timeout: 60000 }, async () => {
+  let fallbackSawPromptPhase = false;
+  const mock = await startOpenAISseMock(({ res, body, sendText, sendToolCall }) => {
+    const model = body?.model;
+    const msgs: any[] = Array.isArray(body?.messages) ? body.messages : [];
+    const lastRole = msgs.at(-1)?.role;
+    const lastText = typeof msgs.at(-1)?.content === 'string' ? msgs.at(-1).content : JSON.stringify(msgs.at(-1)?.content ?? '');
+    const isDecisionPrompt = lastText.includes('Call choose_next_stage now');
+
+    if (model === 'dec-model-a') {
+      if (isDecisionPrompt) {
+        res.writeHead(429, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: '429 Resource has been exhausted', code: 'RESOURCE_EXHAUSTED' } }));
+        return;
+      }
+      sendText('Work completed in prompt phase');
+      return;
+    }
+
+    if (model === 'dec-model-b') {
+      if (lastRole === 'tool') {
+        sendText('Decision recorded.');
+        return;
+      }
+      if (!isDecisionPrompt) {
+        fallbackSawPromptPhase = true;
+        res.writeHead(500, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'fallback must not rerun prompt phase' }));
+        return;
+      }
+      sendToolCall('call_next_stage', 'choose_next_stage', { stage: 'test', reason: 'Ready to test' });
+    }
+  });
+
+  try {
+    const decConnA = makeE2eConnection({ provider: 'dec-prov-a', baseUrl: mock.baseUrl, apiKey: 'dec-key-a', models: ['dec-model-a'] });
+    const decConnB = makeE2eConnection({ provider: 'dec-prov-b', baseUrl: mock.baseUrl, apiKey: 'dec-key-b', models: ['dec-model-b'] });
+    const e2eRepo = makeE2eRepo('e2e-dec-repo', decConnA.id, 'dec-model-a', [{ connectionId: decConnB.id, model: 'dec-model-b' }]);
+    const job = s.put('jobs', {
+      repoId: e2eRepo.id,
+      projectId: project.id,
+      authorId: adminUser.id,
+      kind: 'review',
+      title: 'E2E decision fallback',
+      prompt: 'Review decision phase',
+      pipelineMode: 'adaptive',
+      pipelineId: 'pipe-e2e-decision',
+      pipelineStage: 'review',
+      connectionId: decConnA.id,
+      provider: decConnA.provider,
+      model: 'dec-model-a',
+      thinkingLevel: 'off',
+      status: 'queued'
+    });
+
+    await withDockerShim(() => runJob(job));
+
+    const finished = s.get('jobs', job.id)!;
+    assert.equal(fallbackSawPromptPhase, false, 'decision-only fallback must skip prompt phase');
+    assert.equal(finished.status, 'completed', finished.error);
+    assert.equal(finished.connectionId, decConnB.id);
+    assert.equal(finished.result, 'Work completed in prompt phase');
+    assert.equal(finished.pipelineDecision?.stage, 'test');
+    assert.equal(finished.resumePhase, null);
+    assert.equal(finished.resumePrompt, null);
+    assert.equal(finished.fallbackAttempts?.length, 1);
+    assert.equal(finished.fallbackAttempts[0].phase, 'decision');
+    assert.equal(finished.fallbackAttempts[0].code, 'resource_exhausted');
+
+    const resultEvents = s.eventsByType(job.id, 'result');
+    assert.equal(resultEvents.length, 1, 'must not emit duplicate result events');
+    assert.equal(resultEvents[0].data, 'Work completed in prompt phase');
+  } finally {
+    await mock.close();
+  }
+});
+
+test('e2e: authorization revocation racing with 429 fails closed without switching fallback', { timeout: 60000 }, async () => {
+  const raceUser = s.put('users', { name: 'Race User', role: 'operator', projects: [project.id] });
+  let fallbackHits = 0;
+
+  const mock = await startOpenAISseMock(({ res, body, sendText }) => {
+    if (body?.model === 'race-model-a') {
+      s.put('users', { id: raceUser.id, disabled: true });
+      res.writeHead(429, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'Rate limit exceeded', code: 'rate_limit_exceeded' } }));
+      return;
+    }
+    fallbackHits++;
+    sendText('Should never execute');
+  });
+
+  try {
+    const raceConnA = makeE2eConnection({ provider: 'race-prov-a', baseUrl: mock.baseUrl, apiKey: 'race-key-a', models: ['race-model-a'] });
+    const raceConnB = makeE2eConnection({ provider: 'race-prov-b', baseUrl: mock.baseUrl, apiKey: 'race-key-b', models: ['race-model-b'] });
+    const e2eRepo = makeE2eRepo('e2e-race-repo', raceConnA.id, 'race-model-a', [{ connectionId: raceConnB.id, model: 'race-model-b' }]);
+    const job = s.put('jobs', {
+      repoId: e2eRepo.id,
+      projectId: project.id,
+      authorId: raceUser.id,
+      kind: 'review',
+      title: 'E2E revocation race',
+      prompt: 'Race revocation with 429',
+      connectionId: raceConnA.id,
+      provider: raceConnA.provider,
+      model: 'race-model-a',
+      thinkingLevel: 'off',
+      status: 'queued'
+    });
+
+    await withDockerShim(() => runJob(job));
+
+    const finished = s.get('jobs', job.id)!;
+    assert.equal(finished.status, 'failed');
+    assert.equal(finished.connectionId, raceConnA.id);
+    assert.equal(fallbackHits, 0, 'fallback must never be called after revocation');
+    assert.equal(finished.fallbackAttempts, undefined);
+    assert.match(String(finished.error || ''), /revoked|access/i, 'revocation error must win over 429');
+  } finally {
+    await mock.close();
+  }
+});
+
+test('e2e: Auto workerRouting job hitting 429 never escapes to global or repo fallback models', { timeout: 60000 }, async () => {
+  let fallbackHits = 0;
+
+  const mock = await startOpenAISseMock(({ res, body, sendText }) => {
+    if (body?.model === 'auto-model-a') {
+      res.writeHead(429, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'Rate limit exceeded', code: 'rate_limit_exceeded' } }));
+      return;
+    }
+    fallbackHits++;
+    sendText('Should never escape pool');
+  });
+
+  try {
+    const autoConnA = makeE2eConnection({ provider: 'auto-prov-a', baseUrl: mock.baseUrl, apiKey: 'auto-key-a', models: ['auto-model-a'] });
+    const fbConnB = makeE2eConnection({ provider: 'auto-fb-b', baseUrl: mock.baseUrl, apiKey: 'auto-key-b', models: ['auto-model-b'] });
+    await saveFallbackModelSettings({ entries: [{ connectionId: fbConnB.id, model: 'auto-model-b' }] }, adminUser);
+
+    const e2eRepo = makeE2eRepo('e2e-auto-repo', autoConnA.id, 'auto-model-a', [{ connectionId: fbConnB.id, model: 'auto-model-b' }]);
+    const job = s.put('jobs', {
+      repoId: e2eRepo.id,
+      projectId: project.id,
+      authorId: adminUser.id,
+      kind: 'review',
+      title: 'E2E Auto routing isolation',
+      prompt: 'Test Auto isolation on 429',
+      status: 'queued',
+      workerRouting: {
+        role: 'review',
+        choiceKey: 'job',
+        plan: {
+          version: 1,
+          authorId: adminUser.id,
+          repoId: e2eRepo.id,
+          projectId: project.id,
+          preset: 'balanced',
+          allowedConnectionIds: [autoConnA.id],
+          pins: {},
+          choices: { job: { connectionId: autoConnA.id, model: 'auto-model-a', thinkingLevel: 'off' } }
+        }
+      }
+    });
+
+    await withDockerShim(() => runJob(job));
+
+    const finished = s.get('jobs', job.id)!;
+    assert.equal(finished.status, 'blocked', finished.error);
+    assert.equal(finished.connectionId, autoConnA.id);
+    assert.equal(fallbackHits, 0, 'Auto job must never call global/repo fallback models');
+    assert.equal(finished.fallbackAttempts, undefined);
+  } finally {
+    await saveFallbackModelSettings({ entries: [] }, adminUser);
+    await mock.close();
+  }
 });

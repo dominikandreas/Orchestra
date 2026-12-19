@@ -164,9 +164,18 @@ async function executeJob(job:Row){active.set(job.id,null);try{if(job.workerRout
  }
  const fallbackQueue: FallbackModelEntry[] = job.workerRouting ? [] : resolveFallbackChain(repo);
  let hops = 0;
- let activeResult = '';
- let activeResultEmitted = false;
+ let activeResult = job.resumePhase === 'decision' && typeof job.result === 'string' ? job.result : '';
+ let activeResultEmitted = Boolean(activeResult);
  let activeIsCli = job.provider === 'agy';
+ if (!job.workerRouting && !activeIsCli && job.connectionId) {
+  try {
+   const mr = await runtime(job.connectionId);
+   const m = job.model ? mr.getModel(job.provider, job.model) : undefined;
+   activeIsCli = isCliProvider(mr, job.provider) || (m ? isCliModel(m) : false);
+  } catch {
+   // Worker will surface the runtime load failure cleanly.
+  }
+ }
 
  while (true) {
   if (jobStopped(job.id)) return;
@@ -204,7 +213,7 @@ async function executeJob(job:Row){active.set(job.id,null);try{if(job.workerRout
   const workerToken = grantJobCapability({
    jobId: job.id,
    authorId: job.authorId,
-   projectId: job.projectId,
+   projectId: hopRepo.projectId,
    repoId: job.repoId,
    kind: job.kind,
    connectionId: job.connectionId,
@@ -245,6 +254,7 @@ async function executeJob(job:Row){active.set(job.id,null);try{if(job.workerRout
    } else if (m.type === 'result') {
     if (m.data) {
      activeResult = m.data;
+     put('jobs', { id: job.id, result: activeResult });
      event(job.id, 'result', activeResult);
      activeResultEmitted = true;
     }
@@ -279,7 +289,13 @@ async function executeJob(job:Row){active.set(job.id,null);try{if(job.workerRout
    throw terminalError;
   }
 
-  const next = await pickNextEligibleFallback(job, hopRepo, fallbackQueue, triedTuples);
+  const preSwitchUser = get('users', job.authorId);
+  const preSwitchRepo = get('repos', job.repoId);
+  if (!preSwitchUser || preSwitchUser.disabled || !preSwitchRepo || !canOperate(preSwitchUser, preSwitchRepo.projectId)) {
+   throw Error('Job owner or provider access was revoked');
+  }
+
+  const next = await pickNextEligibleFallback(job, preSwitchRepo, fallbackQueue, triedTuples);
   if (!next) {
    if (hops > 0) {
     event(job.id, 'notice', `Fallback model chain exhausted after ${hops} switch${hops === 1 ? '' : 'es'}; no eligible fallback models remain.`);
@@ -357,10 +373,10 @@ async function executeJob(job:Row){active.set(job.id,null);try{if(job.workerRout
   );
  }
 
- const currentUser=get('users',job.authorId);const currentConnection=usable(job.connectionId,job.authorId,repo.projectId);if(!currentUser||currentUser.disabled||!canOperate(currentUser,repo.projectId)||!currentConnection||currentConnection.provider!==job.provider){if(job.workerRouting){blockRouting(job,'Job owner or provider access was revoked. Resume to recheck the saved worker pool.');return;}throw Error('Job owner or provider access was revoked');}if((job.provider==='agy'||activeIsCli)&&!admin(currentUser))throw Error('CLI providers are unavailable for isolated jobs');
+ const currentRepo=get('repos',job.repoId);const currentUser=get('users',job.authorId);const currentConnection=currentRepo?usable(job.connectionId,job.authorId,currentRepo.projectId):undefined;if(!currentRepo||!currentUser||currentUser.disabled||!canOperate(currentUser,currentRepo.projectId)||!currentConnection||currentConnection.provider!==job.provider){if(job.workerRouting){blockRouting(job,'Job owner or provider access was revoked. Resume to recheck the saved worker pool.');return;}throw Error('Job owner or provider access was revoked');}if((job.provider==='agy'||activeIsCli)&&!admin(currentUser))throw Error('CLI providers are unavailable for isolated jobs');
  if(job.deploymentId){requireExternalAdmin(currentUser);const d=get('externalDeployments',job.deploymentId);const c=d&&get('externalConnections',d.connectionId);if(d?.jobId!==job.id||c?.jobId!==job.id)throw Error('The agent did not submit a connection draft for this onboarding job');}
- else if(job.kind!=='review'&&job.kind!=='test'){await locked(repo.id,async()=>{await stageJobChanges(job.path);if(await git(job.path,'diff','--cached','--name-only'))await git(job.path,'commit','-m',`Orchestra: ${job.title.replace(/[\r\n]/g,' ').slice(0,120)}`);const sha=await git(job.path,'rev-parse','HEAD');if(sha!==job.sourceSha){const sourceBranch=change?.source||((job.sourceBranch&&job.sourceBranch!=='auto')?job.sourceBranch:((await git(job.path,'branch','--show-current'))||worktreeBranchName(job.id,job.title)));const targetBranch=(job.targetBranch&&job.targetBranch!=='auto')?job.targetBranch:(change?.target||repo.base);await publishJobBranch(repo,job,sourceBranch,sha,change);emitBranchUpdated(repo.id,sourceBranch);const existing=change?.source===sourceBranch;const cr=existing?await refreshChange(change!):await createChange(repo,sourceBranch,targetBranch,job.title,job.authorId);change=put('changes',{...cr,originWorkflowId:job.workflowId});emitAutomation(existing?'change_updated':'change_created',change);job=put('jobs',{id:job.id,changeId:cr.id,sourceSha:sha,targetSha:cr.targetSha});}});
- if(shouldRunPostJobTests(job)){const testStatus=await runTests(job,repo);if(jobStopped(job.id))return;if(change&&job.reviewAfter)queueRequestedReview(job,change,user);if(job.autonomy==='auto'&&change&&testStatus==='passed'){await maybeAutoMerge(change.id);}}
+ else if(job.kind!=='review'&&job.kind!=='test'){await locked(currentRepo.id,async()=>{await stageJobChanges(job.path);if(await git(job.path,'diff','--cached','--name-only'))await git(job.path,'commit','-m',`Orchestra: ${job.title.replace(/[\r\n]/g,' ').slice(0,120)}`);const sha=await git(job.path,'rev-parse','HEAD');if(sha!==job.sourceSha){const sourceBranch=change?.source||((job.sourceBranch&&job.sourceBranch!=='auto')?job.sourceBranch:((await git(job.path,'branch','--show-current'))||worktreeBranchName(job.id,job.title)));const targetBranch=(job.targetBranch&&job.targetBranch!=='auto')?job.targetBranch:(change?.target||currentRepo.base);await publishJobBranch(currentRepo,job,sourceBranch,sha,change);emitBranchUpdated(currentRepo.id,sourceBranch);const existing=change?.source===sourceBranch;const cr=existing?await refreshChange(change!):await createChange(currentRepo,sourceBranch,targetBranch,job.title,job.authorId);change=put('changes',{...cr,originWorkflowId:job.workflowId});emitAutomation(existing?'change_updated':'change_created',change);job=put('jobs',{id:job.id,changeId:cr.id,sourceSha:sha,targetSha:cr.targetSha});}});
+ if(shouldRunPostJobTests(job)){const testStatus=await runTests(job,currentRepo);if(jobStopped(job.id))return;if(change&&job.reviewAfter)queueRequestedReview(job,change,currentUser);if(job.autonomy==='auto'&&change&&testStatus==='passed'){await maybeAutoMerge(change.id);}}
  }else if(job.kind==='review'&&change&&!all('reviews').some(r=>r.jobId===job.id))put('reviews',{changeId:change.id,jobId:job.id,sourceSha:job.sourceSha,targetSha:job.targetSha,body:activeResult,verdict:'commented',authorId:job.authorId,ai:true});
  if(jobStopped(job.id))return;if(change)await maybeAutoMerge(change.id);put('jobs',{id:job.id,status:job.testOutcome==='failed'?'failed':'completed',result:activeResult,finished:new Date().toISOString(),resumePrompt:null,resumePhase:null,restartPending:false,restartDepth:0});if(activeResult&&!activeResultEmitted)event(job.id,'result',activeResult);event(job.id,'status','completed');
  }catch(e){if(jobStopped(job.id))return;put('jobs',{id:job.id,status:'failed',error:redact(String(e)),finished:new Date().toISOString()});event(job.id,'error',String(e));}finally{active.delete(job.id);}}

@@ -107,7 +107,8 @@ export function FallbackChainEditor({
                   const nextOpts = modelsFor(nextConn, catalog);
                   updateRow(idx, {
                     connectionId: nextConnId,
-                    model: nextOpts[0]?.id || ''
+                    model: nextOpts[0]?.id || '',
+                    thinkingLevel: undefined
                   });
                 }}
               >

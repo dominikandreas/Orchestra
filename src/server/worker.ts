@@ -282,23 +282,28 @@ try {
    streamedThinking = '';
   }
  });
+ const matchesModel = (current: any, target: any) =>
+  current?.provider === target.provider &&
+  current?.id === target.id &&
+  current?.api === target.api &&
+  current?.baseUrl === target.baseUrl;
  if(job.workerRouting) {
-  // Transcripts can restore their earlier model and effort. Set the validated
-  // model from this connection explicitly before sending any prompt.
-  if(session.model?.provider!==job.provider || session.model?.id!==job.model) {
+  // Transcripts can restore their earlier model and effort (and omit api/baseUrl/connectionId).
+  // Set the validated model object from this connection whenever the reference differs.
+  if(session.model !== model) {
    try { await session.setModel(model); }
    catch { routeUnavailable('The selected worker session could not load its provider model.'); }
   }
   session.setThinkingLevel(job.thinkingLevel);
-  if(session.model?.provider!==job.provider || session.model?.id!==job.model || session.thinkingLevel!==job.thinkingLevel) {
+  if(!matchesModel(session.model, model) || session.thinkingLevel!==job.thinkingLevel) {
    routeUnavailable('The worker session could not apply the selected model and effort.');
   }
  } else {
-  if(session.model?.provider!==job.provider || session.model?.id!==job.model) {
+  if(session.model !== model) {
    try { await session.setModel(model); }
    catch(err) { throw classified('model',`Could not switch session to model ${job.provider}/${job.model}: ${String(err)}`); }
   }
-  if(session.model?.provider!==job.provider || session.model?.id!==job.model) {
+  if(!matchesModel(session.model, model)) {
    throw classified('model',`Session could not apply model ${job.provider}/${job.model}`);
   }
   const supported = getSupportedThinkingLevels(model);

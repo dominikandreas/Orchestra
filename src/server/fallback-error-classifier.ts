@@ -91,11 +91,11 @@ const EXPLICIT_LIMIT_CODES = /^(?:insufficient_quota|quota_exceeded|billing_hard
 const QUOTA_CODES = /^(?:insufficient_quota|quota_exceeded|billing_hard_limit_reached)$/i;
 const QUOTA_MESSAGES = /insufficient_quota|exceeded your current quota|quota exceeded|out of quota|billing hard limit|credit balance is too low|usage limit reached/i;
 const RESOURCE_EXHAUSTED_CODES = /^resource_exhausted$/i;
-const RESOURCE_EXHAUSTED_MESSAGES = /resource[_ ]exhausted/i;
+const RESOURCE_EXHAUSTED_MESSAGES = /resource(?:[_ ]| has been )exhausted/i;
 const TOKEN_LIMIT_CODES = /^(?:tokens_per_minute|tokens_per_day|token_limit_exceeded)$/i;
 const TOKEN_LIMIT_MESSAGES = /\b(?:TPM|TPD)\b|tokens? per (?:minute|day)|token (?:rate )?limit(?: exceeded)?/i;
 const RATE_LIMIT_CODES = /^(?:rate_limit_exceeded|rate_limit_error|rate_limit|too_many_requests|requests_per_minute|requests_per_day|throttling|throttlingexception)$/i;
-const RATE_LIMIT_MESSAGES = /\b(?:http|status(?:\s+code)?)\s*[:=]?\s*429\b|\b429\s+too many requests\b|too many requests|rate[ _-]?limit|\b(?:RPM|RPD)\b|requests? per (?:minute|day)/i;
+const RATE_LIMIT_MESSAGES = /\b(?:http|status(?:\s+code)?)\s*[:=]?\s*429\b|\b429\s+(?:status(?:\s+code)?|too many requests)\b|too many requests|rate[ _-]?limit|\b(?:RPM|RPD)\b|requests? per (?:minute|day)/i;
 
 function shortenReason(text: string): string {
   const clean = text.replace(/\s+/g, ' ').trim();

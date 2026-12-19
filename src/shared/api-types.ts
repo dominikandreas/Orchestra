@@ -17,6 +17,7 @@
  * redaction in src/server/redact.ts stays the enforcement point.
  */
 import type { PipelineStage, ThinkingLevel } from './constants.js';
+import type { FallbackModelAttempt, FallbackModelEntry, FallbackPhase } from './fallback-models.js';
 
 export interface ApiRow {
   id: string;
@@ -38,6 +39,13 @@ export interface ApiJob extends ApiRow {
   connectionId?: string;
   model?: string;
   thinkingLevel?: ThinkingLevel;
+  initialConnectionId?: string;
+  initialProvider?: string;
+  initialModel?: string;
+  initialThinkingLevel?: ThinkingLevel;
+  fallbackAttempts?: FallbackModelAttempt[];
+  fallbackCount?: number;
+  resumePhase?: FallbackPhase | null;
   authorId?: string;
   parentId?: string;
   reviewAfter?: boolean;
@@ -75,6 +83,7 @@ export interface ApiRepo extends ApiRow {
   connectionId?: string;
   model?: string;
   thinkingLevel?: ThinkingLevel;
+  fallbackModels?: FallbackModelEntry[] | null;
   authorId?: string;
   [key: string]: unknown;
 }

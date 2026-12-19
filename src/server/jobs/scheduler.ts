@@ -78,7 +78,8 @@ export function resumeInterruptedJobs(){
    put('jobs',{id:claimed.id,status:'blocked',error:'Service restarted; no connected model provider is available to continue.'});
    continue;
   }
-  const nextResumePrompt=claimed.kind==='test'
+  const isDecisionResume=claimed.resumePhase==='decision'&&claimed.kind!=='test';
+  const nextResumePrompt=claimed.kind==='test'||isDecisionResume
    ?null
    :claimed.promptPersisted
     ?buildRestartContinuationPrompt({kind:'job'})
@@ -90,6 +91,7 @@ export function resumeInterruptedJobs(){
    restartPending:false,
    restartDepth:(claimed.restartDepth||0)+1,
    ...(!claimed.workerRouting?{connectionId:targetConnId,provider:conn?.provider||claimed.provider,model:claimed.model||repo.model,thinkingLevel:claimed.thinkingLevel||repo.thinkingLevel||'off'}:{}),
+   resumePhase:isDecisionResume?'decision':null,
    resumePrompt:nextResumePrompt
   });
   event(claimed.id,'status','queued');

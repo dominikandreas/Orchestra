@@ -2,6 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { Plus, Trash2, RotateCw } from 'lucide-react';
 import { api, ago, autonomyModes, thinkingLevels, thinkingLabel, modelsFor, realProjectId, repoSourceMeta, type Item } from '../lib';
 import { Modal, Field, ErrorNote, Switch, Segmented, CopyButton, useWorkspace, useSubmit } from '../ui';
+import { describeFallbackMode, type FallbackModelEntry } from '../../shared/fallback-models';
+import { FallbackChainEditor, findFallbackDuplicates } from './fallback-model-settings';
 export function NewRepoModal({defaultProjectId,onNewProject,onDone,onClose}:{defaultProjectId?:string,onNewProject:()=>void,onDone:(repo:Item)=>Promise<void>,onClose:()=>void}){
  const {state}=useWorkspace();
  const [tab,setTab]=useState<'create'|'connect'>('create');
@@ -108,6 +110,10 @@ export function ConfigureRepoModal({repo,onboarding=false,onClose}:{repo:Item,on
  const [port,setPort]=useState(repo.port||5173);
  const [image,setImage]=useState(repo.image||'oven/bun:1.4.5-debian');
  const [requireReview,setRequireReview]=useState(repo.requireReview??true);
+ const [fallbackMode,setFallbackMode]=useState<'inherit'|'disabled'|'override'>(()=>describeFallbackMode(repo.fallbackModels));
+ const [fallbackEntries,setFallbackEntries]=useState<FallbackModelEntry[]>(()=>Array.isArray(repo.fallbackModels)?repo.fallbackModels:[]);
+ const [fallbackDirty,setFallbackDirty]=useState(false);
+ const [globalFallbackCount,setGlobalFallbackCount]=useState<number|null>(null);
  const {busy,error,submit}=useSubmit();
 
  useEffect(()=>{
@@ -117,6 +123,14 @@ export function ConfigureRepoModal({repo,onboarding=false,onClose}:{repo:Item,on
    if(!repo.previewCommand&&insp?.suggestions?.previewCommand)setPreviewCommand(insp.suggestions.previewCommand);
   }).catch(()=>{});
  },[repo.id]);
+ useEffect(()=>{
+  if(!isAdmin)return;
+  let active=true;
+  api('/settings/fallback-models').then((res:any)=>{
+   if(active&&Array.isArray(res?.entries))setGlobalFallbackCount(res.entries.length);
+  }).catch(()=>{});
+  return ()=>{active=false;};
+ },[isAdmin]);
 
  const connected=state.connections.filter((c:Item)=>c.status==='connected');
  const selectedConn=state.connections.find((c:Item)=>c.id===connectionId);
@@ -158,6 +172,31 @@ export function ConfigureRepoModal({repo,onboarding=false,onClose}:{repo:Item,on
        const trimmedSource=source.trim();
        const sourceModified=isAdmin&&!repo.self&&trimmedSource!==String(repo.source||'').trim();
        if(sourceModified&&!trimmedSource)throw Error('Repository source cannot be empty');
+       let fallbackPatch: { fallbackModels?: FallbackModelEntry[] | null } = {};
+       if(isAdmin&&fallbackDirty){
+        if(fallbackMode==='inherit'){
+         fallbackPatch={fallbackModels:null};
+        }else if(fallbackMode==='disabled'){
+         fallbackPatch={fallbackModels:[]};
+        }else{
+         if(fallbackEntries.length===0){
+          throw Error('Add at least one fallback model, or select Disable to turn off fallbacks for this repository.');
+         }
+         if(fallbackEntries.some(e=>!e.connectionId||!e.model)){
+          throw Error('Every fallback model entry must select a connection and model.');
+         }
+         if(findFallbackDuplicates(fallbackEntries).size>0){
+          throw Error('Duplicate fallback model entries (same connection and model) are not allowed.');
+         }
+         fallbackPatch={
+          fallbackModels:fallbackEntries.map(e=>({
+           connectionId:e.connectionId,
+           model:e.model,
+           ...(e.thinkingLevel?{thinkingLevel:e.thinkingLevel}:{})
+          }))
+         };
+        }
+       }
        await api(`/repos/${repo.id}`,'PATCH',{
         ...(sourceModified?{source:trimmedSource}:{}),
         base,
@@ -169,7 +208,8 @@ export function ConfigureRepoModal({repo,onboarding=false,onClose}:{repo:Item,on
         previewCommand,
         port:Number(port)||5173,
         image,
-        requireReview
+        requireReview,
+        ...fallbackPatch
        });
        await refresh();
        notify(`${repo.name} saved`);
@@ -272,6 +312,58 @@ export function ConfigureRepoModal({repo,onboarding=false,onClose}:{repo:Item,on
    <Field label="Require approved review before merge" inline>
     <Switch checked={requireReview} onChange={setRequireReview}/>
    </Field>
+   {isAdmin&&(
+    <Field
+     label="Fallback models"
+     hint="Automatically continue standard jobs on rate, quota, or token-limit errors. Auto worker-routed jobs are unaffected."
+    >
+     <div className="stack-sm">
+      <Segmented
+       value={fallbackMode}
+       onChange={next=>{
+        setFallbackMode(next as 'inherit'|'disabled'|'override');
+        setFallbackDirty(true);
+       }}
+       options={[
+        {value:'inherit',label:'Inherit global'},
+        {value:'disabled',label:'Disable'},
+        {value:'override',label:'Custom override'}
+       ]}
+      />
+      {fallbackMode==='inherit'&&(
+       <small className="muted">
+        {globalFallbackCount===null
+         ?'Uses the installation-wide fallback model chain.'
+         :globalFallbackCount===0
+          ?'Global default: no fallback models configured.'
+          :`Global default: ${globalFallbackCount} fallback ${globalFallbackCount===1?'model':'models'}.`}
+       </small>
+      )}
+      {fallbackMode==='disabled'&&(
+       <small className="muted">Automatic fallback continuation is disabled for this repository.</small>
+      )}
+      {fallbackMode==='override'&&(
+       <div className="stack-xs">
+        <FallbackChainEditor
+         entries={fallbackEntries}
+         onChange={next=>{
+          setFallbackEntries(next);
+          setFallbackDirty(true);
+         }}
+         connections={state.connections||[]}
+         catalog={catalog||[]}
+         disabled={busy}
+        />
+        {fallbackEntries.length===0&&(
+         <small style={{color:'var(--danger,#c00)'}}>
+          Add at least one fallback model, or select Disable to turn off fallbacks.
+         </small>
+        )}
+       </div>
+      )}
+     </div>
+    </Field>
+   )}
   </Modal>
  );
 }

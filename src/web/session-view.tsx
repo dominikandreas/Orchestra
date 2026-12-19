@@ -746,6 +746,30 @@ export function SessionView({id}:{id:string}){
        : ''} — {workerRoute?.reason || 'Selection checked at dispatch.'}</span>
      </div>
     )}
+    {Array.isArray(item.fallbackAttempts)&&item.fallbackAttempts.length>0&&(()=>{
+     const attempts=item.fallbackAttempts as Item[];
+     const count=attempts.length;
+     const initialModel=item.initialModel||attempts[0]?.from?.model||'initial';
+     const activeModel=item.model||attempts.at(-1)?.to?.model||repo?.model||'active';
+     return (
+      <details className="trace-notice fallback-history-banner">
+       <summary style={{cursor:'pointer'}}>
+        <strong>Fallback active:</strong> switched {count} {count===1?'time':'times'} · {initialModel} → {activeModel}
+       </summary>
+       <div className="stack-xs" style={{marginTop:8}}>
+        {attempts.map((a,i)=>(
+         <div key={`${a.at||i}-${i}`} style={{fontSize:12}}>
+          <code>{a.at?new Date(a.at).toLocaleString():`#${i+1}`}</code>{' '}
+          <strong>{a.from?.connectionId}/{a.from?.model}</strong> → <strong>{a.to?.connectionId}/{a.to?.model}</strong>{' '}
+          <span className="tag">{a.code}</span>{' '}
+          <span className="tag">{a.phase==='decision'?'decision':'prompt'}</span>
+          {a.reason?<span className="muted"> — {a.reason}</span>:null}
+         </div>
+        ))}
+       </div>
+      </details>
+     );
+    })()}
     {item.error&&(
      <div className="note note-bad session-error">
       <div className="session-error-text"><AlertCircle size={15}/><span>{item.error}</span></div>

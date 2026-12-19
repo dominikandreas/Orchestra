@@ -22,6 +22,7 @@ const workerUsesOwnerIpc = Boolean(workerJobId && process.env.ORCHESTRA_JOB_TOKE
 import { connectMcpServers,selectMcpServers,type ActiveMcpSession } from './mcp.js';
 import { PIPELINE_DECISIONS,adaptiveStagePrompt } from './pipeline-stages.js';
 import { formatPromptsAndSkills } from './agent-context.js';
+import { WorkerClassifiedError, extractProviderErrorMetadata, isNonProviderError, markNonProviderError, type WorkerFailureDetail } from './fallback-error-classifier.js';
 const id=process.argv[2],job=get('jobs',id)!,repo=get('repos',job.repoId)!;
 if(job?.path){try{process.chdir(job.path);}catch{}}
 let session:any;let mcpSession:ActiveMcpSession|undefined;let agyBridge:AgyTurnBridge|undefined;const container=`relay-job-${id}`;
@@ -42,6 +43,10 @@ const shutdown=(abortSession:boolean)=>{
 process.on('disconnect',()=>{if(!finishing)void shutdown(false);});
 process.on('SIGTERM',()=>{void shutdown(true);});
 const send=(type:string,data:any)=>process.send?.({type,data});
+const sendFailure=(message:string,detail:WorkerFailureDetail)=>process.send?.({type:'failure',data:message,detail});
+let phase:WorkerFailureDetail['phase']='startup';
+let revocationError:unknown=null;
+const classified=(source:WorkerFailureDetail['source'],message:string,extra?:Partial<Omit<WorkerFailureDetail,'source'|'message'|'fromProvider'>>)=>new WorkerClassifiedError(message,{source,phase:extra?.phase??phase,message,fromProvider:source==='provider'||source==='provider_decision',...extra});
 process.on('message',async(m:any)=>{try{if(m.type==='cancel'){await shutdown(true);}else if(m.type==='update_settings'){if(!job.workerRouting&&m.thinkingLevel&&session?.setThinkingLevel)session.setThinkingLevel(m.thinkingLevel);}else if(m.type==='steer')await session?.steer(m.text,m.images);else if(m.type==='followup')await session?.followUp(m.text,m.images);}catch(e){send('notice',String(e))}});
 try {
  // Only active administrators may run CLI/Agy models in job workers: the CLI
@@ -52,23 +57,26 @@ try {
  let routedConfig: string | undefined;
  const routeUnavailable=(message:string):never=>{
   if(job.workerRouting)send('worker_route_unavailable',message+' Resume to recheck the saved worker pool.');
-  throw Error(message);
+  throw classified('route',message);
  };
  const checkConnection=(requireAdmin=isCliJob)=>{
   const author=get('users',job.authorId);
   const connection=usable(job.connectionId,job.authorId,repo.projectId);
-  if(!author||author.disabled||!canOperate(author,repo.projectId)||!connection||connection.provider!==job.provider)
-   throw routeUnavailable('Job owner or provider access was revoked.');
+  if(!author||author.disabled||!canOperate(author,repo.projectId)||!connection||connection.provider!==job.provider){
+   if(job.workerRouting)routeUnavailable('Job owner or provider access was revoked.');
+   throw classified('auth','Job owner or provider access was revoked.');
+  }
   if(job.workerRouting && (get('repos',job.repoId)?.projectId!==job.projectId ||
     (routedConfig!==undefined && JSON.stringify(connection.config ?? null)!==routedConfig)))
    routeUnavailable('Repository or provider configuration changed.');
-  if((requireAdmin||connection.provider==='agy')&&!admin(author))
-   routeUnavailable('CLI providers are unavailable for isolated jobs.');
+  if((requireAdmin||connection.provider==='agy')&&!admin(author)){
+   if(job.workerRouting)routeUnavailable('CLI providers are unavailable for isolated jobs.');
+   throw classified('auth','CLI providers are unavailable for isolated jobs.');
+  }
   if(get('jobs',job.id)?.status==='cancelled')
-   throw Error('Job was cancelled');
+   throw classified('aborted','Job was cancelled',{stopReason:'aborted'});
   return {author,connection};
  };
- let revocationError:unknown=null;
  const checkRuntimeAccess=()=>{
   try{
    return checkConnection(isCliJob);
@@ -82,15 +90,15 @@ try {
  if(job.workerRouting)routedConfig=JSON.stringify(initialConnection.config ?? null);
  const mr=await runtime(job.connectionId).catch(error=>{
   if(job.workerRouting)throw routeUnavailable('The selected worker connection could not be loaded.');
-  throw error;
+  throw classified('model',String(error));
  });
  const {author:runtimeAuthor,connection:runtimeConn}=checkConnection();
  if(runtimeConn.provider==='agy'||isCliProvider(mr,job.provider)){
   isCliJob=true;
-  if(!admin(runtimeAuthor))routeUnavailable('CLI providers are unavailable for isolated jobs.');
+  if(!admin(runtimeAuthor)){if(job.workerRouting)routeUnavailable('CLI providers are unavailable for isolated jobs.');throw classified('auth','CLI providers are unavailable for isolated jobs.');}
  }
  const model=job.workerRouting ? mr.getPhysicalModel(job.provider,job.model) : mr.getModel(job.provider,job.model);
- if(!model)throw routeUnavailable('Selected model is not available.');
+ if(!model){if(job.workerRouting)routeUnavailable('Selected model is not available.');throw classified('model','Selected model is not available.');}
  if(job.workerRouting && (!mr.getModels(job.provider).some(m=>m.id===job.model) || !getSupportedThinkingLevels(model).includes(job.thinkingLevel))) {
   routeUnavailable('The saved worker model or effort is no longer available.');
  }
@@ -111,7 +119,7 @@ try {
    return stream(selected,context,options);
   };
  }
- const sandboxImage=repo.image||defaultSandboxImage();const sandboxInfo=await startSandbox(container,job.path,sandboxImage,['review','test'].includes(job.kind)||!!job.deploymentId,{cacheKey:repo.self?'self':repo.id});send('sandbox_info',{image:sandboxImage,imageId:sandboxInfo?.imageId});send('notice','Isolated workspace ready');
+ const sandboxImage=repo.image||defaultSandboxImage();const sandboxInfo=await startSandbox(container,job.path,sandboxImage,['review','test'].includes(job.kind)||!!job.deploymentId,{cacheKey:repo.self?'self':repo.id}).catch(err=>{throw classified('sandbox',String(err));});send('sandbox_info',{image:sandboxImage,imageId:sandboxInfo?.imageId});send('notice','Isolated workspace ready');
  checkConnection(isCliJob);
  const resources=(job.deploymentId||job.kind==='test')?[]:all('resources').filter(x=>(!x.projectId||x.projectId===repo.projectId)&&x.active);
  const {promptSection,skillSection,indexedSkills}=formatPromptsAndSkills(resources,{hasSkillTool:!job.deploymentId&&job.kind!=='test',includeSkillsInlineMaxChars:1200,totalSkillBudgetChars:3600});
@@ -120,14 +128,14 @@ try {
  const agentTools:string[]=job.tools||agent?.tools||['workspace','propose_resource','propose_workflow'];
  const enableWorkspace=agentTools.includes('workspace');
  const enableHostTerminal=job.kind==='system'||agent?.kind==='system'||agentTools.includes('host_terminal');
- if(enableHostTerminal){const author=get('users',job.authorId);if(!author||author.disabled||!admin(author))throw Error('System jobs require an active administrator');}
+ if(enableHostTerminal){const author=get('users',job.authorId);if(!author||author.disabled||!admin(author))throw classified('auth','System jobs require an active administrator');}
  const activeMcpServerIds:string[]|undefined=job.mcpServers||agent?.mcpServers;
  const selectedMcpServers=job.deploymentId?[]:selectMcpServers(all('mcpServers'),repo.projectId,activeMcpServerIds);
  mcpSession=await connectMcpServers(selectedMcpServers,server=>{
   checkRuntimeAccess();
   const current=get('mcpServers',server.id);
-  if(!current?.enabled||current.updated!==server.updated||(current.projectId&&current.projectId!==repo.projectId))throw Error('MCP configuration changed or was disabled; start a new task');
- });
+  if(!current?.enabled||current.updated!==server.updated||(current.projectId&&current.projectId!==repo.projectId))throw classified('mcp','MCP configuration changed or was disabled; start a new task');
+ }).catch(err=>{if(err instanceof WorkerClassifiedError)throw err;throw classified('mcp',String(err));});
 
  const systemModeText=enableHostTerminal?'\nYou are operating in system mode. You have access to the host_terminal tool to propose bash terminal commands on the host machine. Every host command is paused and requires administrator approval in Orchestra before execution.':'';
  const mcpText=mcpSession.tools?.length?`\nYou have access to external tools from enabled MCP servers: ${mcpSession.tools.map((t:any)=>t.name).join(', ')}.`:'' ;
@@ -203,7 +211,7 @@ try {
  let decision:any=null;let choosingNext=false;
  if(adaptiveStage)additionalTools.push({name:'choose_next_stage',label:'Choose next pipeline stage',description:`Choose the follow-up stage of this adaptive Orchestra pipeline once your ${job.pipelineStage} stage is complete. Orchestra validates the choice: done is rejected until an approved review and passing tests exist for the current revision.`,parameters:Type.Object({stage:Type.Union(PIPELINE_DECISIONS.map(x=>Type.Literal(x))),reason:Type.String({description:'Why this stage is the right follow-up'}),prompt:Type.Optional(Type.String({description:'Optional focused instructions for the next stage agent'}))}),execute:async(_id:string,args:any)=>{if(!choosingNext||decision)throw Error('Choose once, only after Orchestra requests the follow-up.');if(!String(args.reason||'').trim())throw Error('A transition reason is required');decision={stage:args.stage,reason:String(args.reason||'').slice(0,2000),prompt:args.prompt?String(args.prompt).slice(0,4000):undefined};send('pipeline_decision',decision);return {content:[{type:'text',text:`Next stage recorded: ${args.stage}. Finish your turn now.`}],details:decision};}});
  if(job.kind==='review'&&!planningStage)additionalTools.push({name:'submit_review',label:'Submit review',description:'Record your final review against these exact revisions. Approve only when there are no unresolved correctness concerns.',parameters:Type.Object({body:Type.String(),verdict:Type.Union([Type.Literal('approved'),Type.Literal('changes_requested'),Type.Literal('commented')])}),execute:async(_id:string,args:any)=>{send('review',args);return {content:[{type:'text',text:'Review recorded.'}],details:{}};}});
- const shell=createBashToolDefinition('/workspace',{exposeSessionEnvironment:false,operations:{exec:async(cmd,_cwd,options)=>{const {author:user}=checkRuntimeAccess();if(job.deploymentId)requireExternalAdmin(user);return dockerExec(container,cmd,options.onData,options.signal,options.timeout)}}});shell.name='workspace';shell.description='Run bash inside the isolated repository container. Use shell commands to read, edit, and test files in /workspace.';
+ const shell=createBashToolDefinition('/workspace',{exposeSessionEnvironment:false,operations:{exec:async(cmd,_cwd,options)=>{const {author:user}=checkRuntimeAccess();if(job.deploymentId)requireExternalAdmin(user);return dockerExec(container,cmd,options.onData,options.signal,options.timeout).catch(err=>{if(err instanceof WorkerClassifiedError)throw err;throw markNonProviderError(err instanceof Error?err:Error(String(err)));})}}});shell.name='workspace';shell.description='Run bash inside the isolated repository container. Use shell commands to read, edit, and test files in /workspace.';
  const activeToolNames=[...(enableWorkspace?['workspace']:[]),...additionalTools.map(t=>t.name),...loader.getExtensions().extensions.flatMap(e=>[...e.tools.keys()])];
  const activeCustomTools=[...(enableWorkspace?[shell as any]:[]),...additionalTools];
  ({session}=await createAgentSession({cwd:job.path,agentDir:join(dataDir,'pi'),modelRuntime:mr,model,...(job.workerRouting?{thinkingLevel:job.thinkingLevel}:{}),resourceLoader:loader,tools:activeToolNames,customTools:activeCustomTools,sessionManager:manager,settingsManager:SettingsManager.inMemory({retry:{enabled:true,maxRetries:2}})}));
@@ -285,13 +293,28 @@ try {
   if(session.model?.provider!==job.provider || session.model?.id!==job.model || session.thinkingLevel!==job.thinkingLevel) {
    routeUnavailable('The worker session could not apply the selected model and effort.');
   }
- } else if(model.reasoning) {
-  const effectiveThinking = job.thinkingLevel && job.thinkingLevel !== 'off'
-   ? job.thinkingLevel
-   : (repo.thinkingLevel && repo.thinkingLevel !== 'off'
-      ? repo.thinkingLevel
-      : (job.thinkingLevel === 'off' ? 'off' : 'medium'));
-  session.setThinkingLevel(effectiveThinking);
+ } else {
+  if(session.model?.provider!==job.provider || session.model?.id!==job.model) {
+   try { await session.setModel(model); }
+   catch(err) { throw classified('model',`Could not switch session to model ${job.provider}/${job.model}: ${String(err)}`); }
+  }
+  if(session.model?.provider!==job.provider || session.model?.id!==job.model) {
+   throw classified('model',`Session could not apply model ${job.provider}/${job.model}`);
+  }
+  const supported = getSupportedThinkingLevels(model);
+  if(model.reasoning) {
+   const desired = job.thinkingLevel && job.thinkingLevel !== 'off'
+    ? job.thinkingLevel
+    : (repo.thinkingLevel && repo.thinkingLevel !== 'off'
+       ? repo.thinkingLevel
+       : (job.thinkingLevel === 'off' ? 'off' : 'medium'));
+   const effectiveThinking = supported.includes(desired)
+    ? desired
+    : (supported.includes('medium') ? 'medium' : (supported[0] ?? 'off'));
+   session.setThinkingLevel(effectiveThinking);
+  } else if(session.thinkingLevel && session.thinkingLevel !== 'off') {
+   session.setThinkingLevel('off');
+  }
  }
  const hasPriorUserMessage=manager.getEntries().some((e:any)=>e.type==='message'&&e.message?.role==='user');
  const promptImages=!(job.resumePrompt&&hasPriorUserMessage)?job.images?.map((img:any)=>({type:'image' as const,data:img.data,mimeType:img.mimeType||'image/png'})):undefined;
@@ -316,20 +339,67 @@ try {
   eventBus.off('change',onRevocationChange);
   clearInterval(revocationTimer);
  };
- checkRuntimeAccess();
- await session.prompt(fullPrompt,promptImages?.length?{images:promptImages}:undefined);
- if(revocationError)throw revocationError;
- checkRuntimeAccess();
- const last=session.messages.filter((m:any)=>m.role==='assistant').at(-1);if(last?.stopReason==='error'||last?.stopReason==='aborted'){if(job.workerRouting&&last.stopReason==='error')routeUnavailable('The selected provider request failed. Check this connection and model before resuming.');throw Error(last.errorMessage||'Provider request did not complete');}const finalRes=session.getLastAssistantText();if(finalRes)send('result',finalRes);
-  // Orchestra asks the stage agent for its follow-up once the stage work is done.
-  choosingNext=true;if(adaptiveStage)session.setActiveToolsByName(['choose_next_stage']);
-  for(let attempt=0;adaptiveStage&&!decision&&attempt<2;attempt++){
-   checkRuntimeAccess();
-   await session.prompt(`Orchestra: the ${job.pipelineStage} stage has finished. ${adaptiveStagePrompt(job.pipelineStage)} Call choose_next_stage now; do not do further work.`);
+ const runSessionPrompt=async(text:string,opts?:any)=>{
+  try{await session.prompt(text,opts);}
+  catch(err){
    if(revocationError)throw revocationError;
-   checkRuntimeAccess();
-   const l=session.messages.filter((m:any)=>m.role==='assistant').at(-1);if(l?.stopReason==='error'||l?.stopReason==='aborted')break;
+   if(get('jobs',job.id)?.status==='cancelled')throw classified('aborted','Job was cancelled',{stopReason:'aborted'});
+   if(err instanceof WorkerClassifiedError)throw err;
+   if(isNonProviderError(err))throw classified('tool',String(err));
+   throw classified('unknown',String(err));
   }
+ };
+ const decisionOnly=Boolean(adaptiveStage&&job.resumePhase==='decision');
+ if(!decisionOnly){
+  phase='prompt';
+  checkRuntimeAccess();
+  await runSessionPrompt(fullPrompt,promptImages?.length?{images:promptImages}:undefined);
   if(revocationError)throw revocationError;
   checkRuntimeAccess();
-}catch(e){if(!finishing){send('failure',String(e));process.exitCode=1;}}finally{finishing=true;stopRevocationWatch?.();if(shutdownPromise){await shutdownPromise;}else{await Promise.allSettled([agyBridge?.close(),mcpSession?.close()]);session?.dispose();await stopSandbox(container);process.disconnect?.();}}
+  const last=session.messages.filter((m:any)=>m.role==='assistant').at(-1);
+  if(last?.stopReason==='error'){
+   if(job.workerRouting)routeUnavailable('The selected provider request failed. Check this connection and model before resuming.');
+   const meta=extractProviderErrorMetadata(last,'Provider request did not complete');
+   throw new WorkerClassifiedError(meta.message,{source:'provider',phase:'prompt',stopReason:'error',...meta,fromProvider:true});
+  }
+  if(last?.stopReason==='aborted'){
+   throw classified('aborted',last.errorMessage||'Provider request was aborted',{stopReason:'aborted'});
+  }
+  const finalRes=session.getLastAssistantText();
+  if(finalRes)send('result',finalRes);
+ }
+ // Orchestra asks the stage agent for its follow-up once the stage work is done.
+ phase='decision';
+ choosingNext=true;if(adaptiveStage)session.setActiveToolsByName(['choose_next_stage']);
+ for(let attempt=0;adaptiveStage&&!decision&&attempt<2;attempt++){
+  checkRuntimeAccess();
+  await runSessionPrompt(`Orchestra: the ${job.pipelineStage} stage has finished. ${adaptiveStagePrompt(job.pipelineStage)} Call choose_next_stage now; do not do further work.`);
+  if(revocationError)throw revocationError;
+  checkRuntimeAccess();
+  const l=session.messages.filter((m:any)=>m.role==='assistant').at(-1);
+  if(l?.stopReason==='error'){
+   if(job.workerRouting)routeUnavailable('The selected provider request failed while choosing the next pipeline stage. Check this connection and model before resuming.');
+   const meta=extractProviderErrorMetadata(l,'Provider request did not complete during stage decision');
+   throw new WorkerClassifiedError(meta.message,{source:'provider_decision',phase:'decision',stopReason:'error',...meta,fromProvider:true});
+  }
+  if(l?.stopReason==='aborted'){
+   throw classified('aborted',l.errorMessage||'Stage decision was aborted',{stopReason:'aborted'});
+  }
+ }
+ phase='finalize';
+ if(revocationError)throw revocationError;
+ checkRuntimeAccess();
+}catch(e){
+ if(!finishing){
+  if(revocationError){
+   const revMsg=revocationError instanceof Error?revocationError.message:String(revocationError);
+   const revDetail:WorkerFailureDetail=revocationError instanceof WorkerClassifiedError?revocationError.detail:{source:'auth',phase,message:revMsg,fromProvider:false};
+   sendFailure(revMsg,revDetail);
+  }else{
+   const msg=String(e);
+   const detail:WorkerFailureDetail=e instanceof WorkerClassifiedError?e.detail:{source:isNonProviderError(e)?'tool':'unknown',phase,message:msg,fromProvider:false};
+   sendFailure(msg,detail);
+  }
+  process.exitCode=1;
+ }
+}finally{finishing=true;stopRevocationWatch?.();if(shutdownPromise){await shutdownPromise;}else{await Promise.allSettled([agyBridge?.close(),mcpSession?.close()]);session?.dispose();await stopSandbox(container);process.disconnect?.();}}

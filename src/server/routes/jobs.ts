@@ -211,7 +211,8 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
         ...(b.archived !== undefined ? { archived: b.archived } : {}),
         ...(b.connectionId !== undefined ? { connectionId: b.connectionId, provider: conn?.provider } : conn && !fresh.workerRouting ? { provider: conn.provider } : {}),
         ...(b.model !== undefined ? { model: b.model } : {}),
-        ...(b.thinkingLevel !== undefined ? { thinkingLevel: b.thinkingLevel } : {})
+        ...(b.thinkingLevel !== undefined ? { thinkingLevel: b.thinkingLevel } : {}),
+        ...(b.connectionId !== undefined || b.model !== undefined ? { resumePhase: null } : {})
       });
       audit(actor.id, 'job.configure', fresh.id);
       return result;
@@ -310,6 +311,7 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
       error: null,
       restartPending: false,
       restartDepth: 0,
+      resumePhase: null,
       ...(!fresh.workerRouting ? {connectionId: targetConnId, provider: freshConnection?.provider || fresh.provider, model: targetModel, thinkingLevel: targetThinking} : {}),
       resumePrompt: b.action === 'approve' && !resumeText ? null : resumeText || (j.sessionFile ? 'Continue the previous task. Inspect the current state before repeating actions.' : null),
       images: b.images || j.images,

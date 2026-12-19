@@ -76,11 +76,17 @@ export function summarizeJob(job: Row): Record<string, any> {
   attachments: _attachments,
   result: _result,
   sessionFile: _sessionFile,
+  fallbackAttempts,
   prompt,
   ...rest
  } = job;
  const preview = trimJobPrompt(prompt);
- return preview !== undefined ? { ...rest, prompt: preview } : rest;
+ const fallbackCount = Array.isArray(fallbackAttempts) && fallbackAttempts.length > 0 ? fallbackAttempts.length : undefined;
+ return {
+  ...rest,
+  ...(fallbackCount !== undefined ? { fallbackCount } : {}),
+  ...(preview !== undefined ? { prompt: preview } : {})
+ };
 }
 
 /** Slim job projection for SessionView detail polling/loading without context or attachment blobs. */

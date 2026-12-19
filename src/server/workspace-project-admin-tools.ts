@@ -73,7 +73,7 @@ export function createProjectAdminTools(rt: ProjectToolRuntime) {
   const tools = [
     wrapTool(
       'update_repo_settings',
-      'Update repository settings (name, source, base, testCommand, previewCommand, image, port, autonomy, connectionId, model, thinkingLevel, requireReview) for a repository in this project (admin only). Defaults repoId to the active or single project repository when omitted.',
+      'Update repository settings (name, source, base, testCommand, previewCommand, image, port, autonomy, connectionId, model, thinkingLevel, requireReview, fallbackModels: null inherits global, [] disables, non-empty array overrides) for a repository in this project (admin only). Defaults repoId to the active or single project repository when omitted.',
       zodToTypeBox(updateRepoSettingsSchema),
       async (raw) => {
         const user = requireAdminActor('updating repository settings');

@@ -11,7 +11,7 @@
  * `zodToTypeBox` derives the model-facing projection from a single Zod schema. It covers
  * exactly the closed kind set used by the existing tool schemas (verified against
  * zod 4.6.7 internals): string, number, boolean, any, literal, enum, union, array,
- * optional, default, object, record. Unsupported constructs THROW at module call time (fail fast,
+ * optional, nullable, default, object, record. Unsupported constructs THROW at module call time (fail fast,
  * never silently degrade the projection).
  *
  * Raw `z.toJSONSchema()` is deliberately NOT used: zod 4.6.7 diverges from TypeBox 1.x
@@ -76,6 +76,8 @@ export function zodToTypeBox(schema: z.ZodType): TSchema {
       return Type.Array(zodToTypeBox(def.element as z.ZodType));
     case 'optional':
       return Type.Optional(zodToTypeBox(def.innerType as z.ZodType));
+    case 'nullable':
+      return Type.Union([zodToTypeBox(def.innerType as z.ZodType), Type.Null()]);
     case 'default':
       // `.default(x)` is parse-time only: the legacy hand-written projections it replaces
       // never emitted a `default` keyword, so the inner type is projected as-is. Inside an
@@ -86,10 +88,17 @@ export function zodToTypeBox(schema: z.ZodType): TSchema {
       const properties: Record<string, TSchema> = {};
       for (const [key, value] of Object.entries(shape)) {
         const valueDef = (value as unknown as { _zod?: { def?: ZodDef } })._zod?.def;
-        properties[key] =
-          valueDef?.type === 'optional' || valueDef?.type === 'default'
-            ? Type.Optional(zodToTypeBox(value))
-            : zodToTypeBox(value);
+        const innerDef = (valueDef?.innerType as unknown as { _zod?: { def?: ZodDef } } | undefined)?._zod?.def;
+        if (valueDef?.type === 'nullable' && (innerDef?.type === 'optional' || innerDef?.type === 'default')) {
+          properties[key] = Type.Optional(
+            Type.Union([zodToTypeBox(innerDef.innerType as z.ZodType), Type.Null()])
+          );
+        } else {
+          properties[key] =
+            valueDef?.type === 'optional' || valueDef?.type === 'default'
+              ? Type.Optional(zodToTypeBox(value))
+              : zodToTypeBox(value);
+        }
       }
       return Type.Object(properties);
     }

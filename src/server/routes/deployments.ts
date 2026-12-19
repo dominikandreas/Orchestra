@@ -22,10 +22,10 @@ import {
   setExternalPolicy
 } from '../external.js';
 import { connectionContract } from '../external-contract.js';
+import { createExternalDeployment, reviseExternalDeployment } from '../external-onboarding.js';
 import { command } from '../git.js';
-import { enqueue } from '../jobs.js';
 import { makeEtag, sendNotModifiedIfMatch } from '../protocol.js';
-import { audit, canOperate, canProject, get, put, redact, storeRevision } from '../store.js';
+import { audit, canOperate, canProject, get, redact, storeRevision } from '../store.js';
 import { httpError } from '../http-error.js';
 import { issueTerminalTicket } from '../terminal.js';
 import { id, str, type AppContext } from './context.js';
@@ -170,17 +170,7 @@ export function registerDeploymentRoutes(app: FastifyInstance, ctx: AppContext):
     ctx.needAdmin(req);
     const b = ctx.body(req, z.object({ repoId: id, name: str, prompt: str }));
     const r = ctx.entity(req, 'repos', b.repoId, true);
-    if (r.status !== 'ready') throw Error('Repository is not ready');
-    const d = put('externalDeployments', { repoId: r.id, projectId: r.projectId, name: b.name, prompt: b.prompt, authorId: ctx.user(req).id, status: 'authoring', policy: 'manual' });
-    try {
-      const j = enqueue({ repoId: r.id, kind: 'deployment_connection', title: `Connect deployment: ${b.name}`, prompt: b.prompt, autonomy: 'prepare' }, ctx.user(req));
-      put('jobs', { id: j.id, deploymentId: d.id });
-      audit(ctx.user(req).id, 'external.link.request', d.id);
-      return put('externalDeployments', { id: d.id, jobId: j.id });
-    } catch (e) {
-      put('externalDeployments', { id: d.id, status: 'failed', error: String(e) });
-      throw e;
-    }
+    return createExternalDeployment(r.id, b.name, b.prompt, ctx.user(req));
   });
 
   app.get('/api/external-deployments/contract', () => ({ contract: connectionContract }));
@@ -208,15 +198,8 @@ export function registerDeploymentRoutes(app: FastifyInstance, ctx: AppContext):
   });
 
   app.post('/api/external-deployments/:id/revise', (req: any) => {
-    const d = externalAccess(ctx.user(req), req.params.id, true);
     const b = ctx.body(req, z.object({ prompt: str }));
-    if (d.jobId && ['queued', 'running', 'awaiting_approval'].includes(get('jobs', d.jobId)?.status)) {
-      throw Error('Finish or cancel the current onboarding job first');
-    }
-    const j = enqueue({ repoId: d.repoId, kind: 'deployment_connection', title: `Revise connection: ${d.name}`, prompt: b.prompt, autonomy: 'prepare' }, ctx.user(req));
-    put('jobs', { id: j.id, deploymentId: d.id });
-    audit(ctx.user(req).id, 'external.connection.revise', d.id);
-    return put('externalDeployments', { id: d.id, jobId: j.id, status: 'authoring', approvedDigest: null, approvedBy: null, approvedAt: null });
+    return reviseExternalDeployment(req.params.id, b.prompt, ctx.user(req));
   });
 
   app.post('/api/external-deployments/:id/draft', (req: any) => saveConnectionDraft(req.params.id, req.body, ctx.user(req)));

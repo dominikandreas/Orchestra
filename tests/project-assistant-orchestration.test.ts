@@ -471,7 +471,8 @@ test('workspaceTools preserve tools[0]=list_files, withhold orchestration/merge/
     'start_job', 'steer_job', 'check_jobs', 'inspect_job', 'wait_for_jobs', 'watch_jobs',
     'resume_job', 'resume_pipeline', 'check_subagents',
     'create_change', 'refresh_change', 'merge_change', 'close_change',
-    'list_deployments', 'deploy_app', 'redeploy_app', 'stop_deployment', 'deployment_logs', 'external_deploy_action'
+    'list_deployments', 'deploy_app', 'redeploy_app', 'stop_deployment', 'deployment_logs', 'external_deploy_action',
+    'create_external_deployment', 'revise_external_deployment'
   ]) {
     assert.ok(paNames.has(expected), `Project Assistant missing tool ${expected}`);
   }
@@ -501,7 +502,8 @@ test('workspaceTools preserve tools[0]=list_files, withhold orchestration/merge/
     'plan_change', 'start_change_pipeline', 'start_job', 'steer_job',
     'create_change', 'merge_change', 'close_change', 'refresh_change',
     'deploy_app', 'redeploy_app', 'stop_deployment', 'external_deploy_action',
-    'prepare_release', 'request_deploy_approval'
+    'prepare_release', 'request_deploy_approval',
+    'create_external_deployment', 'revise_external_deployment'
   ]) {
     assert.equal(subNames.has(withheld), false, `Child subagent unexpectedly exposed ${withheld}`);
   }
@@ -520,6 +522,8 @@ test('workspaceTools preserve tools[0]=list_files, withhold orchestration/merge/
   const selfOpNames = new Set(w.workspaceTools(selfOpTurn, undefined, new AbortController().signal).map((t: any) => t.name));
   assert.equal(selfOpNames.has('self_status'), false);
   assert.equal(selfOpNames.has('request_deploy_approval'), false);
+  assert.equal(selfOpNames.has('create_external_deployment'), false);
+  assert.equal(selfOpNames.has('revise_external_deployment'), false);
 
   const selfAdminSession = w.createSession(owner.id, ownerDevice.id, selfProject.id, {});
   const selfAdminTurn = s.put('workspaceTurns', {
@@ -1112,6 +1116,149 @@ test('deploy_app, redeploy_app, and list_deployments handle previewSubdomain tra
     if (prevRelayPreview === undefined) delete process.env.RELAY_PREVIEW_BASE_URL; else process.env.RELAY_PREVIEW_BASE_URL = prevRelayPreview;
     const { removeDeployment } = await import('../src/server/deployments.js');
     for (const id of createdIds) await removeDeployment(id).catch(() => {});
+    s.put('workspaceTurns', { id: turn.id, status: 'completed' });
+  }
+});
+
+
+test('create_external_deployment and revise_external_deployment admin MCP tools enforce scope, active-job guard, and digest reset', async () => {
+  const { saveConnectionDraft, approveConnection } = await import('../src/server/external.js');
+
+  // Exposed in __global__ admin session as well
+  const globalSession = w.createSession(owner.id, ownerDevice.id, s.GLOBAL_WORKSPACE_PROJECT_ID, {});
+  const globalTurn = s.put('workspaceTurns', {
+    sessionId: globalSession.id,
+    projectId: s.GLOBAL_WORKSPACE_PROJECT_ID,
+    authorId: owner.id,
+    deviceId: ownerDevice.id,
+    connectionId: connection.id,
+    model: 'fixture',
+    status: 'running'
+  });
+  try {
+    const globalTools = w.workspaceTools(globalTurn, undefined, new AbortController().signal);
+    const globalNames = new Set(globalTools.map((t: any) => t.name));
+    assert.ok(globalNames.has('create_external_deployment'));
+    assert.ok(globalNames.has('revise_external_deployment'));
+  } finally {
+    s.put('workspaceTurns', { id: globalTurn.id, status: 'completed' });
+  }
+
+  // Project-scoped admin session
+  const session = w.createSession(owner.id, ownerDevice.id, project.id, { scopeId: scope.id });
+  const turn = s.put('workspaceTurns', {
+    sessionId: session.id,
+    projectId: project.id,
+    authorId: owner.id,
+    deviceId: ownerDevice.id,
+    scopeRevision: scope.revision,
+    connectionId: connection.id,
+    model: 'fixture',
+    status: 'running'
+  });
+
+  const invoke = async (name: string, params: Record<string, any>) => {
+    const mappedScope = await d.resolveScope(project.id, scope.id);
+    const tools = w.workspaceTools(turn, mappedScope, new AbortController().signal);
+    const tool = tools.find((t: any) => t.name === name);
+    assert.ok(tool, `Missing tool ${name}`);
+    const res = await tool.execute('tc-ext', params, new AbortController().signal);
+    const text = res.content?.[0]?.text || '';
+    if (res.isError) throw new Error(text);
+    return JSON.parse(text);
+  };
+
+  try {
+    // Project scope check on create_external_deployment
+    await assert.rejects(
+      () => invoke('create_external_deployment', {
+        repoId: selfRepo.id,
+        name: 'Cross-project host',
+        prompt: 'Should fail scope check'
+      }),
+      /not found|access denied|Project/i
+    );
+
+    // Create external deployment in project scope (defaults repoId to project repo)
+    const created = await invoke('create_external_deployment', {
+      name: 'Prod Host',
+      prompt: 'Inspect host status and logs'
+    });
+    assert.equal(created.status, 'authoring');
+    assert.equal(created.policy, 'manual');
+    assert.equal(created.repoId, repo.id);
+    assert.equal(created.projectId, project.id);
+    assert.equal(created.approvalRequired, true);
+    assert.match(created.approvalHint, /Deployments -> External Deployments/);
+    assert.ok(created.jobId);
+
+    const job1 = s.get('jobs', created.jobId);
+    assert.ok(job1);
+    assert.equal(job1.kind, 'deployment_connection');
+    assert.equal(job1.deploymentId, created.id);
+    assert.equal(job1.autonomy, 'prepare');
+
+    // Active onboarding job rejects revise_external_deployment
+    s.put('jobs', { id: job1.id, status: 'running' });
+    await assert.rejects(
+      () => invoke('revise_external_deployment', {
+        deploymentId: created.id,
+        prompt: 'Revise while running'
+      }),
+      /Finish or cancel the current onboarding job first/
+    );
+
+    // Settle job, save draft & approve exact digest, then revise
+    const draft = saveConnectionDraft(
+      created.id,
+      {
+        content: '#!/usr/bin/env bash\necho ok\n',
+        notes: 'Initial connection',
+        checkoutPaths: [repo.path]
+      },
+      owner,
+      job1.id
+    );
+    const approved = approveConnection(created.id, draft.digest, owner);
+    assert.equal(approved.approvedDigest, draft.digest);
+    assert.equal(approved.status, 'linked');
+    s.put('jobs', { id: job1.id, status: 'succeeded' });
+
+    const revised = await invoke('revise_external_deployment', {
+      deploymentId: created.id,
+      prompt: 'Add deploy operation'
+    });
+    assert.equal(revised.status, 'authoring');
+    assert.equal(revised.approvedDigest, null);
+    assert.equal(revised.approvedBy, null);
+    assert.equal(revised.approvedAt, null);
+    assert.equal(revised.approvalRequired, true);
+    assert.match(revised.approvalHint, /Deployments -> External Deployments/);
+    assert.notEqual(revised.jobId, job1.id);
+
+    const job2 = s.get('jobs', revised.jobId);
+    assert.ok(job2);
+    assert.equal(job2.kind, 'deployment_connection');
+    assert.equal(job2.deploymentId, created.id);
+
+    // Cross-project revise is rejected from project-scoped session
+    const otherDeployment = s.put('externalDeployments', {
+      repoId: selfRepo.id,
+      projectId: selfProject.id,
+      name: 'Self External',
+      prompt: 'Self host',
+      authorId: owner.id,
+      status: 'authoring',
+      policy: 'manual'
+    });
+    await assert.rejects(
+      () => invoke('revise_external_deployment', {
+        deploymentId: otherDeployment.id,
+        prompt: 'Cross-project revise'
+      }),
+      /Project resource access denied/
+    );
+  } finally {
     s.put('workspaceTurns', { id: turn.id, status: 'completed' });
   }
 });

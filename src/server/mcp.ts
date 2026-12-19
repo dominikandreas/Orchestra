@@ -22,7 +22,7 @@ const RESERVED_BUILTIN_TOOL_NAMES = [
   'start_change_pipeline', 'stop_change_pipeline', 'start_job', 'steer_job',
   'create_change', 'refresh_change', 'merge_change', 'close_change', 'delete_change', 'update_repo_settings',
   'list_deployments', 'deploy_app', 'redeploy_app', 'stop_deployment', 'deployment_logs',
-  'external_deploy_action', 'request_admin_action', 'draft_pi_extension',
+  'external_deploy_action', 'create_external_deployment', 'revise_external_deployment', 'request_admin_action', 'draft_pi_extension',
   'self_status', 'sync_self_sources', 'prepare_release', 'verify_docker_tests',
   'request_deploy_approval', 'request_rollback'
 ] as const;

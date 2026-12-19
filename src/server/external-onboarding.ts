@@ -1,0 +1,73 @@
+import { get, put, audit, type Row } from './store.js';
+import { httpError } from './http-error.js';
+import { externalAccess, requireExternalAdmin } from './external.js';
+import { enqueue } from './jobs/enqueue.js';
+
+/**
+ * Create an external deployment record and enqueue its initial `deployment_connection`
+ * onboarding job. Marks the deployment `failed` if enqueue throws.
+ */
+export function createExternalDeployment(repoId: string, name: string, prompt: string, user: Row): Row {
+  requireExternalAdmin(user);
+  const r = get('repos', repoId);
+  if (!r) throw httpError(404, 'Repository not found');
+  if (r.status !== 'ready') throw Error('Repository is not ready');
+  const d = put('externalDeployments', {
+    repoId: r.id,
+    projectId: r.projectId,
+    name,
+    prompt,
+    authorId: user.id,
+    status: 'authoring',
+    policy: 'manual'
+  });
+  try {
+    const j = enqueue(
+      {
+        repoId: r.id,
+        kind: 'deployment_connection',
+        title: `Connect deployment: ${name}`,
+        prompt,
+        autonomy: 'prepare'
+      },
+      user
+    );
+    put('jobs', { id: j.id, deploymentId: d.id });
+    audit(user.id, 'external.link.request', d.id);
+    return put('externalDeployments', { id: d.id, jobId: j.id });
+  } catch (e) {
+    put('externalDeployments', { id: d.id, status: 'failed', error: String(e) });
+    throw e;
+  }
+}
+
+/**
+ * Enqueue a revision `deployment_connection` job for an existing external deployment
+ * and clear any previously approved connection digest.
+ */
+export function reviseExternalDeployment(deploymentId: string, prompt: string, user: Row): Row {
+  const d = externalAccess(user, deploymentId, true);
+  if (d.jobId && ['queued', 'running', 'awaiting_approval'].includes(get('jobs', d.jobId)?.status)) {
+    throw Error('Finish or cancel the current onboarding job first');
+  }
+  const j = enqueue(
+    {
+      repoId: d.repoId,
+      kind: 'deployment_connection',
+      title: `Revise connection: ${d.name}`,
+      prompt,
+      autonomy: 'prepare'
+    },
+    user
+  );
+  put('jobs', { id: j.id, deploymentId: d.id });
+  audit(user.id, 'external.connection.revise', d.id);
+  return put('externalDeployments', {
+    id: d.id,
+    jobId: j.id,
+    status: 'authoring',
+    approvedDigest: null,
+    approvedBy: null,
+    approvedAt: null
+  });
+}

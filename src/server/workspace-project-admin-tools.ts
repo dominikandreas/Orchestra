@@ -9,11 +9,24 @@ import { prepareDeployment, prepareMainRelease, selfStatus } from './self.js';
 import { selfAutomationState, synchronizeMergedSources } from './self-automation.js';
 import { draftPlugin, draftPluginSchema, proposeAction } from './admin-control.js';
 import { repoSettingsSchema, updateRepositorySettings } from './repo-settings.js';
+import { externalAccess } from './external.js';
+import { createExternalDeployment, reviseExternalDeployment } from './external-onboarding.js';
 import { formatActionOutcome, type ProjectToolRuntime } from './workspace-project-tool-helpers.js';
 import { zodToTypeBox } from '../shared/tool-schema.js';
 
 export const updateRepoSettingsSchema = repoSettingsSchema.extend({
   repoId: z.string().optional()
+});
+
+export const createExternalDeploymentSchema = z.object({
+  repoId: z.string().optional(),
+  name: z.string().trim().min(1),
+  prompt: z.string().trim().min(1)
+});
+
+export const reviseExternalDeploymentSchema = z.object({
+  deploymentId: z.string().trim().min(1),
+  prompt: z.string().trim().min(1)
 });
 
 export const requestAdminActionSchema = z.object({
@@ -67,6 +80,41 @@ export function createProjectAdminTools(rt: ProjectToolRuntime) {
         const { repoId, ...settings } = updateRepoSettingsSchema.parse(raw || {});
         const repo = resolveProjectRepo(repoId);
         return updateRepositorySettings(repo, settings, user.id);
+      }
+    ),
+    wrapTool(
+      'create_external_deployment',
+      'Create a new external deployment and start its deployment_connection onboarding job (admin only). Defaults repoId to the active or single project repository when omitted. Generated connection drafts always require exact-digest human administrator approval in Deployments -> External Deployments.',
+      zodToTypeBox(createExternalDeploymentSchema),
+      (raw) => {
+        const user = requireAdminActor('creating external deployments');
+        const a = createExternalDeploymentSchema.parse(raw || {});
+        const repo = resolveProjectRepo(a.repoId);
+        const deployment = createExternalDeployment(repo.id, a.name, a.prompt, user);
+        return {
+          ...deployment,
+          approvalRequired: true,
+          approvalHint: 'External deployment onboarding job started. The generated connection draft must be reviewed and approved by exact digest in Deployments -> External Deployments before any operation can run.'
+        };
+      }
+    ),
+    wrapTool(
+      'revise_external_deployment',
+      'Start a revision deployment_connection job for an existing external deployment (admin only). Rejects active onboarding jobs and clears any previously approved digest. Revised drafts always require exact-digest human administrator approval in Deployments -> External Deployments.',
+      zodToTypeBox(reviseExternalDeploymentSchema),
+      (raw) => {
+        const user = requireAdminActor('revising external deployments');
+        const a = reviseExternalDeploymentSchema.parse(raw || {});
+        const existing = externalAccess(user, a.deploymentId, true);
+        if (!isGlobal && existing.projectId !== session.projectId) {
+          throw Error('Project resource access denied');
+        }
+        const deployment = reviseExternalDeployment(a.deploymentId, a.prompt, user);
+        return {
+          ...deployment,
+          approvalRequired: true,
+          approvalHint: 'External deployment connection revision job started. The revised connection draft must be reviewed and approved by exact digest in Deployments -> External Deployments before any operation can run.'
+        };
       }
     ),
     wrapTool(

@@ -24,7 +24,7 @@ const { buildWatchJobsSchema } = await import('../src/server/agent-job-watches.j
 const { createSkillSchema, projectKnowledgeRevisionSchema } = await import('../src/server/workspace-project-knowledge-tools.js');
 const { createRepoReadTools } = await import('../src/server/agent-context-repo-tools.js');
 const { externalDeployActionSchema } = await import('../src/server/workspace-project-deploy-tools.js');
-const { requestAdminActionSchema, verifyDockerTestsSchema } = await import('../src/server/workspace-project-admin-tools.js');
+const { requestAdminActionSchema, verifyDockerTestsSchema, createExternalDeploymentSchema, reviseExternalDeploymentSchema } = await import('../src/server/workspace-project-admin-tools.js');
 const { draftPluginSchema } = await import('../src/server/admin-control.js');
 const { draftSchema } = await import('../src/server/external.js');
 
@@ -540,4 +540,25 @@ test('plan_change triage: omitted mode/initialStage left for backend auto (adapt
   const triage = planChangeSchema.parse({ title: 'Fix leak', mode: 'fixed', initialStage: 'implement' });
   assert.equal(triage.mode, 'fixed');
   assert.equal(triage.initialStage, 'implement');
+});
+
+
+test('create_external_deployment and revise_external_deployment projections match TypeBox equivalents', () => {
+  const legacyCreate = Type.Object({
+    repoId: Type.Optional(Type.String()),
+    name: Type.String(),
+    prompt: Type.String()
+  });
+  const legacyRevise = Type.Object({
+    deploymentId: Type.String(),
+    prompt: Type.String()
+  });
+  assert.equal(
+    JSON.stringify(wire(zodToTypeBox(createExternalDeploymentSchema))),
+    JSON.stringify(wire(legacyCreate))
+  );
+  assert.equal(
+    JSON.stringify(wire(zodToTypeBox(reviseExternalDeploymentSchema))),
+    JSON.stringify(wire(legacyRevise))
+  );
 });

@@ -308,11 +308,7 @@ try {
   }
   const supported = getSupportedThinkingLevels(model);
   if(model.reasoning) {
-   const desired = job.thinkingLevel && job.thinkingLevel !== 'off'
-    ? job.thinkingLevel
-    : (repo.thinkingLevel && repo.thinkingLevel !== 'off'
-       ? repo.thinkingLevel
-       : (job.thinkingLevel === 'off' ? 'off' : 'medium'));
+   const desired = job.thinkingLevel || repo.thinkingLevel || 'medium';
    const effectiveThinking = supported.includes(desired)
     ? desired
     : (supported.includes('medium') ? 'medium' : (supported[0] ?? 'off'));

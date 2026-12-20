@@ -297,6 +297,12 @@ async function executeJob(job:Row){active.set(job.id,null);try{if(job.workerRout
 
   const next = await pickNextEligibleFallback(job, preSwitchRepo, fallbackQueue, triedTuples);
   if (!next) {
+   if (jobStopped(job.id)) return;
+   const postCheckUser = get('users', job.authorId);
+   const postCheckRepo = get('repos', job.repoId);
+   if (!postCheckUser || postCheckUser.disabled || !postCheckRepo || !canOperate(postCheckUser, postCheckRepo.projectId)) {
+    throw Error('Job owner or provider access was revoked');
+   }
    if (hops > 0) {
     event(job.id, 'notice', `Fallback model chain exhausted after ${hops} switch${hops === 1 ? '' : 'es'}; no eligible fallback models remain.`);
    }

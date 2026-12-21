@@ -311,7 +311,9 @@ try {
    const desired = job.thinkingLevel || repo.thinkingLevel || 'medium';
    const effectiveThinking = supported.includes(desired)
     ? desired
-    : (supported.includes('medium') ? 'medium' : (supported[0] ?? 'off'));
+    : (desired === 'off'
+     ? (supported[0] ?? 'off')
+     : (supported.includes('medium') ? 'medium' : (supported[0] ?? 'off')));
    session.setThinkingLevel(effectiveThinking);
   } else if(session.thinkingLevel && session.thinkingLevel !== 'off') {
    session.setThinkingLevel('off');

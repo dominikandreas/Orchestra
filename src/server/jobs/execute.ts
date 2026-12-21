@@ -53,7 +53,7 @@ export function resolveFallbackThinkingLevel(
  if (!model?.reasoning) return 'off';
  const supported = getSupportedThinkingLevels(model);
  const desired = entryThinking ?? currentThinking ?? repoThinking ?? 'medium';
- if (desired === 'off') return 'off';
+ if (desired === 'off') return supported.includes('off') ? 'off' : ((supported[0] as ThinkingLevel | undefined) ?? 'off');
  if (supported.includes(desired)) return desired;
  if (supported.includes('medium')) return 'medium';
  return (supported[0] as ThinkingLevel | undefined) ?? 'off';
@@ -66,7 +66,7 @@ export async function pickNextEligibleFallback(
  triedTuples: Set<string>
 ): Promise<{ entry: FallbackModelEntry; conn: Row; model: any; isCli: boolean } | null> {
  const author = get('users', job.authorId);
- if (!author || author.disabled) return null;
+ if (!author || author.disabled || !canOperate(author, repo.projectId)) return null;
  for (const entry of queue) {
   const key = fallbackTupleKey(entry);
   if (triedTuples.has(key)) continue;

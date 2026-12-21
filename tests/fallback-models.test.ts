@@ -1,6 +1,6 @@
 import { test, beforeAll, afterAll, spyOn } from 'bun:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer, type Server } from 'node:http';
@@ -613,6 +613,42 @@ test('pickNextEligibleFallback skips tried, unauthorized, disconnected, missing,
   assert.ok(supported.length > 0);
   const resolved = resolveFallbackThinkingLevel(reasoningModel, 'high', 'medium', 'low');
   assert.ok(supported.includes(resolved));
+  // Explicit fallback 'off' overrides current/repo non-'off' when supported
+  assert.equal(resolveFallbackThinkingLevel(reasoningModel, 'off', 'high', 'high'), 'off');
+  // Mandatory-reasoning model (no 'off' level) clamps 'off' upward to lowest supported level
+  const mandatoryReasoningModel = {
+    reasoning: true,
+    id: 'model-mandatory',
+    provider: connB.provider,
+    api: 'openai-completions',
+    thinkingLevelMap: { off: null }
+  };
+  const mandatorySupported = getSupportedThinkingLevels(mandatoryReasoningModel as any);
+  assert.equal(mandatorySupported.includes('off'), false);
+  assert.equal(resolveFallbackThinkingLevel(mandatoryReasoningModel, 'off', 'high', 'high'), mandatorySupported[0]);
+
+  // Author without project access returns null immediately with no skip notices
+  const outsiderUser = s.put('users', { name: 'Outsider', role: 'operator', projects: [] });
+  const outsiderJob = s.put('jobs', {
+    repoId: repo.id,
+    projectId: project.id,
+    authorId: outsiderUser.id,
+    kind: 'implement',
+    title: 'Outsider job',
+    prompt: 'test',
+    connectionId: connA.id,
+    provider: connA.provider,
+    model: 'model-a1',
+    status: 'running'
+  });
+  const outsiderPicked = await pickNextEligibleFallback(
+    outsiderJob,
+    repo,
+    [{ connectionId: connB.id, model: 'model-b-plain' }],
+    new Set()
+  );
+  assert.equal(outsiderPicked, null);
+  assert.equal(s.events(outsiderJob.id).filter((e: any) => e.type === 'notice').length, 0);
 
   // Admin job CAN pick agy fallback
   const adminJob = s.put('jobs', {
@@ -821,14 +857,15 @@ async function withDockerShim<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-function makeE2eRepo(name: string, connectionId: string, model: string, fallbackModels: Array<{ connectionId: string; model: string }>) {
+function makeE2eRepo(name: string, connectionId: string, model: string, fallbackModels: Array<{ connectionId: string; model: string; thinkingLevel?: string }>, extra: Record<string, any> = {}) {
   const { id: _id, created: _c, updated: _u, ...repoBase } = repo;
   return s.put('repos', {
     ...repoBase,
     name,
     connectionId,
     model,
-    fallbackModels
+    fallbackModels,
+    ...extra
   });
 }
 
@@ -838,6 +875,7 @@ function makeE2eConnection(opts: {
   apiKey: string;
   models: string[];
   projectId?: string;
+  reasoning?: boolean;
 }) {
   return s.put('connections', {
     name: `${opts.provider}-${opts.apiKey}`,
@@ -851,7 +889,7 @@ function makeE2eConnection(opts: {
       name: opts.provider,
       api: 'openai-completions',
       baseUrl: opts.baseUrl,
-      models: opts.models.map((id) => makeModelDef(id, false))
+      models: opts.models.map((id) => makeModelDef(id, opts.reasoning ?? false))
     }
   });
 }
@@ -1215,6 +1253,61 @@ test('e2e: Auto workerRouting job hitting 429 never escapes to global or repo fa
     assert.equal(finished.fallbackAttempts, undefined);
   } finally {
     await saveFallbackModelSettings({ entries: [] }, adminUser);
+    await mock.close();
+  }
+});
+
+test('e2e: fallback thinkingLevel=off overrides repo thinkingLevel=high on a reasoning model', { timeout: 60000 }, async () => {
+  const mock = await startOpenAISseMock(({ res, body, sendText }) => {
+    if (body?.model === 'think-model-a') {
+      res.writeHead(429, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'Rate limit exceeded', code: 'rate_limit_exceeded' } }));
+      return;
+    }
+    sendText('Completed with thinking off');
+  });
+
+  try {
+    const conn1 = makeE2eConnection({ provider: 'think-prov-a', baseUrl: mock.baseUrl, apiKey: 'think-key-a', models: ['think-model-a'], reasoning: true });
+    const conn2 = makeE2eConnection({ provider: 'think-prov-b', baseUrl: mock.baseUrl, apiKey: 'think-key-b', models: ['think-model-b'], reasoning: true });
+    const e2eRepo = makeE2eRepo(
+      'e2e-think-off-repo',
+      conn1.id,
+      'think-model-a',
+      [{ connectionId: conn2.id, model: 'think-model-b', thinkingLevel: 'off' }],
+      { thinkingLevel: 'high' }
+    );
+    const job = s.put('jobs', {
+      repoId: e2eRepo.id,
+      projectId: project.id,
+      authorId: adminUser.id,
+      kind: 'review',
+      title: 'E2E thinking off override',
+      prompt: 'Verify explicit off thinking level',
+      connectionId: conn1.id,
+      provider: conn1.provider,
+      model: 'think-model-a',
+      thinkingLevel: 'high',
+      status: 'queued'
+    });
+
+    await withDockerShim(() => runJob(job));
+
+    const finished = s.get('jobs', job.id)!;
+    assert.equal(finished.status, 'completed', finished.error);
+    assert.equal(finished.connectionId, conn2.id);
+    assert.equal(finished.model, 'think-model-b');
+    assert.equal(finished.thinkingLevel, 'off');
+    assert.equal(finished.fallbackAttempts?.length, 1);
+    assert.equal(finished.fallbackAttempts[0].from.thinkingLevel, 'high');
+    assert.equal(finished.fallbackAttempts[0].to.thinkingLevel, 'off');
+    assert.ok(finished.sessionFile);
+
+    const sessionLines = (await readFile(finished.sessionFile, 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
+    const thinkingChanges = sessionLines.filter((e) => e.type === 'thinking_level_change');
+    assert.ok(thinkingChanges.length >= 1, 'expected thinking_level_change entry in session transcript');
+    assert.equal(thinkingChanges.at(-1)?.thinkingLevel, 'off');
+  } finally {
     await mock.close();
   }
 });

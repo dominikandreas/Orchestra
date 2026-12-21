@@ -562,3 +562,33 @@ test('create_external_deployment and revise_external_deployment projections matc
     JSON.stringify(wire(legacyRevise))
   );
 });
+
+test('nullable, nullable().optional(), and optional().nullable() serialize cleanly while z.null() still throws', async () => {
+  const { fallbackModelChainSchema } = await import('../src/server/fallback-model-settings.js');
+  const { updateRepoSettingsSchema } = await import('../src/server/workspace-project-admin-tools.js');
+
+  // Explicit contract check: standalone z.null() continues to throw.
+  assert.throws(() => zodToTypeBox(z.null()), /unsupported/);
+
+  assert.deepEqual(wire(zodToTypeBox(z.string().nullable())), {
+    anyOf: [{ type: 'string' }, { type: 'null' }]
+  });
+
+  const optNullable = wire(zodToTypeBox(z.object({ a: z.string().nullable().optional(), b: z.number() })));
+  const nullableOpt = wire(zodToTypeBox(z.object({ a: z.string().optional().nullable(), b: z.number() })));
+  const expected = wire(Type.Object({ a: Type.Optional(Type.Union([Type.String(), Type.Null()])), b: Type.Number() }));
+  assert.deepEqual(optNullable, expected);
+  assert.deepEqual(nullableOpt, expected);
+  assert.deepEqual(optNullable.required, ['b']);
+  assert.deepEqual(nullableOpt.required, ['b']);
+
+  const chainProjected = wire(zodToTypeBox(fallbackModelChainSchema.nullable().optional()));
+  assert.equal(Array.isArray(chainProjected.anyOf), true);
+  assert.equal(chainProjected.anyOf.length, 2);
+  assert.equal(chainProjected.anyOf[0].type, 'array');
+  assert.deepEqual(chainProjected.anyOf[1], { type: 'null' });
+
+  const repoSchemaProjected = wire(zodToTypeBox(updateRepoSettingsSchema));
+  assert.ok(repoSchemaProjected.properties.fallbackModels);
+  assert.equal(repoSchemaProjected.required, undefined);
+});

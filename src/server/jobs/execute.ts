@@ -13,7 +13,18 @@ import { admin, all, get, put, event, canOperate, copyEvents, redact, dataDir, t
 import { createWorktree, worktreeBranchName, git, locked, createChange, refreshChange, revision, emitBranchUpdated } from '../git.js';
 import { gitOutput } from '../git-process.js';
 import { buildJobContext, DEFAULT_CHECK_LOG_TAIL, truncateText } from '../agent-context.js';
-import { usable } from '../providers.js';
+import { getSupportedThinkingLevels } from '@earendil-works/pi-ai';
+import { isCliModel, isCliProvider, runtime, usable } from '../providers.js';
+import { resolveFallbackChain } from '../fallback-model-settings.js';
+import { classifyFallbackError, type WorkerFailureDetail } from '../fallback-error-classifier.js';
+import {
+ MAX_FALLBACK_ATTEMPTS_HISTORY,
+ MAX_FALLBACK_HOPS,
+ fallbackTupleKey,
+ type FallbackModelAttempt,
+ type FallbackModelEntry
+} from '../../shared/fallback-models.js';
+import type { ThinkingLevel } from '../../shared/constants.js';
 import { startSandbox, stopSandbox, dockerExec } from '../docker.js';
 import { defaultSandboxImage } from '../sandbox-image.js';
 import { active, runs, ensureOwnerIpc, jobStopped } from './runtime.js';
@@ -31,6 +42,74 @@ export async function runTests(job:Row,repo:Row){
   const status=result.exitCode===0?'passed':'failed';put('checks',{changeId:job.changeId,repoId:repo.id,jobId:job.id,sourceSha:job.sourceSha,targetSha:job.targetSha,status,exitCode:result.exitCode,log});return status;
  }catch(e){put('checks',{changeId:job.changeId,repoId:repo.id,jobId:job.id,sourceSha:job.sourceSha,targetSha:job.targetSha,status:'failed',log:log+'\n'+String(e)});throw e;
  }finally{await stopSandbox(name);if(path&&path!==job.path){const cleanupPath=path;await locked(repo.id,async()=>{await git(repo.path,'worktree','remove','--force',cleanupPath).catch(()=>{});await rm(cleanupPath,{recursive:true,force:true}).catch(()=>{});await git(repo.path,'worktree','prune').catch(()=>{});});}}
+}
+
+export function resolveFallbackThinkingLevel(
+ model: any,
+ entryThinking: ThinkingLevel | undefined,
+ currentThinking: ThinkingLevel | undefined,
+ repoThinking: ThinkingLevel | undefined
+): ThinkingLevel {
+ if (!model?.reasoning) return 'off';
+ const supported = getSupportedThinkingLevels(model);
+ const desired = entryThinking ?? currentThinking ?? repoThinking ?? 'medium';
+ if (desired === 'off') return supported.includes('off') ? 'off' : ((supported[0] as ThinkingLevel | undefined) ?? 'off');
+ if (supported.includes(desired)) return desired;
+ if (supported.includes('medium')) return 'medium';
+ return (supported[0] as ThinkingLevel | undefined) ?? 'off';
+}
+
+export async function pickNextEligibleFallback(
+ job: Row,
+ repo: Row,
+ queue: FallbackModelEntry[],
+ triedTuples: Set<string>
+): Promise<{ entry: FallbackModelEntry; conn: Row; model: any; isCli: boolean } | null> {
+ const author = get('users', job.authorId);
+ if (!author || author.disabled || !canOperate(author, repo.projectId)) return null;
+ for (const entry of queue) {
+  const key = fallbackTupleKey(entry);
+  if (triedTuples.has(key)) continue;
+  const conn = usable(entry.connectionId, job.authorId, repo.projectId);
+  if (!conn) {
+   triedTuples.add(key);
+   event(job.id, 'notice', `Skipping fallback ${entry.connectionId}/${entry.model}: connection is unavailable or unauthorized.`);
+   continue;
+  }
+  if (conn.provider === 'agy' && !admin(author)) {
+   triedTuples.add(key);
+   event(job.id, 'notice', `Skipping fallback ${entry.connectionId}/${entry.model}: CLI providers require administrator access.`);
+   continue;
+  }
+  let mr: Awaited<ReturnType<typeof runtime>>;
+  try {
+   mr = await runtime(conn.id);
+  } catch {
+   triedTuples.add(key);
+   event(job.id, 'notice', `Skipping fallback ${entry.connectionId}/${entry.model}: connection runtime could not be loaded.`);
+   continue;
+  }
+  const providerIsCli = conn.provider === 'agy' || isCliProvider(mr, conn.provider);
+  if (providerIsCli && !admin(author)) {
+   triedTuples.add(key);
+   event(job.id, 'notice', `Skipping fallback ${entry.connectionId}/${entry.model}: CLI providers require administrator access.`);
+   continue;
+  }
+  const model = mr.getModel(conn.provider, entry.model);
+  if (!model) {
+   triedTuples.add(key);
+   event(job.id, 'notice', `Skipping fallback ${entry.connectionId}/${entry.model}: model is unavailable.`);
+   continue;
+  }
+  const modelIsCli = isCliModel(model);
+  if (modelIsCli && !admin(author)) {
+   triedTuples.add(key);
+   event(job.id, 'notice', `Skipping fallback ${entry.connectionId}/${entry.model}: CLI models require administrator access.`);
+   continue;
+  }
+  return { entry, conn, model, isCli: providerIsCli || modelIsCli };
+ }
+ return null;
 }
 
 export function runJob(job:Row){const work=(async()=>{await ensureOwnerIpc();return executeJob(job);})();runs.set(job.id,work);return work.finally(()=>{runs.delete(job.id);});}
@@ -79,15 +158,233 @@ async function executeJob(job:Row){active.set(job.id,null);try{if(job.workerRout
  // Recheck after asynchronous worktree/tests/context setup, immediately before
  // minting the connection-bound capability. Never ask a legacy resolver.
  if(job.workerRouting){const routed=await applyWorkerRoute(job,change);if(!routed)return;job=routed;}
- let routeFailure='',failure='',result='',resultEmitted=false;const workerToken=grantJobCapability({jobId:job.id,authorId:job.authorId,projectId:job.projectId,repoId:job.repoId,kind:job.kind,connectionId:job.connectionId,deploymentId:job.deploymentId,tools:Array.isArray(job.tools)?job.tools:[],hostTerminal:Array.isArray(job.tools)&&job.tools.includes('host_terminal')});const child=fork(new URL('../worker.ts',import.meta.url),[job.id],{cwd:job.path||process.cwd(),stdio:['ignore','ignore','pipe','ipc'],env:{...process.env,PATH:process.env.PATH,HOME:process.env.HOME||'',RELAY_DATA_DIR:process.env.RELAY_DATA_DIR||dataDir,LANG:'C.UTF-8',RELAY_STORE_ROLE:'readonly',ORCHESTRA_JOB_ID:job.id,ORCHESTRA_JOB_TOKEN:workerToken,ORCHESTRA_OWNER_SOCKET:ownerSocketPath(dataDir)}});active.set(job.id,child);child.stderr?.on('data',b=>event(job.id,'notice',b.toString().slice(0,4000)));child.on('message',(m:any)=>{if(m.type==='session')put('jobs',{id:job.id,sessionFile:m.data});else if(m.type==='prompt_persisted')put('jobs',{id:job.id,promptPersisted:true});else if(m.type==='sandbox_info')put('jobs',{id:job.id,...(m.data?.image?{image:m.data.image}:{}),...(m.data?.imageId?{imageId:m.data.imageId}:{})});else if(m.type==='failure')failure=m.data;else if(m.type==='worker_route_unavailable')routeFailure=m.data;else if(m.type==='review'&&change){const existing=all('reviews').find(r=>r.jobId===job.id&&r.sourceSha===job.sourceSha&&r.targetSha===job.targetSha);if(existing)put('reviews',{id:existing.id,body:m.data.body,verdict:m.data.verdict});else put('reviews',{changeId:change.id,jobId:job.id,sourceSha:job.sourceSha,targetSha:job.targetSha,body:m.data.body,verdict:m.data.verdict,ai:true,authorId:job.authorId});}else if(m.type==='pipeline_decision'){put('jobs',{id:job.id,pipelineDecision:m.data});event(job.id,'notice',`Next pipeline stage chosen: ${m.data?.stage}${m.data?.reason?` — ${m.data.reason}`:''}`);}else if(m.type==='result'){result=m.data;if(result){event(job.id,'result',result);resultEmitted=true;}}else event(job.id,m.type,m.data);});
- try{await new Promise<void>((resolve,reject)=>{child.on('error',reject);child.on('exit',(code,signal)=>code===0||jobStopped(job.id)?resolve():reject(Error(failure||`Worker exited ${signal||code}`)));});}catch(e){if(routeFailure&&job.workerRouting&&!jobStopped(job.id)){blockRouting(job,routeFailure);return;}throw e;}finally{revokeJobCapability(job.id);}
- if(jobStopped(job.id))return;if(failure)throw Error(failure);
- const currentUser=get('users',job.authorId);const currentConnection=usable(job.connectionId,job.authorId,repo.projectId);if(!currentUser||currentUser.disabled||!canOperate(currentUser,repo.projectId)||!currentConnection||currentConnection.provider!==job.provider){if(job.workerRouting){blockRouting(job,'Job owner or provider access was revoked. Resume to recheck the saved worker pool.');return;}throw Error('Job owner or provider access was revoked');}if(job.provider==='agy'&&!admin(currentUser))throw Error('CLI providers are unavailable for isolated jobs');
+ const triedTuples = new Set<string>();
+ if (!job.workerRouting && job.connectionId && job.model) {
+  triedTuples.add(fallbackTupleKey({ connectionId: job.connectionId, model: job.model }));
+ }
+ const fallbackQueue: FallbackModelEntry[] = job.workerRouting ? [] : resolveFallbackChain(repo);
+ let hops = 0;
+ let activeResult = job.resumePhase === 'decision' && typeof job.result === 'string' ? job.result : '';
+ let activeResultEmitted = Boolean(activeResult);
+ let activeIsCli = job.provider === 'agy';
+ if (!job.workerRouting && !activeIsCli && job.connectionId) {
+  try {
+   const mr = await runtime(job.connectionId);
+   const m = job.model ? mr.getModel(job.provider, job.model) : undefined;
+   activeIsCli = isCliProvider(mr, job.provider) || (m ? isCliModel(m) : false);
+  } catch {
+   // Worker will surface the runtime load failure cleanly.
+  }
+ }
+
+ while (true) {
+  if (jobStopped(job.id)) return;
+  const hopUser = get('users', job.authorId);
+  const hopRepo = get('repos', job.repoId);
+  if (!hopRepo || !hopUser || hopUser.disabled || !canOperate(hopUser, hopRepo.projectId)) {
+   if (job.workerRouting) {
+    blockRouting(job, 'The job owner no longer has project access. Restore access before resuming.');
+    return;
+   }
+   throw Error('The job owner no longer has access');
+  }
+  if (job.deploymentId) {
+   requireExternalAdmin(hopUser);
+   if (get('externalDeployments', job.deploymentId)?.jobId !== job.id) {
+    throw Error('Onboarding job is no longer current');
+   }
+  }
+  if (change && get('changes', change.id)?.status !== 'open') {
+   throw Error('Change request is closed');
+  }
+  if (!job.workerRouting) {
+   const hopConn = usable(job.connectionId, job.authorId, hopRepo.projectId);
+   if (!hopConn || hopConn.provider !== job.provider) {
+    throw Error('Job owner or provider access was revoked');
+   }
+   if ((hopConn.provider === 'agy' || activeIsCli) && !admin(hopUser)) {
+    throw Error('CLI providers are unavailable for isolated jobs');
+   }
+  }
+
+  let routeFailure = '', failure = '';
+  let failureDetail: WorkerFailureDetail | undefined;
+  let exitError: Error | null = null;
+  const workerToken = grantJobCapability({
+   jobId: job.id,
+   authorId: job.authorId,
+   projectId: hopRepo.projectId,
+   repoId: job.repoId,
+   kind: job.kind,
+   connectionId: job.connectionId,
+   deploymentId: job.deploymentId,
+   tools: Array.isArray(job.tools) ? job.tools : [],
+   hostTerminal: Array.isArray(job.tools) && job.tools.includes('host_terminal')
+  });
+  const child = fork(new URL('../worker.ts', import.meta.url), [job.id], {
+   cwd: job.path || process.cwd(),
+   stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+   env: {
+    ...process.env,
+    PATH: process.env.PATH,
+    HOME: process.env.HOME || '',
+    RELAY_DATA_DIR: process.env.RELAY_DATA_DIR || dataDir,
+    LANG: 'C.UTF-8',
+    RELAY_STORE_ROLE: 'readonly',
+    ORCHESTRA_JOB_ID: job.id,
+    ORCHESTRA_JOB_TOKEN: workerToken,
+    ORCHESTRA_OWNER_SOCKET: ownerSocketPath(dataDir)
+   }
+  });
+  active.set(job.id, child);
+  child.stderr?.on('data', b => event(job.id, 'notice', b.toString().slice(0, 4000)));
+  child.on('message', (m: any) => {
+   if (m.type === 'session') put('jobs', { id: job.id, sessionFile: m.data });
+   else if (m.type === 'prompt_persisted') put('jobs', { id: job.id, promptPersisted: true });
+   else if (m.type === 'sandbox_info') put('jobs', { id: job.id, ...(m.data?.image ? { image: m.data.image } : {}), ...(m.data?.imageId ? { imageId: m.data.imageId } : {}) });
+   else if (m.type === 'failure') { failure = m.data; failureDetail = m.detail; }
+   else if (m.type === 'worker_route_unavailable') routeFailure = m.data;
+   else if (m.type === 'review' && change) {
+    const existing = all('reviews').find(r => r.jobId === job.id && r.sourceSha === job.sourceSha && r.targetSha === job.targetSha);
+    if (existing) put('reviews', { id: existing.id, body: m.data.body, verdict: m.data.verdict });
+    else put('reviews', { changeId: change.id, jobId: job.id, sourceSha: job.sourceSha, targetSha: job.targetSha, body: m.data.body, verdict: m.data.verdict, ai: true, authorId: job.authorId });
+   } else if (m.type === 'pipeline_decision') {
+    put('jobs', { id: job.id, pipelineDecision: m.data });
+    event(job.id, 'notice', `Next pipeline stage chosen: ${m.data?.stage}${m.data?.reason ? ` — ${m.data.reason}` : ''}`);
+   } else if (m.type === 'result') {
+    if (m.data) {
+     activeResult = m.data;
+     put('jobs', { id: job.id, result: activeResult });
+     event(job.id, 'result', activeResult);
+     activeResultEmitted = true;
+    }
+   } else event(job.id, m.type, m.data);
+  });
+  try {
+   await new Promise<void>((resolve, reject) => {
+    child.on('error', reject);
+    child.on('exit', (code, signal) => code === 0 || jobStopped(job.id) ? resolve() : reject(Error(failure || `Worker exited ${signal || code}`)));
+   });
+  } catch (e) {
+   exitError = e instanceof Error ? e : Error(String(e));
+  } finally {
+   revokeJobCapability(job.id);
+   active.set(job.id, null);
+  }
+  if (jobStopped(job.id)) return;
+  if (routeFailure && job.workerRouting) {
+   blockRouting(job, routeFailure);
+   return;
+  }
+  if (!exitError && !failure) break;
+
+  const terminalError = Error(failure || exitError?.message || 'Worker failed');
+  if (job.workerRouting) throw terminalError;
+
+  const classification = classifyFallbackError(failureDetail);
+  if (!classification.eligible) throw terminalError;
+
+  if (hops >= MAX_FALLBACK_HOPS) {
+   event(job.id, 'notice', `Fallback model limit reached (${MAX_FALLBACK_HOPS} switches); stopping automatic continuation.`);
+   throw terminalError;
+  }
+
+  const preSwitchUser = get('users', job.authorId);
+  const preSwitchRepo = get('repos', job.repoId);
+  if (!preSwitchUser || preSwitchUser.disabled || !preSwitchRepo || !canOperate(preSwitchUser, preSwitchRepo.projectId)) {
+   throw Error('Job owner or provider access was revoked');
+  }
+
+  const next = await pickNextEligibleFallback(job, preSwitchRepo, fallbackQueue, triedTuples);
+  if (!next) {
+   if (jobStopped(job.id)) return;
+   const postCheckUser = get('users', job.authorId);
+   const postCheckRepo = get('repos', job.repoId);
+   if (!postCheckUser || postCheckUser.disabled || !postCheckRepo || !canOperate(postCheckUser, postCheckRepo.projectId)) {
+    throw Error('Job owner or provider access was revoked');
+   }
+   if (hops > 0) {
+    event(job.id, 'notice', `Fallback model chain exhausted after ${hops} switch${hops === 1 ? '' : 'es'}; no eligible fallback models remain.`);
+   }
+   throw terminalError;
+  }
+
+  // Re-verify stop/access/deployment state immediately before mutating the job row.
+  if (jobStopped(job.id)) return;
+  const switchUser = get('users', job.authorId);
+  const switchRepo = get('repos', job.repoId);
+  if (!switchUser || switchUser.disabled || !switchRepo || !canOperate(switchUser, switchRepo.projectId)) {
+   throw Error('Job owner or provider access was revoked');
+  }
+  if (job.deploymentId) {
+   requireExternalAdmin(switchUser);
+   if (get('externalDeployments', job.deploymentId)?.jobId !== job.id) {
+    throw Error('Onboarding job is no longer current');
+   }
+  }
+  if (next.isCli && !admin(switchUser)) {
+   throw Error('CLI providers are unavailable for isolated jobs');
+  }
+
+  const prevConn = job.connectionId;
+  const prevProvider = job.provider;
+  const prevModel = job.model;
+  const prevThinking = job.thinkingLevel as ThinkingLevel | undefined;
+  const nextThinking = resolveFallbackThinkingLevel(
+   next.model,
+   next.entry.thinkingLevel,
+   prevThinking,
+   switchRepo.thinkingLevel as ThinkingLevel | undefined
+  );
+  const safeReason = String(redact(classification.reason)).slice(0, 300);
+  const attemptRecord: FallbackModelAttempt = {
+   at: new Date().toISOString(),
+   from: { connectionId: prevConn, provider: prevProvider, model: prevModel, thinkingLevel: prevThinking },
+   to: { connectionId: next.entry.connectionId, provider: next.conn.provider, model: next.model.id, thinkingLevel: nextThinking },
+   code: classification.code,
+   reason: safeReason,
+   phase: classification.phase
+  };
+  const nextResumePhase = classification.phase === 'decision' ? 'decision' : null;
+  const nextResumePrompt =
+   classification.phase === 'decision'
+    ? null
+    : `[Automatic model fallback continuation]\nThe previous model (${prevConn}/${prevModel}) hit a ${classification.code} error. Continue from the current workspace and session transcript without repeating already completed actions.`;
+  const existingAttempts = Array.isArray(job.fallbackAttempts) ? job.fallbackAttempts : [];
+  triedTuples.add(fallbackTupleKey(next.entry));
+  hops++;
+  job = put('jobs', {
+   id: job.id,
+   ...(!job.initialModel
+    ? {
+       initialConnectionId: prevConn,
+       initialProvider: prevProvider,
+       initialModel: prevModel,
+       initialThinkingLevel: prevThinking
+      }
+    : {}),
+   connectionId: next.entry.connectionId,
+   provider: next.conn.provider,
+   model: next.model.id,
+   thinkingLevel: nextThinking,
+   fallbackAttempts: [...existingAttempts, attemptRecord].slice(-MAX_FALLBACK_ATTEMPTS_HISTORY),
+   resumePhase: nextResumePhase,
+   resumePrompt: nextResumePrompt
+  });
+  activeIsCli = next.isCli;
+  event(
+   job.id,
+   'notice',
+   `Fallback switch (${hops}/${MAX_FALLBACK_HOPS}): ${prevConn}/${prevModel} → ${next.entry.connectionId}/${next.model.id} (${classification.code}: ${safeReason})`
+  );
+ }
+
+ const currentRepo=get('repos',job.repoId);const currentUser=get('users',job.authorId);const currentConnection=currentRepo?usable(job.connectionId,job.authorId,currentRepo.projectId):undefined;if(!currentRepo||!currentUser||currentUser.disabled||!canOperate(currentUser,currentRepo.projectId)||!currentConnection||currentConnection.provider!==job.provider){if(job.workerRouting){blockRouting(job,'Job owner or provider access was revoked. Resume to recheck the saved worker pool.');return;}throw Error('Job owner or provider access was revoked');}if((job.provider==='agy'||activeIsCli)&&!admin(currentUser))throw Error('CLI providers are unavailable for isolated jobs');
  if(job.deploymentId){requireExternalAdmin(currentUser);const d=get('externalDeployments',job.deploymentId);const c=d&&get('externalConnections',d.connectionId);if(d?.jobId!==job.id||c?.jobId!==job.id)throw Error('The agent did not submit a connection draft for this onboarding job');}
- else if(job.kind!=='review'&&job.kind!=='test'){await locked(repo.id,async()=>{await stageJobChanges(job.path);if(await git(job.path,'diff','--cached','--name-only'))await git(job.path,'commit','-m',`Orchestra: ${job.title.replace(/[\r\n]/g,' ').slice(0,120)}`);const sha=await git(job.path,'rev-parse','HEAD');if(sha!==job.sourceSha){const sourceBranch=change?.source||((job.sourceBranch&&job.sourceBranch!=='auto')?job.sourceBranch:((await git(job.path,'branch','--show-current'))||worktreeBranchName(job.id,job.title)));const targetBranch=(job.targetBranch&&job.targetBranch!=='auto')?job.targetBranch:(change?.target||repo.base);await publishJobBranch(repo,job,sourceBranch,sha,change);emitBranchUpdated(repo.id,sourceBranch);const existing=change?.source===sourceBranch;const cr=existing?await refreshChange(change!):await createChange(repo,sourceBranch,targetBranch,job.title,job.authorId);change=put('changes',{...cr,originWorkflowId:job.workflowId});emitAutomation(existing?'change_updated':'change_created',change);job=put('jobs',{id:job.id,changeId:cr.id,sourceSha:sha,targetSha:cr.targetSha});}});
- if(shouldRunPostJobTests(job)){const testStatus=await runTests(job,repo);if(jobStopped(job.id))return;if(change&&job.reviewAfter)queueRequestedReview(job,change,user);if(job.autonomy==='auto'&&change&&testStatus==='passed'){await maybeAutoMerge(change.id);}}
- }else if(job.kind==='review'&&change&&!all('reviews').some(r=>r.jobId===job.id))put('reviews',{changeId:change.id,jobId:job.id,sourceSha:job.sourceSha,targetSha:job.targetSha,body:result,verdict:'commented',authorId:job.authorId,ai:true});
- if(jobStopped(job.id))return;if(change)await maybeAutoMerge(change.id);put('jobs',{id:job.id,status:job.testOutcome==='failed'?'failed':'completed',result,finished:new Date().toISOString(),resumePrompt:null,restartPending:false,restartDepth:0});if(result&&!resultEmitted)event(job.id,'result',result);event(job.id,'status','completed');
+ else if(job.kind!=='review'&&job.kind!=='test'){await locked(currentRepo.id,async()=>{await stageJobChanges(job.path);if(await git(job.path,'diff','--cached','--name-only'))await git(job.path,'commit','-m',`Orchestra: ${job.title.replace(/[\r\n]/g,' ').slice(0,120)}`);const sha=await git(job.path,'rev-parse','HEAD');if(sha!==job.sourceSha){const sourceBranch=change?.source||((job.sourceBranch&&job.sourceBranch!=='auto')?job.sourceBranch:((await git(job.path,'branch','--show-current'))||worktreeBranchName(job.id,job.title)));const targetBranch=(job.targetBranch&&job.targetBranch!=='auto')?job.targetBranch:(change?.target||currentRepo.base);await publishJobBranch(currentRepo,job,sourceBranch,sha,change);emitBranchUpdated(currentRepo.id,sourceBranch);const existing=change?.source===sourceBranch;const cr=existing?await refreshChange(change!):await createChange(currentRepo,sourceBranch,targetBranch,job.title,job.authorId);change=put('changes',{...cr,originWorkflowId:job.workflowId});emitAutomation(existing?'change_updated':'change_created',change);job=put('jobs',{id:job.id,changeId:cr.id,sourceSha:sha,targetSha:cr.targetSha});}});
+ if(shouldRunPostJobTests(job)){const testStatus=await runTests(job,currentRepo);if(jobStopped(job.id))return;if(change&&job.reviewAfter)queueRequestedReview(job,change,currentUser);if(job.autonomy==='auto'&&change&&testStatus==='passed'){await maybeAutoMerge(change.id);}}
+ }else if(job.kind==='review'&&change&&!all('reviews').some(r=>r.jobId===job.id))put('reviews',{changeId:change.id,jobId:job.id,sourceSha:job.sourceSha,targetSha:job.targetSha,body:activeResult,verdict:'commented',authorId:job.authorId,ai:true});
+ if(jobStopped(job.id))return;if(change)await maybeAutoMerge(change.id);put('jobs',{id:job.id,status:job.testOutcome==='failed'?'failed':'completed',result:activeResult,finished:new Date().toISOString(),resumePrompt:null,resumePhase:null,restartPending:false,restartDepth:0});if(activeResult&&!activeResultEmitted)event(job.id,'result',activeResult);event(job.id,'status','completed');
  }catch(e){if(jobStopped(job.id))return;put('jobs',{id:job.id,status:'failed',error:redact(String(e)),finished:new Date().toISOString()});event(job.id,'error',String(e));}finally{active.delete(job.id);}}
 
 // Publish follow-up work to the existing change, never silently fork another request.
@@ -173,6 +470,7 @@ export async function forkJob(source:Row,user:Row,title?:string){
     // Fall back to a verbatim transcript copy when Pi cannot fork (for example a header-only session).
     if(!sessionFile||!existsSync(sessionFile)){sessionFile=join(dir,basename(source.sessionFile));await copyFile(source.sessionFile,sessionFile);}
   }
+  // Fork starts a clean independent job keeping the active model (no fallbackAttempts/initial*/resumePhase).
   const job=put('jobs',{id,repoId:repo.id,projectId:repo.projectId,agentId:source.agentId,authorId:user.id,kind:['review','test'].includes(source.kind)?'implement':source.kind||'implement',title:(title||`${source.title} (fork)`).slice(0,200),prompt:source.prompt,images:source.images,attachments:source.attachments,targetBranch:source.targetBranch,connectionId:source.connectionId,provider:source.provider,model:source.model,thinkingLevel:source.thinkingLevel,autonomy:source.autonomy,status:'idle',attempt:1,forkedFrom:source.id,path,sourceSha,baseSha,sessionFile});
   copyEvents(source.id,id);event(id,'notice',recreatedFromSha?`Forked from "${source.title}" (original workspace was pruned; recreated from saved commit)`:`Forked from "${source.title}"`);
   return job;

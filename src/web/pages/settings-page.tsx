@@ -11,6 +11,7 @@ import {
 } from '../ui';
 import { SystemSettingsPanel } from '../self-workflow';
 import { DeploymentPreviewSettingsPanel } from './deployment-preview-settings';
+import { FallbackModelSettingsPanel } from './fallback-model-settings';
 import { AdminActionCard } from '../workspace/AdminActionCard';
 import { startRestartWatch } from '../workspace/restart-watch';
 
@@ -234,6 +235,7 @@ export function SettingsPage({initialTab,onTriggerReload,reloading}:{initialTab?
  const resolveTab=(candidate?:string)=>{
   if(candidate==='system'&&isAdmin)return 'system';
   if(candidate==='deployment-previews'&&isAdmin)return 'deployment-previews';
+  if(candidate==='fallback-models'&&isAdmin)return 'fallback-models';
   if(candidate==='approvals'&&isAdmin)return 'approvals';
   if(candidate==='access'||candidate==='devices'||candidate==='connections')return candidate;
   return null;
@@ -477,6 +479,7 @@ export function SettingsPage({initialTab,onTriggerReload,reloading}:{initialTab?
       {id:'devices',label:'Devices'},
       ...(isAdmin?[
        {id:'approvals',label:'Approvals',count:pendingApprovalsCount},
+       {id:'fallback-models',label:'Fallback Models'},
        {id:'deployment-previews',label:'Deployment Previews'},
        {id:'system',label:'System'}
       ]:[])
@@ -672,6 +675,7 @@ export function SettingsPage({initialTab,onTriggerReload,reloading}:{initialTab?
     </div>
    )}
 
+   {tab==='fallback-models'&&isAdmin&&<FallbackModelSettingsPanel/>}
    {tab==='deployment-previews'&&isAdmin&&<DeploymentPreviewSettingsPanel/>}
 
    {tab==='system'&&isAdmin&&(

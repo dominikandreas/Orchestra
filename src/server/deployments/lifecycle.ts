@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
-import { all, get, put, del, transaction, type Row } from '../store.js';
+import { audit, all, get, put, del, transaction, type Row } from '../store.js';
 import {
   resolvePreviewSubdomainForCreate,
   resolvePreviewSubdomainForUpdate,
@@ -18,11 +18,13 @@ const LAST_USED_THROTTLE_MS = 60_000;
 
 export type DeploymentOptions = {
   branch?: string;
+  publicAccess?: boolean;
   lifetimeMinutes?: number;
   customName?: string | null;
   previewSubdomain?: string | null;
   dashboardHost?: unknown;
   supersedesDeploymentId?: string;
+  actorId?: string;
 };
 
 type DeploymentClosedListener = (id: string) => void;
@@ -177,14 +179,20 @@ export async function prepareDeploymentStart(
       dashboardHost,
       exclude: excludeTarget
     });
+    // Inherit at commit so a concurrent disable during git/docker work isn't
+    // undone by restarting from an old snapshot.
+    const previous = excludeTarget && get('deployments', excludeTarget.id);
+    const requested = typeof branchOrOpts === 'object' ? branchOrOpts.publicAccess : undefined;
+    const publicAccess = (requested ?? previous?.publicAccess) === true;
+    const accessChanged = publicAccess !== (previous?.publicAccess === true);
+    if (existingId && accessChanged) revokePreviewGrantsForTarget({ kind: 'deployment', id: existingId });
     if (supersedesDeploymentId && supersedesDeploymentId !== existingId) {
-      const superseded = get('deployments', supersedesDeploymentId);
-      if (superseded && superseded.previewSubdomain != null) {
+      if (previous?.previewSubdomain != null) {
         put('deployments', { id: supersedesDeploymentId, previewSubdomain: null });
-        revokePreviewGrantsForTarget({ kind: 'deployment', id: supersedesDeploymentId });
       }
+      revokePreviewGrantsForTarget({ kind: 'deployment', id: supersedesDeploymentId });
     }
-    return put('deployments', {
+    const created = put('deployments', {
       ...(existingId ? { id: existingId } : {}),
       repoId: repo.id,
       projectId: repo.projectId,
@@ -193,12 +201,18 @@ export async function prepareDeploymentStart(
       sha: targetSha,
       userId,
       status: 'starting',
+      publicAccess,
       lifetimeMinutes,
       customName: customName ?? (existingId ? null : undefined),
       previewSubdomain: resolvedSubdomain,
       error: null,
       lastUsed: now
     });
+    if (accessChanged || (!existingId && publicAccess)) {
+      const actorId = typeof branchOrOpts === 'object' ? branchOrOpts.actorId : undefined;
+      audit(actorId ?? userId, publicAccess ? 'deployment.publicAccess.enable' : 'deployment.publicAccess.disable', created.id);
+    }
+    return created;
   });
   recordDeploymentLastUsed(p.id, now);
 
@@ -348,7 +362,7 @@ export async function stopDeployment(id: string) {
   return put('deployments', { id, status: 'stopped' });
 }
 
-export async function prepareDeploymentRestart(id: string) {
+export async function prepareDeploymentRestart(id: string, options?: Pick<DeploymentOptions, 'publicAccess' | 'actorId'>) {
   const p = get('deployments', id);
   if (!p) throw Error('Deployment not found');
   const repo = get('repos', p.repoId);
@@ -363,6 +377,8 @@ export async function prepareDeploymentRestart(id: string) {
     p.userId,
     {
       branch: p.branch,
+      publicAccess: options?.publicAccess,
+      actorId: options?.actorId,
       lifetimeMinutes: p.lifetimeMinutes,
       customName: p.customName ?? undefined,
       previewSubdomain: p.previewSubdomain ?? null
@@ -385,8 +401,8 @@ export async function restartDeployment(id: string) {
 
 export async function configureDeployment(
   id: string,
-  config: { branch?: string; lifetimeMinutes?: number; customName?: string | null; previewSubdomain?: string | null },
-  opts?: { dashboardHost?: unknown }
+  config: { publicAccess?: boolean; branch?: string; lifetimeMinutes?: number; customName?: string | null; previewSubdomain?: string | null },
+  opts?: { dashboardHost?: unknown; actorId?: string }
 ) {
   const d = get('deployments', id);
   if (!d) throw httpError(404, 'Deployment not found');
@@ -414,6 +430,11 @@ export async function configureDeployment(
     if (!fresh) throw httpError(404, 'Deployment not found');
 
     const patch: { id: string } & Record<string, any> = { id: fresh.id };
+    if (config.publicAccess !== undefined && config.publicAccess !== (fresh.publicAccess === true)) {
+      patch.publicAccess = config.publicAccess === true;
+      revokePreviewGrantsForTarget({ kind: 'deployment', id });
+      if (opts?.actorId) audit(opts.actorId, patch.publicAccess ? 'deployment.publicAccess.enable' : 'deployment.publicAccess.disable', id);
+    }
     if (config.lifetimeMinutes !== undefined) {
       patch.lifetimeMinutes = config.lifetimeMinutes;
     }

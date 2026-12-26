@@ -114,6 +114,7 @@ export interface ApiConsole extends ApiRow {
 }
 
 export interface ApiDeployment extends ApiRow {
+  publicAccess?: boolean;
   projectId?: string;
   repoId?: string;
   changeId?: string;

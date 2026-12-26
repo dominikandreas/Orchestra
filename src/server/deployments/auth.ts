@@ -3,12 +3,48 @@ import { randomBytes } from 'node:crypto';
 import { canOperate, type Row } from '../store.js';
 import { ISOLATED_PATH_PREFIX } from '../preview-origin.js';
 
+export function isOrchestraCookieName(name: string): boolean {
+  return /^(?:__(?:host|secure)-)?(?:relay_|orchestra_|orch_pv2_)/i.test(name);
+}
+
+/** Keep separate Set-Cookie lines (Expires can contain commas), and never
+ * let a public upstream persist credentials outside its own hostname. */
+export function sanitizePublicSetCookieHeaders(raw: string | string[] | undefined, expectedHostname: string): string[] {
+  const sanitized: string[] = [];
+  for (const entry of typeof raw === 'string' ? [raw] : raw ?? []) {
+    const [pair, ...attributes] = entry.split(';');
+    const equals = pair.indexOf('=');
+    if (equals < 1) continue;
+    const name = pair.slice(0, equals).trim();
+    if (!name || isOrchestraCookieName(name)) continue;
+
+    const kept = [pair.trim()];
+    let valid = true;
+    for (const attribute of attributes) {
+      const separator = attribute.indexOf('=');
+      const key = separator < 0 ? attribute : attribute.slice(0, separator);
+      if (key.trim().toLowerCase() !== 'domain') {
+        kept.push(attribute.trim());
+        continue;
+      }
+      const domain = separator < 0 ? '' : attribute.slice(separator + 1).trim().replace(/^\./, '').toLowerCase();
+      if (!domain || domain !== expectedHostname) {
+        valid = false;
+        break;
+      }
+      // Omit even matching Domain attributes to force host-only storage.
+    }
+    if (valid) sanitized.push(kept.join('; '));
+  }
+  return sanitized;
+}
+
 export function stripOrchestraCookies(header?: string): string | undefined {
   if (!header) return undefined;
   const kept = header
     .split(';')
     .map((c) => c.trim())
-    .filter((c) => c && !c.toLowerCase().startsWith('relay_') && !c.toLowerCase().startsWith('orchestra_') && !/^(?:__host-)?orch_pv2_/i.test(c));
+    .filter((c) => c && !isOrchestraCookieName(c.split('=', 1)[0].trim()));
   return kept.length ? kept.join('; ') : undefined;
 }
 

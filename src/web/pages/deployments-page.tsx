@@ -4,7 +4,7 @@ import {
   Plus, GitBranch, Rocket, ExternalLink, Terminal, SquareTerminal,
   RotateCw, Square, Trash2, Clock, SlidersHorizontal, Search, Globe
 } from 'lucide-react';
-import { api, ago, short, formatLifetime, namedPreviewTarget, realProjectId, type Item } from '../lib';
+import { api, ago, short, formatLifetime, deploymentPreviewTarget, realProjectId, type Item } from '../lib';
 import { Status, Dot, Empty, PageHeader, Modal, Tabs, Confirm, useWorkspace } from '../ui';
 import { ExternalDeployments } from '../external-deployments';
 import { NewDeploymentModal, ConfigureDeploymentModal, DeploymentTerminalModal } from './modals';
@@ -35,8 +35,9 @@ export function DeploymentsPage({initialCategory}:{initialCategory?:'containers'
   if(query.trim()){
    const q=query.toLowerCase().trim();
    const repo=findRepo(d.repoId);
-   const previewTarget=namedPreviewTarget(d.previewSubdomain,state.previewOrigin);
-   const match=(repo?.name||'').toLowerCase().includes(q)
+   const previewTarget=deploymentPreviewTarget(d,state.previewOrigin);
+   const match=(d.publicAccess===true&&'public'.includes(q))
+    ||(repo?.name||'').toLowerCase().includes(q)
     ||(d.customName||'').toLowerCase().includes(q)
     ||(d.previewSubdomain||'').toLowerCase().includes(q)
     ||(previewTarget?.host||'').toLowerCase().includes(q)
@@ -61,7 +62,7 @@ export function DeploymentsPage({initialCategory}:{initialCategory?:'containers'
   const branch=d.branch||repo?.base||'main';
   const running=d.status==='running';
   const active=isActive(d);
-  const previewTarget=namedPreviewTarget(d.previewSubdomain,state.previewOrigin);
+  const previewTarget=deploymentPreviewTarget(d,state.previewOrigin);
 
   return (
    <div key={d.id} className="row-item-static">
@@ -72,10 +73,13 @@ export function DeploymentsPage({initialCategory}:{initialCategory?:'containers'
       {d.customName&&repo?.name&&<span className="muted-meta">({repo.name})</span>}
       <code className="branch-pill"><GitBranch size={11}/>{branch}</code>
       {d.sha&&<code className="muted-meta">{short(d.sha)}</code>}
+      {d.publicAccess===true&&<span className="tag tag-accent">
+       {previewTarget?.url?'Public':'Public access inactive'}
+      </span>}
       {previewTarget&&(
        <span className="tag tag-accent" title={previewTarget.url||previewTarget.host}>
         <Globe size={11}/>
-        <code>{previewTarget.host}</code>
+        <code>{d.publicAccess===true&&previewTarget.url?previewTarget.url:previewTarget.host}</code>
        </span>
       )}
       <span className="tag" title="Auto-stop idle lifetime">

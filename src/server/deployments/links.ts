@@ -26,6 +26,7 @@ function buildPreviewLink(kind: 'deployment' | 'console', target: Row, userId: s
     }
   }
   const host = `${label}.${iso.suffix}`;
+  if (kind === 'deployment' && target.publicAccess === true) return `${iso.scheme}://${host}/`;
   const raw = token();
   put('previewGrants', {
     hash: hash(raw),

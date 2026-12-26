@@ -191,7 +191,8 @@ async function handleIsolatedRequest(
     sendIsolatedError(res, 421, 'This preview must be accessed from its configured named origin.');
     return;
   }
-  const pathname = (req.url || '/').split(/[?#]/)[0];
+  // http-proxy collapses repeated slashes before forwarding.
+  const pathname = (req.url || '/').split(/[?#]/)[0].replace(/^\/+/, '/');
 
   if (pathname === ISOLATED_PATH_PREFIX || pathname.startsWith(`${ISOLATED_PATH_PREFIX}/`)) {
     if (pathname === `${ISOLATED_PATH_PREFIX}/open` && (req.method === 'GET' || req.method === 'HEAD')) {
@@ -227,6 +228,17 @@ async function handleIsolatedRequest(
     return;
   }
 
+  // Public apps own their HTTP CSRF/CORS policy. Never bypass checks for the
+  // claim endpoint above, consoles, or private deployments.
+  if (h.kind === 'deployment' && existing.publicAccess === true) {
+    if (existing.status !== 'running') {
+      sendIsolatedError(res, 503, 'Deployment is not running');
+      return;
+    }
+    touchDeploymentLastUsed(existing);
+    proxy.web(req, res, existing.port, cfg.secure, new URL(h.origin).hostname);
+    return;
+  }
   const blocked = crossOriginRequestBlocked(req, h.origin);
   if (blocked) {
     sendIsolatedError(res, 403, blocked);
@@ -254,16 +266,30 @@ function handleIsolatedUpgrade(
   cfg: IsolatedConfig
 ) {
   const h = resolvePreviewHost(req.headers.host, cfg, resolveNamedTarget);
-  if ((h.kind !== 'deployment' && h.kind !== 'console') || !isolatedWebSocketOriginValid(req, h.origin)) {
+  if ((h.kind !== 'deployment' && h.kind !== 'console') || isServiceWorkerScriptRequest(req)) {
     socket.destroy();
     return;
   }
-  const pathname = (req.url || '/').split(/[?#]/)[0];
+  // http-proxy collapses repeated slashes before forwarding.
+  const pathname = (req.url || '/').split(/[?#]/)[0].replace(/^\/+/, '/');
   if (pathname === ISOLATED_PATH_PREFIX || pathname.startsWith(`${ISOLATED_PATH_PREFIX}/`)) {
     socket.destroy();
     return;
   }
-  const target = authorizeIsolatedRequest(req, cfg, h);
+  const deployment = h.kind === 'deployment' ? get('deployments', h.id) : undefined;
+  const ownOrigin = isolatedWebSocketOriginValid(req, h.origin);
+  if (deployment?.publicAccess === true) {
+    // Non-browser clients can omit Origin. Browsers must still be same-origin.
+    if (deployment.status !== 'running' || !isCanonicalHostForRecord(h, deployment) ||
+        (req.headers.origin !== undefined && !ownOrigin)) {
+      socket.destroy();
+      return;
+    }
+    touchDeploymentLastUsed(deployment);
+    proxy.ws(req, socket, head, deployment.port, cfg.secure, new URL(h.origin).hostname);
+    return;
+  }
+  const target = ownOrigin && authorizeIsolatedRequest(req, cfg, h);
   if (!target) {
     socket.destroy();
     return;

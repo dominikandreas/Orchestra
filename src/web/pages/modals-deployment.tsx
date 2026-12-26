@@ -3,6 +3,12 @@ import { Rocket, Check, RotateCw } from 'lucide-react';
 import { api, ago, short, lifetimeOptions, realProjectId, namedPreviewTarget, previewSubdomainFieldHint, validatePreviewSubdomain, type Item } from '../lib';
 import { Status, Modal, Field, ErrorNote, useWorkspace, useSubmit } from '../ui';
 import { ConfigureRepoModal } from './modals-repo';
+function PublicAccessField({checked,onChange}:{checked:boolean,onChange:(value:boolean)=>void}){
+ return <Field label="Public access" hint="Anyone with the URL can access this deployment without signing in. Direct public URLs require per-deployment origin mode. Fixed-host mode always requires an access link.">
+  <input type="checkbox" aria-label="Public access" checked={checked} onChange={event=>onChange(event.target.checked)}/>
+ </Field>;
+}
+
 export function NewDeploymentModal({defaultRepoId,defaultBranch,onClose}:{defaultRepoId?:string,defaultBranch?:string,onClose:()=>void}){
  const {state,project,refresh,notify,modal,close,isAdmin}=useWorkspace();
  const filterProject=realProjectId(project);
@@ -13,6 +19,7 @@ export function NewDeploymentModal({defaultRepoId,defaultBranch,onClose}:{defaul
  const [branches,setBranches]=useState<string[]>([]);
  const [branch,setBranch]=useState(defaultBranch||repo?.base||'main');
  const [customName,setCustomName]=useState('');
+ const [publicAccess,setPublicAccess]=useState(false);
  const [previewSubdomain,setPreviewSubdomain]=useState('');
  const [lifetimeMinutes,setLifetimeMinutes]=useState<number>(30);
  const [loadingBranches,setLoadingBranches]=useState(false);
@@ -58,6 +65,7 @@ export function NewDeploymentModal({defaultRepoId,defaultBranch,onClose}:{defaul
         repoId,
         branch:branch.trim()||undefined,
         customName:customName.trim()||undefined,
+        publicAccess,
         ...(validatedSubdomain?{previewSubdomain:validatedSubdomain}:{}),
         lifetimeMinutes
        });
@@ -122,6 +130,7 @@ export function NewDeploymentModal({defaultRepoId,defaultBranch,onClose}:{defaul
      <input value={branch} onChange={e=>setBranch(e.target.value)} placeholder="main" required/>
     )}
    </Field>
+   <PublicAccessField checked={publicAccess} onChange={setPublicAccess}/>
    <Field label="Lifetime / auto-stop" hint="Container is automatically stopped when idle. Choose infinite to keep it running.">
     <select value={lifetimeMinutes} onChange={e=>setLifetimeMinutes(Number(e.target.value))}>
      {lifetimeOptions.map(opt=><option key={opt.value} value={opt.value}>{opt.label}</option>)}
@@ -135,6 +144,7 @@ export function ConfigureDeploymentModal({deployment,onClose}:{deployment:Item,o
  const {state,refresh,notify}=useWorkspace();
  const repo=state.repos.find((r:Item)=>r.id===deployment.repoId);
  const [customName,setCustomName]=useState(deployment.customName||'');
+ const [publicAccess,setPublicAccess]=useState(deployment.publicAccess===true);
  const [previewSubdomain,setPreviewSubdomain]=useState(deployment.previewSubdomain||'');
  const [subdomainDirty,setSubdomainDirty]=useState(false);
  const [branch,setBranch]=useState(deployment.branch||repo?.base||'main');
@@ -178,6 +188,7 @@ export function ConfigureDeploymentModal({deployment,onClose}:{deployment:Item,o
        }
        await api(`/deployments/${deployment.id}`,'PATCH',{
         customName:customName.trim()||null,
+        ...(publicAccess!==(deployment.publicAccess===true)?{publicAccess}:{}),
         ...(previewSubdomainPatch!==undefined?{previewSubdomain:previewSubdomainPatch}:{}),
         branch:branch.trim()||undefined,
         lifetimeMinutes
@@ -238,6 +249,7 @@ export function ConfigureDeploymentModal({deployment,onClose}:{deployment:Item,o
      <input value={branch} onChange={e=>setBranch(e.target.value)} placeholder="main" required/>
     )}
    </Field>
+   <PublicAccessField checked={publicAccess} onChange={setPublicAccess}/>
    <Field label="Lifetime / auto-stop" hint="Container is automatically stopped when idle. Choose infinite to keep it running.">
     <select value={lifetimeMinutes} onChange={e=>setLifetimeMinutes(Number(e.target.value))}>
      {lifetimeOptions.map(opt=><option key={opt.value} value={opt.value}>{opt.label}</option>)}

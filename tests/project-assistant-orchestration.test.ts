@@ -1036,16 +1036,17 @@ test('deploy_app, redeploy_app, and list_deployments handle previewSubdomain tra
     const unconfDep = await invoke('deploy_app', { branch: 'main', customName: 'Unconf App', previewSubdomain: 'unconf-app' });
     createdIds.push(unconfDep.id);
     assert.equal(unconfDep.previewSubdomain, 'unconf-app');
+    assert.equal(unconfDep.publicAccess, false);
     assert.equal(unconfDep.previewOrigin, undefined);
     assert.equal(unconfDep.url, `/deployment/${unconfDep.id}/open`);
 
     // 2. Origin mode active exposes previewOrigin in deploy_app, list_deployments, and redeploy_app
     process.env.ORCHESTRA_PREVIEW_BASE_URL = 'https://preview.example.test';
-    const namedDep = await invoke('deploy_app', { branch: 'main', customName: 'Portal Web', previewSubdomain: 'portal-web' });
+    const namedDep = await invoke('deploy_app', { branch: 'main', customName: 'Portal Web', publicAccess: true, previewSubdomain: 'portal-web' });
     createdIds.push(namedDep.id);
     assert.equal(namedDep.previewSubdomain, 'portal-web');
     assert.equal(namedDep.previewOrigin, 'https://portal-web.preview.example.test');
-    assert.equal(namedDep.url, `/deployment/${namedDep.id}/open`);
+    assert.equal(namedDep.url, 'https://portal-web.preview.example.test/');
 
     const otherDep = await invoke('deploy_app', { branch: 'main', previewSubdomain: 'taken-elsewhere' });
     createdIds.push(otherDep.id);
@@ -1059,9 +1060,10 @@ test('deploy_app, redeploy_app, and list_deployments handle previewSubdomain tra
     const listed = await invoke('list_deployments', {});
     const listedNamed = listed.dockerDeployments.find((x: any) => x.id === namedDep.id);
     assert.ok(listedNamed);
+    assert.equal(listedNamed.publicAccess, true);
     assert.equal(listedNamed.previewSubdomain, 'portal-web');
     assert.equal(listedNamed.previewOrigin, 'https://portal-web.preview.example.test');
-    assert.equal(listedNamed.url, `/deployment/${namedDep.id}/open`);
+    assert.equal(listedNamed.url, 'https://portal-web.preview.example.test/');
 
     // 3. Cold restart with conflicting previewSubdomain fails BEFORE stopping the running deployment
     await assert.rejects(
@@ -1079,7 +1081,7 @@ test('deploy_app, redeploy_app, and list_deployments handle previewSubdomain tra
     assert.notEqual(coldRestarted.deployment.id, namedDep.id);
     assert.equal(coldRestarted.previewSubdomain, 'portal-web');
     assert.equal(coldRestarted.previewOrigin, 'https://portal-web.preview.example.test');
-    assert.equal(coldRestarted.url, `/deployment/${coldRestarted.deployment.id}/open`);
+    assert.equal(coldRestarted.url, 'https://portal-web.preview.example.test/');
     assert.equal(s.get('deployments', namedDep.id)?.previewSubdomain, null);
     assert.equal(s.all('previewGrants').filter((g: any) => g.deploymentId === namedDep.id).length, 0);
 
@@ -1097,7 +1099,9 @@ test('deploy_app, redeploy_app, and list_deployments handle previewSubdomain tra
       await g.git(repo.path, 'worktree', 'remove', '--force', wt).catch(() => {});
     }
 
-    const updatedInPlace = await invoke('redeploy_app', { deploymentId: coldRestarted.deployment.id, previewSubdomain: 'portal-v2' });
+    assert.equal(coldRestarted.deployment.publicAccess, true);
+    const updatedInPlace = await invoke('redeploy_app', { deploymentId: coldRestarted.deployment.id, publicAccess: false, previewSubdomain: 'portal-v2' });
+    assert.equal(updatedInPlace.deployment.publicAccess, false);
     assert.equal(updatedInPlace.mode, 'updated');
     assert.equal(updatedInPlace.deployment.id, coldRestarted.deployment.id);
     assert.equal(updatedInPlace.previewSubdomain, 'portal-v2');

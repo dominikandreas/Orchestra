@@ -1,6 +1,6 @@
 import { Type } from 'typebox';
 import { z } from 'zod';
-import { all, get, admin, audit, waitForStoreCondition } from './store.js';
+import { all, get, admin, audit, waitForStoreCondition, type Row } from './store.js';
 import { revision, command } from './git.js';
 import { configureDeployment, startDeployment, updateDeployment, stopDeployment } from './deployments.js';
 import { effectivePreviewConfig, resolvePreviewSubdomainForCreate } from './deployment-preview-settings.js';
@@ -42,6 +42,22 @@ function previewOriginForDeployment(d: { id: string; previewSubdomain?: string |
   }
 }
 
+function deploymentPreviewFields(d: Row) {
+  const previewOrigin = previewOriginForDeployment(d);
+  const publicAccess = d.publicAccess === true;
+  const url = publicAccess && previewOrigin ? previewOrigin + '/' : `/deployment/${d.id}/open`;
+  return {
+    publicAccess,
+    previewSubdomain: d.previewSubdomain ?? null,
+    ...(previewOrigin ? { previewOrigin } : {}),
+    url: d.status === 'running' ? url : undefined
+  };
+}
+
+const publicAccessOption = Type.Optional(Type.Boolean({
+  description: 'Allow anyone to access the deployment without signing in (per-deployment origins only). Defaults to private on creation; omit to preserve on redeploy.'
+}));
+
 export function createProjectDeployTools(rt: ProjectToolRuntime) {
   const {
     session,
@@ -70,7 +86,6 @@ export function createProjectDeployTools(rt: ProjectToolRuntime) {
           .filter((d) => (isGlobal || d.projectId === session.projectId) && (!a?.repoId || d.repoId === a.repoId))
           .sort((x, y) => String(y.updated || y.created || '').localeCompare(String(x.updated || x.created || '')))
           .map((d) => {
-            const previewOrigin = previewOriginForDeployment(d);
             return {
               id: d.id,
               repoId: d.repoId,
@@ -80,9 +95,7 @@ export function createProjectDeployTools(rt: ProjectToolRuntime) {
               port: d.port,
               name: d.name,
               customName: d.customName,
-              previewSubdomain: d.previewSubdomain ?? null,
-              ...(previewOrigin ? { previewOrigin } : {}),
-              url: d.status === 'running' ? `/deployment/${d.id}/open` : undefined,
+              ...deploymentPreviewFields(d),
               error: d.error,
               updated: d.updated,
               created: d.created
@@ -119,6 +132,7 @@ export function createProjectDeployTools(rt: ProjectToolRuntime) {
       Type.Object({
         repoId: Type.Optional(Type.String()),
         branch: Type.Optional(Type.String()),
+        publicAccess: publicAccessOption,
         lifetimeMinutes: Type.Optional(Type.Number()),
         customName: Type.Optional(Type.String()),
         previewSubdomain: Type.Optional(Type.String())
@@ -128,17 +142,15 @@ export function createProjectDeployTools(rt: ProjectToolRuntime) {
         const repo = resolveProjectRepo(a?.repoId);
         const dep = await startDeployment(repo, undefined, user.id, {
           branch: a?.branch,
+          publicAccess: a?.publicAccess,
           lifetimeMinutes: a?.lifetimeMinutes,
           customName: a?.customName,
           previewSubdomain: a?.previewSubdomain
         });
         audit(user.id, 'deployment.start', dep.id);
-        const previewOrigin = previewOriginForDeployment(dep);
         return {
           ...dep,
-          previewSubdomain: dep.previewSubdomain ?? null,
-          ...(previewOrigin ? { previewOrigin } : {}),
-          url: dep.status === 'running' ? `/deployment/${dep.id}/open` : undefined
+          ...deploymentPreviewFields(dep)
         };
       }
     ),
@@ -149,6 +161,7 @@ export function createProjectDeployTools(rt: ProjectToolRuntime) {
         deploymentId: Type.String(),
         branch: Type.Optional(Type.String()),
         forceRestart: Type.Optional(Type.Boolean()),
+        publicAccess: publicAccessOption,
         lifetimeMinutes: Type.Optional(Type.Number()),
         customName: Type.Optional(Type.String()),
         previewSubdomain: Type.Optional(Type.String())
@@ -159,8 +172,8 @@ export function createProjectDeployTools(rt: ProjectToolRuntime) {
         const targetBranch = a.branch?.trim() || d.branch || repo.base || 'main';
         const currentSha = await revision(repo, targetBranch);
         if (!a.forceRestart && d.status === 'running' && d.path && (!a.branch || a.branch === d.branch) && currentSha !== d.sha) {
-          if (a.previewSubdomain !== undefined) {
-            await configureDeployment(d.id, { previewSubdomain: a.previewSubdomain });
+          if (a.previewSubdomain !== undefined || a.publicAccess !== undefined) {
+            await configureDeployment(d.id, { previewSubdomain: a.previewSubdomain, publicAccess: a.publicAccess }, { actorId: user.id });
           }
           await updateDeployment(d.id, currentSha);
           const fresh = get('deployments', d.id);
@@ -168,15 +181,12 @@ export function createProjectDeployTools(rt: ProjectToolRuntime) {
             throw Error(fresh?.error || 'Redeployment failed');
           }
           audit(user.id, 'deployment.redeploy', fresh.id);
-          const previewOrigin = previewOriginForDeployment(fresh);
           return {
             mode: 'updated',
             previousDeploymentId: d.id,
             previousSha: d.sha,
             deployment: fresh,
-            previewSubdomain: fresh.previewSubdomain ?? null,
-            ...(previewOrigin ? { previewOrigin } : {}),
-            url: `/deployment/${fresh.id}/open`
+            ...deploymentPreviewFields(fresh)
           };
         }
         const targetPreviewSubdomain =
@@ -198,21 +208,19 @@ export function createProjectDeployTools(rt: ProjectToolRuntime) {
         }
         const created = await startDeployment(repo, d.jobId ? get('jobs', d.jobId) : undefined, user.id, {
           branch: targetBranch,
+          publicAccess: a?.publicAccess,
           lifetimeMinutes: a.lifetimeMinutes ?? d.lifetimeMinutes,
           customName: nextCustomName,
           previewSubdomain: targetPreviewSubdomain,
           supersedesDeploymentId: d.id
         });
         audit(user.id, 'deployment.redeploy', created.id);
-        const previewOrigin = previewOriginForDeployment(created);
         return {
           mode: 'restarted',
           previousDeploymentId: d.id,
           previousSha: d.sha,
           deployment: created,
-          previewSubdomain: created.previewSubdomain ?? null,
-          ...(previewOrigin ? { previewOrigin } : {}),
-          url: created.status === 'running' ? `/deployment/${created.id}/open` : undefined
+          ...deploymentPreviewFields(created)
         };
       }
     ),

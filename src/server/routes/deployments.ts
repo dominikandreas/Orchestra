@@ -48,6 +48,7 @@ export function registerDeploymentRoutes(app: FastifyInstance, ctx: AppContext):
         repoId: id,
         jobId: id.optional(),
         branch: str.optional(),
+        publicAccess: z.boolean().optional(),
         lifetimeMinutes: z.number().int().min(0).max(525600).optional(),
         customName: str.optional(),
         previewSubdomain: z.string().max(200).nullable().optional()
@@ -58,11 +59,13 @@ export function registerDeploymentRoutes(app: FastifyInstance, ctx: AppContext):
     if (j && j.repoId !== r.id) throw Error('Job belongs to another repository');
     const prepared = await prepareDeploymentStart(r, j, ctx.user(req).id, {
       branch: b.branch,
+      publicAccess: b.publicAccess,
       lifetimeMinutes: b.lifetimeMinutes,
       customName: b.customName,
       previewSubdomain: b.previewSubdomain,
       dashboardHost: req.headers.host
     });
+    audit(ctx.user(req).id, 'deployment.start', prepared.deployment.id);
     void launchDeploymentContainer(prepared.deployment, r, j, prepared.image, prepared.containerPort).catch(() => {});
     return { ok: true, deployment: prepared.deployment };
   };
@@ -100,7 +103,11 @@ export function registerDeploymentRoutes(app: FastifyInstance, ctx: AppContext):
 
   const handleDeploymentRestart = async (req: any) => {
     getDeploymentEntity(req, req.params.id, true);
-    const prepared = await prepareDeploymentRestart(req.params.id);
+    const body = ctx.body(req, z.object({ publicAccess: z.boolean().optional() }).optional());
+    const prepared = await prepareDeploymentRestart(req.params.id, {
+      publicAccess: body?.publicAccess,
+      actorId: ctx.user(req).id
+    });
     void launchDeploymentContainer(prepared.deployment, prepared.repo, prepared.job, prepared.image, prepared.containerPort).catch(() => {});
     return { ok: true, deployment: prepared.deployment };
   };
@@ -113,12 +120,13 @@ export function registerDeploymentRoutes(app: FastifyInstance, ctx: AppContext):
       req,
       z.object({
         branch: str.optional(),
+        publicAccess: z.boolean().optional(),
         lifetimeMinutes: z.number().int().min(0).max(525600).optional(),
         customName: z.string().max(200).nullable().optional(),
         previewSubdomain: z.string().max(200).nullable().optional()
       })
     );
-    return configureDeployment(req.params.id, b, { dashboardHost: req.headers.host });
+    return configureDeployment(req.params.id, b, { dashboardHost: req.headers.host, actorId: ctx.user(req).id });
   };
   app.patch('/api/deployments/:id', handleDeploymentConfigure);
   app.patch('/api/previews/:id', handleDeploymentConfigure);

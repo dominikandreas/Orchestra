@@ -12,6 +12,26 @@ const {createApp}=await import('../src/server/app.js');
 const {deploymentLink,serveDeployments}=await import('../src/server/deployments.js');
 const origin=await import('../src/server/preview-origin.js');
 
+const {sanitizePublicSetCookieHeaders,stripOrchestraCookies}=await import('../src/server/deployments/auth.js');
+const safeCookies = ['app_session=1; Path=/; HttpOnly; SameSite=Lax', 'own=2; Secure'];
+function appCookies(host: string) {
+  return [safeCookies[0], safeCookies[1] + '; Domain=.' + host.split(':')[0].toUpperCase(),
+    'evil=1; Domain=.localhost', 'bad=1; Domain=.preview.example.com', '=orch_pv2_x=1',
+    'orch_pv2_x=1', '__Host-orch_pv2_x=1', '__Secure-orch_pv2_x=1', 'relay_x=1', 'orchestra_x=1'];
+}
+
+test('public cookie filtering checks every Domain and preserves Expires and app attributes', () => {
+  const host = 'app.preview.example.com';
+  const cookie = 'app=a=b; Expires=Wed, 21 Oct 2037 07:28:00 GMT; Secure; Partitioned; Max-Age=60';
+  assert.deepEqual(sanitizePublicSetCookieHeaders(cookie, host), [cookie]);
+  assert.deepEqual(sanitizePublicSetCookieHeaders(undefined, host), []);
+  assert.deepEqual(sanitizePublicSetCookieHeaders([...appCookies(host), 'missing', ' =secret',
+    '__SECURE-Relay_auth=1', '__host-Orchestra_session=1', 'a=1; Domain', 'b=1; domain= ',
+    'c=1; Domain=' + host + '; DOMAIN = sibling.preview.example.com',
+    'd=1; domain=.example.com; Domain=' + host], host), safeCookies);
+  assert.equal(stripOrchestraCookies('app=relay_1; __Secure-relay_key =1; __Host-orchestra_id=2; ORCH_PV2_a=1'), 'app=relay_1');
+});
+
 let app:any,ownerToken:string,user:any,project:any,repo:any;
 let mockAppServer:http.Server;
 let mockAppPort:number;
@@ -50,7 +70,7 @@ beforeAll(async()=>{
     return;
    }
    if(req.url==='/set-cookie'){
-    res.writeHead(200,{'content-type':'text/html','set-cookie':['evil=1; Domain=.localhost; Path=/','orch_pv2_x=1'],'service-worker-allowed':'/','clear-site-data':'"cookies"'});
+    res.writeHead(200,{'content-type':'text/html','set-cookie':appCookies(req.headers.host!),'service-worker-allowed':'/','clear-site-data':'"cookies"'});
     res.end('<h1>cookies</h1>');
     return;
    }
@@ -66,10 +86,16 @@ beforeAll(async()=>{
    receivedRequests.push({url:req.url||'/',headers:req.headers});
    const key=String(req.headers['sec-websocket-key']||'');
    const accept=createHash('sha1').update(key+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+   const extra = appCookies(req.headers.host!).map(c => 'Set-Cookie: ' + c + '\r\n').join('') +
+     'Service-Worker-Allowed: /\r\nClear-Site-Data: "cookies"\r\n';
+   if (req.url === '/reject') {
+    socket.end('HTTP/1.1 403 Forbidden\r\n' + extra + 'Content-Length: 0\r\nConnection: close\r\n\r\n');
+    return;
+   }
    socket.write(
     'HTTP/1.1 101 Switching Protocols\r\n'+
     'Upgrade: websocket\r\n'+
-    'Connection: Upgrade\r\n'+
+    'Connection: Upgrade\r\n'+extra+
     `Sec-WebSocket-Accept: ${accept}\r\n\r\n`
    );
    socket.end();
@@ -177,7 +203,7 @@ async function rawRequest(port:number,opts:{host?:string,path?:string,method?:st
 function wsHandshake(port:number,host:string,cookie:string,originHeader?:string,path='/ws'){
   return new Promise<string>((resolve,reject)=>{
    const s=net.connect(port,'127.0.0.1',()=>s.write(
-    `GET ${path} HTTP/1.1\r\nHost: ${host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n${cookie?`Cookie: ${cookie}\r\n`:''}${originHeader?`Origin: ${originHeader}\r\n`:''}\r\n`
+    `GET ${path} HTTP/1.1\r\nHost: ${host}\r\nAuthorization: Bearer app-key\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n${cookie?`Cookie: ${cookie}\r\n`:''}${originHeader?`Origin: ${originHeader}\r\n`:''}\r\n`
    ));
    let data='';
    s.setTimeout(3000,()=>s.destroy(new Error('ws handshake timeout')));
@@ -727,6 +753,15 @@ test('forwarded isolated previews require a declared dashboard URL and reject pu
     assert.equal((await rawRequest(port,{host:url.host,headers:{cookie}})).status,200);
     assert.match(await wsHandshake(port,url.host,cookie,url.origin),/101 Switching Protocols/);
 
+    const protectedResponse = await rawRequest(port,{host:url.host,path:'/set-cookie',headers:{cookie,authorization:'Bearer app-key'}});
+    assert.equal(protectedResponse.status,200);
+    assert.equal(protectedResponse.headers['set-cookie'],undefined);
+    assert.equal(receivedRequests.at(-1)?.headers.authorization,undefined);
+    const handshake = await wsHandshake(port,url.host,cookie,url.origin);
+    assert.match(handshake,/101 Switching/);
+    assert.doesNotMatch(handshake,/set-cookie|service-worker-allowed|clear-site-data/i);
+    assert.equal(receivedRequests.at(-1)?.headers.authorization,undefined);
+
     // Even with a distinct declaration, the observed dashboard Host may veto the request.
     const observed=await readPreviewSettings({host:previewAuthority,'x-forwarded-host':dashboardAuthority});
     assert.match(observed.json().effective.error,/dashboard origin/);
@@ -934,9 +969,10 @@ test('named deployment previews serve from canonical named origins, block UUID o
       assert.equal(otherUrl.host, `${origin.deploymentLabel(uuidDep.id)}.preview.example.com:${port}`);
 
       // 8. Fixed-host mode stays unchanged and ignores previewSubdomain
-      store.put('deployments', { id: namedDep.id, previewSubdomain: 'fixed-ignored', previewInstance: '123e4567-e89b-42d3-a456-426614174099', containerId: 'a'.repeat(64), containerPort: mockAppPort });
+      store.put('deployments', { id: namedDep.id, publicAccess: true, previewSubdomain: 'fixed-ignored', previewInstance: '123e4567-e89b-42d3-a456-426614174099', containerId: 'a'.repeat(64), containerPort: mockAppPort });
       store.put('system', { id: 'deploymentPreviews', mode: 'fixed', baseOrigin: `https://fixed.example.com:${port}`, generation: 'a'.repeat(43) });
       try {
+        assert.equal((await rawRequest(port, { host: 'fixed.example.com:' + port })).status, 404);
         const fixedLink = await app.inject({ method: 'POST', url: `/api/deployments/${namedDep.id}/link`, headers: { authorization: `Bearer ${ownerToken}` } });
         assert.equal(fixedLink.statusCode, 200, fixedLink.body);
         assert.ok(fixedLink.json().url.startsWith(`https://fixed.example.com:${port}/__orchestra/fixed/open#`));
@@ -1226,5 +1262,81 @@ esac
     process.env.PATH = origPath;
     store.del('repos', readyRepo.id);
     await rm(workDir, { recursive: true, force: true }).catch(() => {});
+  }
+});
+
+test('operators can publish a deployment without exposing sibling origins or reserved routes', async () => {
+  const dep = store.put('deployments', { repoId: repo.id, projectId: project.id, status: 'running', port: mockAppPort, lastUsed: 1 });
+  const consoleRow = store.put('consoles', { projectId: project.id, status: 'running', port: mockAppPort, publicAccess: true });
+  const invite = (role: string, projects: string[]) => store.redeemInvite(store.issueInvite(undefined, role, projects).token, role);
+  const operator = invite('member', [project.id]);
+  const headers = { authorization: `Bearer ${operator.token}` };
+  const url = `/api/previews/${dep.id}`;
+  for (const actor of [invite('viewer', [project.id]), invite('member', [])]) {
+    const denied = { authorization: `Bearer ${actor.token}` };
+    assert.equal((await app.inject({ method: 'PATCH', url, headers: denied, payload: { publicAccess: true } })).statusCode, 403);
+    assert.equal((await app.inject({ method: 'POST', url: '/api/previews', headers: denied, payload: { repoId: repo.id, publicAccess: true } })).statusCode, 403);
+  }
+  assert.equal((await app.inject({ method: 'PATCH', url, headers, payload: { publicAccess: 'true' } })).statusCode, 400);
+  const server = await startPreviewServer();
+  const port = (server.address() as net.AddressInfo).port;
+  try {
+    await withEnv({ ...clearBaseEnv(), ORCHESTRA_BASE_URL: 'https://dashboard.example.com', ORCHESTRA_PREVIEW_BASE_URL: `https://preview.example.com:${port}` }, async () => {
+      const privateLink = new URL(deploymentLink(dep, operator.user.id));
+      const { host } = privateLink;
+      const grants = () => store.all('previewGrants').filter(g => g.deploymentId === dep.id);
+      assert.equal(grants().length, 1);
+      const change = await app.inject({ method: 'PATCH', url, headers, payload: { publicAccess: true } });
+      assert.equal(change.statusCode, 200, change.body);
+      assert.ok(store.all('audit').some(a => a.actor === operator.user.id && a.target === dep.id && a.action === 'deployment.publicAccess.enable'));
+      const link = await app.inject({ method: 'POST', url: `${url}/link`, headers });
+      assert.equal(link.json().url, `${privateLink.origin}/`);
+      assert.equal(grants().length, 0);
+      const request = await rawRequest(port, { host, path: '/set-cookie', method: 'POST', headers: {
+        origin: 'https://other.example.com', 'sec-fetch-site': 'cross-site', authorization: 'Bearer app-key',
+        cookie: 'relay_session=x; __Host-orch_pv2_x=y; orchestra_auth=z; app=1'
+      } });
+      assert.equal(request.status, 200);
+      assert.equal(request.headers['cross-origin-resource-policy'], 'cross-origin');
+      assert.deepEqual(request.headers['set-cookie'], safeCookies);
+      for (const name of ['service-worker-allowed', 'clear-site-data']) assert.equal(request.headers[name], undefined);
+      assert.equal(receivedRequests.at(-1)?.headers.cookie, 'app=1');
+      assert.equal(receivedRequests.at(-1)?.headers.authorization, 'Bearer app-key');
+      assert.ok(store.get('deployments', dep.id)!.lastUsed > 1);
+      assert.equal((await rawRequest(port, { host, path: '/__orchestra/secret' })).status, 404);
+      assert.equal((await rawRequest(port, { host, headers: { 'service-worker': 'script' } })).status, 403);
+      for (const path of ['/ws', '/reject']) {
+        const handshake = await wsHandshake(port, host, 'app=1; __Secure-orch_pv2_x=2', privateLink.origin, path);
+        assert.match(handshake, path === '/ws' ? /101 Switching/ : /403 Forbidden/);
+        assert.deepEqual(handshake.split('\r\n').filter(line => /^set-cookie:/i.test(line)).map(line => line.slice(12)), safeCookies);
+        assert.doesNotMatch(handshake, /service-worker-allowed|clear-site-data/i);
+        assert.equal(receivedRequests.at(-1)?.headers.authorization, 'Bearer app-key');
+        assert.equal(receivedRequests.at(-1)?.headers.cookie, 'app=1');
+      }
+      assert.match(await wsHandshake(port, host, ''), /101 Switching/);
+      assert.doesNotMatch(await wsHandshake(port, host, '', 'https://other.example.com'), /101 Switching/);
+      assert.doesNotMatch(await wsHandshake(port, host, '', privateLink.origin, '/__orchestra/ws'), /101 Switching/);
+      const consoleHost = `${origin.consoleLabel(consoleRow.id)}.preview.example.com:${port}`;
+      assert.equal((await rawRequest(port, { host: consoleHost })).status, 401);
+      assert.doesNotMatch(await wsHandshake(port, consoleHost, '', `https://${consoleHost}`), /101 Switching/);
+      for (const status of ['stopped', 'starting', 'failed']) {
+        store.put('deployments', { id: dep.id, status });
+        assert.equal((await rawRequest(port, { host })).status, 503);
+        assert.doesNotMatch(await wsHandshake(port, host, ''), /101 Switching/);
+      }
+      store.put('deployments', { id: dep.id, status: 'running', previewSubdomain: 'public-app' });
+      assert.equal((await rawRequest(port, { host })).status, 421);
+      assert.doesNotMatch(await wsHandshake(port, host, '', privateLink.origin), /101 Switching/);
+      const named = `public-app.preview.example.com:${port}`;
+      assert.equal((await rawRequest(port, { host: named })).status, 200);
+      store.put('previewGrants', { deploymentId: dep.id });
+      const disable = await app.inject({ method: 'PATCH', url: `/api/deployments/${dep.id}`, headers, payload: { publicAccess: false } });
+      assert.equal(disable.statusCode, 200);
+      assert.equal(grants().length, 0);
+      assert.equal((await rawRequest(port, { host: named })).status, 401);
+      assert.doesNotMatch(await wsHandshake(port, named, '', `https://${named}`), /101 Switching/);
+    });
+  } finally {
+    await closeServer(server);
   }
 });

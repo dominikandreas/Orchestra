@@ -205,6 +205,8 @@ canvas.addEventListener('dblclick', async () => { await report('navigation', tru
       return { server, row };
     }
     const { row: da } = await deploy('A', 'a'.repeat(64));
+    // Even an opted-in deployment must not exchange credentials on a shared fixed host.
+    store.put('deployments', { id: da.id, publicAccess: true });
     const { row: db } = await deploy('B', 'b'.repeat(64));
     const retired = await deploy('retired', 'c'.repeat(64));
     const legacy = store.put('deployments', { status: 'running', projectId: project.id, port: da.port });

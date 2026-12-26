@@ -264,6 +264,12 @@ export function countJobsByFilter(jobs:Item[]|undefined,project?:string|null):{o
  return {ongoing:scoped.filter(j=>jobMatchesFilter(j,'ongoing')).length,attention:scoped.filter(j=>jobMatchesFilter(j,'attention')).length};
 }
 
+export function deploymentPreviewTarget(deployment: Item, previewOrigin?: ApiPreviewOrigin | null) {
+  const showDefault = deployment.publicAccess === true && previewOrigin?.mode === 'origin';
+  const label = deployment.previewSubdomain || (showDefault ? 'd-' + deployment.id.replace(/-/g, '').toLowerCase() : null);
+  return namedPreviewTarget(label, previewOrigin);
+}
+
 export function namedPreviewTarget(
   previewSubdomain?: string | null,
   previewOrigin?: ApiPreviewOrigin | null

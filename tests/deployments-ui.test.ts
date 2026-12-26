@@ -347,6 +347,7 @@ test('NewDeploymentModal shows missing-command warning, disables when unready, a
       repoId: 'r-ready',
       branch: 'main',
       customName: 'Staging UI',
+      publicAccess: false,
       lifetimeMinutes: 30
     });
     assert.equal(refreshed, true);
@@ -543,6 +544,10 @@ test('NewDeploymentModal, ConfigureDeploymentModal, DeploymentsPage, and Project
       );
     });
 
+    const toggle = host.querySelector('input[aria-label="Public access"]') as HTMLInputElement;
+    assert.equal(toggle.checked, false);
+    assert.match(host.textContent!, /without signing in/);
+    await act(async () => { toggle.click(); });
     const stagingMatches = host.querySelectorAll('input[placeholder*="staging"]');
     assert.equal(stagingMatches.length, 1);
     const customInput = stagingMatches[0] as HTMLInputElement;
@@ -569,6 +574,7 @@ test('NewDeploymentModal, ConfigureDeploymentModal, DeploymentsPage, and Project
       branch: 'main',
       customName: 'Staging UI',
       previewSubdomain: 'prod-web',
+      publicAccess: true,
       lifetimeMinutes: 30
     });
 
@@ -581,6 +587,7 @@ test('NewDeploymentModal, ConfigureDeploymentModal, DeploymentsPage, and Project
       branch: 'main',
       customName: 'Prod',
       previewSubdomain: 'prod-web',
+      publicAccess: true,
       lifetimeMinutes: 30,
       created: '2026-12-09T10:00:00Z'
     };
@@ -605,6 +612,9 @@ test('NewDeploymentModal, ConfigureDeploymentModal, DeploymentsPage, and Project
     const patchUntouched = calls.filter(c => c.url === '/api/deployments/dep-1' && c.method === 'PATCH').at(-1)!;
     assert.equal('previewSubdomain' in patchUntouched.body, false);
 
+    const cfgToggle = host.querySelector('input[aria-label="Public access"]') as HTMLInputElement;
+    assert.equal(cfgToggle.checked, true);
+    await act(async () => { cfgToggle.click(); });
     const cfgInput = host.querySelector('input[aria-label="Preview subdomain"]') as HTMLInputElement;
     await act(async () => {
       setControlValue(dom, cfgInput, '', 'both');
@@ -613,6 +623,7 @@ test('NewDeploymentModal, ConfigureDeploymentModal, DeploymentsPage, and Project
       saveUntouched.click();
     });
     const patchCleared = calls.filter(c => c.url === '/api/deployments/dep-1' && c.method === 'PATCH').at(-1)!;
+    assert.equal(patchCleared.body.publicAccess, false);
     assert.equal(patchCleared.body.previewSubdomain, null);
 
     // 3. DeploymentsPage shows named preview host badge and filters by previewSubdomain / host
@@ -622,6 +633,7 @@ test('NewDeploymentModal, ConfigureDeploymentModal, DeploymentsPage, and Project
       projectId: 'p1',
       status: 'running',
       branch: 'main',
+      publicAccess: true,
       previewSubdomain: 'canary-edge',
       created: '2026-12-09T10:00:00Z'
     };
@@ -654,6 +666,12 @@ test('NewDeploymentModal, ConfigureDeploymentModal, DeploymentsPage, and Project
     assert.match(host.textContent!, /canary-edge\.preview\.example\.com/);
 
     const filterInput = host.querySelector('input[placeholder="Filter deployments…"]') as HTMLInputElement;
+    await act(async () => {
+      setControlValue(dom, filterInput, 'public', 'both');
+    });
+    assert.ok(host.textContent!.includes('Public'));
+    assert.ok(host.textContent!.includes('https://canary-edge.preview.example.com'));
+    assert.doesNotMatch(host.textContent!, /feature-x/);
     await act(async () => {
       setControlValue(dom, filterInput, 'canary-edge.preview', 'both');
     });

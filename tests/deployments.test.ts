@@ -330,6 +330,7 @@ test('POST /api/deployments validates previewCommand, invalid branch, persists s
     payload: {
       repoId: repo.id,
       branch: 'feature-v2',
+      publicAccess: true,
       customName: 'Feature Preview',
       lifetimeMinutes: 60
     }
@@ -365,6 +366,7 @@ test('POST /api/deployments validates previewCommand, invalid branch, persists s
   assert.equal(restartRes.statusCode, 200);
   const restartBody = restartRes.json();
   assert.equal(restartBody.ok, true);
+  assert.equal(restartBody.deployment.publicAccess, true);
   assert.equal(restartBody.deployment.id, startBody.deployment.id);
   assert.equal(restartBody.deployment.status, 'starting');
   assert.equal(restartBody.deployment.error, null);

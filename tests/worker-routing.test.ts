@@ -77,6 +77,31 @@ afterAll(async () => {
  await cleanupTempRoot(root, s.db);
 });
 
+test('session creation validates defaults before insert and routes from the first delegation', async () => {
+ const create = (payload: object) => api.inject({method:'POST', url:`/api/workspace/projects/${project.id}/sessions`, payload});
+ const count = s.all('workspaceSessions').length;
+ for (const workerModels of [
+  {...auto, pool:{kind:'subset', connectionIds:[outside.id]}},
+  {...auto, pins:{review:{connectionId:review.id, model:'removed'}}},
+  {...auto, secret:'unknown'}
+ ]) assert.equal((await create({workerModels})).statusCode, 400);
+ assert.equal(s.all('workspaceSessions').length, count);
+ const workerModels = {...auto, pins:{review:{connectionId:review.id, model:'gpt-mini-fixture'}}};
+ const response = await create({workerModels});
+ assert.equal(response.statusCode, 200, response.body);
+ const id = response.json().id;
+ const plan = await prepareRoutingPlan(id, repo, actor.id);
+ assert.ok(plan);
+ assert.deepEqual(plan.allowedConnectionIds, auto.pool.connectionIds);
+ const route = await resolveWorkerRoute({...chat, id:'job', repoId:repo.id, projectId:project.id, authorId:actor.id}, {plan, role:'review', choiceKey:'job'});
+ assert.equal(route.state === 'selected' && route.model, 'gpt-mini-fixture');
+ for (const payload of [{}, {parentSessionId:id, workerModels}]) {
+  const created = await create(payload);
+  assert.equal(created.statusCode, 200, created.body);
+  assert.equal(await prepareRoutingPlan(created.json().id, repo, actor.id), undefined);
+ }
+});
+
 test('chat-only settings leave the architect tuple unmodified and enforce project, pool, and pins', async () => {
  const initial = await request('GET');
  assert.equal(initial.statusCode, 200, initial.body);

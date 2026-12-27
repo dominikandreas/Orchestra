@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertCircle, Brain, Cpu, Loader2, RefreshCw } from 'lucide-react';
+import { AlertCircle, Brain, ChevronDown, Cpu, Loader2, RefreshCw } from 'lucide-react';
 import { thinkingLabel, thinkingLevels } from '../lib';
 import type {
   ThinkingLevel,
@@ -25,11 +25,13 @@ export interface ModelSelectionProps {
 }
 
 interface ModelThinkingPickersProps extends ModelSelectionProps {
+  workerButton?: React.ReactNode;
   variant: 'launchpad' | 'composer' | 'sidebar';
   disabled?: boolean;
 }
 
 export function ModelThinkingPickers({
+  workerButton,
   variant,
   disabled = false,
   project,
@@ -47,6 +49,8 @@ export function ModelThinkingPickers({
   onThinkingLevelChange,
   onRetryDiscovery
 }: ModelThinkingPickersProps) {
+  const [expanded, setExpanded] = React.useState(false);
+  const panelId = React.useId();
   const selectedModel = validModels.find((m) => m.id === model);
   const canRetry =
     connectionState === 'error' || modelState === 'error' || modelState === 'empty';
@@ -62,6 +66,13 @@ export function ModelThinkingPickers({
   const formatModelOption = (m: WorkspaceModelChoice) =>
     m.reasoning ? `${m.name || m.id} (reasoning)` : m.name || m.id;
 
+  const reasoningHint = nonReasoningWarning && (
+    <small className="ws-discovery-note ws-model-hint">
+      <Brain size={12} aria-hidden="true" />
+      Selected model does not advertise reasoning; thinking effort applies to reasoning-capable
+      models.
+    </small>
+  );
   const notices = (
     <div className="ws-composer-notices">
       {connectionState === 'loading' && (
@@ -94,13 +105,7 @@ export function ModelThinkingPickers({
           {modelError}
         </small>
       )}
-      {nonReasoningWarning && (
-        <small className="ws-discovery-note ws-model-hint">
-          <Brain size={12} aria-hidden="true" />
-          Selected model does not advertise reasoning; thinking effort applies to reasoning-capable
-          models.
-        </small>
-      )}
+      {variant !== 'composer' && reasoningHint}
       {variant !== 'sidebar' && connectionState !== 'loading' && !validModel && (
         <p className="chat-composer-hint">
           {connectionState === 'empty'
@@ -272,6 +277,16 @@ export function ModelThinkingPickers({
   return (
     <>
       <div className="chat-controls ws-composer-top">
+        <button type="button" className="btn btn-sm ws-model-summary" aria-expanded={expanded}
+          aria-controls={panelId} onClick={() => setExpanded(!expanded)}>
+          <Cpu size={13} aria-hidden="true" />
+          <span>{providerChoices.find(c => c.id === connection)?.name || 'Provider'} · {selectedModel?.name || model || 'Choose model'}</span>
+          <span>{thinkingLabel[thinkingLevel] || thinkingLevel}</span>
+          <ChevronDown size={13} aria-hidden="true" />
+        </button>
+        {workerButton}
+      </div>
+      <div id={panelId} hidden={!expanded}>
         <div className="ws-model-pickers">
           <span className="ws-picker-group ws-picker-models">
             <Cpu size={13} className="ws-model-icon" aria-hidden="true" />
@@ -322,18 +337,18 @@ export function ModelThinkingPickers({
             </select>
           </span>
         </div>
-
-        {canRetry && (
-          <button
-            type="button"
-            className="btn btn-sm ws-retry-btn"
-            onClick={onRetryDiscovery}
-          >
-            <RefreshCw size={12} aria-hidden="true" />
-            Retry model discovery
-          </button>
-        )}
+        {expanded && reasoningHint}
       </div>
+      {canRetry && (
+        <button
+          type="button"
+          className="btn btn-sm ws-retry-btn"
+          onClick={onRetryDiscovery}
+        >
+          <RefreshCw size={12} aria-hidden="true" />
+          Retry model discovery
+        </button>
+      )}
       {notices}
     </>
   );

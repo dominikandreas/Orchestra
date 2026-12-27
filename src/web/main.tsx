@@ -702,6 +702,7 @@ export function App() {
             />
           ) : page === 'chat' ? (
             <ChatWorkspace
+              userId={me?.id}
               api={api}
               projects={state.projects}
               repos={state.repos}

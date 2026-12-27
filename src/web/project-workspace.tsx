@@ -287,7 +287,7 @@ function SingleProjectWorkspace({
   onOpenWorkspace?: (projectId: string, scopeId?: string) => void;
   onOpenChat?: (sessionId: string, projectId: string) => void;
 }) {
-  const { state, setProject, go, canEdit, isAdmin, modal, close, notify, refresh } = useWorkspace();
+  const { me, state, setProject, go, canEdit, isAdmin, modal, close, notify, refresh } = useWorkspace();
   const [activeTab, setActiveTab] = useState<ProjectTab>('overview');
   const [explorerRepoId, setExplorerRepoId] = useState('');
   const [workspaceData, setWorkspaceData] = useState<WorkspaceProjectPayload>({
@@ -399,6 +399,7 @@ function SingleProjectWorkspace({
     setQuickBusy(true);
     try {
       const { session } = await quickStartConversation({
+        userId: me?.id,
         api,
         projectId,
         prompt: trimmed,

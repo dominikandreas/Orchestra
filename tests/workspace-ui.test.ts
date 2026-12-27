@@ -1,3 +1,4 @@
+import {readWorkerDefault, saveWorkerDefault} from '../src/web/workspace/worker-defaults.js';
 import {test} from 'bun:test';
 import assert from 'node:assert/strict';
 import React,{act} from 'react';
@@ -56,11 +57,13 @@ test('new conversation explicitly selects subproject, identity and sandbox witho
  const {createRoot}=await import('react-dom/client');const root=createRoot(document.getElementById('root')!),host=document.getElementById('root')!;
  const calls:any[]=[],navigated:string[]=[];
  const api=async(path:string,method='GET',data?:any)=>{calls.push({path,method,data});if(path.endsWith('/connections'))return [];return method==='POST'?{id:'created',...data}:{sessions:[],scopes:[{id:'scope',name:'App',directory:'packages/app'}],agents:[{id:'ada',name:'Ada'}],sandbox:{available:true}};};
+ const workerModels = {mode:'auto' as const,preset:'capable' as const,pool:{kind:'subset' as const,connectionIds:['a']}};
+ saveWorkerDefault('u','p',workerModels);
  try{
-  await act(async()=>{root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'Project'}],repos:[],connections:[],projectId:'p',sessionId:null,canEdit:true,isAdmin:false,onProject:()=>{},onSession:(id:string)=>navigated.push(id)}));});
+  await act(async()=>{root.render(React.createElement(ChatWorkspace,{api,userId:"u",projects:[{id:'p',name:'Project'}],repos:[],connections:[],projectId:'p',sessionId:null,canEdit:true,isAdmin:false,onProject:()=>{},onSession:(id:string)=>navigated.push(id)}));});
   for(const [label,value] of [['Subproject','scope'],['Agent identity','ada'],['Execution mode','sandbox']])await act(async()=>{const select=host.querySelector(`[aria-label="${label}"]`) as HTMLSelectElement;select.value=value;select.dispatchEvent(new dom.window.Event('change',{bubbles:true}));});
   await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent==='New conversation')!.click();});
-  const post=calls.find(c=>c.method==='POST');assert.equal(post.path,'/workspace/projects/p/sessions');assert.deepEqual(post.data,{title:'New conversation',scopeId:'scope',agentId:'ada',mode:'sandbox',parentSessionId:undefined});assert.deepEqual(navigated,['created']);assert.ok(!calls.some(c=>/jobs|changes|stages/.test(c.path)));
+  const post=calls.find(c=>c.method==='POST');assert.equal(post.path,'/workspace/projects/p/sessions');assert.deepEqual(post.data,{workerModels,title:'New conversation',scopeId:'scope',agentId:'ada',mode:'sandbox',parentSessionId:undefined});assert.deepEqual(navigated,['created']);assert.ok(!calls.some(c=>/jobs|changes|stages/.test(c.path)));
  }finally{await act(async()=>root.unmount());env.close();}
 });
 
@@ -162,25 +165,44 @@ test('multiple and repeated activity notices remain distinct across polls',async
 test('workspace discovers models, switches connections and ignores stale responses',async()=>{
  const env=createJsdomEnv({url:'http://localhost'});const {dom}=env;
  const {createRoot}=await import('react-dom/client');const host=document.getElementById('root')!,root=createRoot(host);let resolveA:(x:any)=>void=()=>{};const calls:any[]=[];
- const api=async(path:string,method='GET',data?:any)=>{calls.push({path,method,data});if(path.endsWith('/connections'))return [{id:'a',name:'A'},{id:'b',name:'B'}];if(path.includes('/a/models'))return new Promise(r=>{resolveA=r;});if(path.includes('/b/models'))return {models:[{id:'b1'},{id:'b2'}]};if(path.includes('/sessions/s?'))return {session:{id:'s',projectId:'p',agentName:'Agent',mode:'host'},turns:[],events:[],next:0,hasMore:false};if(method==='POST')return {};return {sessions:[],scopes:[],agents:[]};};
+ const api=async(path:string,method='GET',data?:any)=>{calls.push({path,method,data});if(path.endsWith('/connections'))return [{id:'a',name:'A'},{id:'b',name:'B'}];if(path.includes('/a/models'))return new Promise(r=>{resolveA=r;});if(path.includes('/b/models'))return {models:[{id:'b1'},{id:'b2',reasoning:false}]};if(path.includes('/sessions/s?'))return {session:{id:'s',projectId:'p',agentName:'Agent',mode:'host'},turns:[],events:[],next:0,hasMore:false};if(method==='POST')return {};return {sessions:[],scopes:[],agents:[]};};
  const originalFetch = globalThis.fetch;
+ let rejectSave = true;
  const settingsWrites: unknown[] = [];
  const mockFetch: typeof fetch = Object.assign(async (path: Parameters<typeof fetch>[0], opts?: RequestInit) => {
   assert.equal(path, '/api/workspace/sessions/s/worker-models');
+  if (opts?.method === 'PUT' && rejectSave) return Response.json({error:'Save failed'}, {status:400});
   if (opts?.method === 'PUT') settingsWrites.push(JSON.parse(String(opts.body)));
   return Response.json({ settings: { mode: 'inherit' }, connections: [] });
  }, { preconnect: originalFetch.preconnect });
  try{
   globalThis.fetch = mockFetch;
-  await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s',canEdit:true,isAdmin:false,onProject:()=>{},onSession:()=>{}})));
+  await act(async()=>root.render(React.createElement(ChatWorkspace,{api,userId:"u",projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s',canEdit:true,isAdmin:false,onProject:()=>{},onSession:()=>{}})));
   assert.match(host.textContent!,/Loading workspace models/);
+  const summary = host.querySelector<HTMLButtonElement>('.ws-model-summary')!;
+  const panel = document.getElementById(summary.getAttribute('aria-controls')!)!;
+  assert.ok(panel.hidden);
+  assert.equal(summary.getAttribute('aria-expanded'), 'false');
+  await act(async () => summary.click());
+  assert.equal(summary.getAttribute('aria-expanded'), 'true');
+  assert.ok(!panel.hidden);
   const select=host.querySelector('[aria-label="Model connection"]') as HTMLSelectElement;
   await act(async()=>{select.value='b';select.dispatchEvent(new dom.window.Event('change',{bubbles:true}));});
   await act(async()=>resolveA({models:[{id:'stale'}]}));
   const models=host.querySelector('[aria-label="Model"]') as HTMLSelectElement;assert.equal(models.value,'b1');assert.ok(!host.textContent!.includes('stale'));
   await act(async()=>{models.value='b2';models.dispatchEvent(new dom.window.Event('change',{bubbles:true}));});
+  const effort = panel.querySelector<HTMLSelectElement>('[aria-label="Thinking effort"]')!;
+  await act(async()=>{effort.value='high';effort.dispatchEvent(new dom.window.Event('change',{bubbles:true}));});
+  assert.match(summary.textContent!, /B · b2.*High/);
+  assert.ok(panel.querySelector('.ws-model-hint'));
+  await act(async () => summary.click());
+  assert.ok(!panel.querySelector('.ws-model-hint'));
+  assert.ok(host.querySelector('.ws-perm-pill'));
   const workerSettingsButton = [...host.querySelectorAll('button')].find(b => b.textContent === 'Worker models')!;
   assert.equal(workerSettingsButton.closest('.ws-composer-footer'), models.closest('.ws-composer-footer'));
+  assert.equal(summary.parentElement, workerSettingsButton.parentElement);
+  const prior = {mode:'auto',preset:'capable',pool:{kind:'all'}} as const;
+  saveWorkerDefault('u','p',prior);
   await act(async () => workerSettingsButton.click());
   const dialog = document.querySelector('[role="dialog"][aria-label="Worker models"]')!;
   const mode = dialog.querySelector('select')!;
@@ -189,6 +211,11 @@ test('workspace discovers models, switches connections and ignores stale respons
   for (const label of ['Most capable', 'Balanced', 'Fast & economical']) assert.ok(dialog.textContent?.includes(label));
   const save = [...dialog.querySelectorAll('button')].find(b => b.textContent === 'Save worker settings')!;
   await act(async () => save.click());
+  assert.deepEqual(readWorkerDefault('u','p'), prior);
+  assert.match(dialog.textContent!, /Save failed/);
+  rejectSave = false;
+  await act(async () => save.click());
+  assert.deepEqual(readWorkerDefault('u','p'), settingsWrites[0]);
   assert.deepEqual(settingsWrites, [{ mode: 'auto', preset: 'balanced', pool: { kind: 'all' } }]);
   assert.equal(models.value, 'b2');
   const textarea=host.querySelector('[aria-label="Message"]') as HTMLTextAreaElement;

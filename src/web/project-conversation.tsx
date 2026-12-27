@@ -1,3 +1,4 @@
+import { postWithWorkerDefault } from './workspace/worker-defaults';
 import { WorkerModelsButton } from './workspace/WorkerModelsButton';
 import React,{useEffect,useMemo,useState} from 'react';
 import {Sparkles,Terminal,Check,AlertCircle,Brain,Loader2,ChevronRight,Search,X,ExternalLink} from 'lucide-react';
@@ -200,7 +201,8 @@ function Conversation({projectId,changeId,active=true}:{projectId:string,changeI
   e.preventDefault();if(!draft.trim()||!selected||busy||running)return;
   setBusy(true);setError('');
   try{
-   await api(endpoint,'POST',{message:draft,connectionId:selected.connectionId,model:selected.model,thinkingLevel});
+   await postWithWorkerDefault(data?.newConversation ? me.id : undefined, projectId, defaults =>
+    api(endpoint,'POST',{...defaults,message:draft,connectionId:selected.connectionId,model:selected.model,thinkingLevel}));
    setDraft('');
    scrollToBottom(false);
    setData(await api(`${endpoint}?view=summary`));
@@ -441,7 +443,7 @@ function Conversation({projectId,changeId,active=true}:{projectId:string,changeI
    <div className="composer-toolbar">
     <label>Model <select aria-label="Coordinator model" value={modelKey} disabled={busy||running} onChange={e=>setSelection(e.target.value)}>{choices.length===0?<option value="">Connect a model provider</option>:choices.map(c=><option key={c.value} value={c.value}>{c.label} · {c.hint}</option>)}</select></label>
     <label>Thinking <select aria-label="Coordinator thinking level" value={thinkingLevel} disabled={busy||running} onChange={e=>setThinkingLevel(e.target.value)}>{thinkingLevels.map(level=><option key={level} value={level}>{level}</option>)}</select></label>
-    <WorkerModelsButton endpoint={`${endpoint}/worker-models`} />
+    <WorkerModelsButton userId={me.id} projectId={projectId} endpoint={`${endpoint}/worker-models`} />
     {running?<button className="btn" type="button" disabled={busy} onClick={()=>void stop()}>Stop coordinator</button>:<button className="btn btn-primary" type="submit" disabled={busy||!selected||!draft.trim()||!data}>{busy?<Spinner/>:'Send'}</button>}
    </div>
   </form>:<p className="muted">Read-only conversation. Project operator permission is required to send messages.</p>}

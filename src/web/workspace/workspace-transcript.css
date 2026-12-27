@@ -1289,7 +1289,7 @@
 .ws-composer-top {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 8px;
   flex-wrap: wrap;
 }
@@ -2415,3 +2415,17 @@
   overflow-y: auto;
 }
 
+
+.ws-composer-top .ws-model-summary {
+  min-width: 0;
+  max-width: 100%;
+  gap: 6px;
+}
+.ws-model-summary span:first-of-type {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ws-model-summary svg, .ws-model-summary span:last-of-type { flex-shrink: 0; }
+.ws-model-summary[aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
+.ws-composer-footer > .ws-retry-btn { align-self: flex-start; }

@@ -1,3 +1,4 @@
+import { readWorkerDefault, saveWorkerDefault } from './worker-defaults';
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { api } from '../lib';
@@ -8,15 +9,17 @@ type AutoSettings = Extract<WorkerSettings, {mode:'auto'}>;
 const defaultAuto: AutoSettings = { mode:'auto', preset:'balanced', pool:{kind:'all'} };
 const roles = ['implementation', 'review'] as const;
 
-export function WorkerModelsButton({endpoint}: {endpoint:string}) {
+type Props = { endpoint: string; userId?: string; projectId: string };
+
+export function WorkerModelsButton(props: Props) {
   const [open, setOpen] = useState(false);
   return <>
     <button type="button" className="btn btn-sm" aria-haspopup="dialog" onClick={() => setOpen(true)}>Worker models</button>
-    {open && createPortal(<WorkerModelsDialog key={endpoint} endpoint={endpoint} close={() => setOpen(false)} />, document.body)}
+    {open && createPortal(<WorkerModelsDialog key={props.endpoint} {...props} close={() => setOpen(false)} />, document.body)}
   </>;
 }
 
-function WorkerModelsDialog({endpoint,close}:{endpoint:string;close:()=>void}) {
+function WorkerModelsDialog({endpoint,userId,projectId,close}:Props & {close:()=>void}) {
   const [catalog,setCatalog] = useState<WorkerConnection[] | null>(null);
   const [mode,setMode] = useState<WorkerSettings['mode']>('inherit');
   const [settings,setSettings] = useState(defaultAuto);
@@ -24,18 +27,25 @@ function WorkerModelsDialog({endpoint,close}:{endpoint:string;close:()=>void}) {
   const [error,setError] = useState('');
   useEffect(() => {
     let live = true;
-    void api(endpoint).then((data: {settings: WorkerSettings; connections: WorkerConnection[]}) => {
+    void api(endpoint).then((data: {newConversation?: boolean; settings: WorkerSettings; connections: WorkerConnection[]}) => {
       if (!live) return;
       setCatalog(data.connections);
-      setMode(data.settings.mode);
-      if (data.settings.mode === 'auto') setSettings(data.settings);
+      const initial = data.newConversation ? readWorkerDefault(userId, projectId) ?? data.settings : data.settings;
+      setMode(initial.mode);
+      if (initial.mode === 'auto') setSettings(initial);
     }).catch((e: Error) => { if (live) setError(e.message); });
     return () => { live = false; };
-  }, [endpoint]);
+  }, [endpoint, userId, projectId]);
   const save = async () => {
     setBusy(true);
     setError('');
-    try { await api(endpoint,'PUT', mode === 'auto' ? settings : {mode:'inherit'}); close(); }
+    try {
+      const value: WorkerSettings = mode === 'auto' ? settings : {mode:'inherit'};
+      await api(endpoint, 'PUT', value);
+      if (userId && !saveWorkerDefault(userId, projectId, value)) {
+        setError('Saved for this chat, but the device default could not be updated.');
+      } else close();
+    }
     catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   };
@@ -47,6 +57,7 @@ function WorkerModelsDialog({endpoint,close}:{endpoint:string;close:()=>void}) {
     <button type="button" className="btn btn-primary" disabled={catalog === null || busy || (mode === 'auto' && ids?.length === 0)} onClick={() => void save()}>{busy ? <Spinner/> : 'Save worker settings'}</button>
   }>
     <p>These settings apply to new jobs and pipelines delegated from this chat. They don’t change the architect model above the chat or the policy of an existing run.</p>
+    <p>Saving also sets the default for new chats in this project on this device. Save Inherit to clear it.</p>
     <ErrorNote>{error}</ErrorNote>
     {catalog === null ? (!error && <Spinner />) : <>
       <Field label="Routing mode"><select value={mode} disabled={busy} onChange={e=>setMode(e.target.value === 'auto' ? 'auto' : 'inherit')}>

@@ -3,22 +3,9 @@ import { z } from 'zod';
 import { all, admin, canOperate, get, GLOBAL_WORKSPACE_PROJECT_ID, type Row } from './store.js';
 import { isCliModel, isCliProvider, runtime, usable } from './providers.js';
 import { httpError } from './http-error.js';
-import { workerEfforts, type WorkerChoice, type WorkerConnection, type WorkerEffort, type WorkerPair, type WorkerRole, type WorkerSettings } from '../shared/worker-models.js';
+import { unavailableWorkerDefault, settingsSchema, workerChoiceSchema, workerEfforts, type WorkerChoice, type WorkerConnection, type WorkerEffort, type WorkerPair, type WorkerRole, type WorkerSettings } from '../shared/worker-models.js';
 
-const id = z.string().min(1).max(200);
-const pair = z.strictObject({ connectionId: id, model: id });
-export const workerChoiceSchema = pair.extend({ thinkingLevel: z.enum(workerEfforts).optional() });
-const settingsSchema = z.discriminatedUnion('mode', [
-  z.strictObject({ mode: z.literal('inherit') }),
-  z.strictObject({
-    mode: z.literal('auto'), preset: z.enum(['capable', 'balanced', 'economical']),
-    pool: z.discriminatedUnion('kind', [z.strictObject({ kind: z.literal('all') }), z.strictObject({
-      kind: z.literal('subset'), connectionIds: z.array(id).min(1).max(200)
-        .refine(ids => new Set(ids).size === ids.length, 'Pool contains duplicate connections')
-    })]),
-    pins: z.strictObject({ implementation: pair.optional(), review: pair.optional() }).optional(),
-  })
-]);
+export { workerChoiceSchema };
 const inherit = { mode: 'inherit' } as const;
 export function workerSettings(sessionId: string): WorkerSettings {
   return get('workspaceSessions', sessionId)?.workerModels ?? inherit;
@@ -212,5 +199,17 @@ export async function resolveWorkerRoute(job: Row, context: RoutingContext): Pro
 export function rejectWorkerOverrides(job: Row, overrides: { connectionId?: string; model?: string; thinkingLevel?: string }) {
   if (job.workerRouting && (overrides.connectionId !== undefined || overrides.model !== undefined || overrides.thinkingLevel !== undefined)) {
     throw httpError(400, 'Worker models are controlled by this run’s saved Auto policy. Resume without model overrides, or start a new run with updated settings.');
+  }
+}
+
+// Only this pre-creation failure can offer a retry without the device default.
+export async function validateWorkerDefault(input: unknown, userId: string, projectId: string) {
+  try {
+    return await validateWorkerSettings(input, userId, projectId);
+  } catch (error) {
+    if (error instanceof z.ZodError || (error as {statusCode?: number}).statusCode === 400) {
+      throw httpError(400, unavailableWorkerDefault);
+    }
+    throw error;
   }
 }

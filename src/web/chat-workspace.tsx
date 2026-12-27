@@ -37,6 +37,7 @@ import { WorkspaceSessionHeader } from './workspace/WorkspaceSessionHeader';
 
 
 export function ChatWorkspace({
+  userId,
   api,
   projects,
   repos,
@@ -364,6 +365,7 @@ export function ChatWorkspace({
     handleCompactSession,
     handleDismissTurnError
   } = useWorkspaceSessionActions({
+    userId,
     api,
     project,
     sessionId,
@@ -864,6 +866,7 @@ export function ChatWorkspace({
             {canEdit && (
               <div className="ws-composer-dock">
                 <WorkspaceComposer
+                  userId={userId}
                   session={session}
                   isAdmin={isAdmin}
                   busy={busy}

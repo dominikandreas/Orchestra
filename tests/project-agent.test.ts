@@ -239,6 +239,26 @@ test('real persistent workspace session delegates through enqueue with default c
   assert.equal(finished.runs.length, 2);
 });
 
+test('canonical chat uses defaults only on first write and preserves explicit inherit', async () => {
+  const fresh = s.put('changes', {projectId: project.id, repoId: repo.id, title: 'Worker policy', status: 'open'});
+  const path = '/changes/' + fresh.id + '/conversation';
+  const workerModels = {mode: 'auto', preset: 'capable', pool: {kind: 'subset', connectionIds: [connection.id]}};
+  assert.equal((await request('GET', path)).json().newConversation, true);
+  const started = await request('POST', path, operator, {...body('delegate fixture with defaults'), workerModels});
+  assert.equal(started.statusCode, 200, started.body);
+  assert.equal((await wait(started.json().id)).status, 'completed');
+  const snapshot = (await request('GET', path)).json();
+  assert.equal(snapshot.newConversation, false);
+  assert.deepEqual(snapshot.session.workerModels, workerModels);
+  const delegated = s.all('jobs').find(j => j.workspaceSessionId === snapshot.session.id)!;
+  assert.deepEqual(delegated.workerRouting.plan.allowedConnectionIds, [connection.id]);
+  assert.equal(delegated.workerRouting.plan.preset, 'capable');
+  assert.equal((await request('PUT', path + '/worker-models', operator, {mode:'inherit'})).statusCode, 200);
+  const next = await request('POST', path, operator, {...body('another message'), workerModels});
+  assert.equal((await wait(next.json().id)).status, 'completed');
+  assert.deepEqual((await request('GET', path + '/worker-models')).json().settings, {mode:'inherit'});
+});
+
 test('tools cannot inspect, steer or delegate outside the project; permissions and provider scope are rechecked', async () => {
   const session = conv.projectConversationSession(operator.id, devicesByUser.get(operator.id).id, project.id, undefined, true);
   const run = s.put('workspaceTurns', {

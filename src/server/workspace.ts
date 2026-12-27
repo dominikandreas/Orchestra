@@ -1,4 +1,4 @@
-import { settingsCatalog, validateWorkerSettings, workerSettings } from './worker-routing.js';
+import { settingsCatalog, validateWorkerDefault, validateWorkerSettings, workerSettings } from './worker-routing.js';
 import { attachmentSchema, imageSchema } from './routes/context.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -457,7 +457,7 @@ export function registerWorkspaceRoutes(
     return redact(writeProjectMemory(project.id, b.path, b.content, b.revision, userId));
   });
 
-  app.post('/api/workspace/projects/:projectId/sessions', (req: any) => {
+  app.post('/api/workspace/projects/:projectId/sessions', async (req: any) => {
     const a = actor(req, req.params.projectId, true);
     const b = z
       .object({
@@ -467,12 +467,16 @@ export function registerWorkspaceRoutes(
         mode: z.enum(['host', 'sandbox']).default('host'),
         permissionMode: z.enum(['manual', 'yolo']).optional(),
         parentSessionId: id.optional(),
+        workerModels: z.unknown().optional(),
         connectionId: id.optional(),
         model: text.optional(),
         thinkingLevel: thinkingLevelSchema.optional()
       })
       .parse(req.body);
-    return redact(sessionPublic(createSession(a.userId, a.deviceId, req.params.projectId, b)));
+    const workerModels = !b.parentSessionId && b.workerModels !== undefined
+      ? await validateWorkerDefault(b.workerModels, a.userId, req.params.projectId)
+      : undefined;
+    return redact(sessionPublic(createSession(a.userId, a.deviceId, req.params.projectId, { ...b, workerModels })));
   });
 
   app.get('/api/workspace/sessions/:id', (req: any, reply) => {

@@ -1,4 +1,5 @@
-import { settingsCatalog, validateWorkerSettings, workerSettings } from './worker-routing.js';
+import type { WorkerSettings } from '../shared/worker-models.js';
+import { settingsCatalog, validateWorkerDefault, validateWorkerSettings, workerSettings } from './worker-routing.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
@@ -57,11 +58,12 @@ export function projectConversationSession(
   deviceId: string,
   projectId: string,
   changeId?: string,
-  write = false
+  write = false,
+  workerModels?: WorkerSettings
 ): Row {
   access(userId, deviceId, projectId, write);
   if (changeId) scoped('changes', changeId, projectId);
-  if (write) return ensureCanonicalConversationSession(projectId, changeId, userId);
+  if (write) return ensureCanonicalConversationSession(projectId, changeId, userId, workerModels);
   return peekProjectConversationSession(projectId, changeId);
 }
 
@@ -242,6 +244,7 @@ export function projectConversation(
   }
 
   return redact({
+    newConversation: !get('workspaceSessions', stored.id),
     thread: pub,
     session: pub,
     turns: options.summary ? turns.map(summarizeTurn) : turns,
@@ -255,10 +258,13 @@ export function startProjectConversationTurn(
   deviceId: string,
   projectId: string,
   changeId: string | undefined,
-  input: unknown
+  input: unknown,
+  workerModels?: WorkerSettings
 ) {
+  access(userId, deviceId, projectId, true);
+  if (changeId) scoped('changes', changeId, projectId);
   const b = projectMessageSchema.parse(input);
-  const session = projectConversationSession(userId, deviceId, projectId, changeId, true);
+  const session = projectConversationSession(userId, deviceId, projectId, changeId, true, workerModels);
   const turn = startTurn(userId, deviceId, session.id, {
     message: b.message,
     connectionId: b.connectionId,
@@ -324,7 +330,7 @@ export function registerProjectConversationRoutes(app: FastifyInstance) {
       const connections = await settingsCatalog(s.userId, s.projectId);
       access(s.userId, s.deviceId, s.projectId, true);
       const fresh = projectConversationSession(s.userId, s.deviceId, s.projectId, s.changeId);
-      return { settings: workerSettings(fresh.id), connections };
+      return { settings: workerSettings(fresh.id), connections, newConversation: !get('workspaceSessions', fresh.id) };
     });
 
     app.put(path + '/worker-models', async (req: any) => {
@@ -418,9 +424,17 @@ export function registerProjectConversationRoutes(app: FastifyInstance) {
       sse.send({ threadId: sessionId, sessionId: sessionId }, 'ready');
     });
 
-    app.post(path, (req: any) => {
+    app.post(path, async (req: any) => {
       const s = scope(req);
-      return startProjectConversationTurn(s.userId, s.deviceId, s.projectId, s.changeId, req.body);
+      access(s.userId, s.deviceId, s.projectId, true);
+      if (s.changeId) scoped('changes', s.changeId, s.projectId);
+      projectMessageSchema.parse(req.body);
+      let workerModels: WorkerSettings | undefined;
+      if (req.body?.workerModels !== undefined && !get('workspaceSessions', canonicalConversationId(s.projectId, s.changeId))) {
+        workerModels = await validateWorkerDefault(req.body.workerModels, s.userId, s.projectId);
+      }
+      // Creation checks existence again after async validation; never patch an existing chat.
+      return startProjectConversationTurn(s.userId, s.deviceId, s.projectId, s.changeId, req.body, workerModels);
     });
 
     app.post(path + '/stop', (req: any) => {

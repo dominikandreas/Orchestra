@@ -1,3 +1,4 @@
+import { postWithWorkerDefault } from './workspace/worker-defaults';
 import { activeStatuses, GLOBAL_WORKSPACE_PROJECT_ID, type Item } from './lib';
 import { isValidThinkingLevel, readStoredModelPref } from './workspace/utils';
 
@@ -137,6 +138,7 @@ export function sortWorkspaceSessions(list: Item[]): Item[] {
  * a valid provider connection and model can be resolved for the target project.
  */
 export async function quickStartConversation(opts: {
+  userId?: string;
   api: (path: string, method?: string, data?: any) => Promise<any>;
   projectId: string;
   prompt?: string;
@@ -178,7 +180,8 @@ export async function quickStartConversation(opts: {
     model = '';
   }
 
-  const created = await api(`/workspace/projects/${encodeURIComponent(projectId)}/sessions`, 'POST', {
+  const created = await postWithWorkerDefault(opts.userId, projectId, defaults => api(`/workspace/projects/${encodeURIComponent(projectId)}/sessions`, 'POST', {
+    ...defaults,
     title: 'New conversation',
     mode: projectId === GLOBAL_WORKSPACE_PROJECT_ID ? 'host' : mode,
     ...(scopeId && projectId !== GLOBAL_WORKSPACE_PROJECT_ID ? { scopeId } : {}),
@@ -186,7 +189,7 @@ export async function quickStartConversation(opts: {
     ...(connectionId ? { connectionId } : {}),
     ...(model ? { model } : {}),
     ...(thinkingLevel ? { thinkingLevel } : {})
-  });
+  }));
 
   if (!trimmed) {
     return { session: created, dispatched: false };

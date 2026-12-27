@@ -1,3 +1,4 @@
+import { postWithWorkerDefault } from './worker-defaults';
 import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
 import { imagePayload } from '../lib';
 import type {
@@ -20,6 +21,7 @@ export function computeAllowCommands(
 }
 
 type Params = {
+  userId?: string;
   api: (path: string, method?: string, data?: any) => Promise<any>;
   project: string;
   sessionId: string | null;
@@ -70,6 +72,7 @@ type Params = {
 
 /** Provide workspace session creation, messaging, turn editing, forking, compaction, and deletion actions. */
 export function useWorkspaceSessionActions({
+  userId,
   api,
   project,
   sessionId,
@@ -137,7 +140,8 @@ export function useWorkspaceSessionActions({
     const epoch = projectGeneration.current;
     const sessionEpoch = generation.current;
     const title = parent ? 'Child conversation' : customTitle?.trim() || 'New conversation';
-    const created = (await api(`/workspace/projects/${encodeURIComponent(project)}/sessions`, 'POST', {
+    const created = (await postWithWorkerDefault(parent ? undefined : userId, project, defaults => api(`/workspace/projects/${encodeURIComponent(project)}/sessions`, 'POST', {
+      ...defaults,
       title,
       scopeId: parent ? session?.scopeId : scope || undefined,
       agentId: parent ? session?.agentId : agent,
@@ -146,7 +150,7 @@ export function useWorkspaceSessionActions({
       ...(!parent && connection ? { connectionId: connection } : {}),
       ...(!parent && model ? { model } : {}),
       ...(!parent && thinkingLevel !== 'off' ? { thinkingLevel } : {})
-    })) as WorkspaceSession;
+    }))) as WorkspaceSession;
     if (epoch !== projectGeneration.current || sessionEpoch !== generation.current) return null;
     setWorkspace((w) => ({
       ...w,

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import http from 'node:http';
 import Fastify from 'fastify';
+import { unavailableWorkerDefault } from '../src/shared/worker-models.js';
 
 const root = await mkdtemp(join(tmpdir(), 'orchestra-project-agent-'));
 process.env.RELAY_DATA_DIR = join(root, 'data');
@@ -237,6 +238,58 @@ test('real persistent workspace session delegates through enqueue with default c
   const finished = (await request('GET', path, colleague)).json();
   assert.equal(finished.messages.length, 4);
   assert.equal(finished.runs.length, 2);
+});
+
+test('canonical chat uses defaults only on first write and preserves explicit inherit', async () => {
+  const fresh = s.put('changes', {projectId: project.id, repoId: repo.id, title: 'Worker policy', status: 'open'});
+  const path = '/changes/' + fresh.id + '/conversation';
+  const canonicalId = conv.canonicalConversationId(project.id, fresh.id);
+  const workerModels = {mode: 'auto', preset: 'capable', pool: {kind: 'subset', connectionIds: [connection.id]}};
+  const invalidDefaults = {mode: 'auto', preset: 'capable', pool: {kind: 'subset', connectionIds: ['missing-connection']}};
+  const beforeSessions = s.all('workspaceSessions').length;
+
+  assert.equal((await request('GET', path)).json().newConversation, true);
+
+  // Unauthorized callers consistently get 403 on virgin canonical POST with workerModels (no 403-vs-400 oracle).
+  for (const denied of [viewer, outsider]) {
+    const res = await request('POST', path, denied, {workerModels: {}});
+    assert.equal(res.statusCode, 403, res.body);
+  }
+  assert.equal(s.get('workspaceSessions', canonicalId), undefined);
+
+  // Malformed message body fails message schema validation before worker default validation.
+  const badMessage = await request('POST', path, operator, {...body('x'.repeat(20001)), workerModels: invalidDefaults});
+  assert.equal(badMessage.statusCode, 400);
+  assert.notEqual(badMessage.json().error, unavailableWorkerDefault);
+  assert.equal(s.get('workspaceSessions', canonicalId), undefined);
+
+  // Valid message with unavailable workerModels fails closed with exact message and creates no session row.
+  const badDefaults = await request('POST', path, operator, {...body('delegate fixture with invalid defaults'), workerModels: invalidDefaults});
+  assert.equal(badDefaults.statusCode, 400);
+  assert.equal(badDefaults.json().error, unavailableWorkerDefault);
+  assert.equal(s.get('workspaceSessions', canonicalId), undefined);
+  assert.equal(s.all('workspaceSessions').length, beforeSessions);
+
+  const started = await request('POST', path, operator, {...body('delegate fixture with defaults'), workerModels});
+  assert.equal(started.statusCode, 200, started.body);
+  assert.equal((await wait(started.json().id)).status, 'completed');
+  const snapshot = (await request('GET', path)).json();
+  assert.equal(snapshot.newConversation, false);
+  assert.deepEqual(snapshot.session.workerModels, workerModels);
+
+  // Unauthorized callers still get 403 on existing canonical POST with workerModels.
+  for (const denied of [viewer, outsider]) {
+    const res = await request('POST', path, denied, {workerModels: {}});
+    assert.equal(res.statusCode, 403, res.body);
+  }
+
+  const delegated = s.all('jobs').find(j => j.workspaceSessionId === snapshot.session.id)!;
+  assert.deepEqual(delegated.workerRouting.plan.allowedConnectionIds, [connection.id]);
+  assert.equal(delegated.workerRouting.plan.preset, 'capable');
+  assert.equal((await request('PUT', path + '/worker-models', operator, {mode:'inherit'})).statusCode, 200);
+  const next = await request('POST', path, operator, {...body('another message'), workerModels});
+  assert.equal((await wait(next.json().id)).status, 'completed');
+  assert.deepEqual((await request('GET', path + '/worker-models')).json().settings, {mode:'inherit'});
 });
 
 test('tools cannot inspect, steer or delegate outside the project; permissions and provider scope are rechecked', async () => {

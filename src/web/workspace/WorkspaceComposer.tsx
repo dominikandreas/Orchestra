@@ -8,6 +8,7 @@ import { ModelThinkingPickers, type ModelSelectionProps } from './ModelThinkingP
 import { WorkerModelsButton } from './WorkerModelsButton';
 
 interface WorkspaceComposerProps extends ModelSelectionProps {
+  userId?: string;
   session: WorkspaceSession;
   isAdmin: boolean;
   busy: boolean;
@@ -37,6 +38,7 @@ function hasSpeechRecognition(): boolean {
 }
 
 export function WorkspaceComposer({
+  userId,
   project,
   session,
   isAdmin,
@@ -313,6 +315,7 @@ export function WorkspaceComposer({
       <div className="ws-composer-footer">
         <ModelThinkingPickers
           variant="composer"
+          workerButton={<WorkerModelsButton userId={userId} projectId={session.projectId} endpoint={`/workspace/sessions/${session.id}/worker-models`} />}
           project={project}
           providerChoices={providerChoices}
           connectionState={connectionState}
@@ -329,7 +332,6 @@ export function WorkspaceComposer({
           onRetryDiscovery={onRetryDiscovery}
         />
 
-        <WorkerModelsButton endpoint={`/workspace/sessions/${session.id}/worker-models`} />
 
         <div className="chat-controls chat-permissions ws-composer-bottom">
           <div className="ws-perm-group">

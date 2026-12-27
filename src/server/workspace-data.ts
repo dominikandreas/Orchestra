@@ -1,3 +1,4 @@
+import type { WorkerSettings } from '../shared/worker-models.js';
 import { existsSync, mkdirSync, writeFileSync, renameSync, rmSync, unlinkSync, realpathSync, lstatSync, readdirSync, openSync, closeSync, fstatSync, readSync, constants } from 'node:fs';
 import { join, resolve, relative, dirname, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -672,7 +673,8 @@ export function canonicalConversationTitle(_projectId: string, changeId?: string
 export function ensureCanonicalConversationSession(
  projectId: string,
  changeId?: string,
- authorId?: string
+ authorId?: string,
+ workerModels?: WorkerSettings
 ): Row {
  const id = canonicalConversationId(projectId, changeId);
  const existing = get('workspaceSessions', id);
@@ -705,6 +707,7 @@ export function ensureCanonicalConversationSession(
   mode: 'host',
   permissionMode: 'manual',
   ...(authorId ? { authorId } : {}),
+  ...(workerModels ? { workerModels } : {}),
   status: 'idle',
   thinkingLevel: 'off'
  });

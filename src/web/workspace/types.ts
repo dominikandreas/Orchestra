@@ -342,6 +342,7 @@ export interface MemoryFileMeta {
 }
 
 export type ChatWorkspaceProps = {
+  userId?: string;
   api: (path: string, method?: string, data?: any) => Promise<any>;
   projects: Item[];
   repos: Item[];

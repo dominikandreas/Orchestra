@@ -6,6 +6,7 @@ import Fastify from 'fastify';
 import { createTempRoot, cleanupTempRoot } from './helpers/temp-dir.js';
 import { createGitRepoFixture } from './helpers/git-fixture.js';
 import { startOpenAISseMock } from './helpers/openai-sse-mock.js';
+import { unavailableWorkerDefault } from '../src/shared/worker-models.js';
 
 const { root } = await createTempRoot('orchestra-worker-routing-');
 const s = await import('../src/server/store.js');
@@ -75,6 +76,35 @@ afterAll(async () => {
  await api.close();
  await mock.close();
  await cleanupTempRoot(root, s.db);
+});
+
+test('session creation validates defaults before insert and routes from the first delegation', async () => {
+ const create = (payload: object) => api.inject({method:'POST', url:`/api/workspace/projects/${project.id}/sessions`, payload});
+ const count = s.all('workspaceSessions').length;
+ for (const workerModels of [
+  {...auto, pool:{kind:'subset', connectionIds:[outside.id]}},
+  {...auto, pins:{review:{connectionId:review.id, model:'removed'}}},
+  {...auto, secret:'unknown'}
+ ]) {
+  const rejected = await create({workerModels});
+  assert.equal(rejected.statusCode, 400);
+  assert.equal(rejected.json().error, unavailableWorkerDefault);
+ }
+ assert.equal(s.all('workspaceSessions').length, count);
+ const workerModels = {...auto, pins:{review:{connectionId:review.id, model:'gpt-mini-fixture'}}};
+ const response = await create({workerModels});
+ assert.equal(response.statusCode, 200, response.body);
+ const id = response.json().id;
+ const plan = await prepareRoutingPlan(id, repo, actor.id);
+ assert.ok(plan);
+ assert.deepEqual(plan.allowedConnectionIds, auto.pool.connectionIds);
+ const route = await resolveWorkerRoute({...chat, id:'job', repoId:repo.id, projectId:project.id, authorId:actor.id}, {plan, role:'review', choiceKey:'job'});
+ assert.equal(route.state === 'selected' && route.model, 'gpt-mini-fixture');
+ for (const payload of [{}, {parentSessionId:id, workerModels}]) {
+  const created = await create(payload);
+  assert.equal(created.statusCode, 200, created.body);
+  assert.equal(await prepareRoutingPlan(created.json().id, repo, actor.id), undefined);
+ }
 });
 
 test('chat-only settings leave the architect tuple unmodified and enforce project, pool, and pins', async () => {

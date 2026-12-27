@@ -1,3 +1,4 @@
+import type { WorkerSettings } from '../shared/worker-models.js';
 import { all, get, put, event, redact, admin, GLOBAL_WORKSPACE_PROJECT_ID, type Row } from './store.js';
 import { summarizeAttachments } from './protocol.js';
 import { summarizeImagesForAgent } from './agent-context.js';
@@ -100,6 +101,7 @@ export function createSession(
     mode?: string;
     permissionMode?: string;
     parentSessionId?: string;
+    workerModels?: WorkerSettings;
     connectionId?: string;
     model?: string;
     thinkingLevel?: string;
@@ -164,6 +166,7 @@ export function createSession(
     mode,
     permissionMode,
     parentSessionId: parent?.id,
+    ...(!parent && input.workerModels ? { workerModels: input.workerModels } : {}),
     authorId: userId,
     status: 'idle',
     ...(connectionId ? { connectionId } : {}),

@@ -250,6 +250,7 @@ export function HomePage({
     setSubmitting(true);
     try {
       const { session } = await quickStartConversation({
+        userId: me?.id,
         api,
         projectId: targetProject,
         prompt: trimmed

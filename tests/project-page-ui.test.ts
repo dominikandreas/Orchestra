@@ -1379,3 +1379,120 @@ test('ProjectWorkspace directory Chat button is not hijacked by parent card on k
     env.close();
   }
 });
+
+test('RepositoryExplorer Ask Coordinator sends saved worker defaults and confirms before clearing stale defaults', async () => {
+  const env = createJsdomEnv({ url: 'http://localhost/project' });
+  const { dom } = env;
+  const { createRoot } = await import('react-dom/client');
+  const { clearApiCache } = await import('../src/web/lib.js');
+  const { WorkspaceContext } = await import('../src/web/ui.js');
+  const { RepositoryExplorer } = await import('../src/web/project-workspace-code.js');
+  const { readWorkerDefault, saveWorkerDefault } = await import('../src/web/workspace/worker-defaults.js');
+  const { unavailableWorkerDefault } = await import('../src/shared/worker-models.js');
+
+  clearApiCache();
+  const savedDefault = {
+    mode: 'auto' as const,
+    preset: 'capable' as const,
+    pool: { kind: 'subset' as const, connectionIds: ['conn1'] }
+  };
+  saveWorkerDefault('u1', 'p1', savedDefault);
+
+  const origFetch = globalThis.fetch;
+  const origConfirm = window.confirm;
+  const postBodies: any[] = [];
+  let rejectStaleDefault = false;
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method || 'GET';
+    const json = (data: any, status = 200) =>
+      new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
+    if (url === '/api/repos/r1/inspect') return json({ branches: ['main'] });
+    if (url.startsWith('/api/repos/r1/tree?')) {
+      return json({ entries: [{ name: 'app.ts', path: 'app.ts', type: 'blob', size: 42 }] });
+    }
+    if (url.startsWith('/api/repos/r1/blob?')) {
+      return json({ content: 'export const answer: number = 42;', isBinary: false, size: 42 });
+    }
+    if (url === '/api/projects/p1/conversation' && method === 'POST') {
+      const parsed = JSON.parse(String(init?.body || '{}'));
+      postBodies.push(parsed);
+      if (rejectStaleDefault && parsed.workerModels) {
+        return json({ error: unavailableWorkerDefault }, 400);
+      }
+      return json({ ok: true });
+    }
+    return json({});
+  }) as typeof fetch;
+
+  const host = document.getElementById('root')!;
+  const root = createRoot(host);
+  const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+
+  try {
+    await act(async () => {
+      root.render(
+        React.createElement(
+          WorkspaceContext.Provider,
+          {
+            value: makeWorkspaceValue({
+              me: { id: 'u1', name: 'Owner', role: 'owner' },
+              project: 'p1',
+              state: {
+                projects: [{ id: 'p1', name: 'Core' }],
+                repos: [{ id: 'r1', projectId: 'p1', name: 'backend', base: 'main', status: 'ready' }],
+                jobs: [],
+                changes: [],
+                workflows: [],
+                connections: [{ id: 'conn1', ownerId: 'u1', status: 'connected', provider: 'openai', models: ['gpt-5'] }]
+              }
+            })
+          },
+          React.createElement(RepositoryExplorer, {
+            repos: [{ id: 'r1', projectId: 'p1', name: 'backend', base: 'main', status: 'ready' }]
+          })
+        )
+      );
+    });
+    await flush();
+
+    const tsBtn = [...host.querySelectorAll('.pw-tree-row')].find((b) => b.textContent?.includes('app.ts')) as HTMLButtonElement;
+    await act(async () => { tsBtn.click(); });
+    await flush();
+
+    const lineNumCell = host.querySelector('.pw-code-num') as HTMLElement;
+    await act(async () => { lineNumCell.click(); });
+    const linePrompt = host.querySelector('.pw-chat-panel-input') as HTMLTextAreaElement;
+    await act(async () => { setControlValue(dom, linePrompt, 'Explain this constant'); });
+    const askBtn = () => [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('Ask Coordinator')) as HTMLButtonElement;
+    await act(async () => { askBtn().click(); });
+    await flush();
+
+    assert.equal(postBodies.length, 1);
+    assert.deepEqual(postBodies[0].workerModels, savedDefault);
+
+    // When the server rejects a stale saved default, confirming clears it and retries without workerModels.
+    rejectStaleDefault = true;
+    let confirmCalls = 0;
+    window.confirm = () => { confirmCalls++; return true; };
+    await act(async () => { lineNumCell.click(); });
+    await act(async () => { lineNumCell.click(); });
+    const prompt2 = host.querySelector('.pw-chat-panel-input') as HTMLTextAreaElement;
+    await act(async () => { setControlValue(dom, prompt2, 'Retry after stale default'); });
+    await act(async () => { askBtn().click(); });
+    await flush();
+
+    assert.equal(confirmCalls, 1);
+    assert.equal(postBodies.length, 3);
+    assert.deepEqual(postBodies[1].workerModels, savedDefault);
+    assert.equal(postBodies[2].workerModels, undefined);
+    assert.equal(readWorkerDefault('u1', 'p1'), undefined);
+  } finally {
+    await act(async () => root.unmount());
+    window.confirm = origConfirm;
+    globalThis.fetch = origFetch;
+    clearApiCache();
+    env.close();
+  }
+});

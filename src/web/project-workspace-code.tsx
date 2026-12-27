@@ -6,6 +6,7 @@ import { Markdown } from './markdown';
 import { NewSessionModal } from './pages';
 import { buildModelChoices } from './composer';
 import { validRelativePath } from './project-knowledge';
+import { postWithWorkerDefault } from './workspace/worker-defaults';
 import type * as _HljsTypes from 'highlight.js';
 import hljs from 'highlight.js/lib/core';
 import bash from 'highlight.js/lib/languages/bash';
@@ -363,12 +364,15 @@ function CodeViewer({
     throw Error('No connected model provider available. Connect a provider in Settings first.');
    }
 
-   await api(`/projects/${repo.projectId}/conversation`, 'POST', {
-    message: messageText,
-    connectionId: connChoice.connectionId,
-    model: connChoice.model,
-    thinkingLevel: 'off'
-   });
+   await postWithWorkerDefault(me?.id, repo.projectId, defaults =>
+    api(`/projects/${repo.projectId}/conversation`, 'POST', {
+     ...defaults,
+     message: messageText,
+     connectionId: connChoice.connectionId,
+     model: connChoice.model,
+     thinkingLevel: 'off'
+    })
+   );
 
    setChatSent(true);
    notify('Sent to Project Coordinator');

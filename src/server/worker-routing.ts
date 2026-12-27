@@ -207,7 +207,7 @@ export async function validateWorkerDefault(input: unknown, userId: string, proj
   try {
     return await validateWorkerSettings(input, userId, projectId);
   } catch (error) {
-    if (error instanceof z.ZodError || (error as {statusCode?: number}).statusCode === 400) {
+    if (error instanceof z.ZodError || (error as { statusCode?: number } | null | undefined)?.statusCode === 400) {
       throw httpError(400, unavailableWorkerDefault);
     }
     throw error;

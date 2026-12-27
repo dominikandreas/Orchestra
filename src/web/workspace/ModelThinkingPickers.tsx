@@ -280,7 +280,7 @@ export function ModelThinkingPickers({
         <button type="button" className="btn btn-sm ws-model-summary" aria-expanded={expanded}
           aria-controls={panelId} onClick={() => setExpanded(!expanded)}>
           <Cpu size={13} aria-hidden="true" />
-          <span>{providerChoices.find(c => c.id === connection)?.name || 'Provider'} · {selectedModel?.name || model || 'Choose model'}</span>
+          <span>{providerChoices.find(c => c.id === connection)?.name || 'Provider'} · {selectedModel?.name || selectedModel?.id || (modelState === 'loading' ? model : '') || 'Choose model'}</span>
           <span>{thinkingLabel[thinkingLevel] || thinkingLevel}</span>
           <ChevronDown size={13} aria-hidden="true" />
         </button>

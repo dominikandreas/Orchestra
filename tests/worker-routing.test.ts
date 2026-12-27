@@ -6,6 +6,7 @@ import Fastify from 'fastify';
 import { createTempRoot, cleanupTempRoot } from './helpers/temp-dir.js';
 import { createGitRepoFixture } from './helpers/git-fixture.js';
 import { startOpenAISseMock } from './helpers/openai-sse-mock.js';
+import { unavailableWorkerDefault } from '../src/shared/worker-models.js';
 
 const { root } = await createTempRoot('orchestra-worker-routing-');
 const s = await import('../src/server/store.js');
@@ -84,7 +85,11 @@ test('session creation validates defaults before insert and routes from the firs
   {...auto, pool:{kind:'subset', connectionIds:[outside.id]}},
   {...auto, pins:{review:{connectionId:review.id, model:'removed'}}},
   {...auto, secret:'unknown'}
- ]) assert.equal((await create({workerModels})).statusCode, 400);
+ ]) {
+  const rejected = await create({workerModels});
+  assert.equal(rejected.statusCode, 400);
+  assert.equal(rejected.json().error, unavailableWorkerDefault);
+ }
  assert.equal(s.all('workspaceSessions').length, count);
  const workerModels = {...auto, pins:{review:{connectionId:review.id, model:'gpt-mini-fixture'}}};
  const response = await create({workerModels});

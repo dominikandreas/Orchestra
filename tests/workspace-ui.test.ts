@@ -866,3 +866,88 @@ test('permissions persist across sends and reloads, YOLO toggle patches session,
   await act(async()=>root2.unmount());
  }finally{env.close();}
 });
+
+test('WorkerModelsDialog pre-populates from local default on newConversation and shows storage failure warning',async()=>{
+ const env=createJsdomEnv({url:'http://localhost'});const {dom}=env;
+ const {createRoot}=await import('react-dom/client');
+ const {clearApiCache}=await import('../src/web/lib.js');
+ const {WorkerModelsButton}=await import('../src/web/workspace/WorkerModelsButton.js');
+ clearApiCache();
+ const host=document.getElementById('root')!,root=createRoot(host);
+ const originalFetch=globalThis.fetch;
+ const originalSetItem=dom.window.Storage.prototype.setItem;
+ const savedDefault={
+  mode:'auto' as const,
+  preset:'capable' as const,
+  pool:{kind:'subset' as const,connectionIds:['c1']},
+  pins:{review:{connectionId:'c1',model:'m1'}}
+ };
+ saveWorkerDefault('u-virgin','p-virgin',savedDefault);
+ const writes:unknown[]=[];
+ const mockFetch:typeof fetch=Object.assign(async(path:Parameters<typeof fetch>[0],opts?:RequestInit)=>{
+  assert.equal(path,'/api/projects/p-virgin/conversation/worker-models');
+  if(opts?.method==='PUT'){
+   const body=JSON.parse(String(opts.body));
+   writes.push(body);
+   return Response.json({settings:body});
+  }
+  return Response.json({
+   newConversation:true,
+   settings:{mode:'inherit'},
+   connections:[{id:'c1',name:'OpenAI',provider:'openai',models:[{id:'m1',name:'GPT-5',efforts:['off','high']}]}]
+  });
+ },{preconnect:originalFetch.preconnect});
+ try{
+  globalThis.fetch=mockFetch;
+  await act(async()=>root.render(React.createElement(WorkerModelsButton,{endpoint:'/projects/p-virgin/conversation/worker-models',userId:'u-virgin',projectId:'p-virgin'})));
+  await act(async()=>{([...host.querySelectorAll('button')].find(b=>b.textContent==='Worker models') as HTMLButtonElement).click();});
+  const dialog=document.querySelector('[role="dialog"][aria-label="Worker models"]')!;
+  assert.ok(dialog);
+  const selects=[...dialog.querySelectorAll('select')] as HTMLSelectElement[];
+  assert.equal(selects[0].value,'auto');
+  assert.equal(selects[1].value,'capable');
+  assert.equal(selects[2].value,'subset');
+  const subsetCheck=dialog.querySelector('input[type="checkbox"]') as HTMLInputElement;
+  assert.equal(subsetCheck.checked,true);
+  assert.equal(selects[4].value,JSON.stringify(['c1','m1']));
+
+  // Simulate localStorage write failure on save: server PUT succeeds, dialog stays open with warning.
+  dom.window.Storage.prototype.setItem=()=>{throw Error('QuotaExceededError');};
+  const saveBtn=[...dialog.querySelectorAll('button')].find(b=>b.textContent==='Save worker settings') as HTMLButtonElement;
+  await act(async()=>{saveBtn.click();});
+  assert.deepEqual(writes,[savedDefault]);
+  assert.ok(document.querySelector('[role="dialog"][aria-label="Worker models"]'));
+  assert.match(dialog.textContent!,/Saved for this chat, but the device default could not be updated./);
+ }finally{
+  dom.window.Storage.prototype.setItem=originalSetItem;
+  globalThis.fetch=originalFetch;
+  clearApiCache();
+  await act(async()=>root.unmount());
+  env.close();
+ }
+});
+
+test('ModelThinkingPickers collapsed summary shows Choose model instead of stale prior-provider model on discovery error',async()=>{
+ const env=createJsdomEnv({url:'http://localhost'});const {dom}=env;
+ const {createRoot}=await import('react-dom/client');
+ const host=document.getElementById('root')!,root=createRoot(host);
+ const api=async(path:string)=>{
+  if(path.endsWith('/connections'))return [{id:'a',name:'Provider A'},{id:'b',name:'Provider B'}];
+  if(path.includes('/a/models'))return {models:[{id:'a-old-model',name:'Alpha Old'}]};
+  if(path.includes('/b/models'))throw Error('Provider B failed');
+  if(path.includes('/sessions/s?'))return {session:{id:'s',projectId:'p',agentName:'Agent',mode:'host'},turns:[],events:[],next:0,hasMore:false};
+  return {sessions:[],scopes:[],agents:[]};
+ };
+ try{
+  await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s',canEdit:true,isAdmin:false,onProject:()=>{},onSession:()=>{}})));
+  const summary=()=>host.querySelector<HTMLButtonElement>('.ws-model-summary')!;
+  assert.match(summary().textContent!,/Provider A · Alpha Old/);
+  await act(async()=>summary().click());
+  const providerSelect=host.querySelector('[aria-label="Model connection"]') as HTMLSelectElement;
+  await act(async()=>{providerSelect.value='b';providerSelect.dispatchEvent(new dom.window.Event('change',{bubbles:true}));});
+  await act(async()=>summary().click());
+  assert.match(summary().textContent!,/Provider B · Choose model/);
+  assert.doesNotMatch(summary().textContent!,/a-old-model|Alpha Old/);
+  assert.match(host.textContent!,/Provider B failed/);
+ }finally{await act(async()=>root.unmount());env.close();}
+});

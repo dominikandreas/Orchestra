@@ -261,6 +261,8 @@ export function startProjectConversationTurn(
   input: unknown,
   workerModels?: WorkerSettings
 ) {
+  access(userId, deviceId, projectId, true);
+  if (changeId) scoped('changes', changeId, projectId);
   const b = projectMessageSchema.parse(input);
   const session = projectConversationSession(userId, deviceId, projectId, changeId, true, workerModels);
   const turn = startTurn(userId, deviceId, session.id, {
@@ -424,9 +426,11 @@ export function registerProjectConversationRoutes(app: FastifyInstance) {
 
     app.post(path, async (req: any) => {
       const s = scope(req);
+      access(s.userId, s.deviceId, s.projectId, true);
+      if (s.changeId) scoped('changes', s.changeId, s.projectId);
+      projectMessageSchema.parse(req.body);
       let workerModels: WorkerSettings | undefined;
       if (req.body?.workerModels !== undefined && !get('workspaceSessions', canonicalConversationId(s.projectId, s.changeId))) {
-        access(s.userId, s.deviceId, s.projectId, true);
         workerModels = await validateWorkerDefault(req.body.workerModels, s.userId, s.projectId);
       }
       // Creation checks existence again after async validation; never patch an existing chat.

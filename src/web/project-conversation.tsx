@@ -198,7 +198,7 @@ function Conversation({projectId,changeId,active=true}:{projectId:string,changeI
  },[endpoint,active]);
 
  const send=async(e:React.FormEvent)=>{
-  e.preventDefault();if(!draft.trim()||!selected||busy||running)return;
+  e.preventDefault();if(!draft.trim()||!selected||busy||running||!data)return;
   setBusy(true);setError('');
   try{
    await postWithWorkerDefault(data?.newConversation ? me.id : undefined, projectId, defaults =>

@@ -603,6 +603,9 @@ test('SQLite DB compaction: events coalescing (string + object), orphan events, 
     if (i === 0) oldestPinnedId = op.id;
   }
   store.put('externalDeployments', { id: extDep.id, lastOperationId: oldestPinnedId });
+  const mixed = store.put("externalDeployments", {repoId: repo.id, projectId: project.id});
+  for (let i=0; i<55; i++) store.put("externalOperations", {deploymentId:mixed.id, operation:"status", status:"succeeded"});
+  for (const operation of ["deploy","rollback"]) store.put("externalOperations", {deploymentId:mixed.id, operation, status:"succeeded"});
   const chgForPipe = store.put('changes', {
     repoId: repo.id,
     projectId: project.id,
@@ -658,6 +661,7 @@ test('SQLite DB compaction: events coalescing (string + object), orphan events, 
   assert.equal(store.get('triggers', staleTrig.id), undefined);
   assert.ok(store.get('externalOperations', oldestPinnedId), 'lastOperationId preserved even past cap');
   assert.equal(store.all('externalOperations').filter((o) => o.deploymentId === extDep.id).length, 51, 'Kept 50 latest + 1 pinned lastOperationId');
+  assert.equal(store.all("externalOperations").filter(o=>o.deploymentId===mixed.id).length,52,"reads do not evict deploy or rollback");
   assert.ok(busyRes.pipelineEvidenceCompacted >= 1);
   assert.equal(busyRes.checkLogsCompacted, 1);
   assert.equal(store.get('checks', ckRecent.id)?.log?.length, 50000, 'Recent closed-change check log preserved inside closedChangeWorktreeDays');
@@ -950,14 +954,14 @@ test('pruned non-read-only job rejects resume and submitChangeForJob, forks from
   }
 });
 
-test('runExternalOperation cleans up external-runs/<opId> temporary directory in finally on success and failure', async () => {
+test('runExternalOperation cleans up external-runs/<opId> connection file in finally on success and failure', async () => {
   const finishOp = async (id: string) => {
     for (let i = 0; i < 400; i++) {
       const o = store.get('externalOperations', id)!;
       if (!['ready', 'running'].includes(o.status)) {
         // Wait briefly for finally block rm() + finish audit after status write
         if (
-          !existsSync(join(store.dataDir, 'external-runs', id)) &&
+          !existsSync(join(store.dataDir, 'external-runs', id, 'connection.mjs')) &&
           store.all('audit').some((a) => a.action === 'external.operation.finish' && String(a.target).startsWith(`${id}:`))
         ) {
           return o;
@@ -976,7 +980,7 @@ test('runExternalOperation cleans up external-runs/<opId> temporary directory in
     policy: 'manual'
   });
 
-  // 1. Succeeding operation creates external-runs/<opId> during run and removes it in finally
+  // 1. Succeeding operation creates external-runs/<opId> during run and removes connection.mjs in finally
   const okConn = externalMod.saveConnectionDraft(
     extDep.id,
     {
@@ -992,9 +996,10 @@ test('runExternalOperation cleans up external-runs/<opId> temporary directory in
   assert.equal(doneOk.status, 'succeeded', doneOk.error);
   const okRunDir = join(store.dataDir, 'external-runs', okOp.id);
   assert.ok(doneOk.log.includes(okRunDir), 'Verified external-runs/<opId> directory was created and used as cwd');
-  assert.equal(existsSync(okRunDir), false, 'external-runs/<opId> must be removed in finally on success');
+  assert.ok(existsSync(join(okRunDir, 'output.log')));
+  assert.ok(!existsSync(join(okRunDir, 'connection.mjs')));
 
-  // 2. Failing operation also removes external-runs/<opId> in finally
+  // 2. Failing operation also removes connection.mjs in finally
   const failConn = externalMod.saveConnectionDraft(
     extDep.id,
     {
@@ -1010,7 +1015,8 @@ test('runExternalOperation cleans up external-runs/<opId> temporary directory in
   assert.equal(doneFail.status, 'failed');
   const failRunDir = join(store.dataDir, 'external-runs', failOp.id);
   assert.ok(doneFail.log.includes(failRunDir), 'Verified external-runs/<opId> directory existed during failing run');
-  assert.equal(existsSync(failRunDir), false, 'external-runs/<opId> must be removed in finally on failure');
+  assert.ok(existsSync(join(failRunDir, 'output.log')));
+  assert.ok(!existsSync(join(failRunDir, 'connection.mjs')));
 
   store.del('externalOperations', okOp.id);
   store.del('externalOperations', failOp.id);

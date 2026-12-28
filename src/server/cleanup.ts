@@ -211,15 +211,18 @@ async function deleteExternalOperationDirs(opId: string): Promise<void> {
   }
 }
 
-async function deleteExternalDeploymentCascade(ext: Row): Promise<void> {
+export async function deleteExternalDeploymentCascade(ext: Row): Promise<void> {
+  // Remove records synchronously before yielding for filesystem cleanup.
+  const dirs: Promise<void>[] = [];
   for (const op of all('externalOperations').filter((x) => x.deploymentId === ext.id)) {
-    await deleteExternalOperationDirs(op.id);
+    dirs.push(deleteExternalOperationDirs(op.id));
     del('externalOperations', op.id);
   }
   for (const conn of all('externalConnections').filter((x) => x.deploymentId === ext.id)) {
     del('externalConnections', conn.id);
   }
   del('externalDeployments', ext.id);
+  await Promise.all(dirs);
 }
 
 /** Delete a repository and all associated changes, jobs, deployments, workflows, workspace checkouts, and caches. */

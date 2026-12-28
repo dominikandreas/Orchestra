@@ -169,7 +169,7 @@ export function createAppContext(): AppContext {
 export function assertNoActiveExecution(scope: { projectId?: string; repoId?: string; changeId?: string }): void {
   const activeJob = (j: Row) => ['queued', 'running'].includes(j.status);
   const activePipeline = (p: Row) => ['queued', 'running'].includes(p.status);
-  const activeExtOp = (op: Row) => ['queued', 'running', 'ready'].includes(op.status);
+  const activeExtOp = (op: Row) => ['queued', 'running', 'ready', 'cancelling'].includes(op.status);
 
   if (scope.changeId) {
     const changeSessionIds = new Set(

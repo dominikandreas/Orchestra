@@ -79,7 +79,8 @@ export async function updateCheckout(
   path: string,
   allowed: string[],
   repositoryPath: string,
-  revision: string
+  revision: string,
+  options?: { allowRollback?: boolean }
 ): Promise<string> {
   if (!allowed.includes(path)) throw Error('Checkout path is not declared in the approved connection');
   if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(revision)) throw Error('A full commit SHA is required');
@@ -89,7 +90,7 @@ export async function updateCheckout(
   }
   await checkoutGit(path, ['fetch', '--no-tags', '--no-recurse-submodules', '--', repositoryPath, revision]);
   await assertCleanCheckout(path);
-  await checkoutGit(path, ['merge-base', '--is-ancestor', 'HEAD', revision]);
+  if (options?.allowRollback !== true) await checkoutGit(path, ['merge-base', '--is-ancestor', 'HEAD', revision]);
   const changed = (await checkoutGit(path, ['diff', '--name-only', '-z', 'HEAD', revision])).split('\0').filter(Boolean);
   const ignored = (await checkoutGit(path, ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z']))
     .split('\0')
@@ -98,7 +99,8 @@ export async function updateCheckout(
   if (ignored.some((f) => changed.some((c) => c === f || c.startsWith(f + '/') || f.startsWith(c + '/')))) {
     throw Error('Incoming changes overlap local ignored files; resolve manually before deploying');
   }
-  await checkoutGit(path, ['-c', 'core.hooksPath=/dev/null', 'merge', '--ff-only', '--no-edit', '--no-overwrite-ignore', revision]);
+  if (options?.allowRollback === true) await checkoutGit(path, ['checkout', '--detach', '--no-overwrite-ignore', revision]);
+  else await checkoutGit(path, ['-c', 'core.hooksPath=/dev/null', 'merge', '--ff-only', '--no-edit', '--no-overwrite-ignore', revision]);
   const actual = await checkoutGit(path, ['rev-parse', 'HEAD']);
   if (actual !== revision) throw Error('Checkout revision changed concurrently; inspect before restarting');
   return actual;

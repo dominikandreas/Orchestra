@@ -58,8 +58,9 @@ const shutdown = async () => {
   stopMaintenance();
   stopModelCatalog();
   stopConsoleSweeper();
-  shutdownExternalOperations();
+  const stoppingExternal = shutdownExternalOperations();
   await Promise.allSettled([
+    stoppingExternal,
     shutdownWorkspace(),
     shutdownJobs(),
     shutdownAdminActions(),

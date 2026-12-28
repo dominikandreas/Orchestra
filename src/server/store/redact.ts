@@ -10,7 +10,7 @@ export function invalidateSecretsCache() {
  redactPatternsCache = null;
 }
 
-function expandSecretVariants(secrets: string[], includeRaw: boolean): string[] {
+export function expandSecretVariants(secrets: string[], includeRaw: boolean): string[] {
  const variants = new Set<string>();
  for (const s of secrets) {
   if (!s) continue;

@@ -190,13 +190,12 @@ export async function pruneOrphanDirsPass(
   // 2. Leftover .data/external-runs/<opId>
   const externalRunsDir = join(dataDir, 'external-runs');
   if (existsSync(externalRunsDir)) {
-    const activeExternalOps = new Set(
+    const retainedExternalOps = new Set(
       all('externalOperations')
-        .filter((op) => ['running', 'ready', 'awaiting_approval'].includes(op.status))
         .map((op) => op.id)
     );
     for (const name of readdirSync(externalRunsDir)) {
-      if (activeExternalOps.has(name)) continue;
+      if (retainedExternalOps.has(name)) continue;
       await removeIfOld(join(externalRunsDir, name));
     }
   }

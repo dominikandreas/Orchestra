@@ -286,7 +286,7 @@ export function createProjectDeployTools(rt: ProjectToolRuntime) {
             check: () => {
               guardFn();
               const current = get('externalOperations', op.id) || op;
-              return !['ready', 'running'].includes(current.status) ? current : false;
+              return !['ready', 'running', 'cancelling'].includes(current.status) ? current : false;
             }
           });
           op = settled || get('externalOperations', op.id) || op;

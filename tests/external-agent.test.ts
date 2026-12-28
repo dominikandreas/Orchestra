@@ -15,7 +15,7 @@ test('onboarding worker proposes a connection without edits, checks, change requ
  const s=await import('../src/server/store.js'),g=await import('../src/server/git.js'),jobs=await import('../src/server/jobs.js');let requests=0;
  const mockAi=await startOpenAISseMock(({body:parsed,sendToolCall,sendText})=>{
   requests++;
-  assert.ok(parsed.tools.some((t:any)=>t.function.name==='propose_deployment_connection'));assert.ok(!parsed.tools.some((t:any)=>t.function.name==='propose_resource'));assert.match(JSON.stringify(parsed.messages),/external deployment connection contract v1/);
+  assert.ok(parsed.tools.some((t:any)=>t.function.name==='propose_deployment_connection'));assert.ok(!parsed.tools.some((t:any)=>t.function.name==='propose_resource'));assert.match(JSON.stringify(parsed.messages),/external deployment connection contract v2/);assert.doesNotMatch(JSON.stringify(parsed.messages),/Implement the requested work carefully/);
   if(!parsed.messages.some((m:any)=>m.role==='tool')){
    sendToolCall('call','propose_deployment_connection',{content:'export default async i => ({operation:i.operation});',notes:'Fixture only, not live verified.',checkoutPaths:[]});
   }else{

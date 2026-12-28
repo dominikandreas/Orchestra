@@ -227,7 +227,7 @@ export async function pruneDbRecordsPass(
   );
   for (const op of all('externalOperations')) {
     if (!op.deploymentId || !get('externalDeployments', op.deploymentId)) {
-      if (!['running', 'ready', 'awaiting_approval'].includes(op.status)) {
+      if (!['running', 'cancelling', 'ready', 'awaiting_approval'].includes(op.status)) {
         if (!dryRun) {
           await rm(join(dataDir, 'external-runs', op.id), { recursive: true, force: true }).catch(() => {});
           del('externalOperations', op.id);
@@ -243,14 +243,14 @@ export async function pruneDbRecordsPass(
   }
   for (const ops of extOpsByDeployment.values()) {
     ops.sort(sortNewest);
-    let kept = 0;
+    const kept = { read: 0, deploy: 0 };
     for (const op of ops) {
-      if (['running', 'ready', 'awaiting_approval'].includes(op.status) || lastOpIds.has(op.id)) {
-        kept++;
+      if (['running', 'cancelling', 'ready', 'awaiting_approval'].includes(op.status) || lastOpIds.has(op.id)) {
         continue;
       }
-      if (kept < policy.externalOpsMaxPerDeployment) {
-        kept++;
+      const group = ['deploy', 'rollback'].includes(op.operation) ? 'deploy' : 'read';
+      const limit = group === 'deploy' ? policy.externalOpsMaxPerDeployment : policy.externalReadOpsMaxPerDeployment;
+      if (kept[group]++ < limit) {
         continue;
       }
       if (!dryRun) {

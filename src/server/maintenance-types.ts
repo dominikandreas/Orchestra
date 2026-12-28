@@ -21,6 +21,7 @@ export interface MaintenancePolicy {
   jobRecordRetentionDays: number;
   auditRetentionDays: number;
   operationalLogRetentionDays: number;
+  externalReadOpsMaxPerDeployment: number;
   externalOpsMaxPerDeployment: number;
   eventCompactionGraceHours: number;
   vacuumMinReclaimBytes: number;
@@ -43,6 +44,7 @@ export const DEFAULT_MAINTENANCE_POLICY: MaintenancePolicy = {
   jobRecordRetentionDays: 30,
   auditRetentionDays: 90,
   operationalLogRetentionDays: 30,
+  externalReadOpsMaxPerDeployment: 50,
   externalOpsMaxPerDeployment: 50,
   eventCompactionGraceHours: 6,
   vacuumMinReclaimBytes: 1024 * 1024,
@@ -65,6 +67,7 @@ export const maintenancePolicySchema = z.object({
   jobRecordRetentionDays: z.number().min(1).max(3650).optional(),
   auditRetentionDays: z.number().min(1).max(3650).optional(),
   operationalLogRetentionDays: z.number().min(1).max(3650).optional(),
+  externalReadOpsMaxPerDeployment: z.number().int().min(5).max(500).optional(),
   externalOpsMaxPerDeployment: z.number().int().min(5).max(500).optional(),
   eventCompactionGraceHours: z.number().min(0).max(8760).optional(),
   vacuumMinReclaimBytes: z.number().int().min(0).max(1024 * 1024 * 1024).optional(),
@@ -385,7 +388,7 @@ export function hasActiveExecution(): boolean {
   if (all('jobs').some((j) => RUNNING_JOB_STATUSES.has(j.status) || Boolean(j.restartPending))) return true;
   if (all('workspaceTurns').some((t) => ['queued', 'running'].includes(t.status))) return true;
   if (all('releases').some((r) => r.status === 'building')) return true;
-  if (all('externalOperations').some((op) => op.status === 'running')) return true;
+  if (all('externalOperations').some((op) => ['running','ready','cancelling'].includes(op.status))) return true;
   if (all('consoles').some((c) => c.status === 'starting')) return true;
   return false;
 }

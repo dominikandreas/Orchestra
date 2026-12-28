@@ -11,6 +11,8 @@ import {
   stopDeployment
 } from '../deployments.js';
 import {
+  cancelExternalOperation, rejectExternalOperation, retryExternalOperation,
+  requestRollback, deleteExternalDeployment, updateExternalSettings,
   approveConnection,
   approveExternalOperation,
   externalAccess,
@@ -24,8 +26,8 @@ import {
 import { connectionContract } from '../external-contract.js';
 import { createExternalDeployment, reviseExternalDeployment } from '../external-onboarding.js';
 import { command } from '../git.js';
-import { makeEtag, sendNotModifiedIfMatch } from '../protocol.js';
-import { audit, canOperate, canProject, get, redact, storeRevision } from '../store.js';
+import { openSseStream, makeEtag, sendNotModifiedIfMatch } from '../protocol.js';
+import { eventBus, audit, canOperate, canProject, get, redact, storeRevision } from '../store.js';
 import { httpError } from '../http-error.js';
 import { issueTerminalTicket } from '../terminal.js';
 import { id, str, type AppContext } from './context.js';
@@ -228,6 +230,7 @@ export function registerDeploymentRoutes(app: FastifyInstance, ctx: AppContext):
       z.object({
         operation: z.enum(['status', 'logs', 'inspect', 'deploy']),
         revision: z.string().regex(/^[0-9a-f]{40}$|^[0-9a-f]{64}$/).optional(),
+        timeoutSeconds: z.number().int().min(30).max(7200).optional(),
         lines: z.number().int().min(1).max(500).default(100)
       })
     );
@@ -237,5 +240,29 @@ export function registerDeploymentRoutes(app: FastifyInstance, ctx: AppContext):
   app.post('/api/external-operations/:id/approve', (req: any) => {
     const b = ctx.body(req, z.object({ digest: z.string().regex(/^[0-9a-f]{64}$/), revision: z.string().regex(/^[0-9a-f]{40}$|^[0-9a-f]{64}$/) }));
     return approveExternalOperation(req.params.id, b.digest, b.revision, ctx.user(req));
+  });
+  app.patch('/api/external-deployments/:id/settings', (req: any) => updateExternalSettings(req.params.id, req.body, ctx.user(req)));
+  app.delete('/api/external-deployments/:id', (req: any) => deleteExternalDeployment(req.params.id, ctx.user(req)));
+  app.post('/api/external-deployments/:id/rollback', (req: any) => requestRollback(req.params.id, ctx.user(req), req.body));
+  app.post('/api/external-operations/:id/retry', (req: any) => retryExternalOperation(req.params.id, ctx.user(req), req.body));
+  app.post('/api/external-operations/:id/cancel', (req: any) => cancelExternalOperation(req.params.id, ctx.user(req)));
+  app.post('/api/external-operations/:id/reject', (req: any) => rejectExternalOperation(req.params.id, ctx.user(req), req.body?.reason));
+  app.get('/api/external-operations/:id/stream', (req: any, reply) => {
+    const user = ctx.user(req);
+    const snapshot = externalOperationLog(user, req.params.id);
+    const channel = `external-op:${snapshot.id}`;
+    const authorized = () => {
+      const device = get('devices', req.device.id);
+      if (device?.userId !== user.id || !get('externalOperations', snapshot.id)) return false;
+      try { externalAccess(user, snapshot.deploymentId); return true; } catch { return false; }
+    };
+    const onEvent = (event: {type: string}) => {
+      if (!authorized()) return sse.close();
+      sse.send(event, event.type);
+    };
+    const sse = openSseStream(reply, 15000, () => { eventBus.off(channel, onEvent); }, authorized, 1000);
+    eventBus.on(channel, onEvent);
+    if (!authorized()) return sse.close();
+    sse.send(redact(snapshot), 'snapshot');
   });
 }

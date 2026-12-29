@@ -100,7 +100,7 @@ export function createProjectAdminTools(rt: ProjectToolRuntime) {
     ),
     wrapTool(
       'revise_external_deployment',
-      'Start a revision deployment_connection job for an existing external deployment (admin only). Rejects active onboarding jobs and clears any previously approved digest. Revised drafts always require exact-digest human administrator approval in Deployments -> External Deployments.',
+      'Start a revision deployment_connection job for an existing external deployment (admin only). Rejects active onboarding jobs and keeps the approved connection runnable until the revision is approved. Revised drafts always require exact-digest human administrator approval in Deployments -> External Deployments.',
       zodToTypeBox(reviseExternalDeploymentSchema),
       (raw) => {
         const user = requireAdminActor('revising external deployments');
@@ -113,7 +113,7 @@ export function createProjectAdminTools(rt: ProjectToolRuntime) {
         return {
           ...deployment,
           approvalRequired: true,
-          approvalHint: 'External deployment connection revision job started. The revised connection draft must be reviewed and approved by exact digest in Deployments -> External Deployments before any operation can run.'
+          approvalHint: 'External deployment connection revision job started. The revised connection draft must be reviewed and approved by exact digest in Deployments -> External Deployments before the revision can run.'
         };
       }
     ),

@@ -827,6 +827,55 @@ test('Project Assistant redeploys Docker apps, handles External Deployments, and
   assert.equal(extManualRes.status, 'awaiting_approval');
   assert.equal(extManualRes.approvalRequired, true);
   assert.equal(extManualRes.revision, nextMainSha);
+  assert.equal(extManualRes.workspaceSessionId, paSession.id);
+  assert.equal(extManualRes.workspaceTurnId, turn.id);
+  assert.equal(extManualRes.commit.sha, nextMainSha);
+  const rollback = await invoke('external_deploy_action', {
+    deploymentId: extDep.id,
+    operation: 'rollback',
+    revision: nextMainSha,
+    timeoutSeconds: 42
+  });
+  assert.equal(rollback.timeoutMs, 42000);
+  assert.equal(rollback.workspaceTurnId, turn.id);
+  const watch = (id: string) =>
+    invoke('watch_jobs', { externalOperationIds: [id], resumeMessage: 'Check deployment results' });
+  const foreign = s.put('externalOperations', { projectId: selfProject.id, operation: 'deploy', status: 'running' });
+  await assert.rejects(() => watch(foreign.id), /access denied/);
+  const tracked = s.put('externalOperations', {
+    projectId: project.id,
+    deploymentId: extDep.id,
+    operation: 'deploy',
+    status: 'ready',
+    actorId: owner.id
+  });
+  const watching = await watch(tracked.id);
+  assert.deepEqual(watching.watching.externalOperationIds, [tracked.id]);
+  await invoke('watch_jobs', { action: 'cancel', watchId: watching.watchId });
+  const cancelled = await invoke('external_deploy_action', {
+    deploymentId: extDep.id,
+    operation: 'cancel',
+    operationId: tracked.id
+  });
+  assert.equal(cancelled.status, 'cancelled');
+  for (const status of ['succeeded', 'failed', 'timed_out', 'cancelled', 'rejected', 'interrupted', 'awaiting_approval']) {
+    s.put('externalOperations', { id: tracked.id, status });
+    assert.equal((await watch(tracked.id)).alreadyDone, true);
+  }
+  for (let i = 0; i < 6; i++)
+    s.put('externalOperations', {
+      deploymentId: extDep.id,
+      projectId: project.id,
+      status: 'succeeded',
+      operation: 'inspect',
+      result: { healthy: true }
+    });
+  const listing = await invoke('list_deployments', { repoId: repo.id });
+  const extListed = listing.externalDeployments.find((x: any) => x.id === extDep.id);
+  assert.equal(extListed.lastHealth.healthy, true);
+  assert.equal(extListed.recentReadOperations.length, 3);
+  assert.ok(extListed.recentOperations.some((x: any) => x.id === rollback.id));
+  assert.equal(extListed.pendingApprovalCount, 3);
 
   // 3. Self-Repository Release Approval tools (in selfProject)
   const selfSession = w.createSession(owner.id, ownerDevice.id, selfProject.id, {});
@@ -1125,7 +1174,7 @@ test('deploy_app, redeploy_app, and list_deployments handle previewSubdomain tra
 });
 
 
-test('create_external_deployment and revise_external_deployment admin MCP tools enforce scope, active-job guard, and digest reset', async () => {
+test('create_external_deployment and revise_external_deployment admin MCP tools enforce scope, active-job guard, and digest preservation', async () => {
   const { saveConnectionDraft, approveConnection } = await import('../src/server/external.js');
 
   // Exposed in __global__ admin session as well
@@ -1232,15 +1281,15 @@ test('create_external_deployment and revise_external_deployment admin MCP tools 
       deploymentId: created.id,
       prompt: 'Add deploy operation'
     });
-    assert.equal(revised.status, 'authoring');
-    assert.equal(revised.approvedDigest, null);
-    assert.equal(revised.approvedBy, null);
-    assert.equal(revised.approvedAt, null);
+    assert.equal(revised.status, 'linked');
+    assert.equal(revised.approvedDigest, approved.approvedDigest);
+    assert.equal(revised.approvedBy, approved.approvedBy);
+    assert.equal(revised.approvedAt, approved.approvedAt);
     assert.equal(revised.approvalRequired, true);
     assert.match(revised.approvalHint, /Deployments -> External Deployments/);
-    assert.notEqual(revised.jobId, job1.id);
+    assert.notEqual(revised.pendingJobId, job1.id);
 
-    const job2 = s.get('jobs', revised.jobId);
+    const job2 = s.get('jobs', revised.pendingJobId);
     assert.ok(job2);
     assert.equal(job2.kind, 'deployment_connection');
     assert.equal(job2.deploymentId, created.id);

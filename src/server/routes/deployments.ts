@@ -1,3 +1,4 @@
+import {externalHead} from '../external-context.js';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import {
@@ -11,6 +12,7 @@ import {
   stopDeployment
 } from '../deployments.js';
 import {
+  discardConnectionDraft, revokeConnectionApproval, externalConnectionDiff, refreshExternalOperation,
   cancelExternalOperation, rejectExternalOperation, retryExternalOperation,
   requestRollback, deleteExternalDeployment, updateExternalSettings,
   approveConnection,
@@ -185,10 +187,21 @@ export function registerDeploymentRoutes(app: FastifyInstance, ctx: AppContext):
 
   app.get('/api/external-deployments/contract', () => ({ contract: connectionContract }));
 
-  app.get('/api/external-deployments/:id', (req: any, reply) => {
+  app.get('/api/external-deployments/:id', async (req: any, reply) => {
     const summary = req.query?.view !== 'full';
     const d = externalAccess(ctx.user(req), req.params.id);
-    const etag = makeEtag('external', req.params.id, summary ? 'summary' : 'full', storeRevision(), d.updated);
+    const headSha = await externalHead(get('repos', d.repoId));
+    externalAccess(ctx.user(req), req.params.id);
+    const etag = makeEtag(
+      'external',
+      req.params.id,
+      summary ? 'summary' : 'full',
+      storeRevision(),
+      d.updated,
+      headSha,
+      d.pendingConnectionId,
+      d.revisionStatus
+    );
     if (sendNotModifiedIfMatch(req, reply, etag)) return;
     return externalDetail(ctx.user(req), req.params.id, { summary });
   });
@@ -212,6 +225,16 @@ export function registerDeploymentRoutes(app: FastifyInstance, ctx: AppContext):
     return reviseExternalDeployment(req.params.id, b.prompt, ctx.user(req));
   });
 
+  app.get('/api/external-deployments/:id/diff', (req: any) =>
+    externalConnectionDiff(ctx.user(req), req.params.id, req.query)
+  );
+  app.post('/api/external-deployments/:id/draft/discard', (req: any) =>
+    discardConnectionDraft(req.params.id, ctx.user(req))
+  );
+  app.post('/api/external-deployments/:id/revoke', (req: any) => revokeConnectionApproval(req.params.id, ctx.user(req)));
+  app.post('/api/external-operations/:id/refresh', (req: any) =>
+    refreshExternalOperation(req.params.id, ctx.user(req), req.body)
+  );
   app.post('/api/external-deployments/:id/draft', (req: any) => saveConnectionDraft(req.params.id, req.body, ctx.user(req)));
 
   app.post('/api/external-deployments/:id/approve', (req: any) => {

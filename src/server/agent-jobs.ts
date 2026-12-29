@@ -286,8 +286,8 @@ export function createAgentJobTools(
     wrapTool(
       'watch_jobs',
       allowAdminTargets
-        ? 'Register, list, or cancel an automatic continuation watch that resumes this conversation when watched jobs, child jobs, pipelines, scheduled workflows, subagents, admin actions, or release builds finish. Use when background work takes longer than the current turn.'
-        : 'Register, list, or cancel an automatic continuation watch that resumes this conversation when watched jobs, child jobs, pipelines, scheduled workflows, or subagents finish. Use when background work takes longer than the current turn.',
+        ? 'Register, list, or cancel an automatic continuation watch that resumes this conversation when external operations (externalOperationIds) finish or need approval, or watched jobs, child jobs, pipelines, scheduled workflows, subagents, admin actions, or release builds finish. Use when background work takes longer than the current turn.'
+        : 'Register, list, or cancel an automatic continuation watch that resumes this conversation when external operations (externalOperationIds) finish or need approval, or watched jobs, child jobs, pipelines, scheduled workflows, or subagents finish. Use when background work takes longer than the current turn.',
       zodToTypeBox(buildWatchJobsSchema(allowAdminTargets)),
       a => watchAgentJobs(scope, a, selection, guardFn)
     ),

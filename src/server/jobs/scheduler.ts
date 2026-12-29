@@ -1,3 +1,4 @@
+import { currentConnectionJob } from '../external.js';
 import { all, get, put, event, admin, canOperate, type Row } from '../store.js';
 import { syncDeployments } from '../deployments.js';
 import { advanceChangePipelines } from '../change-pipeline.js';
@@ -38,7 +39,7 @@ export function resumeInterruptedJobs(){
    continue;
   }
   if(claimed.deploymentId){
-   if(!admin(user)||get('externalDeployments',claimed.deploymentId)?.jobId!==claimed.id){
+   if(!admin(user)||!currentConnectionJob(claimed)){
     put('jobs',{id:claimed.id,error:'Service restarted; automatic continuation skipped because deployment onboarding job is no longer current.'});
     continue;
    }

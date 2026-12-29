@@ -27,6 +27,7 @@ const watchHeadFields = {
   watchId: z.string().min(1).optional(),
   jobIds: z.array(z.string().min(1)).max(100).optional(),
   pipelineIds: z.array(z.string().min(1)).max(50).optional(),
+  externalOperationIds: z.array(z.string().min(1)).max(50).optional(),
   workflowIds: z.array(z.string().min(1)).max(50).optional(),
   subagentSessionIds: z.array(z.string().min(1)).max(50).optional()
 };
@@ -87,6 +88,7 @@ function hasWatchingRows(): boolean {
 const WATCH_EVENT_KINDS = new Set([
   'jobs',
   'changePipelines',
+  'externalOperations',
   'workspaceSessions',
   'workspaceTurns',
   'adminActions',
@@ -157,6 +159,7 @@ export async function processWatches() {
         {
           jobIds: w.jobIds || [],
           pipelineIds: w.pipelineIds || [],
+          externalOperationIds: w.externalOperationIds || [],
           workflowIds: w.workflowIds || [],
           subagentSessionIds: w.subagentSessionIds || [],
           actionIds: w.actionIds || [],
@@ -276,7 +279,7 @@ export function watchAgentJobs(
   }
 
   const { targets, hasExplicit } = resolveWatchTargets(scope, args);
-  const totalTargets = targets.jobIds.length + targets.pipelineIds.length + targets.workflowIds.length + targets.subagentSessionIds.length + targets.actionIds.length + targets.releaseIds.length;
+  const totalTargets = (targets.externalOperationIds?.length || 0) + targets.jobIds.length + targets.pipelineIds.length + targets.workflowIds.length + targets.subagentSessionIds.length + targets.actionIds.length + targets.releaseIds.length;
   const scopeProjectId = scopedProjectIdOf(scope);
   const allowAdminTargets = canUseAdminTargets(scope);
 
@@ -330,6 +333,7 @@ export function watchAgentJobs(
     thinkingLevel: selection.thinkingLevel || 'off',
     jobIds: targets.jobIds,
     pipelineIds: targets.pipelineIds,
+    externalOperationIds: targets.externalOperationIds,
     workflowIds: targets.workflowIds,
     subagentSessionIds: targets.subagentSessionIds,
     actionIds: targets.actionIds,

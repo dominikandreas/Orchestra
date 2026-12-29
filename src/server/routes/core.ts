@@ -137,6 +137,11 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
       previews: summary ? [] : rawDeployments,
       deployments: rawDeployments,
       consoles: rawConsoles,
+      externalPendingCount:
+        all('externalDeployments').filter(d => visible(d) && (
+          d.status === 'needs_approval' || d.pendingConnectionId || d.revisionStatus === 'authoring' ||
+          d.revisionStatus === 'needs_approval' || (d.connectionId && !d.approvedDigest)
+        )).length + all('externalOperations').filter(o => visible(o) && o.status === 'awaiting_approval').length,
       externalDeployments: all('externalDeployments').filter(visible),
       resources: summary ? rawResources.map(summarizeResource) : rawResources,
       mcpServers: summary ? rawMcp.map(summarizeMcpServer) : rawMcp,

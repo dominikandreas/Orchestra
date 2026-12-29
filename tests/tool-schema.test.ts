@@ -269,6 +269,7 @@ test('watch_jobs projection is byte-identical (admin targets + non-admin)', () =
     watchId: Type.Optional(Type.String()),
     jobIds: Type.Optional(Type.Array(Type.String())),
     pipelineIds: Type.Optional(Type.Array(Type.String())),
+    externalOperationIds: Type.Optional(Type.Array(Type.String())),
     workflowIds: Type.Optional(Type.Array(Type.String())),
     subagentSessionIds: Type.Optional(Type.Array(Type.String())),
     actionIds: Type.Optional(Type.Array(Type.String())),
@@ -282,6 +283,7 @@ test('watch_jobs projection is byte-identical (admin targets + non-admin)', () =
     watchId: Type.Optional(Type.String()),
     jobIds: Type.Optional(Type.Array(Type.String())),
     pipelineIds: Type.Optional(Type.Array(Type.String())),
+    externalOperationIds: Type.Optional(Type.Array(Type.String())),
     workflowIds: Type.Optional(Type.Array(Type.String())),
     subagentSessionIds: Type.Optional(Type.Array(Type.String())),
     includeChildren: Type.Optional(Type.Boolean()),
@@ -479,7 +481,9 @@ test('start_change_pipeline projection is byte-identical', () => {
 test('external_deploy_action projection is byte-identical', () => {
   const legacy = Type.Object({
     deploymentId: Type.String(),
-    operation: Type.Union(['status', 'logs', 'inspect', 'deploy'].map((v) => Type.Literal(v))),
+    operation: Type.Union(['status', 'logs', 'inspect', 'deploy', 'rollback', 'cancel'].map((v) => Type.Literal(v))),
+    operationId: Type.Optional(Type.String()),
+    timeoutSeconds: Type.Optional(Type.Number()),
     revision: Type.Optional(Type.String()),
     lines: Type.Optional(Type.Number()),
     waitSeconds: Type.Optional(Type.Number())

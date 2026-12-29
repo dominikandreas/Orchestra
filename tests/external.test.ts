@@ -110,6 +110,7 @@ test('prompt onboarding is admin-only, durable, tracked, and never executes host
   assert.throws(() => external.saveConnectionDraft(d.id, spec(), owner.user, j.id), /no longer current/);
   const state = (await request('GET', '/api/state', viewer)).json();
   assert.ok(state.externalDeployments.some((x: any) => x.id === d.id));
+  assert.equal(state.externalDeployments.find((x: any) => x.id === d.id).pendingApprovalCount, 1);
   assert.equal(state.externalPendingCount, 1);
   assert.equal((await request('GET', '/api/state', outsider)).json().externalPendingCount, 0);
   assert.equal((await request('GET', '/api/state', outsider)).json().externalDeployments.length, 0);

@@ -189,12 +189,14 @@ export function registerDeploymentRoutes(app: FastifyInstance, ctx: AppContext):
 
   app.get('/api/external-deployments/:id', async (req: any, reply) => {
     const summary = req.query?.view !== 'full';
+    const operationId = typeof req.query?.operationId === 'string' ? req.query.operationId : undefined;
     const d = externalAccess(ctx.user(req), req.params.id);
     const headSha = await externalHead(get('repos', d.repoId));
     externalAccess(ctx.user(req), req.params.id);
     const etag = makeEtag(
       'external',
       req.params.id,
+      operationId || '',
       summary ? 'summary' : 'full',
       storeRevision(),
       d.updated,
@@ -203,7 +205,7 @@ export function registerDeploymentRoutes(app: FastifyInstance, ctx: AppContext):
       d.revisionStatus
     );
     if (sendNotModifiedIfMatch(req, reply, etag)) return;
-    return externalDetail(ctx.user(req), req.params.id, { summary });
+    return externalDetail(ctx.user(req), req.params.id, { summary, operationId });
   });
 
   app.get('/api/external-deployments/:id/versions/:versionId', (req: any, reply) => {

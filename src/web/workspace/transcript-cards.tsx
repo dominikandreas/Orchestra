@@ -251,6 +251,7 @@ function CompactionDividerBase({
 }
 
 export type TimelineSlot =
+  | { kind: 'external'; operation: Item; createdMs: number; order: number }
   | { kind: 'item'; item: TranscriptItem; index: number; createdMs: number; order: number }
   | { kind: 'action'; action: Item; createdMs: number; order: number }
   | { kind: 'compaction'; compaction: WorkspaceCompaction; key: string; createdMs: number; order: number };

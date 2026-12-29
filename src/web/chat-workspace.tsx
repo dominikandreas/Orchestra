@@ -1,3 +1,4 @@
+import { useExternalApprovalControls } from './workspace/useExternalApprovalControls';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, ArrowDown, CheckCircle2, Loader2, Menu, RotateCw, X } from 'lucide-react';
 import { cx, GLOBAL_WORKSPACE_PROJECT_ID, onInvalidate } from './lib';
@@ -56,6 +57,7 @@ export function ChatWorkspace({
   onOpenProject,
   onOpenJob,
   onOpenChange,
+  onOpenExternalDeployment,
   onOpenApprovals,
   onOpenSystemSettings,
   liveStream = false
@@ -183,7 +185,7 @@ export function ChatWorkspace({
     sessionId,
     activeSessionId: session?.id,
     approvalsCount: snapshot?.approvals?.length,
-    actionsCount: snapshot?.actions?.length,
+    actionsCount: (snapshot?.actions?.length || 0) + (snapshot?.externalOperations?.length || 0),
     inspectorOpen,
     conversationRef
   });
@@ -432,6 +434,15 @@ export function ChatWorkspace({
     reloadFullSnapshot,
     runAction: action
   });
+
+  const { pendingExternalApprovals, decidingExternalId, handleApproveExternal, handleRejectExternal, handleRefreshExternal } =
+    useExternalApprovalControls({ api, isAdmin, liveStream, sessionId, snapshot, setSnapshot, setBusy, setError });
+  const externalControls = {
+    decidingExternalId, onOpenExternalDeployment,
+    onApproveExternal: handleApproveExternal,
+    onRejectExternal: handleRejectExternal,
+    onRefreshExternal: handleRefreshExternal
+  };
 
   const closeInspector = useCallback(() => {
     setInspectorOpen(false);
@@ -721,9 +732,11 @@ export function ChatWorkspace({
               onQuickStart={handleQuickStart}
               onOpenProject={!isGlobalProject ? onOpenProject : undefined}
             />
-            {isAdmin && pendingAdminApprovals.length > 0 && (
+            {isAdmin && (pendingAdminApprovals.length > 0 || pendingExternalApprovals.length > 0) && (
               <div className="ws-composer-dock">
                 <PendingApprovalsDock
+                  {...externalControls}
+                  externalPending={pendingExternalApprovals}
                   pending={pendingAdminApprovals}
                   currentSessionId=""
                   decidingActionId={decidingActionId}
@@ -805,6 +818,8 @@ export function ChatWorkspace({
                 items={transcriptItems}
                 turns={snapshot?.turns || []}
                 compactions={snapshot?.compactions || []}
+                {...externalControls}
+                externalOperations={snapshot?.externalOperations}
                 actions={snapshot?.actions || []}
                 actionLogs={actionLogs}
                 decidingActionId={decidingActionId}
@@ -851,8 +866,10 @@ export function ChatWorkspace({
               }
             />
 
-            {isAdmin && pendingAdminApprovals.length > 0 && (
+            {isAdmin && (pendingAdminApprovals.length > 0 || pendingExternalApprovals.length > 0) && (
               <PendingApprovalsDock
+                {...externalControls}
+                externalPending={pendingExternalApprovals}
                 pending={pendingAdminApprovals}
                 currentSessionId={session.id}
                 decidingActionId={decidingActionId}

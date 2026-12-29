@@ -4,7 +4,7 @@ import {
   Plus, GitBranch, Rocket, ExternalLink, Terminal, SquareTerminal,
   RotateCw, Square, Trash2, Clock, SlidersHorizontal, Search, Globe
 } from 'lucide-react';
-import { quickStartConversation } from '../activity';
+import { countExternalPending, quickStartConversation } from '../activity';
 import { api, emitInvalidate, ago, short, formatLifetime, deploymentPreviewTarget, realProjectId, type Item } from '../lib';
 import { Status, Dot, Empty, PageHeader, Modal, Tabs, Confirm, useWorkspace } from '../ui';
 import { ExternalDeployments } from '../external-deployments';
@@ -18,6 +18,7 @@ export function DeploymentsPage({initialCategory:category='containers',initialDe
  const filterProject=realProjectId(project);
  const deployments=(state.deployments||state.previews||[]).filter((d:Item)=>!filterProject||d.projectId===filterProject);
  const externalDeployments=(state.externalDeployments||[]).filter((d:Item)=>!filterProject||d.projectId===filterProject);
+ const externalPending=countExternalPending({externalDeployments});
  const repos=(state.repos||[]).filter((r:Item)=>!filterProject||r.projectId===filterProject);
  const findRepo=(id:string)=>(state.repos||[]).find((r:Item)=>r.id===id);
 
@@ -197,7 +198,7 @@ export function DeploymentsPage({initialCategory:category='containers',initialDe
      onChange={category=>go('deployments',null,{category})}
      tabs={[
       {id:'containers',label:'Preview Containers',count:deployments.length},
-      {id:'external',label:'External Deployments',count:externalDeployments.length}
+      {id:'external',label:externalPending ? `External Deployments · ${externalPending} pending` : 'External Deployments',count:externalDeployments.length}
      ]}
     />
    </div>

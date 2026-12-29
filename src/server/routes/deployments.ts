@@ -19,6 +19,7 @@ import {
   approveExternalOperation,
   externalAccess,
   externalDetail,
+  listExternalOperations,
   externalOperationLog,
   externalVersionDetail,
   requestExternalOperation,
@@ -212,6 +213,16 @@ export function registerDeploymentRoutes(app: FastifyInstance, ctx: AppContext):
     const v = externalVersionDetail(ctx.user(req), req.params.id, req.params.versionId);
     if (sendNotModifiedIfMatch(req, reply, makeEtag('ext-ver', v.id, v.updated))) return;
     return v;
+  });
+
+  app.get('/api/external-operations', async (req, reply) => {
+    const query = z.object({
+      status: z.string().min(1).optional(),
+      workspaceSessionId: z.string().min(1).optional(),
+      limit: z.coerce.number().int().min(1).max(200).optional()
+    }).parse(req.query);
+    reply.header('Cache-Control', 'private, no-cache');
+    return { operations: await listExternalOperations(ctx.user(req), query) };
   });
 
   app.get('/api/external-operations/:id/log', (req: any, reply) => {

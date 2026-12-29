@@ -42,6 +42,7 @@ import {
   type Item
 } from './lib';
 import {
+  countExternalPending,
   isChangeNeedingAttention,
   isEmptyCanonicalChangeConversation,
   itemBelongsToProject,
@@ -209,6 +210,7 @@ export function UnifiedSidebar({
     () => jobs.filter((j) => !j.archived && activeStatuses.includes(j.status)).length,
     [jobs]
   );
+  const externalPending = countExternalPending(state);
   const runningDeploymentsCount = useMemo(
     () => deployments.filter((d) => d.status === 'running').length,
     [deployments]
@@ -547,12 +549,14 @@ export function UnifiedSidebar({
                 ? openChanges.length
                 : n.id === 'sessions' && activeTaskRunsCount > 0
                   ? activeTaskRunsCount
-                  : n.id === 'deployments' && runningDeploymentsCount > 0
-                    ? runningDeploymentsCount
+                  : n.id === 'deployments'
+                    ? runningDeploymentsCount || externalPending || null
                     : n.id === 'consoles' && activeConsolesCount > 0
                       ? activeConsolesCount
                       : null;
-            const showWarnDot = n.id === 'changes' && openChangesAttention;
+            const deployAttention = n.id === 'deployments' && externalPending > 0;
+            const dotTitle = deployAttention ? `${externalPending} external deployment approval(s) pending` : 'Changes need attention';
+            const showWarnDot = deployAttention || (n.id === 'changes' && openChangesAttention);
             return (
               <button
                 key={n.id}
@@ -566,12 +570,12 @@ export function UnifiedSidebar({
                 {showWarnDot && (
                   <span
                     className="sb-attention-dot"
-                    title="Changes need attention"
-                    aria-label="Changes need attention"
+                    title={dotTitle}
+                    aria-label={dotTitle}
                   />
                 )}
                 {badge !== null && (
-                  <span className={cx('nav-badge', (n.id === 'sessions' || n.id === 'consoles') && 'tone-live')}>
+                  <span className={cx('nav-badge', deployAttention && !runningDeploymentsCount && 'tone-warn', (n.id === 'sessions' || n.id === 'consoles') && 'tone-live')}>
                     {badge}
                   </span>
                 )}

@@ -1,3 +1,4 @@
+import { ExternalDeployApprovalCard, type ExternalApprovalProps } from './ExternalDeployApprovalCard';
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, AlertTriangle, ArrowRight, Bot, Brain, GitFork, Mail, Pencil, Sparkles, Terminal, Trash2, X } from 'lucide-react';
 import { cx, GLOBAL_WORKSPACE_PROJECT_ID, thinkingLabel, type Item } from '../lib';
@@ -6,7 +7,8 @@ import type { TranscriptItem, WorkspaceCompaction, WorkspaceScope, WorkspaceSess
 import { agentTone, formatRelativeTime } from './utils';
 import { WorkspaceMarkdown } from './WorkspaceMarkdown';
 import { AdminActionCard } from './AdminActionCard';
-interface TranscriptTimelineProps {
+interface TranscriptTimelineProps extends ExternalApprovalProps {
+  externalOperations?: Item[];
   session: WorkspaceSession;
   scope?: WorkspaceScope;
   sessions: WorkspaceSession[];
@@ -44,6 +46,12 @@ export function TranscriptTimeline({
   turns,
   compactions = [],
   actions = [],
+  externalOperations = [],
+  decidingExternalId,
+  onApproveExternal,
+  onRejectExternal,
+  onRefreshExternal,
+  onOpenExternalDeployment,
   actionLogs = {},
   decidingActionId = null,
   active,
@@ -101,7 +109,7 @@ export function TranscriptTimeline({
   );
 
   // Anchor inline turn-linked adminActions at the last non-user item of each turn (or user item as fallback before output starts)
-  const { actionsByAnchorIndex, standaloneActions } = useMemo(() => {
+  const { actionsByAnchorIndex, standaloneActions, externalByIndex, standaloneExternal } = useMemo(() => {
     const anchorByTurn = new Map<string, number>();
     items.forEach((item, idx) => {
       if (item.kind === 'compaction') return;
@@ -114,21 +122,21 @@ export function TranscriptTimeline({
       }
     });
 
-    const byIndex = new Map<number, Item[]>();
-    const standalone: Item[] = [];
-    for (const act of actions) {
-      const tid = act.workspaceTurnId;
-      if (tid && anchorByTurn.has(tid)) {
-        const idx = anchorByTurn.get(tid)!;
-        const arr = byIndex.get(idx) || [];
-        arr.push(act);
-        byIndex.set(idx, arr);
-      } else {
-        standalone.push(act);
+    function anchor(rows: Item[]) {
+      const byIndex = new Map<number, Item[]>();
+      const standalone: Item[] = [];
+      for (const row of rows) {
+        const idx = anchorByTurn.get(row.workspaceTurnId);
+        if (idx === undefined) standalone.push(row);
+        else byIndex.set(idx, [...(byIndex.get(idx) || []), row]);
       }
+      return { byIndex, standalone };
     }
-    return { actionsByAnchorIndex: byIndex, standaloneActions: standalone };
-  }, [items, actions]);
+    const admin = anchor(actions);
+    const external = anchor(externalOperations);
+    return { actionsByAnchorIndex: admin.byIndex, standaloneActions: admin.standalone,
+      externalByIndex: external.byIndex, standaloneExternal: external.standalone };
+  }, [items, actions, externalOperations]);
 
   // Include compaction records from snapshot that are not already present as stream events
   const extraCompactions = useMemo(() => {
@@ -171,6 +179,9 @@ export function TranscriptTimeline({
         order: idx
       });
     });
+    standaloneExternal.forEach((operation, order) => {
+      slots.push({ kind: 'external', operation, createdMs: parseTs(operation.created), order });
+    });
     extraCompactions.forEach((c, idx) => {
       slots.push({
         kind: 'compaction',
@@ -182,7 +193,7 @@ export function TranscriptTimeline({
     });
 
     // If there are no standalone actions or extra compactions, preserve exact stream sequence order
-    if (standaloneActions.length === 0 && extraCompactions.length === 0) {
+    if (standaloneActions.length === 0 && standaloneExternal.length === 0 && extraCompactions.length === 0) {
       return slots;
     }
 
@@ -197,7 +208,7 @@ export function TranscriptTimeline({
       if (rankDiff !== 0) return rankDiff;
       return a.order - b.order;
     });
-  }, [items, standaloneActions, extraCompactions]);
+  }, [items, standaloneActions, standaloneExternal, extraCompactions]);
 
   const isGlobal = session.projectId === GLOBAL_WORKSPACE_PROJECT_ID;
   const starterPrompts = isGlobal
@@ -220,12 +231,20 @@ export function TranscriptTimeline({
 
   const { tone: agentColor, initials: agentInitials } = agentTone(session.agentName);
 
+  const renderExternal = (op: Item) => (
+    <ExternalDeployApprovalCard key={op.id} operation={op} isAdmin={isAdmin} busy={busy}
+      deciding={decidingExternalId === op.id} onApprove={onApproveExternal} onReject={onRejectExternal}
+      onRefresh={onRefreshExternal} onOpenExternalDeployment={onOpenExternalDeployment} />
+  );
+
   const renderInlineActions = (index: number) => {
     const turnActs = actionsByAnchorIndex.get(index);
-    if (!turnActs?.length) return null;
+    const external = externalByIndex.get(index);
+    if (!external?.length && !turnActs?.length) return null;
     return (
       <div className="ws-turn-actions-cards">
-        {turnActs.map((act) => (
+        {external?.map(renderExternal)}
+        {turnActs?.map((act) => (
           <AdminActionCard
             key={act.id}
             action={act}
@@ -301,6 +320,9 @@ export function TranscriptTimeline({
             );
           }
 
+          if (slot.kind === 'external') {
+            return <article key={slot.operation.id} className="chat-event ws-standalone-action">{renderExternal(slot.operation)}</article>;
+          }
           if (slot.kind === 'action') {
             return (
               <article key={`act-${slot.action.id}`} className="chat-event ws-standalone-action">

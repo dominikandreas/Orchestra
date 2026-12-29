@@ -83,6 +83,7 @@ const STATE_KINDS = new Set([
   'consoles',
   'externalDeployments',
   'externalOperations',
+  'externalConnections',
   'resources',
   'mcpServers',
   'connections',
@@ -735,6 +736,9 @@ export function App() {
               }}
               onOpenJob={handleOpenJob}
               onOpenChange={(id) => go('changes', id)}
+              onOpenExternalDeployment={(deployment, operation) =>
+                navigate('deployments', null, resolvedChatProject === GLOBAL_WORKSPACE_PROJECT_ID ? 'all' : resolvedChatProject,
+                  { category: 'external', deployment, operation: operation || '' })}
               onOpenApprovals={() => navigate('settings', null, 'all', { tab: 'approvals' })}
               onOpenSystemSettings={() => navigate('settings', null, 'all', { tab: 'system' })}
               liveStream

@@ -74,7 +74,7 @@ function Actions({ target, o, rollback }: { target: Target; o: Item; rollback: (
           )}
         </>
       )}
-      {allowed && (admin || o.actorId === userId) && ['running', 'ready'].includes(o.status) && (
+      {allowed && (admin || (Boolean(userId) && o.actorId === userId)) && ['running', 'ready'].includes(o.status) && (
         <button className="btn" disabled={busy} onClick={() => void post('cancel')}>
           Cancel
         </button>

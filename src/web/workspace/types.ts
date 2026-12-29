@@ -137,6 +137,7 @@ export interface WorkspaceSessionSnapshot {
   next?: number;
   hasMore?: boolean;
   approvals?: WorkspaceApproval[];
+  externalOperations?: Record<string, any>[];
   actions?: Record<string, any>[];
   linkedJobs?: WorkspaceLinkedJobs;
   tokens?: WorkspaceTokens;
@@ -361,6 +362,7 @@ export type ChatWorkspaceProps = {
   onOpenProject?: () => void;
   onOpenJob?: (jobId: string) => void;
   onOpenChange?: (changeId: string) => void;
+  onOpenExternalDeployment?: (deployment: string, operation?: string) => void;
   onOpenApprovals?: () => void;
   onOpenSystemSettings?: () => void;
   liveStream?: boolean;

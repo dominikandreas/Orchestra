@@ -34,6 +34,7 @@ import {
 } from './lib';
 import {
   getProjectLastActivity,
+  describeExternalAttention,
   describeChangeAttention,
   isEmptyCanonicalChangeConversation,
   itemBelongsToProject,
@@ -469,6 +470,19 @@ function SingleProjectWorkspace({
         });
       }
     }
+    for (const d of state.externalDeployments || []) {
+      if (d.projectId !== projectId) continue;
+      const attention = describeExternalAttention(d);
+      if (!attention) continue;
+      list.push({
+        key: 'external-' + d.id,
+        tone: attention.tone,
+        title: d.name || 'External deployment',
+        meta: 'External deployment · ' + attention.detail,
+        badge: attention.badge,
+        onClick: () => go('deployments', null, { project: projectId, category: 'external', deployment: d.id })
+      });
+    }
     for (const c of openChanges) {
       const attn = describeChangeAttention(c);
       if (attn) {
@@ -495,7 +509,7 @@ function SingleProjectWorkspace({
       }
     }
     return list.slice(0, 6);
-  }, [nonArchivedSessions, openChanges, projectJobs, allRepos, go, openSession]);
+  }, [state.externalDeployments, projectId, nonArchivedSessions, openChanges, projectJobs, allRepos, go, openSession]);
 
   return (
     <section className="page-body pw-workspace" aria-label={selected.name}>

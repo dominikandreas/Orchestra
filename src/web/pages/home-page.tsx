@@ -30,6 +30,7 @@ import {
 } from '../lib';
 import {
   getProjectLastActivity,
+  describeExternalAttention,
   describeChangeAttention,
   isEmptyCanonicalChangeConversation,
   itemBelongsToProject,
@@ -175,6 +176,19 @@ export function HomePage({
       });
     }
 
+    for (const d of state.externalDeployments || []) {
+      const attention = describeExternalAttention(d);
+      if (!attention) continue;
+      items.push({
+        key: 'external-' + d.id,
+        kind: 'approval',
+        tone: attention.tone,
+        title: d.name || 'External deployment',
+        meta: 'External deployment · ' + attention.detail,
+        badge: attention.badge,
+        onClick: () => go('deployments', null, { category: 'external', deployment: d.id })
+      });
+    }
     for (const c of openChanges) {
       const attn = describeChangeAttention(c);
       if (attn) {
@@ -209,6 +223,7 @@ export function HomePage({
     workspaceSessions,
     isAdmin,
     adminPendingCount,
+    state.externalDeployments,
     openChanges,
     recentJobs,
     projectNameById,

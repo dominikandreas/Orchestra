@@ -1,3 +1,4 @@
+import { ExternalDeployApprovalCard, type ExternalApprovalProps } from './ExternalDeployApprovalCard';
 import React from 'react';
 import { useState } from 'react';
 import { Check, ChevronRight, Loader2, ShieldAlert, X } from 'lucide-react';
@@ -11,13 +12,20 @@ import {
 
 export function PendingApprovalsDock({
   pending,
+  externalPending = [],
+  decidingExternalId,
+  onApproveExternal,
+  onRejectExternal,
+  onRefreshExternal,
+  onOpenExternalDeployment,
   currentSessionId,
   decidingActionId,
   busy,
   onDecide,
   onOpenApprovalsTab,
   onOpenSession
-}: {
+}: ExternalApprovalProps & {
+  externalPending?: Item[];
   pending: Item[];
   currentSessionId: string;
   decidingActionId: string | null;
@@ -28,7 +36,7 @@ export function PendingApprovalsDock({
 }) {
   const [showOther, setShowOther] = useState(false);
 
-  if (!pending.length) return null;
+  if (!pending.length && !externalPending.length) return null;
 
   const inSession = currentSessionId
     ? pending.filter((a) => a.workspaceSessionId === currentSessionId)
@@ -105,6 +113,16 @@ export function PendingApprovalsDock({
   return (
     <section className="ws-approval-dock" role="region" aria-label="Pending admin approvals">
       {visibleDirect.map(renderRow)}
+      {externalPending.map(op => (
+        <ExternalDeployApprovalCard compact key={op.id} operation={op} isAdmin busy={busy}
+          deciding={decidingExternalId === op.id} onApprove={onApproveExternal} onReject={onRejectExternal}
+          onRefresh={onRefreshExternal} onOpenExternalDeployment={onOpenExternalDeployment}>
+          {op.workspaceSessionId && op.workspaceSessionId !== currentSessionId && onOpenSession && (
+            <button type="button" className="ws-approval-dock-link"
+              onClick={() => onOpenSession(op.workspaceSessionId, op.projectId)}>Open chat</button>
+          )}
+        </ExternalDeployApprovalCard>
+      ))}
 
       {hiddenOther.length > 0 && (
         <div className="ws-approval-dock-other">

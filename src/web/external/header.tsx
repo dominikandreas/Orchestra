@@ -29,7 +29,7 @@ function Settings({ target }: { target: Target }) {
         {fields.map(([key, label, min, max, fallback]) => (
           <label key={key} className="field">
             {label}
-            <input required type="number" name={key} min={min} max={max} defaultValue={d[key] ?? fallback} />
+            <input key={d[key] ?? fallback} required type="number" name={key} min={min} max={max} defaultValue={d[key] ?? fallback} />
           </label>
         ))}
         <button className="btn" disabled={busy}>
@@ -66,7 +66,7 @@ export function Header({ target, rollback }: { target: Target; rollback?: () => 
   const [revision, setRevision] = useState(''),
     [lines, setLines] = useState(100),
     [settings, toggle] = useState(false);
-  const { git: g = {}, lastHealth: h } = d;
+  const g = d.git || {}, h = d.lastHealth;
   const deploy = (revision: string, options = {}) =>
     run(() => api(base + '/operations', 'POST', { operation: 'deploy', revision, ...options }));
   const blocked = busy || !approved;

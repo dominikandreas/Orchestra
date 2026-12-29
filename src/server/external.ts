@@ -195,6 +195,53 @@ function approvedConnection(d: Row): Row {
   if (!c || d.approvedDigest !== c.digest) throw Error('Exact-content administrator approval is required');
   return c;
 }
+export async function listExternalOperations(
+  user: Row,
+  options: { status?: string; workspaceSessionId?: string; limit?: number } = {}
+) {
+  const currentUser = get('users', user.id);
+  if (!currentUser || currentUser.disabled) throw httpError(403, 'External deployment access denied');
+  const matches = (o: Row) =>
+    (options.status === undefined || o.status === options.status) &&
+    (options.workspaceSessionId === undefined || o.workspaceSessionId === options.workspaceSessionId);
+  const newest = (a: Row, b: Row) => b.created.localeCompare(a.created);
+  const groups = new Map<string, Row[]>();
+  for (const o of all('externalOperations').reverse()) {
+    // Even non-matching writes can supersede an earlier pending request.
+    if (!canProject(currentUser, o.projectId) || (!mutates(o) && !matches(o))) continue;
+    const group = groups.get(o.deploymentId) || [];
+    group.push(o);
+    groups.set(o.deploymentId, group);
+  }
+  const operations: Row[] = [];
+  for (const [id, group] of groups) {
+    const d = get('externalDeployments', id);
+    if (!d || !canProject(currentUser, d.projectId) || !group.some(matches)) continue;
+    const repo = get('repos', d.repoId);
+    const git = await resolveExternalGitContext(repo, d.lastDeployedRevision);
+    const rows = await enrichOperations(repo, d, git, group.sort(newest));
+    const activeConn = get('externalConnections', d.connectionId);
+    for (const { log, result, ...op } of rows.filter(matches)) {
+      operations.push({
+        ...op,
+        hasLog: typeof log === 'string' && log.length > 0,
+        logLength: op.logLength ?? Buffer.byteLength(log || ''),
+        deploymentName: d.name,
+        activeConnectionId: d.connectionId,
+        approvedDigest: d.approvedDigest,
+        approved: Boolean(activeConn && d.approvedDigest === activeConn.digest),
+        policy: d.policy,
+        lastDeployedRevision: d.lastDeployedRevision
+      });
+    }
+  }
+  // Membership may have changed during git reads.
+  const live = get('users', user.id);
+  if (!live || live.disabled) throw httpError(403, 'External deployment access denied');
+  return redact(operations.filter(o => canProject(live, o.projectId)).sort(newest)
+    .slice(0, Math.min(200, Math.max(1, options.limit ?? 50))));
+}
+
 export async function externalDetail(
   user: Row,
   id: string,
@@ -479,7 +526,7 @@ export function approveExternalOperation(id: string, digest: string, revision: s
   if (!op) throw httpError(404, 'Operation not found');
   const d = externalAccess(user, op.deploymentId, true),
     c = approvedConnection(d);
-  if (op.status !== 'awaiting_approval' || op.digest !== digest || op.revision !== revision || c.id !== op.connectionId)
+  if (op.status !== 'awaiting_approval' || op.digest !== digest || op.revision !== revision || c.id !== op.connectionId || c.digest !== digest)
     throw Error('Operation or connection changed; request a new operation');
   assertAvailable(d.id, c, mutates(op));
   audit(user.id, 'external.operation.approve', `${id}:${digest}:${revision}`);

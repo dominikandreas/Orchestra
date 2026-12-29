@@ -145,12 +145,14 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
           d.status === 'needs_approval' || d.pendingConnectionId || d.revisionStatus === 'authoring' ||
           d.revisionStatus === 'needs_approval' || (d.connectionId && !d.approvedDigest)
         )).length + awaiting.length,
-      externalDeployments: all('externalDeployments').filter(visible).map(d => ({
-        ...d,
-        pendingApprovalCount: (pendingByTarget.get(d.id) || 0) + Number(Boolean(
+      externalDeployments: all('externalDeployments').filter(visible).map(d => {
+        const pendingDeployCount = pendingByTarget.get(d.id) || 0;
+        const connectionNeedsApproval = Boolean(
           d.pendingConnectionId || (d.connectionId && get('externalConnections', d.connectionId)?.digest !== d.approvedDigest)
-        ))
-      })),
+        );
+        return { ...d, pendingDeployCount, connectionNeedsApproval,
+          pendingApprovalCount: pendingDeployCount + Number(connectionNeedsApproval) };
+      }),
       resources: summary ? rawResources.map(summarizeResource) : rawResources,
       mcpServers: summary ? rawMcp.map(summarizeMcpServer) : rawMcp,
       connections: rawConnections,
@@ -168,7 +170,7 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
     // Best-effort snapshots of common worker-written kinds, scoped per user.
     // This is not a complete or ordered cross-process change feed: intermediate
     // updates can disappear between polls and revocations are not immediate.
-    const polledKinds = ['jobs', 'resources', 'workflows', 'checks', 'changePipelines', 'adminActions'] as const;
+    const polledKinds = ['jobs', 'resources', 'workflows', 'checks', 'changePipelines', 'adminActions', 'externalDeployments', 'externalOperations', 'externalConnections'] as const;
     const visibleRecords = () => new Map(polledKinds.flatMap((kind) => all(kind)
       .filter((row) => isChangeVisibleToUser({ ...row, kind }, u.id))
       .map((row) => [`${kind}:${row.id}`, { kind, row, value: JSON.stringify(row) }] as const)));

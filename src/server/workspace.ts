@@ -1,3 +1,4 @@
+import { listExternalOperations } from './external.js';
 import { settingsCatalog, validateWorkerDefault, validateWorkerSettings, workerSettings } from './worker-routing.js';
 import { attachmentSchema, imageSchema } from './routes/context.js';
 import type { FastifyInstance } from 'fastify';
@@ -479,16 +480,18 @@ export function registerWorkspaceRoutes(
     return redact(sessionPublic(createSession(a.userId, a.deviceId, req.params.projectId, { ...b, workerModels })));
   });
 
-  app.get('/api/workspace/sessions/:id', (req: any, reply) => {
+  app.get('/api/workspace/sessions/:id', async (req: any, reply) => {
     const { s, userId } = session(req);
     const after = z.coerce.number().int().min(0).default(0).parse(req.query.after);
-    const isAdminActor = Boolean(get('users', userId) && admin(get('users', userId)!));
+    const actorUser = get('users', userId)!;
+    const isAdminActor = admin(actorUser);
     const currentMaxSeq = maxEventSeq(s.id);
     const etag = makeEtag('ws-session', s.id, storeRevision(), currentMaxSeq, after, isAdminActor ? 'a1' : 'a0');
     if (sendNotModifiedIfMatch(req, reply, etag)) return;
     const page = events(s.id, after);
     return redact({
       ...buildSessionSnapshotParts(s, userId),
+      externalOperations: await listExternalOperations(actorUser, { workspaceSessionId: s.id, limit: 50 }),
       events: page,
       next: page.at(-1)?.seq || after,
       hasMore: page.length === 500

@@ -266,3 +266,22 @@ export function describeChangeAttention(change: Item): ChangeAttention | null {
     ...(detail ? { detail } : {})
   };
 }
+
+export function describeExternalAttention(d: Item) {
+  const connection = Boolean(d.connectionNeedsApproval || d.status === 'needs_approval' || d.revisionStatus === 'needs_approval');
+  const deploys = d.pendingDeployCount ?? Math.max(0, (d.pendingApprovalCount || 0) - Number(connection));
+  const count = deploys + Number(connection);
+  if (!count) return null;
+  return {
+    badge: `${count} approval${count === 1 ? '' : 's'}`,
+    tone: 'warn' as const,
+    detail: connection ? (deploys ? 'Connection and deployment approvals' : 'Connection approval') : 'Deployment approval',
+    count
+  };
+}
+
+export function countExternalPending(state: Item): number {
+  return (state.externalDeployments || []).reduce(
+    (total: number, d: Item) => total + (describeExternalAttention(d)?.count || 0), 0
+  );
+}

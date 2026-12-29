@@ -2429,3 +2429,15 @@
 .ws-model-summary svg, .ws-model-summary span:last-of-type { flex-shrink: 0; }
 .ws-model-summary[aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
 .ws-composer-footer > .ws-retry-btn { align-self: flex-start; }
+
+.ws-external-approval {
+  overflow-wrap: anywhere;
+  flex-shrink: 0;
+}
+.ws-external-approval .ws-action-buttons {
+  flex-wrap: wrap;
+}
+.ws-approval-dock .ws-external-approval {
+  padding: 6px 10px;
+  gap: 4px;
+}

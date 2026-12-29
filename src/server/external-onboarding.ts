@@ -15,6 +15,9 @@ export function createExternalDeployment(repoId: string, name: string, prompt: s
   const d = put('externalDeployments', {
     repoId: r.id,
     projectId: r.projectId,
+    pendingConnectionId: null,
+    pendingJobId: null,
+    revisionStatus: null,
     name,
     prompt,
     authorId: user.id,
@@ -43,12 +46,16 @@ export function createExternalDeployment(repoId: string, name: string, prompt: s
 
 /**
  * Enqueue a revision `deployment_connection` job for an existing external deployment
- * and clear any previously approved connection digest.
+ * without disrupting the approved connection.
  */
 export function reviseExternalDeployment(deploymentId: string, prompt: string, user: Row): Row {
   const d = externalAccess(user, deploymentId, true);
-  if (d.jobId && ['queued', 'running', 'awaiting_approval'].includes(get('jobs', d.jobId)?.status)) {
-    throw Error('Finish or cancel the current onboarding job first');
+  if (
+    [d.jobId, d.pendingJobId].some(
+      (id) => id && ['queued', 'running', 'awaiting_approval'].includes(get('jobs', id)?.status)
+    )
+  ) {
+    throw httpError(409, 'Finish or cancel the current onboarding job first');
   }
   const j = enqueue(
     {
@@ -62,6 +69,9 @@ export function reviseExternalDeployment(deploymentId: string, prompt: string, u
   );
   put('jobs', { id: j.id, deploymentId: d.id });
   audit(user.id, 'external.connection.revise', d.id);
+  const active = get('externalConnections', d.connectionId);
+  if (active && active.digest === d.approvedDigest)
+    return put('externalDeployments', { id: d.id, pendingJobId: j.id, revisionStatus: 'authoring' });
   return put('externalDeployments', {
     id: d.id,
     jobId: j.id,

@@ -306,6 +306,7 @@ export function inspectAgentJob(scope: AgentScope, rawArgs: unknown) {
 export type WatchTargets = {
   jobIds: string[];
   pipelineIds: string[];
+  externalOperationIds?: string[];
   workflowIds: string[];
   subagentSessionIds: string[];
   actionIds: string[];
@@ -321,7 +322,7 @@ export type EvaluationResult = {
   pendingCount: number;
   awaitingApprovalJobIds: string[];
   items: Array<{
-    targetType: 'job' | 'pipeline' | 'workflow' | 'subagent' | 'action' | 'release';
+    targetType: 'job' | 'pipeline' | 'workflow' | 'subagent' | 'action' | 'release' | 'externalOperation';
     id: string;
     title: string;
     status: string;
@@ -577,6 +578,31 @@ function computeEvaluation(
     });
   }
 
+  for (const id of targets.externalOperationIds || []) {
+    const op = get('externalOperations', id);
+    if (!op || (options.scopeProjectId && op.projectId !== options.scopeProjectId)) {
+      items.push({ targetType: 'externalOperation', id, title: id, status: 'missing', settled: true });
+      continue;
+    }
+    const settled = [
+      'succeeded',
+      'failed',
+      'timed_out',
+      'cancelled',
+      'rejected',
+      'interrupted',
+      'awaiting_approval'
+    ].includes(op.status);
+    items.push({
+      targetType: 'externalOperation',
+      id,
+      title: 'External ' + op.operation,
+      status: op.status,
+      settled,
+      needsApproval: op.status === 'awaiting_approval'
+    });
+  }
+
   const totalTargets = items.length;
   const settledCount = items.filter(i => i.settled).length;
   const pendingItems = items.filter(i => !i.settled);
@@ -612,6 +638,7 @@ export function resolveWatchTargets(
   input: {
     jobIds?: string[];
     pipelineIds?: string[];
+    externalOperationIds?: string[];
     workflowIds?: string[];
     subagentSessionIds?: string[];
     actionIds?: string[];
@@ -659,7 +686,9 @@ export function resolveWatchTargets(
     releaseIds.push(r.id);
   }
 
-  const hasExplicit = jobIds.length + pipelineIds.length + workflowIds.length + subagentSessionIds.length + actionIds.length + releaseIds.length > 0;
+  const externalOperationIds = (input.externalOperationIds || []).map(id =>
+    getScopedRecord('externalOperations', id, scope, 'External operation not found').id);
+  const hasExplicit = externalOperationIds.length + jobIds.length + pipelineIds.length + workflowIds.length + subagentSessionIds.length + actionIds.length + releaseIds.length > 0;
   if (!hasExplicit) {
     const lineage = collectLineage(scope, true, true);
     const activePipelineSet = new Set<string>();
@@ -696,6 +725,7 @@ export function resolveWatchTargets(
     targets: {
       jobIds: [...new Set(jobIds)],
       pipelineIds: [...new Set(pipelineIds)],
+      externalOperationIds: [...new Set(externalOperationIds)],
       workflowIds: [...new Set(workflowIds)],
       subagentSessionIds: [...new Set(subagentSessionIds)],
       actionIds: [...new Set(actionIds)],

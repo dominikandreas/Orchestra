@@ -5,13 +5,21 @@ import { revision, command } from './git.js';
 import { configureDeployment, startDeployment, updateDeployment, stopDeployment } from './deployments.js';
 import { effectivePreviewConfig, resolvePreviewSubdomainForCreate } from './deployment-preview-settings.js';
 import { deploymentLabel, isValidNamedPreviewLabel } from './preview-origin.js';
-import { externalAccess, operationSchema, requestExternalOperation } from './external.js';
+import {
+  externalAccess,
+  externalDetail,
+  requestRollback,
+  cancelExternalOperation,
+  requestExternalOperation
+} from './external.js';
 import type { ProjectToolRuntime } from './workspace-project-tool-helpers.js';
 import { zodToTypeBox } from '../shared/tool-schema.js';
 
 export const externalDeployActionSchema = z.object({
   deploymentId: z.string(),
-  operation: operationSchema.shape.operation,
+  operation: z.enum(['status', 'logs', 'inspect', 'deploy', 'rollback', 'cancel']),
+  operationId: z.string().min(1).optional(),
+  timeoutSeconds: z.number().int().min(30).max(7200).optional(),
   revision: z.string().optional(),
   lines: z.number().optional(),
   waitSeconds: z.number().optional()
@@ -54,13 +62,17 @@ function deploymentPreviewFields(d: Row) {
   };
 }
 
-const publicAccessOption = Type.Optional(Type.Boolean({
-  description: 'Allow anyone to access the deployment without signing in (per-deployment origins only). Defaults to private on creation; omit to preserve on redeploy.'
-}));
+const publicAccessOption = Type.Optional(
+  Type.Boolean({
+    description:
+      'Allow anyone to access the deployment without signing in (per-deployment origins only). Defaults to private on creation; omit to preserve on redeploy.'
+  })
+);
 
 export function createProjectDeployTools(rt: ProjectToolRuntime) {
   const {
     session,
+    turn,
     guardFn,
     wrapTool,
     isGlobal,
@@ -78,7 +90,7 @@ export function createProjectDeployTools(rt: ProjectToolRuntime) {
       Type.Object({
         repoId: Type.Optional(Type.String())
       }),
-      (a) => {
+      async (a) => {
         const { user } = guardFn();
         if (a?.repoId) resolveScopedRepo(a.repoId);
         if (isGlobal) requireAdminActor('global deployment listing');
@@ -101,9 +113,13 @@ export function createProjectDeployTools(rt: ProjectToolRuntime) {
               created: d.created
             };
           });
-        const externalDeployments = all('externalDeployments')
-          .filter((d) => (isGlobal || d.projectId === session.projectId) && (!a?.repoId || d.repoId === a.repoId))
-          .map((d) => ({
+        const externalDeployments = [];
+        for (const d of all('externalDeployments').filter(
+          (d) => (isGlobal || d.projectId === session.projectId) && (!a?.repoId || d.repoId === a.repoId)
+        )) {
+          const detail = await externalDetail(user, d.id, { summary: true, limit: 5 });
+          const recentDeployOperations = detail.deployOperations;
+          externalDeployments.push({
             id: d.id,
             name: d.name,
             repoId: d.repoId,
@@ -111,12 +127,17 @@ export function createProjectDeployTools(rt: ProjectToolRuntime) {
             policy: d.policy,
             approvedDigest: d.approvedDigest,
             lastDeployedRevision: d.lastDeployedRevision,
-            recentOperations: all('externalOperations')
-              .filter((o) => o.deploymentId === d.id)
-              .sort((x, y) => String(y.created || '').localeCompare(String(x.created || '')))
-              .slice(0, 5)
-              .map(({ log: _l, ...rest }) => rest)
-          }));
+            recentOperations: recentDeployOperations,
+            recentDeployOperations,
+            recentReadOperations: detail.readOperations.slice(0, 3),
+            git: detail.git,
+            lastHealth: detail.lastHealth,
+            pendingApprovalCount: detail.pendingApprovalCount,
+            pendingConnectionId: d.pendingConnectionId ?? null,
+            revisionStatus: d.revisionStatus ?? null
+          });
+        }
+        guardFn();
         const hasSelf = isGlobal ? all('repos').some((r) => r.self) : projectHasSelfRepo();
         return {
           projectId: session.projectId,
@@ -171,9 +192,19 @@ export function createProjectDeployTools(rt: ProjectToolRuntime) {
         const { deployment: d, repo } = getProjectDeployment(a.deploymentId);
         const targetBranch = a.branch?.trim() || d.branch || repo.base || 'main';
         const currentSha = await revision(repo, targetBranch);
-        if (!a.forceRestart && d.status === 'running' && d.path && (!a.branch || a.branch === d.branch) && currentSha !== d.sha) {
+        if (
+          !a.forceRestart &&
+          d.status === 'running' &&
+          d.path &&
+          (!a.branch || a.branch === d.branch) &&
+          currentSha !== d.sha
+        ) {
           if (a.previewSubdomain !== undefined || a.publicAccess !== undefined) {
-            await configureDeployment(d.id, { previewSubdomain: a.previewSubdomain, publicAccess: a.publicAccess }, { actorId: user.id });
+            await configureDeployment(
+              d.id,
+              { previewSubdomain: a.previewSubdomain, publicAccess: a.publicAccess },
+              { actorId: user.id }
+            );
           }
           await updateDeployment(d.id, currentSha);
           const fresh = get('deployments', d.id);
@@ -253,12 +284,12 @@ export function createProjectDeployTools(rt: ProjectToolRuntime) {
     ),
     wrapTool(
       'external_deploy_action',
-      'Inspect status/logs or trigger deployment on an external deployment target. operation="deploy" requires administrator role; revision defaults to repository base branch HEAD SHA when omitted. In manual policy deploy creates an awaiting_approval operation.',
+      'Inspect status/logs or trigger deployment on an external deployment target. Deploy, rollback and cancelling mutations require administrator role. For cancel supply operationId; deploy revision defaults to repository base branch HEAD SHA when omitted. In manual policy deploy creates an awaiting_approval operation.',
       zodToTypeBox(externalDeployActionSchema),
       async (raw, signal) => {
         const { user } = guardFn();
         const a = externalDeployActionSchema.parse(raw || {});
-        const d = externalAccess(user, a.deploymentId, a.operation === 'deploy');
+        const d = externalAccess(user, a.deploymentId, ['deploy', 'rollback'].includes(a.operation));
         if (!isGlobal && d.projectId !== session.projectId) {
           throw Error('Project resource access denied');
         }
@@ -267,15 +298,23 @@ export function createProjectDeployTools(rt: ProjectToolRuntime) {
           const repo = resolveScopedRepo(d.repoId);
           targetRevision = await revision(repo, repo.base || 'main');
         }
-        let op = await requestExternalOperation(
-          d.id,
-          {
-            operation: a.operation,
-            ...(targetRevision ? { revision: targetRevision } : {}),
-            ...(a.lines !== undefined ? { lines: a.lines } : {})
-          },
-          user
-        );
+        const origin = { workspaceSessionId: session.id, workspaceTurnId: turn.id };
+        let op: Row;
+        if (a.operation === 'cancel') {
+          if (!a.operationId || get('externalOperations', a.operationId)?.deploymentId !== d.id)
+            throw Error('External operation not found');
+          op = cancelExternalOperation(a.operationId, user);
+        } else if (a.operation === 'rollback') {
+          op = await requestRollback(d.id, user, { revision: targetRevision, timeoutSeconds: a.timeoutSeconds }, origin);
+        } else {
+          guardFn();
+          op = await requestExternalOperation(
+            d.id,
+            { operation: a.operation, revision: targetRevision, timeoutSeconds: a.timeoutSeconds, lines: a.lines },
+            user,
+            origin
+          );
+        }
         const waitSec = Math.min(60, Math.max(0, Number(a.waitSeconds ?? (a.operation === 'deploy' ? 0 : 10))));
         if (op.status === 'ready' || op.status === 'running') {
           const settled = await waitForStoreCondition({
@@ -291,8 +330,11 @@ export function createProjectDeployTools(rt: ProjectToolRuntime) {
           });
           op = settled || get('externalOperations', op.id) || op;
         }
+        const detail = await externalDetail(user, d.id, { summary: true, limit: 5, operationId: op.id });
+        guardFn();
         return {
           ...op,
+          ...detail.operations.find((o) => o.id === op.id),
           ...(op.status === 'awaiting_approval'
             ? {
                 approvalRequired: true,

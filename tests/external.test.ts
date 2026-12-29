@@ -23,7 +23,11 @@ const identity = (role: string, projects: string[] = []) =>
 const spec = (
   content = 'export default async input => ({operation:input.operation,healthy:true});',
   checkoutPaths: string[] = []
-) => ({ content, notes: 'Fixture. Read handlers have no side effects; deploy behavior reviewed explicitly.', checkoutPaths });
+) => ({
+  content,
+  notes: 'Fixture. Read handlers have no side effects; deploy behavior reviewed explicitly.',
+  checkoutPaths
+});
 const draft = (d: any, s = spec()) => external.saveConnectionDraft(d.id, s, owner.user);
 const approve = (d: any, c: any) => external.approveConnection(d.id, c.digest, owner.user);
 const link = () =>
@@ -84,8 +88,14 @@ test('prompt onboarding is admin-only, durable, tracked, and never executes host
   assert.equal((await request('GET', `/api/external-deployments/${d.id}`, outsider)).statusCode, 403);
   assert.equal((await request('POST', `/api/jobs/${j.id}/action`, operator, { action: 'resume' })).statusCode, 403);
   assert.equal(
-    (await request('POST', '/api/jobs', owner, { repoId: repo.id, kind: 'deployment_connection', title: 'Bypass', prompt: 'No' }))
-      .statusCode,
+    (
+      await request('POST', '/api/jobs', owner, {
+        repoId: repo.id,
+        kind: 'deployment_connection',
+        title: 'Bypass',
+        prompt: 'No'
+      })
+    ).statusCode,
     400
   );
   store.put('jobs', { id: j.id, status: 'running' });
@@ -100,9 +110,11 @@ test('prompt onboarding is admin-only, durable, tracked, and never executes host
   assert.throws(() => external.saveConnectionDraft(d.id, spec(), owner.user, j.id), /no longer current/);
   const state = (await request('GET', '/api/state', viewer)).json();
   assert.ok(state.externalDeployments.some((x: any) => x.id === d.id));
+  assert.equal(state.externalPendingCount, 1);
+  assert.equal((await request('GET', '/api/state', outsider)).json().externalPendingCount, 0);
   assert.equal((await request('GET', '/api/state', outsider)).json().externalDeployments.length, 0);
 });
-test('exact-content approval covers manifest, blocks all execution, and revisions invalidate it', async () => {
+test('exact-content approval covers manifest, blocks all execution, and revisions preserve it', async () => {
   const d = link(),
     c = draft(d);
   await assert.rejects(() => external.requestExternalOperation(d.id, { operation: 'status' }, viewer.user), /Exact-content/);
@@ -114,16 +126,40 @@ test('exact-content approval covers manifest, blocks all execution, and revision
   approve(d, c);
   const next = draft(d, spec(c.content, [source]));
   assert.notEqual(next.digest, c.digest);
-  assert.equal(store.get('externalDeployments', d.id)?.approvedDigest, null);
+  assert.equal(store.get('externalDeployments', d.id)?.approvedDigest, c.digest);
   assert.throws(() => approve(d, c), /changed/);
-  await assert.rejects(() => external.requestExternalOperation(d.id, { operation: 'inspect' }, owner.user), /Exact-content/);
+  assert.equal(
+    (await finish((await external.requestExternalOperation(d.id, { operation: 'inspect' }, owner.user)).id)).connectionId,
+    c.id
+  );
   assert.equal(store.get('externalConnections', c.id)?.checkoutPaths.length, 0);
-  approve(d, next);
+  assert.equal(store.get('externalDeployments', d.id)?.pendingConnectionId, next.id);
+  const promoted = approve(d, next);
+  assert.equal(promoted.connectionId, next.id);
+  assert.equal(promoted.pendingConnectionId, null);
   const revised = await request('POST', `/api/external-deployments/${d.id}/revise`, owner, {
     prompt: 'Generate a new safe connection'
   });
   assert.equal(revised.statusCode, 200, revised.body);
-  assert.equal(revised.json().approvedDigest, null);
+  assert.equal(revised.json().approvedDigest, next.digest);
+  const { pendingJobId, status, revisionStatus } = revised.json();
+  assert.equal(status, 'linked');
+  assert.equal(revisionStatus, 'authoring');
+  store.put('jobs', { id: pendingJobId, status: 'running' });
+  assert.equal((await request('DELETE', '/api/external-deployments/' + d.id)).statusCode, 409);
+  assert.equal((await request('POST', '/api/external-deployments/' + d.id + '/draft/discard')).statusCode, 409);
+  const proposed = external.saveConnectionDraft(d.id, spec(), owner.user, pendingJobId);
+  assert.equal(proposed.baseConnectionId, next.id);
+  assert.equal(
+    (await finish((await external.requestExternalOperation(d.id, { operation: 'status' }, viewer.user)).id)).connectionId,
+    next.id
+  );
+  store.put('jobs', { id: pendingJobId, status: 'completed' });
+  const discarded = external.discardConnectionDraft(d.id, owner.user);
+  assert.equal(discarded.connectionId, next.id);
+  assert.equal(discarded.pendingConnectionId, null);
+  assert.equal(discarded.pendingJobId, null);
+  assert.equal(external.revokeConnectionApproval(d.id, owner.user).approvedDigest, null);
 });
 test('read operations run approved snapshots, are bounded and persisted; log content never authorizes deploy', async () => {
   const d = link(),
@@ -146,7 +182,8 @@ test('read operations run approved snapshots, are bounded and persisted; log con
   }
   assert.ok(!store.all('externalOperations').some((o) => o.deploymentId === d.id && o.operation === 'deploy'));
   assert.equal(
-    (await request('POST', `/api/external-deployments/${d.id}/operations`, viewer, { operation: 'logs', lines: 501 })).statusCode,
+    (await request('POST', `/api/external-deployments/${d.id}/operations`, viewer, { operation: 'logs', lines: 501 }))
+      .statusCode,
     400
   );
   assert.equal(
@@ -245,8 +282,11 @@ test('revoked admin and connection approval stop running operations; deployment 
     c = draft(d, spec('export default async () => new Promise(()=>setInterval(()=>{},1000));'));
   approve(d, c);
   const o = await external.requestExternalOperation(d.id, { operation: 'status' }, owner.user);
-  await assert.rejects(() => external.requestExternalOperation(d.id, { operation: 'inspect' }, owner.user), /already running/);
-  draft(d);
+  await assert.rejects(
+    () => external.requestExternalOperation(d.id, { operation: 'inspect' }, owner.user),
+    /already running/
+  );
+  external.revokeConnectionApproval(d.id, owner.user);
   assert.equal((await finish(o.id)).status, 'failed');
   const c2 = draft(d);
   approve(d, c2);
@@ -358,9 +398,10 @@ test('safe updater preserves tracked/untracked/ignored files, rejects non-fast-f
   const d = link(),
     c = draft(
       d,
-      spec(`import {writeFileSync} from 'node:fs';writeFileSync(${JSON.stringify(marker)},'bad');export default async()=>{};`, [
-        checkout
-      ])
+      spec(
+        `import {writeFileSync} from 'node:fs';writeFileSync(${JSON.stringify(marker)},'bad');export default async()=>{};`,
+        [checkout]
+      )
     );
   approve(d, c);
   const o = await external.requestExternalOperation(d.id, { operation: 'deploy', revision: next }, owner.user);
@@ -519,7 +560,7 @@ test('manual rollback, reject, retry, reading history, cancelling and cascade de
   const cancelled = await finish(read.id);
   assert.equal(cancelled.errorCode, 'cancelled');
   assert.match(cancelled.log, /alive/);
-  const detail = external.externalDetail(owner.user, d.id);
+  const detail = await external.externalDetail(owner.user, d.id);
   assert.equal(detail.deployOperations.length, 2);
   assert.equal(detail.readOperations.length, 1);
   assert.equal(detail.lastHealthOperation?.id, read.id);
@@ -607,4 +648,97 @@ test('nonzero exit without output does not suggest permissions', async () => {
   assert.equal(o.errorCode, 'exit_error');
   assert.equal(o.exitCode, 17);
   assert.doesNotMatch(o.error, /permission/i);
+});
+
+test('revision reference and bounded diff redact secrets and isolate versions', async () => {
+  const d = link(),
+    secret = 'fixture-external-diff-secret';
+  store.put('connections', { secret: store.encrypt({ key: secret, type: 'api_key' }) });
+  const c = draft(d, spec(`first\nold ${secret}\n`, ['/old']));
+  approve(d, c);
+  const reference = external.connectionReference(d.id);
+  assert.ok(reference.includes(c.digest) && reference.includes('old [REDACTED]') && !reference.includes(secret));
+  const next = draft(d, { ...spec('first\nnew\n', ['/new']), notes: secret });
+  const url = `/api/external-deployments/${d.id}`;
+  const diff = (await request('GET', url + '/diff', viewer)).json();
+  assert.equal(diff.to.id, next.id);
+  assert.ok(diff.hasChanges && diff.contentChanged && diff.notesChanged && !diff.truncated);
+  assert.ok(!JSON.stringify(diff).includes(secret));
+  assert.match(diff.unifiedDiff, /--- a\/v1\n\+\+\+ b\/v2\n@@ -1,2 \+1,2 @@\n first\n-old \[REDACTED\]\n\+new/);
+  assert.deepEqual(diff.checkoutPathsAdded, ['/new']);
+  assert.deepEqual(diff.checkoutPathsRemoved, ['/old']);
+  const detail = (await request('GET', url, viewer)).json();
+  assert.equal(detail.pendingConnection.content, undefined);
+  assert.equal(detail.pendingApprovalCount, 1);
+  const other = draft(link());
+  for (const key of ['fromId', 'toId', 'versionId'])
+    assert.equal((await request('GET', url + '/diff?' + key + '=' + other.id)).statusCode, 404);
+  draft(d, spec('漢'.repeat(150000)));
+  const large = external.externalConnectionDiff(viewer.user, d.id);
+  assert.ok(large.truncated && Buffer.byteLength(large.unifiedDiff) <= 256 * 1024);
+});
+
+test('external HEAD invalidates detail, stale approvals refresh to a new exact request', async () => {
+  const d = link();
+  approve(d, draft(d));
+  const url = `/api/external-deployments/${d.id}`;
+  await git.git(repo.path, 'fetch', source, '+main:refs/heads/main');
+  const revision = await git.revision(repo, 'main');
+  store.put('externalDeployments', { id: d.id, lastDeployedRevision: revision });
+  const origin = { workspaceSessionId: 'session', workspaceTurnId: 'turn' };
+  const op = await external.requestExternalOperation(
+    d.id,
+    { operation: 'deploy', revision, timeoutSeconds: 58 },
+    owner.user,
+    origin
+  );
+  const before = await request('GET', url);
+  assert.equal(before.json().operations[0].stale, false);
+  const conditional = () =>
+    app.inject({
+      method: 'GET',
+      url,
+      headers: { authorization: `Bearer ${owner.token}`, 'if-none-match': before.headers.etag }
+    });
+  assert.equal((await conditional()).statusCode, 304);
+  await writeFile(join(source, 'drift'), 'new\n');
+  await git.git(source, 'add', 'drift');
+  await git.git(source, 'commit', '-m', 'drift');
+  await git.git(repo.path, 'fetch', source, '+main:refs/heads/main');
+  const head = await git.revision(repo, 'main');
+  const result = await conditional();
+  assert.equal(result.statusCode, 200);
+  const detail = result.json();
+  assert.equal(detail.git.head, head);
+  assert.equal(detail.git.pendingCommits[0].title, 'drift');
+  assert.equal(detail.git.commitsAhead, 1);
+  assert.equal(detail.git.diffStats.filesChanged, 1);
+  assert.equal(detail.operations[0].staleReason, 'branch_advanced');
+  const refreshed = await request('POST', `/api/external-operations/${op.id}/refresh`);
+  assert.equal(refreshed.statusCode, 200, refreshed.body);
+  const current = refreshed.json();
+  assert.equal(current.revision, head);
+  assert.equal(current.timeoutSeconds, 58);
+  assert.equal(current.workspaceTurnId, 'turn');
+  assert.equal(current.refreshedFromOperationId, op.id);
+  const old = store.get('externalOperations', op.id)!;
+  assert.equal(old.supersededByOperationId, current.id);
+  assert.equal(old.status, 'rejected');
+  await external.requestRollback(d.id, owner.user, { revision });
+  assert.equal((await external.externalDetail(owner.user, d.id)).deployOperations[1].staleReason, 'superseded');
+  approve(d, draft(d));
+  assert.equal((await external.externalDetail(owner.user, d.id)).deployOperations[0].staleReason, 'connection_changed');
+});
+
+test('runner error alone settles once and detaches completion listeners', async () => {
+  const { ChildProcess } = await import('node:child_process');
+  const child = new ChildProcess();
+  const errors: unknown[] = [];
+  external.onRunnerExit(child, (_code, _signal, error) => errors.push(error));
+  const failure = Error('spawn failed');
+  child.emit('error', failure);
+  assert.deepEqual(errors, [failure]);
+  assert.equal(child.listenerCount('close'), 0);
+  child.emit('close', 1, null);
+  assert.equal(errors.length, 1);
 });

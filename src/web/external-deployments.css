@@ -1,0 +1,97 @@
+.external {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.external .list-row[aria-pressed='true'],
+.external .btn[aria-pressed='true'] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.external .ext-row,
+.external .list-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.external .ext-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+  gap: 12px;
+}
+.external .ext-box {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  padding: 16px;
+  background: var(--bg-elevated);
+  min-width: 0;
+}
+.external .ext-box > p,
+.external .ext-diagnostics dd {
+  margin: 4px 0;
+}
+.external dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+.external .ext-hash {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  flex-wrap: wrap;
+  max-width: 100%;
+  gap: 6px;
+}
+.external code {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.external summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+  padding: 8px 0;
+}
+.external summary:hover {
+  color: var(--accent);
+}
+.external .terminal,
+.external .ext-scroll {
+  max-width: 100%;
+  overflow: auto;
+  max-height: 24rem;
+}
+.external .terminal {
+  height: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.external table {
+  width: 100%;
+  text-align: left;
+}
+.external th,
+.external td {
+  padding: 8px;
+  border-bottom: 1px solid var(--line);
+}
+.external .ext-add {
+  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 10%, transparent);
+}
+.external .ext-remove {
+  color: var(--bad);
+  background: var(--bad-soft);
+}
+.external .ext-hunk {
+  color: var(--accent);
+}
+.external .ext-row input,
+.external .ext-row select {
+  max-width: 100%;
+  width: auto;
+}
+.external .ext-row > * {
+  min-width: 0;
+  max-width: 100%;
+}

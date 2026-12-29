@@ -203,14 +203,14 @@ export const triggerLabel=(v?:string)=>triggers.find(t=>t.value===v)?.label||lab
 /** Session status groups used for sorting and dot colours. */
 export const activeStatuses=['running','queued'];
 export const attentionStatuses=['awaiting_approval','blocked','failed','interrupted'];
-export const statusLabel:Record<string,string>={running:'Running',queued:'Queued',completed:'Done',failed:'Failed',blocked:'Blocked',awaiting_approval:'Needs approval',interrupted:'Interrupted',cancelled:'Stopped',idle:'Idle',open:'Open',merged:'Merged',closed:'Closed',passed:'Passed',not_run:'Not run',starting:'Starting',stopped:'Stopped',ready:'Ready',importing:'Importing',error:'Error',connected:'Connected',disconnected:'Not connected',pending:'Pending',active:'Active',draft:'Draft',enabled:'Enabled',paused:'Paused'};
+export const statusLabel:Record<string,string>={succeeded:'Succeeded',linked:'Linked',authoring:'Authoring',cancelling:'Cancelling',needs_approval:'Needs approval',timed_out:'Timed out',idle_timed_out:'Idle timeout',rejected:'Rejected',superseded:'Superseded',revoked:'Revoked',checkout_dirty:'Dirty checkout',permission_denied:'Permission denied',exit_error:'Exit error',running:'Running',queued:'Queued',completed:'Done',failed:'Failed',blocked:'Blocked',awaiting_approval:'Needs approval',interrupted:'Interrupted',cancelled:'Stopped',idle:'Idle',open:'Open',merged:'Merged',closed:'Closed',passed:'Passed',not_run:'Not run',starting:'Starting',stopped:'Stopped',ready:'Ready',importing:'Importing',error:'Error',connected:'Connected',disconnected:'Not connected',pending:'Pending',active:'Active',draft:'Draft',enabled:'Enabled',paused:'Paused'};
 export const statusText=(s?:string)=>s?statusLabel[s]||label(s):'';
 export function statusTone(s?:string){
  if(!s)return 'neutral';
- if(['running','queued','starting','pending','importing'].includes(s))return 'live';
- if(['completed','passed','merged','connected','active','enabled','ready'].includes(s))return 'ok';
- if(['failed','error','blocked'].includes(s))return 'bad';
- if(['awaiting_approval','interrupted','disconnected','draft'].includes(s))return 'warn';
+ if(['authoring','cancelling','running','queued','starting','pending','importing'].includes(s))return 'live';
+ if(['succeeded','linked','completed','passed','merged','connected','active','enabled','ready'].includes(s))return 'ok';
+ if(['timed_out','idle_timed_out','permission_denied','exit_error','checkout_dirty','failed','error','blocked'].includes(s))return 'bad';
+ if(['needs_approval','rejected','superseded','revoked','awaiting_approval','interrupted','disconnected','draft'].includes(s))return 'warn';
  if(s==='open')return 'open';
  return 'neutral';
 }
@@ -317,4 +317,17 @@ export function previewSubdomainFieldHint(
     hint: `Optional single DNS label (lowercase letters, digits, hyphens). Leave blank to use a generated ${targetKind} ID subdomain.`,
     error: null
   };
+}
+
+export function shortHash(hash:string){
+ return hash.length>15?`${hash.slice(0,8)}…${hash.slice(-6)}`:hash;
+}
+export function localTimestamp(value?:string){
+ return value&&Number.isFinite(Date.parse(value))?new Date(value).toLocaleString():'—';
+}
+export function elapsedTime(ms:number){
+ if(!Number.isFinite(ms)||ms<0)return '—';
+ if(ms<1000)return `${Math.floor(ms)}ms`;
+ const seconds=Math.floor(ms/1000);
+ return `${seconds>=60?`${Math.floor(seconds/60)}m `:''}${seconds%60}s`;
 }

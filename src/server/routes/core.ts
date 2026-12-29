@@ -101,6 +101,9 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
     const rawJobs = all('jobs').filter(visible);
     const rawResources = all('resources').filter((r) => visible(r) || (!r.projectId && admin(u)));
     const rawDeployments = all('deployments').filter(visible);
+    const awaiting = all('externalOperations').filter(o => visible(o) && o.status === 'awaiting_approval');
+    const pendingByTarget = new Map<string, number>();
+    for (const o of awaiting) pendingByTarget.set(o.deploymentId, (pendingByTarget.get(o.deploymentId) || 0) + 1);
     const rawConsoles = all('consoles').filter((c) => Boolean(c.projectId && get('projects', c.projectId) && canOperate(u, c.projectId)));
     const rawMcp = all('mcpServers').filter((s) => !s.projectId || canProject(u, s.projectId)).map((s) => safeMcpServer(s, u));
     const rawConnections = all('connections')
@@ -141,8 +144,13 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
         all('externalDeployments').filter(d => visible(d) && (
           d.status === 'needs_approval' || d.pendingConnectionId || d.revisionStatus === 'authoring' ||
           d.revisionStatus === 'needs_approval' || (d.connectionId && !d.approvedDigest)
-        )).length + all('externalOperations').filter(o => visible(o) && o.status === 'awaiting_approval').length,
-      externalDeployments: all('externalDeployments').filter(visible),
+        )).length + awaiting.length,
+      externalDeployments: all('externalDeployments').filter(visible).map(d => ({
+        ...d,
+        pendingApprovalCount: (pendingByTarget.get(d.id) || 0) + Number(Boolean(
+          d.pendingConnectionId || (d.connectionId && get('externalConnections', d.connectionId)?.digest !== d.approvedDigest)
+        ))
+      })),
       resources: summary ? rawResources.map(summarizeResource) : rawResources,
       mcpServers: summary ? rawMcp.map(summarizeMcpServer) : rawMcp,
       connections: rawConnections,

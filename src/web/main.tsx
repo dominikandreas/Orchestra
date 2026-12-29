@@ -82,6 +82,7 @@ const STATE_KINDS = new Set([
   'previews',
   'consoles',
   'externalDeployments',
+  'externalOperations',
   'resources',
   'mcpServers',
   'connections',
@@ -774,8 +775,10 @@ export function App() {
                 <ConsolesPage consoleId={entityId} />
               ) : page === 'deployments' ? (
                 <DeploymentsPage
+                  initialDeploymentId={routeQuery.deployment}
+                  initialOperationId={routeQuery.operation}
                   initialCategory={
-                    routeQuery.category === 'external' || routeQuery.tab === 'external'
+                    routeQuery.category === 'external' || routeQuery.tab === 'external' || routeQuery.deployment
                       ? 'external'
                       : undefined
                   }

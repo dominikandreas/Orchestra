@@ -49,7 +49,7 @@ export interface WorkspaceSession {
   mode: ExecutionMode | string;
   permissionMode?: 'manual' | 'yolo' | string;
   status: string;
-  conversationScope?: 'change' | 'project' | string;
+  conversationScope?: 'change' | 'project' | 'setup' | string;
   changeId?: string;
   turnCount?: number;
   hasTurns?: boolean;
@@ -208,7 +208,7 @@ export interface WorkspaceModelChoice {
   reasoning?: boolean;
 }
 
-export type InspectorTab = 'memory' | 'files' | 'agents' | 'activity';
+export type InspectorTab = 'setup' | 'memory' | 'files' | 'agents' | 'activity';
 
 export type AgentTone = 'indigo' | 'emerald' | 'violet' | 'cyan' | 'amber' | 'rose';
 
@@ -353,6 +353,7 @@ export type ChatWorkspaceProps = {
   projectId: string;
   hideSidebar?: boolean;
   sessionId: string | null;
+  initialInspectorTab?: InspectorTab;
   initialAgentId?: string;
   initialScopeId?: string;
   canEdit: boolean;

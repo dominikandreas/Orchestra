@@ -16,6 +16,11 @@ export const MAX_MEMORY_BYTES = 65536;
 export const INSPECTOR_LINKED_PREVIEW_LIMIT = 5;
 
 export interface ContextInspectorProps {
+  isAdmin?: boolean;
+  isGlobalProject?: boolean;
+  onOpenProject?: () => void;
+  onOpenExternalDeployment?: (deployment: string, operation?: string) => void;
+  onUsePrompt?: (text: string) => void;
   api: (path: string, method?: string, data?: any) => Promise<any>;
   session: WorkspaceSession;
   sessions: WorkspaceSession[];

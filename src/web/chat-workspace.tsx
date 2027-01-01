@@ -48,6 +48,7 @@ export function ChatWorkspace({
   projectId,
   sessionId,
   hideSidebar = false,
+  initialInspectorTab,
   initialAgentId,
   initialScopeId,
   canEdit,
@@ -327,12 +328,27 @@ export function ChatWorkspace({
     }
   }, [sessionId, project, resetMemory, resetSessionPrefSync, resetScroll]);
 
-  // If current session has no scope, keep inspector off the Files tab
   useEffect(() => {
-    if (session && !session.scopeId && inspectorTab === 'files') {
+    if ((session && !session.scopeId && inspectorTab === 'files') || (isGlobalProject && inspectorTab === 'setup')) {
       setInspectorTab('memory');
     }
-  }, [session?.id, session?.scopeId, inspectorTab]);
+  }, [session, inspectorTab, isGlobalProject]);
+
+  const openedInspectors = useRef(new Set<string>());
+  useEffect(() => {
+    if (!session || session.id !== sessionId) return;
+    const setupAllowed = !isGlobalProject && session.projectId && session.projectId !== GLOBAL_WORKSPACE_PROJECT_ID;
+    const requested = initialInspectorTab && (initialInspectorTab !== 'files' || session.scopeId) &&
+      (initialInspectorTab !== 'setup' || setupAllowed);
+    const autoSetup = setupAllowed && session.conversationScope === 'setup' && !isMobile;
+    const next = requested ? initialInspectorTab : autoSetup ? 'setup' : undefined;
+    if (!next) return;
+    const key = session.id + ':' + next;
+    if (openedInspectors.current.has(key)) return;
+    openedInspectors.current.add(key);
+    setInspectorTab(next);
+    setInspectorOpen(true);
+  }, [session, sessionId, initialInspectorTab, isGlobalProject, isMobile]);
 
   useEffect(() => {
     if (session && pendingFocus.current === session.id) {
@@ -549,7 +565,8 @@ export function ChatWorkspace({
       className={cx(
         'chat-workspace ws-workbench',
         hideSidebar && 'ws-no-sidebar',
-        inspectorOpen && session && 'ws-has-inspector'
+        inspectorOpen && session && 'ws-has-inspector',
+        inspectorOpen && session && inspectorTab === 'setup' && 'ws-inspector-setup'
       )}
       aria-label="Persistent agent workspace"
       onKeyDown={handleWorkspaceKeyDown}
@@ -926,6 +943,15 @@ export function ChatWorkspace({
 
       {session && (
         <ContextInspector
+          isAdmin={isAdmin}
+          isGlobalProject={isGlobalProject}
+          onOpenProject={!isGlobalProject ? onOpenProject : undefined}
+          onOpenExternalDeployment={onOpenExternalDeployment}
+          onUsePrompt={text => {
+            setMessage(text);
+            if (isMobile) setInspectorOpen(false);
+            scheduleFrame(() => document.querySelector<HTMLElement>('.ws-composer-input')?.focus());
+          }}
           api={api}
           session={session}
           sessions={workspace.sessions}

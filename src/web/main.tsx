@@ -34,6 +34,7 @@ import {
 import { pickMostActiveProject } from './activity';
 import { ErrorBoundary } from './error-boundary';
 import { WorkspaceContext, Spinner } from './ui';
+import type { InspectorTab } from './workspace/types';
 import { ChatWorkspace } from './chat-workspace';
 import { JobCountTags } from './job-counts';
 import { UnifiedSidebar, buildPrimaryNav, buildSystemNav, type PrimaryNavItem } from './sidebar';
@@ -714,6 +715,7 @@ export function App() {
               workspaceSessions={state.workspaceSessions}
               projectId={resolvedChatProject}
               sessionId={entityId}
+              initialInspectorTab={(['setup', 'memory', 'files', 'agents', 'activity'] as InspectorTab[]).find(tab => tab === routeQuery.inspector)}
               initialAgentId={routeQuery.agentId}
               initialScopeId={routeQuery.scopeId}
               canEdit={canEdit}

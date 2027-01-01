@@ -30,9 +30,10 @@ import {
   RefreshCw,
   Save,
   Send,
+  Sparkles,
   X
 } from 'lucide-react';
-import { cx, thinkingLabel } from '../lib';
+import { cx, GLOBAL_WORKSPACE_PROJECT_ID, thinkingLabel } from '../lib';
 import type {
   InspectorTab,
   WorkspaceDiffResponse,
@@ -61,6 +62,10 @@ import {
 } from './linked-work';
 
 
+const SetupBlueprintPanel = React.lazy(async () => ({
+  default: (await import('./SetupBlueprintPanel')).SetupBlueprintPanel
+}));
+
 export function ContextInspector({
   api,
   session,
@@ -78,6 +83,11 @@ export function ContextInspector({
   onTabChange,
   onClose,
   canEdit,
+  isAdmin,
+  isGlobalProject,
+  onOpenProject,
+  onOpenExternalDeployment,
+  onUsePrompt,
   busy,
   memory,
   memoryPath,
@@ -96,6 +106,8 @@ export function ContextInspector({
   onCommunicationChange,
   onCommunicate
 }: ContextInspectorProps) {
+  const [setupPendingCount, setSetupPendingCount] = useState(0);
+  useEffect(() => setSetupPendingCount(0), [session.projectId]);
   const [memoryPreview, setMemoryPreview] = useState(false);
   const [linkedExpanded, setLinkedExpanded] = useState(false);
   const [linkedFilter, setLinkedFilter] = useState<LinkedWorkFilter>('all');
@@ -328,9 +340,11 @@ export function ContextInspector({
   const breadcrumbs =
     browsePath === '.' ? [] : browsePath.split('/').filter(Boolean);
 
+  const showSetupTab = Boolean(!isGlobalProject && session.projectId && session.projectId !== GLOBAL_WORKSPACE_PROJECT_ID);
   const availableTabs: InspectorTab[] = session.scopeId
     ? ['memory', 'files', 'agents', 'activity']
     : ['memory', 'agents', 'activity'];
+  if (showSetupTab) availableTabs.unshift('setup');
 
   const handleTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     const idx = availableTabs.indexOf(tab);
@@ -392,6 +406,14 @@ export function ContextInspector({
           aria-label="Inspector sections"
           onKeyDown={handleTabKeyDown}
         >
+          {showSetupTab && (
+            <button id="ws-tab-setup" type="button" role="tab" aria-selected={tab === 'setup'}
+              aria-controls="ws-panel-setup" tabIndex={tab === 'setup' ? 0 : -1}
+              className={cx('ws-inspector-tab', tab === 'setup' && 'active')} onClick={() => onTabChange('setup')}>
+              <Sparkles size={13} aria-hidden="true" /> <span>Setup</span>
+              {setupPendingCount > 0 && <span className="ws-tab-badge">{setupPendingCount}</span>}
+            </button>
+          )}
           <button
             id="ws-tab-memory"
             type="button"
@@ -468,6 +490,16 @@ export function ContextInspector({
           <X size={15} />
         </button>
       </div>
+
+      {tab === 'setup' && showSetupTab && (
+        <div id="ws-panel-setup" role="tabpanel" aria-labelledby="ws-tab-setup" className="ws-inspector-pane ws-setup-pane">
+          <React.Suspense fallback="Loading blueprint…">
+            <SetupBlueprintPanel key={session.projectId} projectId={session.projectId} api={api} turns={turns}
+              canEdit={canEdit} isAdmin={isAdmin} onUsePrompt={onUsePrompt} onOpenProject={onOpenProject}
+              onOpenExternalDeployment={onOpenExternalDeployment} onPendingCountChange={setSetupPendingCount} />
+          </React.Suspense>
+        </div>
+      )}
 
       {/* ---------------- TAB 1: MEMORY ---------------- */}
       {tab === 'memory' && (

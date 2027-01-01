@@ -3,6 +3,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import ts from 'typescript';
 import { z } from 'zod';
+import { createProjectRecord, createProjectSchema } from '../project-creation.js';
 import { deleteProjectCascade } from '../cleanup.js';
 import { safeMcpServer, syncMcpServerTools } from '../mcp.js';
 import { ensureProjectKnowledge, projectKnowledge, projectMetadataHistory, readProjectMetadata, saveProjectKnowledge, updateProjectMetadata } from '../project-metadata.js';
@@ -29,14 +30,7 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
   // Projects & Knowledge
   app.post('/api/projects', async (req) => {
     ctx.needAdmin(req);
-    const p = put('projects', ctx.body(req, z.object({ name: str, description: z.string().max(2000).default('') })));
-    try {
-      await ensureProjectKnowledge(p);
-      return p;
-    } catch (e) {
-      del('projects', p.id);
-      throw e;
-    }
+    return createProjectRecord(ctx.body(req, createProjectSchema), ctx.user(req).id);
   });
 
   app.get('/api/projects/:id/knowledge', async (req: any, reply) => {

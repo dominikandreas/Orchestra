@@ -8,6 +8,7 @@ import { revision } from './git.js';
 import { prepareDeployment, prepareMainRelease, selfStatus } from './self.js';
 import { selfAutomationState, synchronizeMergedSources } from './self-automation.js';
 import { draftPlugin, draftPluginSchema, proposeAction } from './admin-control.js';
+import { createProjectRecord, createProjectSchema, createOrImportRepository, importRepoSchema } from './project-creation.js';
 import { repoSettingsSchema, updateRepositorySettings } from './repo-settings.js';
 import { externalAccess } from './external.js';
 import { createExternalDeployment, reviseExternalDeployment } from './external-onboarding.js';
@@ -71,6 +72,27 @@ export function createProjectAdminTools(rt: ProjectToolRuntime) {
   } = rt;
 
   const tools = [
+    wrapTool(
+      'create_project',
+      'Create a project with initialized knowledge (admin only). Returns the project including its id.',
+      zodToTypeBox(createProjectSchema),
+      (raw) => {
+        const user = requireAdminActor('creating projects');
+        return createProjectRecord(createProjectSchema.parse(raw), user.id);
+      }
+    ),
+    wrapTool(
+      'import_repo',
+      'Import a Git repository from a local path or remote URL (admin only). Set createLocal to initialize a local repository at source. Optionally specify the base branch. In __global__, supply projectId; otherwise only the current project is allowed.',
+      zodToTypeBox(importRepoSchema),
+      (raw) => {
+        const user = requireAdminActor('importing repositories');
+        const input = importRepoSchema.parse(raw);
+        if (isGlobal && !input.projectId) throw Error('Specify projectId when importing a repository from __global__');
+        if (!isGlobal && input.projectId && input.projectId !== session.projectId) throw Error('Project resource access denied');
+        return createOrImportRepository({ ...input, projectId: input.projectId ?? session.projectId }, user.id);
+      }
+    ),
     wrapTool(
       'update_repo_settings',
       'Update repository settings (name, source, base, testCommand, previewCommand, image, port, autonomy, connectionId, model, thinkingLevel, requireReview, fallbackModels: null inherits global, [] disables, non-empty array overrides) for a repository in this project (admin only). Defaults repoId to the active or single project repository when omitted.',

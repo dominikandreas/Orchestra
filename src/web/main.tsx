@@ -699,7 +699,7 @@ export function App() {
 
           {page === 'home' ? (
             <HomePage
-              onOpenChat={(sid, pid) => navigate('chat', sid, pid)}
+              onOpenChat={(sid, pid, query) => navigate('chat', sid, pid, query)}
               onNewChat={(pid) => navigate('chat', null, pid)}
               onOpenProject={(pid) => navigate('project', pid, pid)}
               onNewProject={openNewProject}
@@ -715,7 +715,7 @@ export function App() {
               workspaceSessions={state.workspaceSessions}
               projectId={resolvedChatProject}
               sessionId={entityId}
-              initialInspectorTab={(['setup', 'memory', 'files', 'agents', 'activity'] as InspectorTab[]).find(tab => tab === routeQuery.inspector)}
+              initialInspectorTab={(['proposals', 'setup', 'memory', 'files', 'agents', 'activity'] as InspectorTab[]).find(tab => tab === routeQuery.inspector)}
               initialAgentId={routeQuery.agentId}
               initialScopeId={routeQuery.scopeId}
               canEdit={canEdit}

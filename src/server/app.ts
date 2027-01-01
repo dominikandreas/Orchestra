@@ -1,3 +1,4 @@
+import { registerFindingRoutes } from './routes/findings.js';
 import { registerMcpRoutes } from './routes/mcp.js';
 import Fastify, { type FastifyReply } from 'fastify';
 import { tlsCertPath, tlsKeyPath } from './env.js';
@@ -146,6 +147,7 @@ export async function createApp() {
   registerCoreRoutes(app, ctx);
   registerAccessRoutes(app, ctx);
   registerMcpRoutes(app, ctx);
+  registerFindingRoutes(app, ctx);
   registerProjectRoutes(app, ctx);
   registerRepoRoutes(app, ctx);
   registerProjectSetupRoutes(app, ctx);

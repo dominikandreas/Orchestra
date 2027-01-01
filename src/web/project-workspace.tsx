@@ -1,3 +1,4 @@
+import { FindingsInbox } from './workspace/FindingsInbox';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity as ActivityIcon,
@@ -724,6 +725,7 @@ function SingleProjectWorkspace({
               }}>×</button>
             </aside>
           )}
+          <FindingsInbox projectId={projectId} onOpenChat={(id,_,query)=>openSession(id,query)} />
           {/* Conditional Needs Attention */}
           {attentionItems.length > 0 && (
             <section className="pw-panel pw-attention-panel" aria-label="Needs attention">

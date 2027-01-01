@@ -2,6 +2,7 @@ import type { CapabilityProfile } from '../shared/capability-profile.js';
 import { get, type Row } from './store.js';
 
 const inspection = [
+  'propose_finding', 'list_findings', 'update_finding',
   'project_state', 'workspace_state', 'project_metrics', 'workspace_metrics', 'list_sessions', 'inspect_session',
   'repo_tree', 'repo_file', 'repo_search', 'repo_commits', 'project_knowledge', 'project_knowledge_history',
   'project_knowledge_revision', 'inspect_change', 'inspect_job', 'inspect_record', 'check_jobs',

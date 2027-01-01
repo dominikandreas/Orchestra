@@ -385,6 +385,7 @@ export async function deleteProjectCascade(project: Row): Promise<void> {
     if (existsSync(metaDir)) await rm(metaDir, { recursive: true, force: true }).catch(() => {});
   }
   await rm(memoryRoot(project.id), { recursive: true, force: true }).catch(() => {});
+  for (const f of all('findings')) if (f.projectId === project.id) del('findings', f.id);
   del('projectSetups', project.id);
   del('projects', project.id);
 }

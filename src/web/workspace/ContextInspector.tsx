@@ -62,6 +62,7 @@ import {
 } from './linked-work';
 
 
+const FindingsPanel = React.lazy(async () => ({ default: (await import('./FindingsPanel')).FindingsPanel }));
 const SetupBlueprintPanel = React.lazy(async () => ({
   default: (await import('./SetupBlueprintPanel')).SetupBlueprintPanel
 }));
@@ -345,6 +346,7 @@ export function ContextInspector({
     ? ['memory', 'files', 'agents', 'activity']
     : ['memory', 'agents', 'activity'];
   if (showSetupTab) availableTabs.unshift('setup');
+  availableTabs.unshift('proposals');
 
   const handleTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     const idx = availableTabs.indexOf(tab);
@@ -406,6 +408,11 @@ export function ContextInspector({
           aria-label="Inspector sections"
           onKeyDown={handleTabKeyDown}
         >
+          <button id="ws-tab-proposals" type="button" role="tab" aria-selected={tab === 'proposals'}
+            aria-controls="ws-panel-proposals" tabIndex={tab === 'proposals' ? 0 : -1}
+            className={cx('ws-inspector-tab', tab === 'proposals' && 'active')} onClick={() => onTabChange('proposals')}>
+            Proposals
+          </button>
           {showSetupTab && (
             <button id="ws-tab-setup" type="button" role="tab" aria-selected={tab === 'setup'}
               aria-controls="ws-panel-setup" tabIndex={tab === 'setup' ? 0 : -1}
@@ -491,6 +498,14 @@ export function ContextInspector({
         </button>
       </div>
 
+      {open && tab === 'proposals' && (
+        <div id="ws-panel-proposals" role="tabpanel" aria-labelledby="ws-tab-proposals" className="ws-inspector-pane">
+          <React.Suspense fallback="Loading proposals…">
+            <FindingsPanel key={session.projectId} projectId={session.projectId} api={api} canEdit={canEdit}
+              isAdmin={isAdmin} onUsePrompt={onUsePrompt} onOpenJob={onOpenJob} onOpenChange={onOpenChange} />
+          </React.Suspense>
+        </div>
+      )}
       {tab === 'setup' && showSetupTab && (
         <div id="ws-panel-setup" role="tabpanel" aria-labelledby="ws-tab-setup" className="ws-inspector-pane ws-setup-pane">
           <React.Suspense fallback="Loading blueprint…">

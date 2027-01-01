@@ -239,3 +239,39 @@ export interface ApiDevice {
 
 /** Change pipeline stage decisions surfaced to the API/UI. */
 export type ApiPipelineDecision = PipelineStage | 'done' | 'stop';
+
+export type FindingAction =
+  | { type: 'plan_change'; repoId?: string; title?: string; description?: string; target?: string; mode?: 'adaptive' | 'fixed'; initialStage?: PipelineStage }
+  | { type: 'update_knowledge'; mode: 'append' | 'replace'; content: string }
+  | { type: 'create_skill'; name: string; description?: string; content: string; activate?: boolean }
+  | { type: 'update_repo_settings'; repoId?: string; settings: {
+      name?: string; source?: string; base?: string; testCommand?: string; previewCommand?: string;
+      image?: string; port?: number; autonomy?: 'approve' | 'prepare' | 'auto'; connectionId?: string;
+      model?: string; thinkingLevel?: ThinkingLevel; requireReview?: boolean; fallbackModels?: FallbackModelEntry[] | null;
+    } }
+  | { type: 'note'; content?: string };
+
+export interface Finding extends ApiRow {
+  projectId: string;
+  repoId?: string;
+  sessionId?: string;
+  agentId?: string;
+  automationId?: string;
+  category: 'pipeline_friction' | 'test_health' | 'conflict_hotspot' | 'knowledge_gap' | 'routing_config' | 'code_health' | 'other';
+  severity: 'low' | 'medium' | 'high';
+  status: 'open' | 'accepted' | 'dismissed' | 'snoozed' | 'resolved';
+  fingerprint: string;
+  title: string;
+  summary: string;
+  rationale?: string;
+  evidence: {
+    changeIds?: string[]; jobIds?: string[]; checkIds?: string[]; sessionIds?: string[];
+    files?: string[]; metrics?: Record<string, string | number | boolean>;
+  };
+  action: FindingAction;
+  feedback: { note?: string; decidedBy?: string; decidedAt?: string; snoozedUntil?: string };
+  execution: { spawnedChangeId?: string; appliedSkillId?: string; appliedKnowledgeRevision?: string;
+    appliedAt?: string; appliedBy?: string; summary?: string };
+  lastSeenAt?: string;
+  occurrenceCount?: number;
+}

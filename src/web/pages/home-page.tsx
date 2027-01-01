@@ -1,3 +1,4 @@
+import { FindingsInbox } from '../workspace/FindingsInbox';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
@@ -55,7 +56,7 @@ export function HomePage({
   onOpenProject,
   onNewProject
 }: {
-  onOpenChat: (sessionId: string, projectId: string) => void;
+  onOpenChat: (sessionId: string, projectId: string, query?: Record<string,string>) => void;
   onNewChat: (projectId: string) => void;
   onOpenProject: (projectId: string) => void;
   onNewProject: () => void;
@@ -397,6 +398,7 @@ export function HomePage({
           )}
         </section>
 
+        <FindingsInbox onOpenChat={onOpenChat} />
         {/* 2. Needs Your Attention (only rendered when non-empty) */}
         {attentionItems.length > 0 && (
           <section className="home-section home-attention" aria-label="Needs your attention">

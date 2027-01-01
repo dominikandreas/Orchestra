@@ -1,3 +1,4 @@
+import { createFindingTools } from './findings.js';
 import { createObserverTools } from './workspace-observer-tools.js';
 import {
   createProjectToolRuntime,
@@ -20,6 +21,7 @@ export function createProjectAssistantTools(ctx: ProjectAssistantToolContext) {
   return [
     ...createProjectKnowledgeTools(rt),
     ...createObserverTools(ctx),
+    ...createFindingTools(ctx),
     ...createProjectChangeTools(rt),
     ...createProjectDeployTools(rt),
     ...(rt.initialIsAdmin ? createProjectAdminTools(rt) : [])

@@ -168,6 +168,7 @@ export function AgentsPage({onStartWithAgent}:{onStartWithAgent:(agentId:string)
            <div className="row-title-line">
             <Bot size={15}/>
             <strong>{a.name}</strong>
+            <span className="tag">{a.capabilityProfile||'orchestrator'}</span>
             <span className="tag">{findProjectName(a.projectId)}</span>
            </div>
            {a.description&&<p className="muted" style={{marginTop:4}}>{a.description}</p>}

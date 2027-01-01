@@ -1,3 +1,5 @@
+import { projectTools } from './orchestra-mcp-registry.js';
+import type { CapabilityProfile } from '../shared/capability-profile.js';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -16,6 +18,7 @@ export interface AgyToolSpec {
 
 export interface AgyTurnBridgeOptions {
   tools: AgyToolSpec[];
+  capabilityProfile?: CapabilityProfile;
   systemPrompt?: string;
   toolGuidance?: string;
   authorize?: () => void;
@@ -324,7 +327,7 @@ export async function createAgyToolBridge(options: AgyTurnBridgeOptions): Promis
   await chmod(ipcDir, 0o700);
 
   const toolsByName = new Map<string, AgyToolSpec>();
-  for (const t of options.tools) {
+  for (const t of projectTools(options.tools, options.capabilityProfile)) {
     if (t && t.name && typeof t.execute === 'function') {
       toolsByName.set(t.name, t);
     }

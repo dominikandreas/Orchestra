@@ -1,3 +1,4 @@
+import { capabilityProfiles } from '../../shared/capability-profile';
 import React, { useState } from 'react';
 import { RotateCw } from 'lucide-react';
 import { api, autonomyModes, jobKinds, thinkingLevels, thinkingLabel, modelsFor, realProjectId, type Item } from '../lib';
@@ -48,6 +49,7 @@ export function AgentModal({agent,onClose}:{agent?:Item,onClose:()=>void}){
  const [description,setDescription]=useState(agent?.description||'');
  const [instructions,setInstructions]=useState(agent?.instructions||'');
  const [projectId,setProjectId]=useState(agent?agent.projectId||'':(realProjectId(project)||(isAdmin?'':state.projects[0]?.id||'')));
+ const [capabilityProfile,setCapabilityProfile]=useState(agent?.capabilityProfile||'orchestrator');
  const [kind,setKind]=useState(agent?.kind||'implement');
  const [connectionId,setConnectionId]=useState(agent?.connectionId||'');
  const [model,setModel]=useState(agent?.model||'');
@@ -94,6 +96,7 @@ export function AgentModal({agent,onClose}:{agent?:Item,onClose:()=>void}){
         thinkingLevel,
         autonomy,
         tools,
+        capabilityProfile,
         mcpServers:selectedMcp
        };
        if(agent){
@@ -130,6 +133,11 @@ export function AgentModal({agent,onClose}:{agent?:Item,onClose:()=>void}){
    </Field>
    <Field label="System instructions" hint="Snapshotted into new chat sessions. Persona text is context, never an execution permission. Private file memory is isolated by project and identity.">
     <textarea rows={5} required value={instructions} onChange={e=>setInstructions(e.target.value)} placeholder="Specify coding standards, verification steps, architectural constraints, or subagent delegation rules…"/>
+   </Field>
+   <Field label="Workspace capability profile" hint="Observer inspects, steward also triages and curates, orchestrator has full tools subject to your permissions.">
+    <select value={capabilityProfile} onChange={e=>setCapabilityProfile(e.target.value)}>
+     {capabilityProfiles.map(p=><option key={p}>{p}</option>)}
+    </select>
    </Field>
    <details><summary>Legacy job defaults & integrations</summary><p className="muted">Preserved for existing work only. Chat does not inherit these tools, autonomy, MCP servers or workflow settings; execution permission is explicit each turn.</p>
    <div className="form-grid-2">

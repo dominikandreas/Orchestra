@@ -1,3 +1,4 @@
+import { workspaceProfile } from './orchestra-mcp-registry.js';
 import { recordActivity, recordToolCall } from './provider-activity.js';
 import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
 import { existsSync, mkdirSync, realpathSync } from 'node:fs';
@@ -511,7 +512,8 @@ async function runTurn(turn: Row, state: ActiveTurnState) {
       resourcesBlock
     });
 
-    const loadAdminExtensions = s.mode === 'host' && admin(currentUser);
+    const capabilityProfile = workspaceProfile(s);
+    const loadAdminExtensions = capabilityProfile === 'orchestrator' && s.mode === 'host' && admin(currentUser);
     let additionalExtensionPaths: string[] = [];
     let additionalSkillPaths: string[] = [];
     let additionalPromptTemplatePaths: string[] = [];
@@ -565,6 +567,7 @@ async function runTurn(turn: Row, state: ActiveTurnState) {
     }
 
     manager = s.sessionFile && existsSync(s.sessionFile) ? SessionManager.open(s.sessionFile) : SessionManager.create(dir, dir);
+    if (workspaceProfile(s) !== capabilityProfile) throw Error('Agent profile changed; start a new turn');
     const tools = workspaceTools(turn, mapping, signal, container);
     const extToolList = loadAdminExtensions
       ? loader.getExtensions().extensions.flatMap((e) => [...e.tools.values()])
@@ -623,6 +626,7 @@ async function runTurn(turn: Row, state: ActiveTurnState) {
       const bridgeTools: AgyToolSpec[] = [...tools, ...extBridgeTools];
       agyBridge = await createAgyToolBridge({
         tools: bridgeTools,
+        capabilityProfile,
         systemPrompt: prompt,
         toolGuidance: renderWorkspaceAgyGuidance({
           isSubagent: Boolean(s.parentSessionId),

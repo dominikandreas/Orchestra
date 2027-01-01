@@ -1,3 +1,4 @@
+import { capabilityProfiles } from '../../shared/capability-profile.js';
 import type { FastifyInstance } from 'fastify';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -103,6 +104,7 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
         autonomy: optMode,
         kind: kind.default('implement'),
         tools: z.array(z.enum(['workspace', 'propose_resource', 'propose_workflow', 'host_terminal'])).optional(),
+        capabilityProfile: z.enum(capabilityProfiles).optional(),
         mcpServers: z.array(z.string()).optional()
       })
     );
@@ -121,6 +123,7 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
       autonomy: b.autonomy || undefined,
       kind: b.kind || 'implement',
       tools: b.tools,
+      capabilityProfile: b.capabilityProfile,
       mcpServers: b.mcpServers,
       authorId: ctx.user(req).id
     });
@@ -146,6 +149,7 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
         autonomy: optMode,
         kind: kind.optional(),
         tools: z.array(z.enum(['workspace', 'propose_resource', 'propose_workflow', 'host_terminal'])).optional(),
+        capabilityProfile: z.enum(capabilityProfiles).optional(),
         mcpServers: z.array(z.string()).optional()
       })
     );

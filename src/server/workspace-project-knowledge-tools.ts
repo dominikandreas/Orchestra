@@ -83,7 +83,7 @@ export function createProjectKnowledgeTools(rt: ProjectToolRuntime) {
       }),
       (a) => {
         const { user } = guardFn();
-        if (admin(user)) {
+        if (admin(user) && !rt.projectBound) {
           return compactWorkspaceState(a || {});
         }
         if (a?.projectId && a.projectId !== session.projectId) {
@@ -183,7 +183,7 @@ export function createProjectKnowledgeTools(rt: ProjectToolRuntime) {
       (a) => {
         const { user } = guardFn();
         if (a.kind !== 'check') {
-          if (!admin(user)) {
+          if (!admin(user) || rt.projectBound) {
             throw Error(`Administrator access required to inspect ${a.kind} records`);
           }
           return summarizeRecordForAgent(a.kind, a.id, a);
@@ -192,7 +192,7 @@ export function createProjectKnowledgeTools(rt: ProjectToolRuntime) {
         if (!check) throw Error('Check not found');
         if (!isGlobal) {
           scoped('changes', check.changeId, session.projectId);
-        } else if (!admin(user)) {
+        } else if (!admin(user) || rt.projectBound) {
           throw Error('Administrator access required');
         }
         return summarizeRecordForAgent('check', a.id, a);
@@ -277,12 +277,12 @@ export function createProjectKnowledgeTools(rt: ProjectToolRuntime) {
         } else {
           const requested = parsed.projectId === undefined ? session.projectId : parsed.projectId.trim();
           if (!requested) {
-            if (!admin(user)) {
+            if (!admin(user) || rt.projectBound) {
               throw Error('Only administrators can create global skills');
             }
             targetProjectId = undefined;
           } else if (requested !== session.projectId) {
-            if (!admin(user)) {
+            if (!admin(user) || rt.projectBound) {
               throw Error('Only administrators can create skills for other projects');
             }
             if (requested === GLOBAL_WORKSPACE_PROJECT_ID || !get('projects', requested)) {
@@ -336,7 +336,7 @@ export function createProjectKnowledgeTools(rt: ProjectToolRuntime) {
           if (r.id !== a.nameOrId && r.name !== a.nameOrId) return false;
           if (isGlobal) return admin(user);
           if (r.projectId === session.projectId) return true;
-          return !r.projectId && admin(user);
+          return !r.projectId && admin(user) && !rt.projectBound;
         });
         const skill = sortSkillsForLookup(matches, isGlobal ? undefined : session.projectId)[0];
         if (!skill) {

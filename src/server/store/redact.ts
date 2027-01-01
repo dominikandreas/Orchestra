@@ -71,6 +71,7 @@ export function redact(value: any): any {
  const patterns = redactPatternsCache ?? buildSecretsCache().patterns;
  const seen = new WeakMap<object, any>();
  const mask = (text: string): string => {
+  text = text.replace(/omcp_[A-Za-z0-9_-]{43}/g, '[REDACTED]');
   for (const p of patterns) if (text.includes(p)) text = text.split(p).join('[REDACTED]');
   return text;
  };

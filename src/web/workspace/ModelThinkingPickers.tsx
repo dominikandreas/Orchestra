@@ -1,3 +1,4 @@
+import { usePopover } from './usePopover';
 import React from 'react';
 import { AlertCircle, Brain, ChevronDown, Cpu, Loader2, RefreshCw } from 'lucide-react';
 import { thinkingLabel, thinkingLevels } from '../lib';
@@ -25,13 +26,11 @@ export interface ModelSelectionProps {
 }
 
 interface ModelThinkingPickersProps extends ModelSelectionProps {
-  workerButton?: React.ReactNode;
   variant: 'launchpad' | 'composer' | 'sidebar';
   disabled?: boolean;
 }
 
 export function ModelThinkingPickers({
-  workerButton,
   variant,
   disabled = false,
   project,
@@ -49,7 +48,7 @@ export function ModelThinkingPickers({
   onThinkingLevelChange,
   onRetryDiscovery
 }: ModelThinkingPickersProps) {
-  const [expanded, setExpanded] = React.useState(false);
+  const {root, open: expanded, setOpen: setExpanded} = usePopover();
   const panelId = React.useId();
   const selectedModel = validModels.find((m) => m.id === model);
   const canRetry =
@@ -276,68 +275,66 @@ export function ModelThinkingPickers({
 
   return (
     <>
-      <div className="chat-controls ws-composer-top">
-        <button type="button" className="btn btn-sm ws-model-summary" aria-expanded={expanded}
+      <div ref={root} className="ws-composer-top">
+        <button type="button" className="ws-model-summary" aria-expanded={expanded}
           aria-controls={panelId} onClick={() => setExpanded(!expanded)}>
           <Cpu size={13} aria-hidden="true" />
-          <span>{providerChoices.find(c => c.id === connection)?.name || 'Provider'} · {selectedModel?.name || selectedModel?.id || (modelState === 'loading' ? model : '') || 'Choose model'}</span>
-          <span>{thinkingLabel[thinkingLevel] || thinkingLevel}</span>
+          <span>{providerChoices.find(c => c.id === connection)?.name || 'Provider'} · {selectedModel?.name || selectedModel?.id || (modelState === 'loading' ? model : '') || 'Choose model'} · {thinkingLabel[thinkingLevel] || thinkingLevel}</span>
           <ChevronDown size={13} aria-hidden="true" />
         </button>
-        {workerButton}
-      </div>
-      <div id={panelId} hidden={!expanded}>
-        <div className="ws-model-pickers">
-          <span className="ws-picker-group ws-picker-models">
-            <Cpu size={13} className="ws-model-icon" aria-hidden="true" />
-            <select
-              aria-label={providerLabel}
-              value={connection}
-              disabled={disabled}
-              onChange={(e) => onConnectionChange(e.target.value)}
-            >
-              <option value="">Choose connected provider</option>
-              {providerChoices.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
+        <div className="ws-floating ws-model-panel" id={panelId} hidden={!expanded}>
+          <div className="ws-model-pickers">
+            <span className="ws-picker-group ws-picker-models">
+              <Cpu size={13} className="ws-model-icon" aria-hidden="true" />
+              <select
+                aria-label={providerLabel}
+                value={connection}
+                disabled={disabled}
+                onChange={(e) => onConnectionChange(e.target.value)}
+              >
+                <option value="">Choose connected provider</option>
+                {providerChoices.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
 
-            <select
-              aria-label={modelLabel}
-              value={model}
-              disabled={disabled}
-              onChange={(e) => onModelChange(e.target.value)}
-            >
-              <option value="">Choose model</option>
-              {validModels.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {formatModelOption(m)}
-                </option>
-              ))}
-            </select>
-          </span>
+              <select
+                aria-label={modelLabel}
+                value={model}
+                disabled={disabled}
+                onChange={(e) => onModelChange(e.target.value)}
+              >
+                <option value="">Choose model</option>
+                {validModels.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {formatModelOption(m)}
+                  </option>
+                ))}
+              </select>
+            </span>
 
-          <span className="ws-picker-group ws-picker-thinking">
-            <Brain size={13} className="ws-model-icon ws-thinking-icon" aria-hidden="true" />
-            <select
-              aria-label={thinkingAriaLabel}
-              className="ws-thinking-select"
-              value={thinkingLevel}
-              disabled={disabled}
-              title={`Thinking effort: ${thinkingLabel[thinkingLevel] || thinkingLevel}`}
-              onChange={(e) => onThinkingLevelChange(e.target.value as ThinkingLevel)}
-            >
-              {thinkingLevels.map((v) => (
-                <option key={v} value={v}>
-                  Thinking: {thinkingLabel[v]}
-                </option>
-              ))}
-            </select>
-          </span>
+            <span className="ws-picker-group ws-picker-thinking">
+              <Brain size={13} className="ws-model-icon ws-thinking-icon" aria-hidden="true" />
+              <select
+                aria-label={thinkingAriaLabel}
+                className="ws-thinking-select"
+                value={thinkingLevel}
+                disabled={disabled}
+                title={`Thinking effort: ${thinkingLabel[thinkingLevel] || thinkingLevel}`}
+                onChange={(e) => onThinkingLevelChange(e.target.value as ThinkingLevel)}
+              >
+                {thinkingLevels.map((v) => (
+                  <option key={v} value={v}>
+                    Thinking: {thinkingLabel[v]}
+                  </option>
+                ))}
+              </select>
+            </span>
+          </div>
+          {expanded && reasoningHint}
         </div>
-        {expanded && reasoningHint}
       </div>
       {canRetry && (
         <button
@@ -349,7 +346,7 @@ export function ModelThinkingPickers({
           Retry model discovery
         </button>
       )}
-      {notices}
+      {(canRetry || !validModel || connectionState === 'loading' || modelState === 'loading') && notices}
     </>
   );
 }

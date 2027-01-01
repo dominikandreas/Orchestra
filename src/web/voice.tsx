@@ -79,7 +79,7 @@ export function useVoiceInput(onTranscript:(text:string)=>void){
  return {supported,listening,interim,error,toggle,stop};
 }
 
-export function VoiceButton({onTranscript,disabled,className}:{onTranscript:(text:string)=>void,disabled?:boolean,className?:string}){
+export function VoiceButton({onTranscript,disabled,className,compact}:{compact?:boolean,onTranscript:(text:string)=>void,disabled?:boolean,className?:string}){
  const {supported,listening,interim,error,toggle}=useVoiceInput(onTranscript);
  return (
   <span className="voice-wrap">
@@ -87,12 +87,12 @@ export function VoiceButton({onTranscript,disabled,className}:{onTranscript:(tex
     type="button"
     disabled={disabled}
     onClick={toggle}
-    className={cx('chip','voice-btn',listening&&'recording',className)}
+    className={cx(compact?'ws-circle':'chip','voice-btn',listening&&'recording',className)}
     title={!supported?'Voice input unavailable in this browser':listening?'Stop voice dictation':'Dictate with voice'}
     aria-label={listening?'Stop voice input':'Start voice input'}
    >
     {listening?<MicOff size={13}/>:<Mic size={13}/>}
-    <span>{listening?(interim?`“${interim.slice(-28)}”`:'Listening…'):'Voice'}</span>
+    {!compact&&<span>{listening?(interim?`“${interim.slice(-28)}”`:'Listening…'):'Voice'}</span>}
    </button>
    {error&&<span className="voice-err" title={error}>!</span>}
   </span>

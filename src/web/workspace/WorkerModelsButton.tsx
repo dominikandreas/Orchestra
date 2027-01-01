@@ -11,10 +11,10 @@ const roles = ['implementation', 'review'] as const;
 
 type Props = { endpoint: string; userId?: string; projectId: string };
 
-export function WorkerModelsButton(props: Props) {
+export function WorkerModelsButton(props: Props & { onOpen?: () => void; hidden?: boolean }) {
   const [open, setOpen] = useState(false);
   return <>
-    <button type="button" className="btn btn-sm" aria-haspopup="dialog" onClick={() => setOpen(true)}>Worker models</button>
+    {!props.hidden && <button type="button" className="btn btn-sm" aria-haspopup="dialog" onClick={() => { setOpen(true); props.onOpen?.(); }}>Worker models</button>}
     {open && createPortal(<WorkerModelsDialog key={props.endpoint} {...props} close={() => setOpen(false)} />, document.body)}
   </>;
 }

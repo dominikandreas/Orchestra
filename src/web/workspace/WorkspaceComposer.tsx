@@ -1,25 +1,21 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, FileEdit, Sparkles, Square, Terminal, Zap } from 'lucide-react';
+import { ArrowUp, Loader2, Plus, Sparkles, Square } from 'lucide-react';
 import { cx } from '../lib';
 import { VoiceButton } from '../voice';
-import { AttachmentInput, type FileAttachment, type ImageAttachment } from '../attachments';
+import { AttachmentInput, useResizeImagesPreference, type FileAttachment, type ImageAttachment } from '../attachments';
 import type { WorkspaceSession, WorkspaceSkill } from './types';
 import { ModelThinkingPickers, type ModelSelectionProps } from './ModelThinkingPickers';
-import { WorkerModelsButton } from './WorkerModelsButton';
+import { usePopover } from './usePopover';
 
 interface WorkspaceComposerProps extends ModelSelectionProps {
-  userId?: string;
+  ctxPct: number | null;
+  compacting: boolean;
+  onUsage: () => void;
   session: WorkspaceSession;
-  isAdmin: boolean;
   busy: boolean;
   active: boolean;
   message: string;
   onMessageChange: (next: string) => void;
-  edits: boolean;
-  onEditsChange: (checked: boolean) => void;
-  commands: boolean;
-  onCommandsChange: (checked: boolean) => void;
-  onPermissionModeChange?: (nextMode: 'manual' | 'yolo') => void;
   images?: ImageAttachment[];
   attachments?: FileAttachment[];
   onAddFiles?: (imgs: ImageAttachment[], atts: FileAttachment[]) => void;
@@ -38,10 +34,11 @@ function hasSpeechRecognition(): boolean {
 }
 
 export function WorkspaceComposer({
-  userId,
+  ctxPct,
+  compacting,
+  onUsage,
   project,
   session,
-  isAdmin,
   busy,
   active,
   providerChoices,
@@ -59,11 +56,6 @@ export function WorkspaceComposer({
   onRetryDiscovery,
   message,
   onMessageChange,
-  edits,
-  onEditsChange,
-  commands,
-  onCommandsChange,
-  onPermissionModeChange,
   images = [],
   attachments = [],
   onAddFiles,
@@ -112,8 +104,8 @@ export function WorkspaceComposer({
     );
   }, [skills, slashMatch]);
 
-  const showSlashPopup = Boolean(slashMatch && filteredSkills.length > 0);
-  const showSkillMenu = skillsOpen || showSlashPopup;
+  const showSlashPopup = Boolean(slashMatch && (!slashMatch.query || filteredSkills.length));
+  const showSkillMenu = !active && (skillsOpen || showSlashPopup);
 
   useEffect(() => {
     setSlashIndex(0);
@@ -136,23 +128,10 @@ export function WorkspaceComposer({
     setTimeout(() => textareaRef.current?.focus(), 0);
   };
 
-  // Unscoped host commands are valid for admins in host mode, while !edits still gates commands.
-  const allowUnscopedHostCommands = isAdmin && session.mode === 'host';
-  const commandsDisabled =
-    !edits || (!session.scopeId && !allowUnscopedHostCommands) || (session.mode === 'host' && !isAdmin);
-
-  const commandsDisabledReason = !edits
-    ? 'Enable file edits first to allow commands.'
-    : session.mode === 'host' && !isAdmin
-      ? 'Host mode commands require administrator authority.'
-      : !session.scopeId && !allowUnscopedHostCommands
-        ? 'Commands require a conversation scoped to a subproject.'
-        : allowUnscopedHostCommands && !session.scopeId
-          ? 'Allow unscoped host command execution (administrator host mode; requires approval unless YOLO).'
-          : 'Allow command execution (persists across turns).';
-
-  const effectiveCommands = commands && !commandsDisabled;
-  const isYolo = session.permissionMode === 'yolo';
+  const add = usePopover();
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [resize, setResize] = useResizeImagesPreference();
+  const percent = ctxPct ?? 0;
   const hasAttachments = images.length > 0 || attachments.length > 0;
   const canSubmit =
     !busy &&
@@ -169,6 +148,12 @@ export function WorkspaceComposer({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (showSkillMenu && e.key === 'Escape') {
+      e.preventDefault();
+      setSkillsOpen(false);
+      setSlashDismissed(true);
+      return;
+    }
     if (showSkillMenu && filteredSkills.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -181,18 +166,12 @@ export function WorkspaceComposer({
         return;
       }
       if ((e.key === 'Enter' && !e.metaKey && !e.ctrlKey && !e.shiftKey) || e.key === 'Tab') {
-        if (showSlashPopup) {
+        if (showSkillMenu) {
           e.preventDefault();
           const chosen = filteredSkills[slashIndex] || filteredSkills[0];
           if (chosen) applySkill(chosen);
           return;
         }
-      }
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        setSkillsOpen(false);
-        setSlashDismissed(true);
-        return;
       }
     }
 
@@ -219,21 +198,16 @@ export function WorkspaceComposer({
         void onDropFiles(e);
       }}
     >
-      {active && (
-        <div className="ws-composer-active-bar">
-          <span className="ws-live-dot" aria-hidden="true" />
-          <p className="chat-composer-hint">
-            Working… Send another message when this turn finishes.
-          </p>
-          <button
-            type="button"
-            className="btn btn-sm ws-composer-stop"
-            disabled={busy}
-            onClick={onCancel}
-          >
-            <Square size={11} aria-hidden="true" />
-            Stop
-          </button>
+      {onAddFiles && onRemoveImage && onRemoveAttachment && (
+        <div className="ws-composer-attachments" hidden={!hasAttachments}>
+          <AttachmentInput composerInputRef={inputRef}
+            images={images}
+            attachments={attachments}
+            onAdd={onAddFiles}
+            onRemoveImage={onRemoveImage}
+            onRemoveAttachment={onRemoveAttachment}
+            disabled={active}
+          />
         </div>
       )}
 
@@ -287,7 +261,7 @@ export function WorkspaceComposer({
         ref={textareaRef}
         aria-label="Message"
         className="ws-composer-input"
-        placeholder={`Message ${session.agentName}…${skills.length ? ' (type / for skills, paste or drop files)' : ' (paste or drop files)'}`}
+        placeholder={`Message ${session.agentName}…`}
         value={message}
         onChange={(e) => {
           setSlashDismissed(false);
@@ -299,23 +273,31 @@ export function WorkspaceComposer({
         rows={1}
       />
 
-      {onAddFiles && onRemoveImage && onRemoveAttachment && (
-        <div className="ws-composer-attachments">
-          <AttachmentInput
-            images={images}
-            attachments={attachments}
-            onAdd={onAddFiles}
-            onRemoveImage={onRemoveImage}
-            onRemoveAttachment={onRemoveAttachment}
-            disabled={active}
-          />
+      <div className="ws-composer-footer" onFocus={() => {
+        setSkillsOpen(false);
+        setSlashDismissed(true);
+      }}>
+        <div ref={add.root}>
+          <button type="button" className="ws-circle" aria-label="Add attachments or skills" aria-expanded={add.open}
+            disabled={active} onClick={() => {
+              setSkillsOpen(false);
+              setSlashDismissed(true);
+              add.setOpen(!add.open);
+            }}><Plus size={18} /></button>
+          {add.open && <div className="ws-floating ws-add-menu">
+            <button type="button" onClick={() => { add.setOpen(false); inputRef.current?.click(); }}>Attach files or images</button>
+            <label><input type="checkbox" checked={resize} onChange={e => setResize(e.target.checked)} /> Resize large images</label>
+            <button type="button" onClick={() => {
+              add.setOpen(false);
+              setSkillsOpen(true);
+              setSlashDismissed(false);
+              textareaRef.current?.focus();
+            }}>Insert skill{skills.length > 0 && ' (' + skills.length + ')'}</button>
+          </div>}
         </div>
-      )}
 
-      <div className="ws-composer-footer">
         <ModelThinkingPickers
           variant="composer"
-          workerButton={<WorkerModelsButton userId={userId} projectId={session.projectId} endpoint={`/workspace/sessions/${session.id}/worker-models`} />}
           project={project}
           providerChoices={providerChoices}
           connectionState={connectionState}
@@ -333,98 +315,31 @@ export function WorkspaceComposer({
         />
 
 
-        <div className="chat-controls chat-permissions ws-composer-bottom">
-          <div className="ws-perm-group">
-            <label
-              className={cx('ws-perm-pill', edits && 'active')}
-              title="Allow file & memory edits (persists across turns)."
-            >
-              <input
-                type="checkbox"
-                checked={edits}
-                onChange={(e) => {
-                  const checked = e.target.checked;
-                  onEditsChange(checked);
-                  if (!checked) onCommandsChange(false);
-                }}
-              />
-              <FileEdit size={12} aria-hidden="true" />
-              <span>File edits</span>
-            </label>
-
-            <label
-              className={cx(
-                'ws-perm-pill',
-                effectiveCommands && 'active',
-                commandsDisabled && 'disabled'
-              )}
-              title={commandsDisabledReason}
-            >
-              <input
-                type="checkbox"
-                checked={effectiveCommands}
-                onChange={(e) => onCommandsChange(e.target.checked)}
-                disabled={commandsDisabled}
-              />
-              <Terminal size={12} aria-hidden="true" />
-              <span>Commands</span>
-            </label>
-
-            {isAdmin && session.mode === 'host' && onPermissionModeChange && (
-              <button
-                type="button"
-                className={cx('ws-yolo-pill', isYolo && 'active')}
-                aria-pressed={isYolo}
-                disabled={busy}
-                title={
-                  isYolo
-                    ? 'YOLO mode active: host commands run immediately without approval prompts. Click to switch to Manual.'
-                    : 'Manual mode: host commands pause for approval. Click to enable YOLO auto-execution.'
-                }
-                onClick={() => onPermissionModeChange(isYolo ? 'manual' : 'yolo')}
-              >
-                <Zap size={12} aria-hidden="true" />
-                <span>{isYolo ? 'YOLO' : 'Manual'}</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              className={cx('ws-skills-chip', skillsOpen && 'active')}
-              aria-expanded={skillsOpen}
-              disabled={active}
-              title="Insert an active project or global skill (or type / in the composer)"
-              onClick={() => {
-                setSlashDismissed(false);
-                setSkillsOpen((v) => !v);
-              }}
-            >
-              <Sparkles size={12} aria-hidden="true" />
-              <span>Skills</span>
-              {skills.length > 0 && <span className="ws-skills-count">{skills.length}</span>}
-            </button>
-          </div>
-
-          <div className="ws-composer-actions">
+        <div className="ws-composer-actions">
+          <button type="button" aria-label="Context window and usage" title={percent + '% context used'} onClick={onUsage}
+            className={cx('ws-circle ws-context', percent >= 90 ? 'danger' : percent >= 75 ? 'warn' : 'ok')}>
+            {compacting ? <Loader2 className="spin" size={18} /> : <svg width="28" height="28" viewBox="0 0 28 28" fill="none" stroke="currentColor" strokeWidth="2.5">
+              <circle cx="14" cy="14" r="11" opacity="0.2" />
+              <circle cx="14" cy="14" r="11" pathLength="100" strokeDasharray={percent + ' 100'} transform="rotate(-90 14 14)" />
+            </svg>}
+          </button>
             {voiceAvailable && (
-              <VoiceButton
+              <VoiceButton compact
                 disabled={active}
                 onTranscript={(chunk) =>
                   onMessageChange(message ? `${message.trimEnd()} ${chunk}` : chunk)
                 }
               />
             )}
-            <span className="ws-shortcut-hint" aria-hidden="true">
-              ⌘↵
-            </span>
-            <button
-              type="submit"
-              className="btn btn-primary ws-send-btn"
-              disabled={!canSubmit}
-            >
-              <ArrowUp size={14} aria-hidden="true" />Send
+          {active ? (
+            <button type="button" className="ws-circle ws-stop" disabled={busy} aria-label="Stop" onClick={onCancel}>
+              <Square size={14} fill="currentColor" />
             </button>
-          </div>
+          ) : (
+            <button type="submit" className="btn btn-primary ws-circle ws-send-btn" disabled={!canSubmit}>
+              <ArrowUp size={18} aria-hidden="true" /><span className="sr-only">Send</span>
+            </button>
+          )}
         </div>
       </div>
     </form>

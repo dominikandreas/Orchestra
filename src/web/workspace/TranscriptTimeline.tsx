@@ -1,7 +1,7 @@
 import { ExternalDeployApprovalCard, type ExternalApprovalProps } from './ExternalDeployApprovalCard';
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertCircle, AlertTriangle, ArrowRight, Bot, Brain, GitFork, Mail, Pencil, Sparkles, Terminal, Trash2, X } from 'lucide-react';
-import { cx, GLOBAL_WORKSPACE_PROJECT_ID, thinkingLabel, type Item } from '../lib';
+import { AlertCircle, AlertTriangle, ArrowRight, Bot, GitFork, Mail, Pencil, Sparkles, Terminal, Trash2, X } from 'lucide-react';
+import { cx, GLOBAL_WORKSPACE_PROJECT_ID, type Item } from '../lib';
 import { MessageAttachments } from '../attachments';
 import type { TranscriptItem, WorkspaceCompaction, WorkspaceScope, WorkspaceSession, WorkspaceTurn } from './types';
 import { agentTone, formatRelativeTime } from './utils';
@@ -364,80 +364,66 @@ export function TranscriptTimeline({
             return (
               <React.Fragment key={item.id}>
                 <article className={cx('chat-event chat-event-user ws-msg-user', isEditing && 'editing')}>
-                  <div className="ws-msg-header">
-                    <strong>You</strong>
-                    <div className="ws-msg-badges">
-                      {turn?.allowEdits && <span className="ws-turn-badge">Edits</span>}
-                      {turn?.allowCommands && <span className="ws-turn-badge warn">Commands</span>}
-                      {turn?.thinkingLevel && turn.thinkingLevel !== 'off' && (
-                        <span className="ws-turn-badge ws-turn-thinking">
-                          <Brain size={10} aria-hidden="true" />
-                          {thinkingLabel[turn.thinkingLevel] || turn.thinkingLevel}
-                        </span>
-                      )}
-                      {turn?.model && <span className="ws-turn-model">{turn.model}</span>}
-                      {item.created && (
-                        <span className="ws-msg-time">{formatRelativeTime(item.created)}</span>
-                      )}
-                    </div>
-                  </div>
-
-                  {isEditing ? (
-                    <form
-                      className="ws-turn-edit-form"
-                      onSubmit={async (e) => {
-                        e.preventDefault();
-                        if (!item.turnId || !editDraft.trim() || !onEditTurn) return;
-                        await onEditTurn(item.turnId, editDraft.trim());
-                        setEditingTurnId(null);
-                      }}
-                    >
-                      <textarea
-                        aria-label="Edit turn message"
-                        autoFocus
-                        rows={3}
-                        value={editDraft}
-                        onChange={(e) => setEditDraft(e.target.value)}
-                        onKeyDown={async (e) => {
-                          if (e.key === 'Escape') {
-                            e.preventDefault();
-                            setEditingTurnId(null);
-                          } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                            e.preventDefault();
-                            if (item.turnId && editDraft.trim() && onEditTurn) {
-                              await onEditTurn(item.turnId, editDraft.trim());
-                              setEditingTurnId(null);
-                            }
-                          }
+                  <div className="ws-user-bubble">
+                    {isEditing ? (
+                      <form
+                        className="ws-turn-edit-form"
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          if (!item.turnId || !editDraft.trim() || !onEditTurn) return;
+                          await onEditTurn(item.turnId, editDraft.trim());
+                          setEditingTurnId(null);
                         }}
-                      />
-                      <div className="ws-turn-edit-actions">
-                        <button
-                          type="button"
-                          className="btn btn-xs"
-                          disabled={busy}
-                          onClick={() => setEditingTurnId(null)}
-                        >
-                          Cancel
-                        </button>
-                        <button
-                          type="submit"
-                          className="btn btn-xs btn-primary"
-                          disabled={busy || !editDraft.trim()}
-                        >
-                          Save edit
-                        </button>
-                      </div>
-                    </form>
-                  ) : (
-                    <>
-                      {item.text && <p className="chat-plain-message">{item.text}</p>}
-                      <MessageAttachments images={userImages} attachments={userAttachments} />
-                    </>
-                  )}
+                      >
+                        <textarea
+                          aria-label="Edit turn message"
+                          autoFocus
+                          rows={3}
+                          value={editDraft}
+                          onChange={(e) => setEditDraft(e.target.value)}
+                          onKeyDown={async (e) => {
+                            if (e.key === 'Escape') {
+                              e.preventDefault();
+                              setEditingTurnId(null);
+                            } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                              e.preventDefault();
+                              if (item.turnId && editDraft.trim() && onEditTurn) {
+                                await onEditTurn(item.turnId, editDraft.trim());
+                                setEditingTurnId(null);
+                              }
+                            }
+                          }}
+                        />
+                        <div className="ws-turn-edit-actions">
+                          <button
+                            type="button"
+                            className="btn btn-xs"
+                            disabled={busy}
+                            onClick={() => setEditingTurnId(null)}
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="submit"
+                            className="btn btn-xs btn-primary"
+                            disabled={busy || !editDraft.trim()}
+                          >
+                            Save edit
+                          </button>
+                        </div>
+                      </form>
+                    ) : (
+                      <>
+                        {item.text && <p className="chat-plain-message">{item.text}</p>}
+                        <MessageAttachments images={userImages} attachments={userAttachments} />
+                      </>
+                    )}
 
+                  </div>
                   {!isEditing && (
                     <div className="ws-turn-action-bar">
+                      {turn?.model && <span className="ws-turn-model">{turn.model}</span>}
+                      {item.created && <span className="ws-msg-time">{formatRelativeTime(item.created)}</span>}
                       {item.text && <CopyMiniButton text={item.text} label="Copy" />}
                       {canEdit && !active && item.turnId && onEditTurn && (
                         <button
@@ -527,37 +513,30 @@ export function TranscriptTimeline({
           }
 
           if (item.kind === 'assistant') {
-            const { tone, initials } = agentTone(item.agentName);
             return (
               <React.Fragment key={item.id}>
-                <article className="chat-event chat-event-text ws-msg-assistant">
-                  <div className="ws-msg-header">
-                    <div className="ws-agent-tag">
-                      <span className={cx('ws-msg-avatar', `ws-tone-${tone}`)}>{initials}</span>
-                      <strong>{item.agentName}</strong>
-                    </div>
-                    <div className="ws-msg-badges">
-                      {item.created && (
-                        <span className="ws-msg-time">{formatRelativeTime(item.created)}</span>
-                      )}
-                      <CopyMiniButton text={item.text} label="Copy" />
-                      {canEdit && !active && item.turnId && onForkFromTurn && (
-                        <button
-                          type="button"
-                          className="ws-turn-btn"
-                          title="Fork conversation from this turn"
-                          aria-label="Fork from here"
-                          disabled={busy}
-                          onClick={() => void onForkFromTurn(item.turnId!)}
-                        >
-                          <GitFork size={11} aria-hidden="true" />
-                          <span>Fork</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
+                <article className="chat-event chat-event-text ws-msg-assistant" aria-label={item.agentName}>
                   <div className="chat-message-markdown">
                     <WorkspaceMarkdown>{item.text}</WorkspaceMarkdown>
+                  </div>
+                  <div className="ws-turn-action-bar">
+                    {item.created && (
+                      <span className="ws-msg-time">{formatRelativeTime(item.created)}</span>
+                    )}
+                    <CopyMiniButton text={item.text} label="Copy" />
+                    {canEdit && !active && item.turnId && onForkFromTurn && (
+                      <button
+                        type="button"
+                        className="ws-turn-btn"
+                        title="Fork conversation from this turn"
+                        aria-label="Fork from here"
+                        disabled={busy}
+                        onClick={() => void onForkFromTurn(item.turnId!)}
+                      >
+                        <GitFork size={11} aria-hidden="true" />
+                        <span>Fork</span>
+                      </button>
+                    )}
                   </div>
                 </article>
                 {renderInlineActions(index)}

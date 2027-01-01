@@ -210,7 +210,12 @@ export function useAttachmentState() {
  };
 }
 
+export function useResizeImagesPreference() {
+ return [useSyncExternalStore(subscribeResize, resizeEnabled, resizeEnabled), setResizeEnabled] as const;
+}
+
 export function AttachmentInput({
+ composerInputRef,
  images,
  attachments,
  onAdd,
@@ -218,6 +223,7 @@ export function AttachmentInput({
  onRemoveAttachment,
  disabled = false
 }: {
+ composerInputRef?: React.RefObject<HTMLInputElement | null>;
  images: ImageAttachment[];
  attachments: FileAttachment[];
  onAdd: (newImages: ImageAttachment[], newAttachments: FileAttachment[]) => void;
@@ -225,8 +231,9 @@ export function AttachmentInput({
  onRemoveAttachment: (index: number) => void;
  disabled?: boolean;
 }) {
- const resize = useSyncExternalStore(subscribeResize, resizeEnabled, resizeEnabled);
- const fileInputRef = useRef<HTMLInputElement>(null);
+ const [resize] = useResizeImagesPreference();
+ const defaultRef = useRef<HTMLInputElement>(null);
+ const fileInputRef = composerInputRef ?? defaultRef;
 
  const onFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
   if (!e.target.files?.length) return;
@@ -270,6 +277,7 @@ export function AttachmentInput({
     onChange={onFileChange}
     disabled={disabled}
    />
+   {!composerInputRef && <>
    <button
     type="button"
     className="attach-btn"
@@ -284,6 +292,7 @@ export function AttachmentInput({
     <input type="checkbox" checked={resize} disabled={disabled} onChange={e => setResizeEnabled(e.target.checked)} />
     Resize images
    </label>
+   </>}
   </div>
  );
 }

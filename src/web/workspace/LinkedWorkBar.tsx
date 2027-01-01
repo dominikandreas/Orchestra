@@ -2,7 +2,6 @@ import React from 'react';
 import { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
-  ChevronRight,
   ExternalLink,
   GitBranch,
   GitPullRequest,
@@ -22,7 +21,7 @@ import {
   type LinkedWorkItem
 } from './linked-work';
 
-export const LINKED_BAR_PREVIEW_LIMIT = 6;
+import { usePopover } from './usePopover';
 
 export interface LinkedWorkNavigation {
   onOpenJob?: (jobId: string) => void;
@@ -136,7 +135,7 @@ export function LinkedWorkBar({
   onOpenSystemSettings?: () => void;
   onOpenActivity?: () => void;
 }) {
-  const [expanded, setExpanded] = useState(false);
+  const {root, open: expanded, setOpen: setExpanded} = usePopover();
   const [filter, setFilter] = useState<LinkedWorkFilter>('all');
   const [search, setSearch] = useState('');
 
@@ -144,7 +143,7 @@ export function LinkedWorkBar({
     setExpanded(false);
     setFilter('all');
     setSearch('');
-  }, [sessionId]);
+  }, [sessionId, setExpanded]);
 
   const { items, counts } = useMemo(() => normalizeLinkedWork(linkedJobs), [linkedJobs]);
   const filteredItems = useMemo(
@@ -154,83 +153,20 @@ export function LinkedWorkBar({
 
   if (counts.total === 0) return null;
 
-  const previewItems = items.slice(0, LINKED_BAR_PREVIEW_LIMIT);
-  const hasOverflow = counts.total > LINKED_BAR_PREVIEW_LIMIT;
   const nav: LinkedWorkNavigation = { onOpenJob, onOpenChange, onOpenSystemSettings };
 
   return (
-    <div
-      className={cx('ws-linked-bar', expanded && 'expanded')}
-      role="region"
-      aria-label="Linked background work"
-    >
-      <div className="ws-linked-strip">
-        <span className="ws-linked-bar-label">
-          <GitBranch size={12} aria-hidden="true" />
-          <span>Linked work</span>
-          <span className="ws-linked-count-badge" title={`${counts.total} linked items`}>
-            {counts.total}
-          </span>
-          {counts.active > 0 && (
-            <span className="ws-status-chip live ws-linked-summary-pill">
-              {counts.active} active
-            </span>
-          )}
-          {counts.attention > 0 && (
-            <span className="ws-status-chip bad ws-linked-summary-pill">
-              {counts.attention} attention
-            </span>
-          )}
-        </span>
-
-        <div className="ws-linked-chips">
-          {previewItems.map((item) => (
-            <button
-              key={item.key}
-              type="button"
-              className="ws-linked-chip"
-              title={item.tooltip}
-              onClick={() => openLinkedWorkItem(item, nav)}
-            >
-              <LinkedWorkCategoryIcon category={item.category} size={11} />
-              <span className="ws-linked-chip-title">{item.title}</span>
-              <span className={cx('ws-status-chip', item.tone !== 'neutral' && item.tone)}>
-                {item.status}
-              </span>
-            </button>
-          ))}
-        </div>
-
-        <div className="ws-linked-bar-actions">
-          {hasOverflow && (
-            <button
-              type="button"
-              className="ws-linked-toggle"
-              aria-expanded={expanded}
-              aria-controls="ws-linked-drawer"
-              onClick={() => setExpanded((v) => !v)}
-            >
-              <ChevronRight size={12} className={cx(expanded && 'rotated')} aria-hidden="true" />
-              <span>{expanded ? 'Collapse' : `Show all (${counts.total})`}</span>
-            </button>
-          )}
-          {onOpenActivity && (
-            <button
-              type="button"
-              className="ws-linked-inspector-btn"
-              title="Open Linked work in Activity inspector"
-              aria-label="Inspect in Activity"
-              onClick={onOpenActivity}
-            >
-              <ExternalLink size={11} aria-hidden="true" />
-              <span>Activity</span>
-            </button>
-          )}
-        </div>
-      </div>
-
+    <div ref={root}>
+      <button type="button" className="ws-linked-pill" aria-label="Linked work" aria-expanded={expanded}
+        title={counts.active + ' active · ' + counts.attention + ' attention'} onClick={() => setExpanded(!expanded)}>
+        <GitBranch size={14} />{counts.total}
+        {(counts.active > 0 || counts.attention > 0) && <span className={cx('ws-live-dot', counts.attention > 0 && 'attention')} />}
+      </button>
       {expanded && (
-        <div id="ws-linked-drawer" className="ws-linked-drawer">
+        <div className="ws-floating ws-linked-panel" role="region" aria-label="Linked background work">
+          <button type="button" className="ws-linked-inspector-btn" onClick={() => {setExpanded(false); onOpenActivity?.();}}>
+            <ExternalLink size={13} /> Open in Activity
+          </button>
           <div className="ws-linked-drawer-toolbar">
             <LinkedWorkFilterControls
               counts={counts}
@@ -266,7 +202,7 @@ export function LinkedWorkBar({
                     type="button"
                     className="ws-linked-drawer-item"
                     title={item.tooltip}
-                    onClick={() => openLinkedWorkItem(item, nav)}
+                    onClick={() => { setExpanded(false); openLinkedWorkItem(item, nav); }}
                   >
                     <LinkedWorkCategoryIcon category={item.category} size={13} />
                     <div className="ws-linked-drawer-info">

@@ -20,6 +20,9 @@ export const optId = id.or(z.literal('')).nullable().optional();
 export const optMode = mode.or(z.literal('')).nullable().optional();
 export const optThinking = thinking.or(z.literal('')).nullable().optional();
 
+// Ten 15 MiB base64 strings, plus 10 MiB for text attachments and JSON.
+export const IMAGE_BODY_LIMIT = 160 * 1024 * 1024;
+
 export const imageSchema = z.object({
   type: z.literal('image'),
   data: z.string().min(1).max(15 * 1024 * 1024),

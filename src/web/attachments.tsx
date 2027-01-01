@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useRef, useState, useSyncExternalStore } from 'react';
 import { Paperclip, FileText, X } from 'lucide-react';
 
 export type ImageAttachment = {
@@ -56,30 +56,88 @@ function resolveSafeAttachmentImageSrc(img: any): string | undefined {
  return undefined;
 }
 
-export async function processFiles(files: FileList | File[]): Promise<{ images: ImageAttachment[]; attachments: FileAttachment[] }> {
+const RESIZE_KEY = 'orchestra.resizeImages';
+const MAX_EDGE = 1920;
+let sessionPreference: boolean | undefined;
+const listeners = new Set<() => void>();
+
+// A single preference for every mounted composer and every input method.
+function resizeEnabled() {
+ if (sessionPreference !== undefined) return sessionPreference;
+ try { return window.localStorage.getItem(RESIZE_KEY) === 'true'; }
+ catch { return false; }
+}
+
+function setResizeEnabled(enabled: boolean) {
+ try {
+  window.localStorage.setItem(RESIZE_KEY, String(enabled));
+  sessionPreference = undefined;
+ }
+ catch { sessionPreference = enabled; }
+ listeners.forEach(notify => notify());
+}
+
+function subscribeResize(notify: () => void) {
+ listeners.add(notify);
+ window.addEventListener('storage', notify);
+ return () => {
+  listeners.delete(notify);
+  window.removeEventListener('storage', notify);
+ };
+}
+
+function readDataUrl(blob: Blob) {
+ return new Promise<string>((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve(reader.result as string);
+  reader.onerror = reject;
+  reader.readAsDataURL(blob);
+ });
+}
+
+async function smallerWebP(url: string, originalBytes: number) {
+ try {
+  const image = new Image();
+  image.src = url;
+  await image.decode();
+  const { naturalWidth: width, naturalHeight: height } = image;
+  const scale = MAX_EDGE / Math.max(width, height);
+  if (!width || !height || scale >= 1) return;
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(width * scale));
+  canvas.height = Math.max(1, Math.round(height * scale));
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+  // WebP retains alpha. Browsers without WebP encoding may return PNG instead.
+  const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/webp', 0.9));
+  if (blob?.type !== 'image/webp' || !blob.size || blob.size >= originalBytes) return;
+  return safeImageUrl(await readDataUrl(blob));
+ } catch {
+  // Decoding, canvas or encoding unavailable: keep the validated original.
+  return;
+ }
+}
+
+export async function processFiles(files: FileList | File[], resize = resizeEnabled()): Promise<{ images: ImageAttachment[]; attachments: FileAttachment[] }> {
  const images: ImageAttachment[] = [];
  const attachments: FileAttachment[] = [];
 
  for (const file of Array.from(files)) {
   const mime = (file.type || '').split(';')[0].trim().toLowerCase();
   if (SAFE_RASTER_MIME.test(mime)) {
-   const dataUrl = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result as string);
-    reader.onerror = reject;
-    reader.readAsDataURL(file);
+   const original = safeImageUrl(await readDataUrl(file));
+   if (!original) continue;
+   const resized = resize && mime !== 'image/gif' ? await smallerWebP(original, file.size) : undefined;
+   const url = resized || original;
+   images.push({
+    type: 'image',
+    data: url.split(',')[1] || '',
+    mimeType: resized ? 'image/webp' : mime,
+    name: resized ? file.name.replace(/\.[^.]+$/, '') + '.webp' : file.name,
+    url
    });
-   const safeUrl = safeImageUrl(dataUrl);
-   if (safeUrl) {
-    const data = safeUrl.split(',')[1] || '';
-    images.push({
-     type: 'image',
-     data,
-     mimeType: mime,
-     name: file.name,
-     url: safeUrl
-    });
-   }
   } else {
    const text = await new Promise<string>((resolve) => {
     const reader = new FileReader();
@@ -167,6 +225,7 @@ export function AttachmentInput({
  onRemoveAttachment: (index: number) => void;
  disabled?: boolean;
 }) {
+ const resize = useSyncExternalStore(subscribeResize, resizeEnabled, resizeEnabled);
  const fileInputRef = useRef<HTMLInputElement>(null);
 
  const onFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -221,6 +280,10 @@ export function AttachmentInput({
     <Paperclip size={14} />
     <span>Attach</span>
    </button>
+   <label className="attach-btn" title="Scale newly added images to at most 1920 px on the long edge when smaller. GIFs stay original.">
+    <input type="checkbox" checked={resize} disabled={disabled} onChange={e => setResizeEnabled(e.target.checked)} />
+    Resize images
+   </label>
   </div>
  );
 }

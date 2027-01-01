@@ -1,4 +1,4 @@
-import Fastify from 'fastify';
+import Fastify, { type FastifyReply } from 'fastify';
 import { tlsCertPath, tlsKeyPath } from './env.js';
 import fastifyStatic from '@fastify/static';
 import { existsSync, readFileSync } from 'node:fs';
@@ -26,6 +26,7 @@ import { findDeviceByHash, get, hash, redact } from './store.js';
 import { registerTerminalServer } from './terminal.js';
 import { registerWorkspaceRoutes } from './workspace.js';
 
+const DEFAULT_BODY_LIMIT = 1024 * 1024;
 const gzipAsync = promisify(gzip);
 
 function dashboardWsConnectSrc(req: any): string {
@@ -55,7 +56,7 @@ export async function createApp() {
   const app = Fastify({
     logger: false,
     forceCloseConnections: true,
-    bodyLimit: 1024 * 1024,
+    bodyLimit: DEFAULT_BODY_LIMIT,
     // Trust only explicitly configured proxy addresses/CIDRs, never arbitrary
     // forwarded headers. The proxy must overwrite client-supplied headers.
     // Documented contract: ORCHESTRA_* takes precedence, legacy RELAY_* is the fallback.
@@ -68,7 +69,14 @@ export async function createApp() {
   registerTerminalServer(app);
   registerDeploymentIngress(app);
 
-  app.setErrorHandler((err: any, _req, reply) => {
+  app.setErrorHandler((err: any, req, reply) => {
+    if (err.code === 'FST_ERR_CTP_BODY_TOO_LARGE') {
+      const limit = req.routeOptions.bodyLimit / (1024 * 1024);
+      console.warn(`413 ${req.method} ${req.routeOptions.url || 'unmatched'} (limit ${limit} MiB)`);
+      return reply.code(413).send({
+        error: `Request exceeds the ${limit} MiB limit for the entire encoded body. Send less data, remove attachments or resize images before retrying.`
+      });
+    }
     if (err instanceof z.ZodError) {
       return reply.code(400).send({ error: redact(err.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')) });
     }
@@ -104,7 +112,7 @@ export async function createApp() {
     return gzipAsync(buf);
   });
 
-  app.addHook('preHandler', async (req: any, reply) => {
+  const authenticate = async (req: any, reply: FastifyReply) => {
     const route = req.routeOptions?.url || req.url.split('?')[0];
     if (!route.startsWith('/api/') || ['/api/health', '/api/setup', '/api/redeem'].includes(route)) return;
     const auth = req.headers.authorization;
@@ -115,7 +123,13 @@ export async function createApp() {
     if (!u || u.disabled) return reply.code(401).send({ error: 'Sign in with a device invitation.' });
     req.user = u;
     req.device = d;
+  };
+  // Reject anonymous uploads before buffering large bodies. Recheck at dispatch
+  // as usual in case the device was revoked during a slow upload.
+  app.addHook('onRequest', async (req, reply) => {
+    if (req.routeOptions.bodyLimit > DEFAULT_BODY_LIMIT) return authenticate(req, reply);
   });
+  app.addHook('preHandler', authenticate);
 
   const ctx = createAppContext();
   app.addHook('onClose', async () => {

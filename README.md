@@ -36,6 +36,12 @@
 
 ---
 
+### Image uploads
+
+Use **Resize images** beside Attach to shrink future pasted, dropped or selected images in any composer. The preference is saved in this browser and defaults to off. Images over 1920 px on the long edge are scaled proportionally to WebP (quality 0.9, with transparency) only if smaller. GIFs, smaller dimensions and failed conversions keep the original. Other animated formats may lose animation.
+
+Workspace messages, job creation/actions and change comments accept **160 MiB total encoded JSON** per request. Keep to 10 PNG/JPEG/GIF/WebP images, each at most 15 MiB of base64 (11.25 MiB raw), and 10 text attachments of at most 512 KiB each. JSON escaping counts toward the total. These caps bound buffering and SQLite record growth; split large batches when possible. Other routes default to 1 MiB. Reverse proxies and model providers may impose lower limits; the agent may also resize images.
+
 ## Change Requests & Pipelines
 
 ![Change Request pipeline, gates, and diff](docs/images/change-diff.png)

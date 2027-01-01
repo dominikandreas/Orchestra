@@ -1,3 +1,4 @@
+import { recordActivity } from '../provider-activity.js';
 import { resolveWorkerRoute, type RoutingContext } from '../worker-routing.js';
 import { fork } from 'node:child_process';
 import { grantJobCapability, revokeJobCapability } from '../owner-caps.js';
@@ -239,6 +240,7 @@ async function executeJob(job:Row){active.set(job.id,null);try{if(job.workerRout
   active.set(job.id, child);
   child.stderr?.on('data', b => event(job.id, 'notice', b.toString().slice(0, 4000)));
   child.on('message', (m: any) => {
+   if (m.type === 'usage' && job.provider === 'openai') recordActivity('jobs', job.id, job.connectionId, m.data?.usage);
    if (m.type === 'session') put('jobs', { id: job.id, sessionFile: m.data });
    else if (m.type === 'prompt_persisted') put('jobs', { id: job.id, promptPersisted: true });
    else if (m.type === 'sandbox_info') put('jobs', { id: job.id, ...(m.data?.image ? { image: m.data.image } : {}), ...(m.data?.imageId ? { imageId: m.data.imageId } : {}) });

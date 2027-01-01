@@ -1,3 +1,4 @@
+import { createProviderUsage } from '../provider-usage.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { hasHostConfiguredAuth, isCliProvider, runtime, safeConnection } from '../providers.js';
@@ -18,6 +19,14 @@ type LoginState = {
 };
 
 export function registerProviderRoutes(app: FastifyInstance, ctx: AppContext): void {
+  const usage = createProviderUsage();
+  app.get('/api/connections/usage', async (req, reply) => {
+    const query = z.object({ projectId: str.optional(), connectionId: str.optional(), refresh: z.string().optional() }).safeParse(req.query);
+    if (!query.success) throw httpError(400, 'Invalid usage query');
+    reply.header('Cache-Control', 'private, no-store');
+    return usage(ctx.user(req), { ...query.data, refresh: query.data.refresh === '1' });
+  });
+
   const logins = new Map<string, LoginState>();
 
   app.addHook('onClose', async () => {

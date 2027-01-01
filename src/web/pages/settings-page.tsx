@@ -1,3 +1,4 @@
+import { ProviderUsagePanel } from '../usage/ProviderUsagePanel';
 import React from 'react';
 import { useState, useEffect, useMemo, useRef } from 'react';
 import {
@@ -237,7 +238,7 @@ export function SettingsPage({initialTab,onTriggerReload,reloading}:{initialTab?
   if(candidate==='deployment-previews'&&isAdmin)return 'deployment-previews';
   if(candidate==='fallback-models'&&isAdmin)return 'fallback-models';
   if(candidate==='approvals'&&isAdmin)return 'approvals';
-  if(candidate==='access'||candidate==='devices'||candidate==='connections')return candidate;
+  if(candidate==='usage'||candidate==='access'||candidate==='devices'||candidate==='connections')return candidate;
   return null;
  };
  const [tab,setTab]=useState(()=>{
@@ -475,6 +476,7 @@ export function SettingsPage({initialTab,onTriggerReload,reloading}:{initialTab?
      onChange={setTab}
      tabs={[
       {id:'connections',label:'Connections',count:state.connections.length},
+      {id:'usage',label:'Usage'},
       {id:'access',label:'Members'},
       {id:'devices',label:'Devices'},
       ...(isAdmin?[
@@ -487,6 +489,7 @@ export function SettingsPage({initialTab,onTriggerReload,reloading}:{initialTab?
     />
    </PageHeader>
 
+   {tab==='usage'&&<ProviderUsagePanel/>}
    {tab==='connections'&&(
     <div className="stack-md">
      <div className="section-bar">

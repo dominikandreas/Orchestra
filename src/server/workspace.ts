@@ -364,7 +364,7 @@ export function registerWorkspaceRoutes(
     const { userId } = actor(req, req.params.projectId);
     return all('connections')
       .filter((c) => usable(c.id, userId, req.params.projectId))
-      .map((c) => ({ id: c.id, name: c.name }));
+      .map((c) => ({ id: c.id, name: c.name, provider: c.provider }));
   });
 
   app.get('/api/workspace/projects/:projectId/connections/:connectionId/models', async (req: any, reply) => {

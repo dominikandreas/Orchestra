@@ -388,3 +388,33 @@ test('CSS layout rules strictly bound linked drawers and protect transcript shel
   assert.match(convCss, /\.conversation-jobs-list\{[^}]*max-height:180px;overflow-y:auto/);
   assert.match(pwCss, /\.pw-coordinator \.conversation-jobs\{[^}]*flex-direction:column/);
 });
+
+test('clearing linked work search keeps the popover open when the button unmounts before document click', async () => {
+  const env = createJsdomEnv({ url: 'http://localhost/' });
+  const { createRoot } = await import('react-dom/client');
+  const { flushSync } = await import('react-dom');
+  const { LinkedWorkBar } = await import('../src/web/workspace/LinkedWorkBar.js');
+  const host = document.getElementById('root')!;
+  const root = createRoot(host);
+  try {
+    await act(async () => {
+      root.render(React.createElement(LinkedWorkBar, { sessionId: 's1', linkedJobs: buildLargeLinkedJobs() }));
+    });
+    const toggle = host.querySelector<HTMLButtonElement>('.ws-linked-pill')!;
+    await act(async () => toggle.click());
+    const search = host.querySelector<HTMLInputElement>('[aria-label="Search linked work"]')!;
+    await act(async () => setControlValue(env.dom, search, 'abc0002'));
+    const clear = host.querySelector<HTMLButtonElement>('[aria-label="Clear linked work search"]')!;
+    // Flush React's update before bubbling reaches document, even under act batching.
+    host.addEventListener('click', () => flushSync(() => {}), { once: true });
+    await act(async () => clear.click());
+    assert.equal(clear.isConnected, false);
+    assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+    assert.equal(search.value, '');
+    await act(async () => document.body.click());
+    assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  } finally {
+    await act(async () => root.unmount());
+    env.close();
+  }
+});

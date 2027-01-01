@@ -6,7 +6,10 @@ export function usePopover() {
   useEffect(() => {
     if (!open) return;
     function outside(event: Event) {
-      if (!root.current?.contains(event.target as Node)) setOpen(false);
+      // The target may have unmounted while the event bubbled to document.
+      const container = root.current;
+      if (container && (event.composedPath?.().includes(container) || container.contains(event.target as Node))) return;
+      setOpen(false);
     }
     function escape(event: KeyboardEvent) {
       if (event.key !== 'Escape') return;

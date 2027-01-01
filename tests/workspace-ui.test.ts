@@ -1003,6 +1003,10 @@ test('settings dismisses on Escape and outside click; empty context still loads 
   const settings = host.querySelector<HTMLButtonElement>('[aria-label="Chat settings"]')!;
   await act(async()=>settings.click());
   assert.equal(settings.getAttribute('aria-expanded'),'true');
+  const dismiss = host.querySelector<HTMLButtonElement>('[aria-label="Dismiss host mode notice"]')!;
+  await act(async()=>dismiss.click());
+  assert.equal(dismiss.isConnected,false);
+  assert.equal(settings.getAttribute('aria-expanded'),'true');
   await act(async()=>{document.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Escape'}));});
   assert.equal(settings.getAttribute('aria-expanded'),'false');
   await act(async()=>settings.click());
@@ -1015,4 +1019,45 @@ test('settings dismisses on Escape and outside click; empty context still loads 
   assert.match(request,/connections\/usage\?projectId=p&connectionId=c/);
   assert.match(sheet.textContent!,/Codex account.*36% used/);
  } finally { globalThis.fetch = original; await act(async()=>root.unmount()); env.close(); }
+});
+
+test('header inspector toggle starts closed and respects manual close across session polls on desktop and mobile', async()=>{
+ for (const width of [1280, 390]) {
+  const env = createJsdomEnv({url:'http://localhost'});
+  Object.defineProperty(window,'innerWidth',{value:width,configurable:true});
+  const intervals = installFakeIntervals();
+  const {createRoot} = await import('react-dom/client');
+  const host = document.getElementById('root')!, root = createRoot(host);
+  const session = {id:'s',projectId:'p',title:'Chat',agentName:'Ada',status:'idle',mode:'sandbox'};
+  let polls = 0;
+  const api = async(path:string)=>{
+   if(path.endsWith('/connections') || path.endsWith('/memory')) return [];
+   if(path.includes('/projects/')) return {sessions:[session],scopes:[],agents:[],sandbox:{available:true}};
+   if(path.includes('/sessions/s?')) polls++;
+   return {session:{...session},turns:[],events:[],next:0,hasMore:false,approvals:[]};
+  };
+  const checkInspector = (open:boolean)=>{
+   const toggle = host.querySelector<HTMLButtonElement>('.ws-inspector-toggle')!;
+   assert.equal(toggle.getAttribute('aria-expanded'),String(open));
+   assert.equal(Boolean(host.querySelector('.ws-inspector')),open);
+   return toggle;
+  };
+  try {
+   await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s',canEdit:true,isAdmin:true,onProject:()=>{},onSession:()=>{}})));
+   await act(async()=>checkInspector(false).click());
+   checkInspector(true);
+   // Mobile obscures the header while the inspector is open.
+   const close = host.querySelector<HTMLButtonElement>(width === 390 ? '[aria-label="Close inspector"]' : '.ws-inspector-toggle')!;
+   await act(async()=>close.click());
+   checkInspector(false);
+   const before = polls;
+   await act(async()=>intervals.tick(730));
+   assert.ok(polls > before);
+   checkInspector(false);
+  } finally {
+   await act(async()=>root.unmount());
+   intervals.restore();
+   env.close();
+  }
+ }
 });

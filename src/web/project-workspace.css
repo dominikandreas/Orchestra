@@ -274,3 +274,15 @@
  .pw-quickchat{flex-wrap:wrap}
  .pw-quickchat-input{width:100%;flex-basis:100%}
 }
+
+.pw-setup-banner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+  border-radius: var(--radius-md);
+}
+.pw-setup-banner .btn-primary { margin-left: auto; }

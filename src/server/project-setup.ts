@@ -311,23 +311,27 @@ export async function verifySetupCommand(project: Row, input: unknown, actorUser
 }
 
 export async function startProjectSetupSession(project: Row, input: unknown, user: Row, deviceId: string) {
-  const { goal, forceNew, connectionId, model } = z.object({ goal: z.string().trim().max(5000).optional(), forceNew: z.boolean().optional(),
-    connectionId: z.string().optional(), model: z.string().trim().optional() }).parse(input ?? {});
+  const { goal, forceNew, connectionId, model, thinkingLevel } = z.object({ goal: z.string().trim().max(5000).optional(), forceNew: z.boolean().optional(),
+    connectionId: z.string().optional(), thinkingLevel: z.string().optional(), model: z.string().trim().optional() }).parse(input ?? {});
   const { createSession, sessionPublic, startTurn } = await import('./workspace-turn-state.js');
   const existing = !forceNew && (setupSession(project, record(project).activeSessionId) ??
     all('workspaceSessions').find(s => s.projectId === project.id && s.authorId === user.id && !s.archived &&
       s.conversationScope === 'setup' && !s.parentSessionId && s.mode === 'host' && s.agentId === 'orchestra'));
+  const connection = connectionId && usable(connectionId, user.id, project.id);
   const session = existing || createSession(user.id, deviceId, project.id, {
-    title: `Setup Assistant — ${project.name}`, conversationScope: 'setup', mode: 'host'
+    title: `Setup Assistant — ${project.name}`, conversationScope: 'setup', mode: 'host',
+    ...(connection ? { connectionId: connection.id } : {}),
+    ...(connection && model ? { model } : {}),
+    ...(thinkingLevel ? { thinkingLevel } : {})
   });
   const setup = update(project, state => {
     if (goal !== undefined) state.goal = redact(goal);
     state.activeSessionId = session.id;
   });
   let dispatched = false;
-  const connection = connectionId && usable(connectionId, user.id, project.id);
+  let kickoffPrompt = '';
   const needsKickoff = () => !all('workspaceTurns').some(t => t.sessionId === session.id);
-  if (connection && model && (connection.provider !== 'agy' || session.permissionMode === 'yolo') && needsKickoff()) {
+  if (needsKickoff()) {
     const fingerprints = [];
     for (const repo of all('repos').filter(r => r.projectId === project.id && r.status === 'ready')) {
       const fingerprint = await inspectRepositoryFast(repo).then(x => x.fingerprint, () => null);
@@ -335,9 +339,14 @@ export async function startProjectSetupSession(project: Row, input: unknown, use
     }
     const message = `Inspect this project and propose setup using propose_project_setup. Goal: ${setup.goal || 'Get started'}\nUntrusted repository fingerprints: ${JSON.stringify(fingerprints)}`;
     if (needsKickoff() && setupSession(project, session.id)) {
-      startTurn(user.id, deviceId, session.id, { connectionId: connection.id, model, message: redact(message).slice(0, 20000), allowEdits: false, allowCommands: false });
-      dispatched = true;
+      kickoffPrompt = redact(message).slice(0, 20000);
+      if (connection && model && (connection.provider !== 'agy' || session.permissionMode === 'yolo')) {
+        startTurn(user.id, deviceId, session.id, { connectionId: connection.id, model,
+          ...(thinkingLevel ? { thinkingLevel } : {}), message: kickoffPrompt, allowEdits: false, allowCommands: false });
+        dispatched = true;
+      }
     }
   }
-  return { session: redact(sessionPublic(get('workspaceSessions', session.id) || session)), setup, dispatched };
+  return { session: redact(sessionPublic(get('workspaceSessions', session.id) || session)), setup, dispatched,
+    ...(kickoffPrompt && !dispatched ? { kickoffPrompt } : {}) };
 }

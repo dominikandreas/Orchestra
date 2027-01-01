@@ -1,9 +1,11 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Plus, GitPullRequest, FolderGit2, Bot, Zap, Rocket, Search, ArrowRight, Layers, MessageSquare, RotateCw, Settings2, Sparkles, SlidersHorizontal, Terminal } from 'lucide-react';
 import { NewConsoleModal } from './modals-console';
-import { api, ago, cx, GLOBAL_WORKSPACE_PROJECT_ID, type Item } from '../lib';
+import { launchProjectSetup } from '../project-setup-client';
+import { realProjectId, api, ago, cx, GLOBAL_WORKSPACE_PROJECT_ID, type Item } from '../lib';
 import { Status, Dot, Modal, useWorkspace } from '../ui';
 export function SearchCommandModal({
+ onNewProject,
  onClose,
  onNewConversation,
  onOpenWorkspaceSession,
@@ -14,6 +16,7 @@ export function SearchCommandModal({
  onNewConsole,
  onNewRepo
 }:{
+ onNewProject?:()=>void,
  onClose:()=>void,
  onNewConversation?:()=>void,
  onOpenWorkspaceSession?:(id:string,projectId:string)=>void,
@@ -24,7 +27,7 @@ export function SearchCommandModal({
  onNewConsole?:()=>void,
  onNewRepo:()=>void
 }){
- const {state,go,modal,close,theme,setTheme,canEdit,isAdmin}=useWorkspace();
+ const {project,refresh,notify,state,go,modal,close,theme,setTheme,canEdit,isAdmin}=useWorkspace();
  const [q,setQ]=useState('');
  const [results,setResults]=useState<{sessions:Item[],changes:Item[],workspaceSessions?:Item[]}|null>(null);
  const [loading,setLoading]=useState(false);
@@ -80,7 +83,15 @@ export function SearchCommandModal({
   ?results.changes
   :[...state.changes].sort((a:Item,b:Item)=>(b.updated||b.created).localeCompare(a.updated||a.created)).slice(0,4),[results,state.changes]);
 
+ const projectId=realProjectId(project);
  const commands=useMemo(()=>[
+  ...(isAdmin&&onNewProject?[{id:'new-project',label:'New project (Guided setup)',icon:Plus,action:()=>{onClose();onNewProject();}}]:[]),
+  ...(isAdmin&&projectId?[{id:'setup',label:'Open setup assistant',icon:Sparkles,action:()=>{
+   onClose();
+   void launchProjectSetup({api,projectId,stateConnections:state.connections,refresh,
+    onOpenSession:(id,project,query)=>go('chat',id,{project,...query})
+   }).catch(e=>notify(e.message,'bad'));
+  }}]:[]),
   ...(canEdit?[
    {id:'new-conversation',label:'New conversation',icon:MessageSquare,action:()=>{onClose();if(onNewConversation)onNewConversation();else go('chat');}},
    {id:'new-session',label:'New legacy session',icon:Plus,action:()=>{onClose();onNewSession();}},
@@ -100,7 +111,7 @@ export function SearchCommandModal({
   {id:'go-deployments',label:'Go to Deployments',icon:Rocket,action:()=>{onClose();go('deployments');}},
   ...(canEdit?[{id:'go-consoles',label:'Go to Consoles',icon:Terminal,action:()=>{onClose();go('consoles');}}]:[]),
   {id:'toggle-theme',label:`Switch to ${theme==='light'?'dark':'light'} theme`,icon:SlidersHorizontal,action:()=>{setTheme(theme==='light'?'dark':'light');onClose();}}
- ].filter(c=>!q.trim()||c.label.toLowerCase().includes(q.trim().toLowerCase())).slice(0,6),[canEdit,isAdmin,q,theme,onClose,onNewConversation,onNewSession,onNewAgent,onNewWorkflow,onNewDeployment,onNewConsole,onNewRepo,go,modal,close,setTheme]);
+ ].filter(c=>!q.trim()||c.label.toLowerCase().includes(q.trim().toLowerCase())).slice(0,8),[projectId,refresh,notify,state.connections,onNewProject,canEdit,isAdmin,q,theme,onClose,onNewConversation,onNewSession,onNewAgent,onNewWorkflow,onNewDeployment,onNewConsole,onNewRepo,go,modal,close,setTheme]);
 
  const flatActions=useMemo(()=>{
   const actions:Array<()=>void>=[];

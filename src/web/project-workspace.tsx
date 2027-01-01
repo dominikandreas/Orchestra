@@ -42,6 +42,8 @@ import {
   sortProjectsByActivity,
   sortWorkspaceSessions
 } from './activity';
+import type { ProjectSetupResponse } from '../shared/project-setup';
+import { launchProjectSetup } from './project-setup-client';
 import { agentTone } from './workspace/utils';
 import { Dot, Status, useWorkspace } from './ui';
 import { ProjectConversation } from './project-conversation';
@@ -73,7 +75,7 @@ export function ProjectWorkspace({
   onNewProject?: () => void;
   onConfigureRepo?: (repo: Item) => void;
   onOpenWorkspace?: (projectId: string, scopeId?: string) => void;
-  onOpenChat?: (sessionId: string, projectId: string) => void;
+  onOpenChat?: (sessionId: string, projectId: string, query?: Record<string, string>) => void;
 }) {
   const { state, project, setProject, go, isAdmin, canEdit, modal, close } = useWorkspace();
   const [drafts] = useState<Drafts>(restoreKnowledgeDrafts);
@@ -286,7 +288,7 @@ function SingleProjectWorkspace({
   onNewRepo?: () => void;
   onConfigureRepo?: (repo: Item) => void;
   onOpenWorkspace?: (projectId: string, scopeId?: string) => void;
-  onOpenChat?: (sessionId: string, projectId: string) => void;
+  onOpenChat?: (sessionId: string, projectId: string, query?: Record<string, string>) => void;
 }) {
   const { me, state, setProject, go, canEdit, isAdmin, modal, close, notify, refresh } = useWorkspace();
   const [activeTab, setActiveTab] = useState<ProjectTab>('overview');
@@ -303,6 +305,27 @@ function SingleProjectWorkspace({
   const [quickPrompt, setQuickPrompt] = useState('');
   const [quickScopeId, setQuickScopeId] = useState('');
   const [quickBusy, setQuickBusy] = useState(false);
+  const [setupState, setSetupState] = useState<ProjectSetupResponse>();
+  const [setupBusy, setSetupBusy] = useState(false);
+  const dismissalKey = 'orchestra.setupBannerDismissed.' + projectId;
+  const [dismissed, setDismissed] = useState(() => {
+    try { return !!sessionStorage.getItem(dismissalKey); } catch { return false; }
+  });
+  const readiness = setupState?.readiness;
+  const pending = readiness?.pendingProposalsCount || 0;
+  useEffect(() => {
+    let ticket = 0;
+    function load() {
+      const current = ++ticket;
+      api('/projects/' + encodeURIComponent(projectId) + '/setup')
+        .then(data => { if (current === ticket) setSetupState(data); })
+        .catch(() => {});
+    }
+    load();
+    const unsubscribe = onInvalidate(['projectSetups', 'repos', 'deployments', 'externalDeployments', 'workspaceSessions'], load);
+    return () => { ticket++; unsubscribe(); };
+  }, [projectId]);
+
   const loadTicket = useRef(0);
 
   const loadWorkspace = useCallback(async () => {
@@ -368,13 +391,25 @@ function SingleProjectWorkspace({
     go('chat', null, { project: projectId, ...(scopeId ? { scopeId } : {}) });
   };
 
+  async function openSetup() {
+    setSetupBusy(true);
+    try {
+      await launchProjectSetup({ api, projectId, stateConnections: state.connections, refresh,
+        onOpenSession: (id, _, query) => openSession(id, query) });
+    } catch (e) {
+      notify((e as Error).message, 'bad');
+    } finally {
+      setSetupBusy(false);
+    }
+  }
+
   const openSession = useCallback(
-    (sessionId: string) => {
+    (sessionId: string, query?: Record<string, string>) => {
       if (onOpenChat) {
-        onOpenChat(sessionId, projectId);
+        onOpenChat(sessionId, projectId, query);
         return;
       }
-      go('chat', sessionId, { project: projectId });
+      go('chat', sessionId, { project: projectId, ...query });
     },
     [onOpenChat, projectId, go]
   );
@@ -567,6 +602,10 @@ function SingleProjectWorkspace({
             </button>
           )}
           <PlannedChangeButton projectId={projectId} repos={projectRepos} />
+          {isAdmin && <button type="button" className="btn btn-sm" disabled={setupBusy} onClick={openSetup}>
+            <Sparkles size={13} /><span>Setup assistant</span>
+            {pending > 0 && <span className="setup-chip" title="Pending proposals">{pending}</span>}
+          </button>}
           {isAdmin && (
             <button
               type="button"
@@ -669,6 +708,22 @@ function SingleProjectWorkspace({
       {/* Tab 1: Overview (Work-First) */}
       {activeTab === 'overview' && (
         <div className="pw-overview-stack">
+          {isAdmin && readiness?.needsSetup && !dismissed && (
+            <aside className="pw-setup-banner" aria-label="Setup readiness">
+              <strong>Setup readiness</strong>
+              <span className="setup-chip">{readiness.configuredRepos}/{readiness.totalRepos} repos configured</span>
+              <span className="setup-chip">Knowledge: {readiness.hasKnowledge ? 'ready' : 'missing'}</span>
+              <span className="setup-chip">{pending} pending proposals</span>
+              <button className="btn btn-primary btn-sm" disabled={setupBusy} onClick={openSetup}>
+                {setupState?.setup?.activeSessionId ? 'Resume setup' : 'Open setup assistant'}
+              </button>
+              {readiness.totalRepos === 0 && onNewRepo && <button className="btn btn-sm" onClick={onNewRepo}>Connect repo</button>}
+              <button className="icon-btn" aria-label="Dismiss setup banner" onClick={() => {
+                setDismissed(true);
+                try { sessionStorage.setItem(dismissalKey, '1'); } catch { /* Storage unavailable */ }
+              }}>×</button>
+            </aside>
+          )}
           {/* Conditional Needs Attention */}
           {attentionItems.length > 0 && (
             <section className="pw-panel pw-attention-panel" aria-label="Needs attention">

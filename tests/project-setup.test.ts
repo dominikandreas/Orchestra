@@ -129,6 +129,9 @@ test('dismiss, apply and start preserve decisions, revision checks and manual on
 test('start creates and reuses a host setup session without requiring a model; prompt excludes subagents', async () => {
   const first = (await request(`${base}/start`, { goal: 'Run tests' })).json();
   assert.equal(first.dispatched, false);
+  assert.match(first.kickoffPrompt, /Run tests/);
+  assert.ok(first.kickoffPrompt.includes(repoId));
+  assert.match(first.kickoffPrompt, /ecosystems/);
   assert.equal(first.session.conversationScope, 'setup');
   assert.equal(first.session.mode, 'host');
   assert.equal(first.setup.goal, 'Run tests');
@@ -139,6 +142,20 @@ test('start creates and reuses a host setup session without requiring a model; p
   const ctx = { ...first.session, effectiveIdentity: '', allowCommands: false, allowEdits: false };
   assert.match(renderWorkspacePrompt(ctx).systemPrompt, /Debian\/bash-capable/);
   assert.doesNotMatch(renderWorkspacePrompt({ ...ctx, parentSessionId: 'child' }).systemPrompt, /Debian\/bash-capable/);
+});
+
+test('manual agy kickoff keeps the chosen model and redacted draft without enabling YOLO', async () => {
+  const agy = s.put('connections', { ownerId: owner.user.id, provider: 'agy', status: 'connected', projects: [project.id] });
+  const result = (await request(base + '/start', { forceNew: true, goal: secret,
+    connectionId: agy.id, model: 'fixture', thinkingLevel: 'high' })).json();
+  assert.equal(result.dispatched, false);
+  assert.ok(result.kickoffPrompt.includes('[REDACTED]'));
+  assert.ok(!result.kickoffPrompt.includes(secret));
+  const session = s.get('workspaceSessions', result.session.id)!;
+  assert.equal(session.connectionId, agy.id);
+  assert.equal(session.model, 'fixture');
+  assert.equal(session.thinkingLevel, 'high');
+  assert.equal(session.permissionMode, 'manual');
 });
 
 test('verification uses real temporary git branches and cleans up on success, failure and exceptions', async () => {

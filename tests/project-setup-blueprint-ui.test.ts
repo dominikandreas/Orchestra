@@ -107,7 +107,9 @@ test('inspector opens once from route or desktop setup scope; normal/mobile sess
         assert.ok(!ui.host.querySelector('#ws-panel-setup'));
       } else {
         assert.ok(!ui.host.querySelector('.ws-inspector'));
-        await ui.click('File memory');
+        const toggle = ui.host.querySelector<HTMLButtonElement>('[aria-label="Show inspector"]');
+        assert.ok(toggle, 'missing Show inspector toggle');
+        await act(async () => toggle.click());
         assert.ok(ui.host.querySelector('#ws-panel-memory'));
         assert.equal(!!ui.host.querySelector('#ws-tab-setup'), scope !== 'global');
         assert.ok(!ui.calls.some(c => c.path.endsWith('/setup')));

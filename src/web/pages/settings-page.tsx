@@ -1,3 +1,4 @@
+import { McpTokensPanel } from './mcp-tokens-panel';
 import { ProviderUsagePanel } from '../usage/ProviderUsagePanel';
 import React from 'react';
 import { useState, useEffect, useMemo, useRef } from 'react';
@@ -238,6 +239,7 @@ export function SettingsPage({initialTab,onTriggerReload,reloading}:{initialTab?
   if(candidate==='deployment-previews'&&isAdmin)return 'deployment-previews';
   if(candidate==='fallback-models'&&isAdmin)return 'fallback-models';
   if(candidate==='approvals'&&isAdmin)return 'approvals';
+  if(candidate==='mcp'&&me.role!=='viewer')return 'mcp';
   if(candidate==='usage'||candidate==='access'||candidate==='devices'||candidate==='connections')return candidate;
   return null;
  };
@@ -479,6 +481,7 @@ export function SettingsPage({initialTab,onTriggerReload,reloading}:{initialTab?
       {id:'usage',label:'Usage'},
       {id:'access',label:'Members'},
       {id:'devices',label:'Devices'},
+      ...(me.role!=='viewer'?[{id:'mcp',label:'Orchestra MCP'}]:[]),
       ...(isAdmin?[
        {id:'approvals',label:'Approvals',count:pendingApprovalsCount},
        {id:'fallback-models',label:'Fallback Models'},
@@ -489,6 +492,7 @@ export function SettingsPage({initialTab,onTriggerReload,reloading}:{initialTab?
     />
    </PageHeader>
 
+   {tab==='mcp'&&me.role!=='viewer'&&<McpTokensPanel key={me.id}/>}
    {tab==='usage'&&<ProviderUsagePanel/>}
    {tab==='connections'&&(
     <div className="stack-md">

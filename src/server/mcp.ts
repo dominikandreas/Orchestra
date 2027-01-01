@@ -1,3 +1,4 @@
+import { orchestraToolNames } from './orchestra-mcp-registry.js';
 import { McpClient, McpTimeoutError, StdioTransport, StreamableHttpTransport, toLlmContent, type Tool } from '@earendil-works/pi-mcp';
 import { Type } from 'typebox';
 import { mkdirSync } from 'node:fs';
@@ -12,21 +13,7 @@ const RESERVED_BUILTIN_TOOL_NAMES = [
   // Worker tools
   'workspace', 'host_terminal', 'submit_review', 'propose_resource', 'propose_workflow',
   'propose_deployment_connection', 'use_skill', 'choose_next_stage',
-  // Workspace runtime tools
-  'list_files', 'read_file', 'write_file', 'read_memory', 'update_memory',
-  'spawn_agent', 'message_session', 'session_tree',
-  // Project & workspace management tools
-  'project_state', 'workspace_state', 'project_knowledge', 'save_project_knowledge',
-  'project_metrics', 'workspace_metrics', 'list_sessions', 'inspect_session',
-  'project_knowledge_history', 'project_knowledge_revision', 'inspect_change', 'inspect_record',
-  'list_skills', 'create_skill', 'deactivate_skill', 'plan_change',
-  'start_change_pipeline', 'stop_change_pipeline', 'start_job', 'steer_job',
-  'create_change', 'refresh_change', 'merge_change', 'close_change', 'delete_change',
-  'create_project', 'import_repo', 'update_repo_settings', 'get_project_setup', 'propose_project_setup',
-  'list_deployments', 'deploy_app', 'redeploy_app', 'stop_deployment', 'deployment_logs',
-  'external_deploy_action', 'create_external_deployment', 'revise_external_deployment', 'request_admin_action', 'draft_pi_extension',
-  'self_status', 'sync_self_sources', 'prepare_release', 'verify_docker_tests',
-  'request_deploy_approval', 'request_rollback'
+  ...orchestraToolNames
 ] as const;
 
 function buildStdioEnv(serverEnv?: Record<string, string>): Record<string, string> {

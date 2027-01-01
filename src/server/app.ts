@@ -1,3 +1,4 @@
+import { registerMcpRoutes } from './routes/mcp.js';
 import Fastify, { type FastifyReply } from 'fastify';
 import { tlsCertPath, tlsKeyPath } from './env.js';
 import fastifyStatic from '@fastify/static';
@@ -115,7 +116,7 @@ export async function createApp() {
 
   const authenticate = async (req: any, reply: FastifyReply) => {
     const route = req.routeOptions?.url || req.url.split('?')[0];
-    if (!route.startsWith('/api/') || ['/api/health', '/api/setup', '/api/redeem'].includes(route)) return;
+    if (!route.startsWith('/api/') || ['/api/health', '/api/setup', '/api/redeem', '/api/mcp'].includes(route)) return;
     const auth = req.headers.authorization;
     const bearer = typeof auth === 'string' && /^Bearer\s+/i.test(auth) ? auth.replace(/^Bearer\s+/i, '').trim() : undefined;
     const raw = bearer;
@@ -144,6 +145,7 @@ export async function createApp() {
 
   registerCoreRoutes(app, ctx);
   registerAccessRoutes(app, ctx);
+  registerMcpRoutes(app, ctx);
   registerProjectRoutes(app, ctx);
   registerRepoRoutes(app, ctx);
   registerProjectSetupRoutes(app, ctx);

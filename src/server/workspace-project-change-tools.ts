@@ -1,3 +1,4 @@
+import { jobActionRequiresAdmin } from './job-action-policy.js';
 import { prepareRoutingPlan, workerCatalog, workerChoiceSchema, workerRole, workerSettings } from './worker-routing.js';
 import { Type } from 'typebox';
 import { z } from 'zod';
@@ -386,7 +387,9 @@ export function createProjectChangeTools(rt: ProjectToolRuntime) {
         text: Type.Optional(Type.String())
       }),
       (a) => {
-        resolveScopedJob(a.jobId);
+        const job = resolveScopedJob(a.jobId);
+        const { user } = guardFn();
+        if (!admin(user) && jobActionRequiresAdmin(job, user)) throw Error('Administrator access required for this job');
         if (!['steer', 'followup', 'cancel'].includes(a.action)) throw Error('Invalid job action');
         if (a.action !== 'cancel' && !a.text?.trim()) throw Error('A steering message is required');
         signalJob(a.jobId, a.action, a.text);
@@ -402,7 +405,7 @@ export function createProjectChangeTools(rt: ProjectToolRuntime) {
         userId: turn.authorId,
         deviceId: turn.deviceId,
         changeId: session.changeId,
-        isAdmin: initialIsAdmin
+        isAdmin: initialIsAdmin && !rt.projectBound
       },
       selection,
       () => guardFn().user,

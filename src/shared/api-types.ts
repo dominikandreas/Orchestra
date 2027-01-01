@@ -207,6 +207,7 @@ export interface ApiWorkflow extends ApiRow {
 }
 
 export interface ApiAgent extends ApiRow {
+  capabilityProfile?: import('./capability-profile.js').CapabilityProfile;
   name?: string;
   projectId?: string;
   repoId?: string;

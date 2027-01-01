@@ -4,6 +4,7 @@ import { DEFAULT_TERMINAL_OUTPUT_LIMIT, truncateText } from './agent-context.js'
 import { scoped, resolveScope } from './workspace-data.js';
 
 export type ProjectAssistantToolContext = {
+  projectBound?: boolean;
   turn: Row;
   session: Row;
   mapping: Awaited<ReturnType<typeof resolveScope>>;
@@ -175,6 +176,7 @@ export function createProjectToolRuntime(ctx: ProjectAssistantToolContext) {
   };
 
   return {
+    projectBound: ctx.projectBound,
     turn,
     session,
     mapping,

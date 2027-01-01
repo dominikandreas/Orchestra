@@ -1,9 +1,9 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { existsSync, unlinkSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { redact } from './store.js';
 
 export interface AgyToolSpec {
@@ -34,6 +34,75 @@ export interface AgyTurnBridge {
 const MAX_RULES_BYTES = 20_000;
 const MAX_BRIDGE_BODY_BYTES = 1024 * 1024;
 const runtimeBridges = new WeakMap<object, AgyTurnBridge>();
+
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+const MAX_TURN_IMAGE_BYTES = 60 * 1024 * 1024;
+const MAX_TURN_IMAGES = 24;
+const imageExtensions = new Map([
+  ['image/png', 'png'], ['image/jpeg', 'jpg'], ['image/jpg', 'jpg'], ['image/webp', 'webp'],
+  ['image/gif', 'gif'], ['image/heic', 'heic'], ['image/heif', 'heif'],
+]);
+
+function decodeImage(data: unknown) {
+  if (typeof data !== 'string' || data.length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4 + 128) return;
+  const encoded = data.replace(/^data:[^;,]+;base64,/i, '');
+  if (!encoded || encoded.length % 4 === 1 || /[^A-Za-z0-9+/=]/.test(encoded)) return;
+  if (encoded.includes('=') && encoded.length % 4) return;
+  // Buffer accepts truncated and malformed inputs; require a canonical round trip.
+  const bytes = Buffer.from(encoded, 'base64');
+  if (!bytes.length || bytes.length > MAX_IMAGE_BYTES) return;
+  if (bytes.toString('base64') !== encoded.padEnd(Math.ceil(encoded.length / 4) * 4, '=')) return;
+  return bytes;
+}
+
+/** Only the CLI-facing copy may contain ephemeral bridge paths. */
+export function materializeAgyContextImages<T extends { messages?: any[] }>(context: T, bridgeDir: string): T {
+  if (!Array.isArray(context?.messages)) return context;
+  const dir = resolve(bridgeDir, 'attachments');
+  let messages: any[] | undefined;
+  let files: Set<string> | undefined;
+  let total = 0;
+  for (let i = context.messages.length - 1; i >= 0; i--) {
+    const message = context.messages[i];
+    if (!Array.isArray(message?.content)) continue;
+    const notes = new Map<string, { type: 'text'; text: string }>();
+    for (const block of message.content) {
+      if (block?.type !== 'image') continue;
+      const bytes = decodeImage(block.data);
+      if (!bytes) continue;
+      const ext = imageExtensions.get(block.mimeType) ?? 'png';
+      const hash = createHash('sha256').update(bytes).digest('hex');
+      const path = join(dir, `image-${hash}.${ext}`);
+      if (notes.has(path)) continue;
+      // Account for files from earlier stream calls in this same turn.
+      if (!files) {
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+        if (!lstatSync(dir).isDirectory()) throw Error('Invalid Agy attachments directory');
+        files = new Set();
+        for (const name of readdirSync(dir)) {
+          const existing = join(dir, name);
+          const stat = lstatSync(existing);
+          if (!stat.isFile()) continue;
+          files.add(existing);
+          total += stat.size;
+        }
+      }
+      if (!files.has(path)) {
+        if (files.size >= MAX_TURN_IMAGES || total + bytes.length > MAX_TURN_IMAGE_BYTES) continue;
+        writeFileSync(path, bytes, { mode: 0o600, flag: 'wx' });
+        files.add(path);
+        total += bytes.length;
+      }
+      if (message.content.some((b: any) => b?.type === 'text' && typeof b.text === 'string' && b.text.includes(path))) continue;
+      notes.set(path, { type: 'text', text: `[Attached image ${notes.size + 1}: ${path} — use read_file on this path to inspect it]` });
+    }
+    if (notes.size) {
+      messages ??= context.messages.slice();
+      messages[i] = { ...message, content: [...message.content, ...notes.values()] };
+    }
+  }
+  return messages ? { ...context, messages } : context;
+}
 
 export function attachAgyBridge(mr: object, bridge: AgyTurnBridge) {
   runtimeBridges.set(mr, bridge);

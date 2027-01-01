@@ -1,7 +1,7 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { all, del, deleteEventsForJob, get, put, dataDir, type Row } from './store.js';
+import { transaction, all, del, deleteEventsForJob, get, put, dataDir, type Row } from './store.js';
 import { detachWorktreesOnBranch, git, locked, worktreeBranchName } from './git.js';
 import { removeConsole } from './consoles.js';
 import { removeDeployment } from './deployments.js';
@@ -274,7 +274,18 @@ export async function deleteRepoCascade(repo: Row): Promise<void> {
     rm(join(dataDir, 'bun-cache', cacheKey), { recursive: true, force: true }).catch(() => {}),
     rm(join(dataDir, 'npm-cache', cacheKey), { recursive: true, force: true }).catch(() => {})
   ]);
-  del('repos', repo.id);
+  transaction(() => {
+    const setup = get('projectSetups', repo.projectId);
+    if (setup) {
+      delete setup.repos[repo.id];
+      for (const map of [setup.verifications, setup.externalDeployments]) {
+        for (const key of Object.keys(map)) if (map[key].repoId === repo.id) delete map[key];
+      }
+      setup.followUps = setup.followUps.filter((p: { repoId?: string }) => p.repoId !== repo.id);
+      put('projectSetups', setup);
+    }
+    del('repos', repo.id);
+  });
 }
 
 /** Delete an empty project (after repos have been deleted) and clean all remaining project state and metadata directories. */
@@ -374,5 +385,6 @@ export async function deleteProjectCascade(project: Row): Promise<void> {
     if (existsSync(metaDir)) await rm(metaDir, { recursive: true, force: true }).catch(() => {});
   }
   await rm(memoryRoot(project.id), { recursive: true, force: true }).catch(() => {});
+  del('projectSetups', project.id);
   del('projects', project.id);
 }

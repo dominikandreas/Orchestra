@@ -20,6 +20,7 @@ import { registerJobRoutes } from './routes/jobs.js';
 import { registerProjectRoutes } from './routes/projects.js';
 import { registerProviderRoutes } from './routes/providers.js';
 import { registerRepoRoutes } from './routes/repos.js';
+import { registerProjectSetupRoutes } from './routes/setup.js';
 import { registerSelfRoutes } from './routes/self.js';
 import { registerSettingsRoutes } from './routes/settings.js';
 import { findDeviceByHash, get, hash, redact } from './store.js';
@@ -145,6 +146,7 @@ export async function createApp() {
   registerAccessRoutes(app, ctx);
   registerProjectRoutes(app, ctx);
   registerRepoRoutes(app, ctx);
+  registerProjectSetupRoutes(app, ctx);
   registerChangeRoutes(app, ctx);
   registerJobRoutes(app, ctx);
   registerProviderRoutes(app, ctx);

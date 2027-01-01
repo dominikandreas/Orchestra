@@ -1,3 +1,4 @@
+import { knowledgePathSchema } from '../shared/project-setup.js';
 import { mkdir, writeFile, rm,rename } from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -8,7 +9,7 @@ import { commitId, gitOutput } from './git-process.js';
 
 export type ProjectMetadata={name:string;description:string;knowledge:string;files?:Record<string,string>};
 function knowledgePath(path:string){
- if(typeof path!=='string'||!path||path.length>240||path.includes('\\')||path.startsWith('/')||path.split('/').some(s=>!s||s==='.'||s==='..'||s.toLowerCase()==='.git')||/[\x00-\x1f\x7f]/.test(path))throw Object.assign(Error('Invalid knowledge path'), { statusCode: 400 });
+ if(!knowledgePathSchema.safeParse(path).success)throw Object.assign(Error('Invalid knowledge path'), { statusCode: 400 });
  return path;
 }
 export const MAX_PROJECT_METADATA_BYTES=256*1024;

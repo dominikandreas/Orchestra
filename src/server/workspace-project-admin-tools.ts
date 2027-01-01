@@ -1,3 +1,5 @@
+import { proposeProjectSetupSchema } from '../shared/project-setup.js';
+import { getProjectSetupState, proposeProjectSetup } from './project-setup.js';
 import { Type } from 'typebox';
 import { z } from 'zod';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -71,7 +73,22 @@ export function createProjectAdminTools(rt: ProjectToolRuntime) {
     requireSelfAdmin
   } = rt;
 
+  const setupProject = (id?: string) => {
+    if (id === '__global__') throw Error('Setup requires a real project');
+    return rt.resolveKnowledgeProject(id);
+  };
   const tools = [
+    wrapTool('get_project_setup', 'Read project setup readiness, settings, proposals and verification (admin only; specify projectId in global sessions).',
+      zodToTypeBox(proposeProjectSetupSchema.pick({ projectId: true })), raw => {
+        requireAdminActor('reading project setup');
+        return getProjectSetupState(setupProject(proposeProjectSetupSchema.pick({ projectId: true }).parse(raw || {}).projectId));
+      }),
+    wrapTool('propose_project_setup', 'Stage setup suggestions for review without applying changes (admin only). Include file:line evidence.',
+      zodToTypeBox(proposeProjectSetupSchema), raw => {
+        const user = requireAdminActor('proposing project setup');
+        const input = proposeProjectSetupSchema.parse(raw);
+        return proposeProjectSetup(setupProject(input.projectId), input, { actorUserId: user.id, sessionId: session.id, turnId: turn.id });
+      }),
     wrapTool(
       'create_project',
       'Create a project with initialized knowledge (admin only). Returns the project including its id.',

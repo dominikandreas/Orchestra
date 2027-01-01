@@ -96,6 +96,7 @@ export function createSession(
   projectId: string,
   input: {
     title?: string;
+    conversationScope?: 'project' | 'change' | 'setup';
     scopeId?: string;
     agentId?: string;
     mode?: string;
@@ -163,6 +164,7 @@ export function createSession(
     agentName: agent?.name || (agentId === parent?.agentId ? parent?.agentName : undefined) || 'Orchestra',
     identity: agent?.instructions || (agentId === parent?.agentId ? parent?.identity : undefined) || defaultIdentity,
     title: input.title || 'New conversation',
+    conversationScope: input.conversationScope,
     mode,
     permissionMode,
     parentSessionId: parent?.id,

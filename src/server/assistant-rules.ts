@@ -1,9 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-export type AssistantRuleKind = 'project-assistant' | 'workspace-subagent' | 'job-worker';
+export type AssistantRuleKind = 'project-setup' | 'project-assistant' | 'workspace-subagent' | 'job-worker';
 
 const RULE_FILES: Record<AssistantRuleKind, string> = {
+  'project-setup': fileURLToPath(new URL('./rules/project-setup.AGENTS.md', import.meta.url)),
   'project-assistant': fileURLToPath(new URL('./rules/project-assistant.AGENTS.md', import.meta.url)),
   'workspace-subagent': fileURLToPath(new URL('./rules/workspace-subagent.AGENTS.md', import.meta.url)),
   'job-worker': fileURLToPath(new URL('./rules/job-worker.AGENTS.md', import.meta.url)),
@@ -56,7 +57,9 @@ export function renderWorkspacePrompt(ctx: WorkspacePromptContext): {
 } {
   const isSubagent = Boolean(ctx.parentSessionId);
   const kind: AssistantRuleKind = isSubagent ? 'workspace-subagent' : 'project-assistant';
-  const rulesMarkdown = loadRuleTemplate(kind);
+  const rulesMarkdown = !isSubagent && ctx.conversationScope === 'setup'
+    ? [loadRuleTemplate(kind), loadRuleTemplate('project-setup')].join('\n\n')
+    : loadRuleTemplate(kind);
 
   const metaLines = [
     `Agent: ${ctx.agentName}`,
@@ -120,7 +123,7 @@ export function renderWorkspaceAgyGuidance(options: {
         '- Workspace child subagents (non-repo/local): `spawn_agent` / `check_subagents` / `watch_jobs`.',
         '- Merging: `refresh_change` + `merge_change` (or `close_change`).',
         '- Skills, knowledge & records: `list_skills` / `use_skill` / `create_skill` / `deactivate_skill`, `workspace_state`, `inspect_record`, `project_knowledge_history` / `project_knowledge_revision`, `delete_change`.',
-        '- Redeployment & admin proposals: `list_deployments`, `deploy_app`, `redeploy_app`, `stop_deployment`, `deployment_logs`, `external_deploy_action` (and for admins `create_project`, `import_repo`, `create_external_deployment`, `revise_external_deployment`, `update_repo_settings`, `request_admin_action`, `draft_pi_extension`, `self_status` / `sync_self_sources` / `prepare_release` / `request_deploy_approval`).',
+        '- Redeployment & admin proposals: `list_deployments`, `deploy_app`, `redeploy_app`, `stop_deployment`, `deployment_logs`, `external_deploy_action` (and for admins `get_project_setup`, `propose_project_setup`, `create_project`, `import_repo`, `create_external_deployment`, `revise_external_deployment`, `update_repo_settings`, `request_admin_action`, `draft_pi_extension`, `self_status` / `sync_self_sources` / `prepare_release` / `request_deploy_approval`).',
         '- Never query `.data/relay.sqlite` or claim background work finished without inspecting it via tools.'
       ];
 

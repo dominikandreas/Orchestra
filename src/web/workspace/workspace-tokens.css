@@ -11,7 +11,7 @@
   --ws-surface: #131722;
   --ws-surface-2: #181d2b;
   --ws-surface-hover: #1d2435;
-  --ws-user-bg: rgba(94, 106, 210, 0.11);
+  --ws-user-bg: rgba(94, 106, 210, 0.15);
   --ws-user-line: rgba(116, 130, 245, 0.28);
   --ws-code-bg: #0b0e15;
   --ws-code-head: #111622;
@@ -48,7 +48,7 @@
   --ws-surface: #ffffff;
   --ws-surface-2: #f4f6fa;
   --ws-surface-hover: #ebeff6;
-  --ws-user-bg: rgba(79, 91, 213, 0.065);
+  --ws-user-bg: rgba(79, 91, 213, 0.09);
   --ws-user-line: rgba(79, 91, 213, 0.22);
   --ws-code-bg: #f6f8fb;
   --ws-code-head: #edf1f7;

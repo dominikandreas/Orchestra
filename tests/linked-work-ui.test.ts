@@ -99,7 +99,7 @@ test('normalizeLinkedWork prioritizes active, then attention, then recent by tim
   assert.equal(filterLinkedWorkItems(items, 'releases', 'deadbeef').length, 1);
 });
 
-test('ChatWorkspace linked work bar stays compact with 36 items, prioritizes active, expands into bounded drawer with filters & search', async () => {
+test('ChatWorkspace linked work pill stays compact with 36 items, prioritizes active, expands into bounded drawer with filters & search', async () => {
   const env = createJsdomEnv({ url: 'http://localhost/chat/sess-1?project=p1' });
   const { dom } = env;
   const { createRoot } = await import('react-dom/client');
@@ -163,45 +163,30 @@ test('ChatWorkspace linked work bar stays compact with 36 items, prioritizes act
       root.render(React.createElement(ChatWorkspace, props));
     });
 
-    const bar = host.querySelector('[aria-label="Linked background work"]')!;
-    assert.ok(bar, 'Expected linked background work bar');
-    assert.match(bar.textContent!, /36/);
-    assert.match(bar.textContent!, /4 active/);
-    assert.match(bar.textContent!, /4 attention/);
-
-    // Compact initial state: drawer closed, bounded preview chips <= 6
-    assert.equal(host.querySelector('#ws-linked-drawer'), null);
-    const previewChips = [...bar.querySelectorAll('.ws-linked-chips .ws-linked-chip')] as HTMLButtonElement[];
-    assert.equal(previewChips.length, 6);
-
-    // Active items appear first in preview
-    const previewStatuses = previewChips.map((c) => c.querySelector('.ws-status-chip')?.textContent?.trim());
-    assert.deepEqual(previewStatuses.slice(0, 4), ['queued', 'running', 'running', 'building']);
-    assert.ok(previewStatuses.slice(4).every((s) => ['failed', 'blocked', 'error'].includes(s || '')));
-
-    // Truncated title span & tooltip
-    const firstChip = previewChips[0];
-    assert.ok(firstChip.querySelector('.ws-linked-chip-title'));
-    assert.ok((firstChip.getAttribute('title') || '').length > 0);
-
-    // Toggle expand
-    const toggle = bar.querySelector('button.ws-linked-toggle') as HTMLButtonElement;
-    assert.ok(toggle);
-    assert.equal(toggle.getAttribute('aria-expanded'), 'false');
-    assert.match(toggle.textContent!, /Show all \(36\)/);
-
-    await act(async () => { toggle.click(); });
-    assert.equal(toggle.getAttribute('aria-expanded'), 'true');
-    assert.match(toggle.textContent!, /Collapse/);
-
-    const drawer = host.querySelector('#ws-linked-drawer')!;
-    assert.ok(drawer, 'Expected expanded linked drawer');
-    assert.equal(drawer.querySelectorAll('.ws-linked-drawer-item').length, 36);
+    const toggle = host.querySelector<HTMLButtonElement>('.ws-session-header .ws-linked-pill')!;
+    const panel = '[aria-label="Linked background work"]';
+    assert.equal(toggle.textContent, '36');
+    assert.match(toggle.title, /4 active/);
+    assert.match(toggle.title, /4 attention/);
+    assert.ok(toggle.querySelector('.attention'));
+    const reopen = async () => {
+      assert.equal(host.querySelector(panel), null);
+      assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+      await act(async () => toggle.click());
+      assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+      return host.querySelector(panel)!;
+    };
+    let drawer = await reopen();
+    const rows = [...drawer.querySelectorAll('.ws-linked-drawer-item')];
+    assert.equal(rows.length, 36);
+    const statuses = rows.map(row => row.querySelector('.ws-status-chip')?.textContent?.trim());
+    assert.deepEqual(statuses.slice(0, 4), ['queued', 'running', 'running', 'building']);
+    assert.ok(statuses.slice(4, 8).every(s => ['failed', 'blocked', 'error'].includes(s || '')));
+    assert.ok(rows[0].getAttribute('title'));
 
     // Filter pills
-    const filterGroup = drawer.querySelector('[aria-label="Filter linked work"]')!;
     const filterBtn = (label: string) =>
-      [...filterGroup.querySelectorAll('button')].find((b) => b.textContent?.startsWith(label)) as HTMLButtonElement;
+      [...drawer.querySelector('[aria-label="Filter linked work"]')!.querySelectorAll('button')].find((b) => b.textContent?.startsWith(label)) as HTMLButtonElement;
 
     await act(async () => { filterBtn('Active').click(); });
     assert.equal(drawer.querySelectorAll('.ws-linked-drawer-item').length, 4);
@@ -223,8 +208,10 @@ test('ChatWorkspace linked work bar stays compact with 36 items, prioritizes act
     await act(async () => { releaseRows[0].click(); });
     assert.ok(opened.includes('settings'));
 
-    // Empty filter state + Reset filters
-    await act(async () => { setControlValue(dom, searchInput, 'no-such-item-xyz'); });
+    // Navigation closes the panel. On reopening, search and filter persist.
+    drawer = await reopen();
+    assert.equal(drawer.querySelectorAll('.ws-linked-drawer-item').length, 1);
+    await act(async () => { setControlValue(dom, drawer.querySelector<HTMLInputElement>('input[aria-label="Search linked work"]')!, 'no-such-item-xyz'); });
     assert.match(drawer.textContent!, /No linked work matches/);
     const resetBtn = [...drawer.querySelectorAll('button')].find((b) => b.textContent === 'Reset filters') as HTMLButtonElement;
     await act(async () => { resetBtn.click(); });
@@ -236,17 +223,15 @@ test('ChatWorkspace linked work bar stays compact with 36 items, prioritizes act
     await act(async () => { pipeRow.click(); });
     assert.ok(opened.some((o) => o.startsWith('change:')));
 
+    drawer = await reopen();
     await act(async () => { filterBtn('Jobs').click(); });
     const jobRow = drawer.querySelector('.ws-linked-drawer-item') as HTMLButtonElement;
     await act(async () => { jobRow.click(); });
     assert.ok(opened.some((o) => o.startsWith('job:')));
 
-    // Collapse drawer
-    await act(async () => { toggle.click(); });
-    assert.equal(host.querySelector('#ws-linked-drawer'), null);
-
-    // Quick link opens ContextInspector Activity tab with bounded Linked work + Turns
-    const inspectBtn = bar.querySelector('button[aria-label="Inspect in Activity"]') as HTMLButtonElement;
+    drawer = await reopen();
+    const inspectBtn = drawer.querySelector<HTMLButtonElement>('.ws-linked-inspector-btn')!;
+    assert.match(inspectBtn.textContent!, /Open in Activity/);
     await act(async () => { inspectBtn.click(); });
     const inspectorLinked = host.querySelector('[aria-label="Inspector linked work"]')!;
     assert.ok(inspectorLinked, 'Expected ContextInspector Linked work section');
@@ -261,11 +246,12 @@ test('ChatWorkspace linked work bar stays compact with 36 items, prioritizes act
     assert.ok(inspectorLinked.querySelector('.ws-inspector-linked-list'));
 
     // Switching sessions resets expanded drawer state
+    await reopen();
     await act(async () => {
       root.render(React.createElement(ChatWorkspace, { ...props, sessionId: 'sess-2' }));
     });
-    assert.equal(host.querySelector('#ws-linked-drawer'), null);
-    assert.equal(host.querySelector('[aria-label="Linked background work"] button.ws-linked-toggle'), null);
+    assert.equal(host.querySelector(panel), null);
+    assert.equal(host.querySelector('.ws-linked-pill')!.textContent, '1');
   } finally {
     await act(async () => root.unmount());
     env.close();
@@ -395,11 +381,9 @@ test('CSS layout rules strictly bound linked drawers and protect transcript shel
   const convCss = fs.readFileSync('src/web/project-conversation.css', 'utf8');
   const pwCss = fs.readFileSync('src/web/project-workspace.css', 'utf8');
 
-  assert.match(wsCss, /\.ws-linked-chips\s*\{[^}]*flex-wrap:\s*nowrap/);
-  assert.match(wsCss, /\.ws-linked-drawer\s*\{[^}]*max-height:\s*min\(240px,\s*32vh\);[^}]*overflow-y:\s*auto/);
+  assert.match(wsCss, /\.ws-floating\s*\{[^}]*position:\s*absolute;[^}]*max-height:\s*min\(60dvh,\s*560px\);[^}]*overflow:\s*auto/);
   assert.match(wsCss, /\.ws-transcript-shell\s*\{[^}]*min-height:\s*160px/);
-  assert.match(wsCss, /@media\s*\(max-height:\s*640px\)[\s\S]*\.ws-linked-drawer\s*\{[^}]*max-height:\s*min\(160px,\s*26vh\)/);
-  assert.match(wsCss, /@media\s*\(max-width:\s*820px\)[\s\S]*\.ws-linked-drawer\s*\{[^}]*max-height:\s*min\(200px,\s*30vh\)/);
+  assert.match(wsCss, /@media\s*\(max-width:\s*820px\)[\s\S]*\.ws-linked-panel\s*\{[^}]*max-height:\s*55dvh/);
   assert.match(wsCss, /\.ws-inspector-linked-list\s*\{[^}]*max-height:\s*280px;[^}]*overflow-y:\s*auto/);
   assert.match(convCss, /\.conversation-jobs-list\{[^}]*max-height:180px;overflow-y:auto/);
   assert.match(pwCss, /\.pw-coordinator \.conversation-jobs\{[^}]*flex-direction:column/);

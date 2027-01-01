@@ -119,7 +119,8 @@ function ThinkingCardBase({ text, isLive }: { text: string; isLive: boolean }) {
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const atBottomRef = useRef(true);
-  const isOpen = userOpen !== null ? userOpen : isLive;
+  const isOpen = userOpen ?? isLive;
+  useEffect(() => { setUserOpen(null); }, [isLive]);
 
   useEffect(() => {
     if (isLive && isOpen && bodyRef.current && atBottomRef.current) {
@@ -144,10 +145,6 @@ function ThinkingCardBase({ text, isLive }: { text: string; isLive: boolean }) {
           <ChevronRight size={13} className="ws-thinking-chevron" aria-hidden="true" />
           <Brain size={13} className={cx('ws-thinking-icon', isLive && 'pulse-icon')} aria-hidden="true" />
           <span className="ws-thinking-title">{isLive ? 'Reasoning…' : 'Reasoning'}</span>
-          <span className="ws-thinking-meta">
-            {isLive && <span className="ws-live-dot" aria-hidden="true" />}
-            <span>{text.length.toLocaleString()} chars</span>
-          </span>
         </summary>
         <div
           ref={bodyRef}
@@ -168,15 +165,41 @@ function ThinkingCardBase({ text, isLive }: { text: string; isLive: boolean }) {
   );
 }
 
+export function summarizeTools(calls: PairedToolCall[]) {
+  const counts = { command: 0, read: 0, edit: 0, memory: 0, other: 0 };
+  for (const call of calls) {
+    const name = call.name.toLowerCase();
+    if (name.includes('memory')) counts.memory++;
+    else if (/bash|command|shell|exec/.test(name)) counts.command++;
+    else if (/edit|write|patch/.test(name)) counts.edit++;
+    else if (/read|search|list|grep|find|glob|^ls$/.test(name)) counts.read++;
+    else counts.other++;
+  }
+  if (calls.length === 1) {
+    const {name, target} = calls[0];
+    if (counts.command) return 'Ran ' + name;
+    if (target && counts.read) return 'Read ' + target;
+    if (target && counts.edit) return 'Edited ' + target;
+    if (counts.other) return 'Used ' + name;
+  }
+  const parts: string[] = [];
+  function add(n: number, verb: string, noun: string) {
+    if (n) parts.push(verb + ' ' + n + ' ' + noun + (n === 1 ? '' : 's'));
+  }
+  add(counts.command, 'ran', 'command');
+  add(counts.read, 'read', 'file');
+  add(counts.edit, 'edited', 'file');
+  add(counts.memory, 'used', 'memory tool');
+  add(counts.other, 'used', parts.length ? 'other tool' : 'tool');
+  const summary = new Intl.ListFormat('en').format(parts);
+  return summary.charAt(0).toUpperCase() + summary.slice(1);
+}
+
 function ToolGroupCardBase({ calls }: { calls: PairedToolCall[] }) {
   const hasRunning = calls.some((c) => c.status === 'running');
   const hasFailed = calls.some((c) => c.status === 'failed');
-  const [expanded, setExpanded] = useState(() => hasRunning || hasFailed || calls.length <= 4);
-  const uniqueNames = [...new Set(calls.map((c) => c.name))];
-  const summaryNames =
-    uniqueNames.length <= 3
-      ? uniqueNames.join(', ')
-      : `${uniqueNames.slice(0, 3).join(', ')} +${uniqueNames.length - 3}`;
+  const [expanded, setExpanded] = useState(hasFailed);
+  useEffect(() => { if (hasFailed) setExpanded(true); }, [hasFailed]);
 
   return (
     <article
@@ -203,9 +226,8 @@ function ToolGroupCardBase({ calls }: { calls: PairedToolCall[] }) {
           <span className="ws-tool-group-title">
             {hasRunning
               ? `Running ${calls.find((c) => c.status === 'running')?.name || 'tool'}…`
-              : `${calls.length} ${calls.length === 1 ? 'tool call' : 'tool calls'}`}
+              : hasFailed ? 'Tool failed · ' + summarizeTools(calls) : summarizeTools(calls)}
           </span>
-          <span className="ws-tool-group-names">{summaryNames}</span>
           <ChevronRight size={14} className="ws-group-chevron" aria-hidden="true" />
         </summary>
         <div className="ws-tool-group-list">

@@ -28,12 +28,16 @@ test('workspace reload renders persistent attributed tree/output, memory, mode w
  const button=(text:string)=>[...host.querySelectorAll('button')].find(b=>b.textContent?.includes(text));
  try{
   await act(async()=>{root.render(React.createElement(ChatWorkspace,props));});
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Chat settings"]')!.click());
   assert.match(host.textContent!,/Resumed output/);assert.match(host.textContent!,/Ada/);assert.match(host.textContent!,/Host mode is not an OS sandbox/);assert.match(host.textContent!,/Docker unavailable; no host fallback/);assert.equal(host.querySelector('script'),null);assert.ok(host.textContent!.includes('<script>unsafe()</script>'));
   await act(async()=>{button('Return to parent')!.click();});assert.equal(navigated.at(-1),'parent');
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Chat settings"]')!.click());
   await act(async()=>{button('File memory')!.click();});assert.equal((host.querySelector('[aria-label="Memory content"]') as HTMLTextAreaElement).value,'Durable decision');
   await act(async()=>{button('Save curated memory')!.click();});assert.deepEqual(calls.find(c=>c.method==='PUT').data,{path:'MEMORY.md',content:'Durable decision',revision:'revision'});
   assert.equal((host.querySelector('[aria-label="Execution mode"] option[value="sandbox"]') as HTMLOptionElement).disabled,true);
-  await act(async()=>{root.render(React.createElement(ChatWorkspace,{...props,canEdit:false,isAdmin:false}));});assert.equal(host.querySelector('[aria-label="Message"]'),null);assert.equal(button('Save curated memory'),undefined);assert.equal(button('New child'),undefined);assert.ok(button('File memory'));
+  await act(async()=>{root.render(React.createElement(ChatWorkspace,{...props,canEdit:false,isAdmin:false}));});
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Chat settings"]')!.click());
+  assert.equal(host.querySelector('[aria-label="Message"]'),null);assert.equal(button('Save curated memory'),undefined);assert.equal(button('New child'),undefined);assert.ok(button('File memory'));
  }finally{await act(async()=>root.unmount());env.close();}
 });
 
@@ -78,6 +82,7 @@ test('navigation exposes selection and mobile disclosure; permissions remain opt
   assert.equal(toggle.getAttribute('aria-expanded'),'false');
   await act(async()=>{toggle.click();});assert.equal(toggle.getAttribute('aria-expanded'),'true');
   const current=host.querySelector('[aria-current="page"]') as HTMLButtonElement;assert.match(current.getAttribute('aria-label')!,/child conversation, level 2/);
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Chat settings"]')!.click());
   const checks=[...host.querySelectorAll<HTMLInputElement>('.chat-permissions input')];assert.deepEqual(checks.map(c=>c.checked),[false,false]);assert.equal(checks[1].disabled,true);
   assert.match(host.textContent!,/Connect a provider and select a model/);
   await act(async()=>{current.click();});assert.deepEqual(selected,['c']);assert.equal(toggle.getAttribute('aria-expanded'),'false');
@@ -197,10 +202,11 @@ test('workspace discovers models, switches connections and ignores stale respons
   assert.ok(panel.querySelector('.ws-model-hint'));
   await act(async () => summary.click());
   assert.ok(!panel.querySelector('.ws-model-hint'));
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Chat settings"]')!.click());
   assert.ok(host.querySelector('.ws-perm-pill'));
   const workerSettingsButton = [...host.querySelectorAll('button')].find(b => b.textContent === 'Worker models')!;
-  assert.equal(workerSettingsButton.closest('.ws-composer-footer'), models.closest('.ws-composer-footer'));
-  assert.equal(summary.parentElement, workerSettingsButton.parentElement);
+  assert.ok(workerSettingsButton.closest('.ws-settings'));
+  assert.equal(workerSettingsButton.closest('.ws-composer-footer'), null);
   const prior = {mode:'auto',preset:'capable',pool:{kind:'all'}} as const;
   saveWorkerDefault('u','p',prior);
   await act(async () => workerSettingsButton.click());
@@ -266,6 +272,7 @@ test('sending resumes following in the transcript scrollport with memory inspect
  const api=async(path:string,method='GET')=>{if(method==='POST')return {};if(path.endsWith('/connections'))return [{id:'c',name:'Provider'}];if(path.endsWith('/models'))return {models:[{id:'m'}]};if(path.endsWith('/memory'))return [{path:'MEMORY.md',content:'Notes',revision:'r'}];if(path.includes('/sessions/s?'))return {session,turns:[],events:[{seq:++poll,type:'text',data:{turnId:'t',text:'Output'}}],next:poll,hasMore:false,approvals:[]};return {sessions:[session],scopes:[],agents:[],sandbox:{available:true}};};
  try{await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s',canEdit:true,isAdmin:false,onProject:()=>{},onSession:()=>{}})));
   const scroller=host.querySelector('.chat-transcript') as HTMLElement,end=host.querySelector('.chat-transcript-end') as HTMLElement;let height=2400;Object.defineProperty(scroller,'clientHeight',{value:300});scroller.getBoundingClientRect=()=>({top:0,bottom:300} as DOMRect);end.getBoundingClientRect=()=>({bottom:height-scroller.scrollTop} as DOMRect);
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Chat settings"]')!.click());
   await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent?.includes('File memory'))!.click();});assert.ok(host.querySelector('.chat-memory'));
   await act(async()=>{scroller.scrollTop=100;scroller.dispatchEvent(new dom.window.Event('scroll'));});assert.ok(host.textContent!.includes('Jump to latest'));
   const input=host.querySelector('[aria-label="Message"]') as HTMLTextAreaElement;await act(async()=>{input.focus();Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype,'value')!.set!.call(input,'hello');input.dispatchEvent(new dom.window.Event('input',{bubbles:true}));});
@@ -309,7 +316,8 @@ test('paired tool groups, coalesced terminal output, and markdown safety render 
   await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'s',canEdit:true,isAdmin:true,onProject:()=>{},onSession:()=>{}})));
   assert.equal(host.querySelectorAll('.ws-tool-group').length,1);
   assert.equal(host.querySelectorAll('.ws-tool-call').length,2);
-  assert.match(host.textContent!,/2 tool calls/);
+  assert.match(host.textContent!,/Ran 1 command and read 1 file/);
+  assert.ok(host.querySelector<HTMLDetailsElement>(".ws-tool-group details")!.open);
   assert.match(host.textContent!,/src\/index\.ts/);
   assert.match(host.textContent!,/Tool completed: read_file/);
   assert.match(host.textContent!,/Tool failed: bash/);
@@ -371,6 +379,7 @@ test('context inspector shows scoped diff, file browser, agents mailbox, and act
  };
  try{
   await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections:[],projectId:'p',sessionId:'p1',canEdit:true,isAdmin:true,onProject:()=>{},onSession:()=>{}})));
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Chat settings"]')!.click());
   await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent?.trim()==='Files')!.click();});
   assert.match(host.textContent!,/src\/a\.ts/);
   assert.match(host.textContent!,/\+new/);
@@ -467,6 +476,7 @@ test('switching sessions reloads open memory inspector, preserves per-file unsav
  }
  try{
   await act(async()=>root.render(React.createElement(Harness)));
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Chat settings"]')!.click());
   await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent?.includes('File memory'))!.click();});
   const ta=()=>host.querySelector('[aria-label="Memory content"]') as HTMLTextAreaElement;
   assert.equal(ta().value,'S1 project mem');
@@ -544,6 +554,7 @@ test('switching sessions mid-memory load does not wedge memoryLoading, and renam
  try{
   await act(async()=>root.render(React.createElement(Harness)));
   // Open Memory inspector on s1 while /memory remains pending
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Chat settings"]')!.click());
   await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent?.includes('File memory'))!.click();});
   assert.match(host.textContent!,/Loading curated memory/);
   // Switch to s2 before s1's memory resolves; s2 MUST NOT be stuck in loading state
@@ -788,9 +799,11 @@ test('launchpad and sidebar select provider, model and thinking effort on start;
   const thinkingCards=host.querySelectorAll('.ws-thinking-card');
   assert.equal(thinkingCards.length,1);
   assert.match(thinkingCards[0].textContent!,/Step 1\. Step 2\./);
-  assert.match(host.querySelector('.ws-msg-user .ws-turn-thinking')!.textContent!,/Low/);
+  assert.equal(host.querySelector('.ws-msg-user .ws-turn-thinking'), null);
+  assert.match(host.querySelector('.ws-msg-user .ws-turn-model')!.textContent!, /m1/);
 
   // Activity inspector turn card displays thinking effort
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Chat settings"]')!.click());
   await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent?.includes('Agents'))!.click();});
   await act(async()=>{host.querySelector('#ws-tab-activity')!.dispatchEvent(new dom.window.MouseEvent('click',{bubbles:true}));});
   assert.match(host.textContent!,/Thinking: Low/);
@@ -825,6 +838,7 @@ test('permissions persist across sends and reloads, YOLO toggle patches session,
   await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'Studio'}],repos:[],connections:[],projectId:'p',sessionId:'s1',canEdit:true,isAdmin:true,onProject:()=>{},onSession:()=>{}})));
 
   // 1. Host notice and turn error banner are visible initially and can be dismissed persistently
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Chat settings"]')!.click());
   assert.match(host.textContent!,/Host mode is not an OS sandbox/);
   assert.match(host.textContent!,/Old limit error/);
   await act(async()=>{(host.querySelector('[aria-label="Dismiss host mode notice"]') as HTMLButtonElement).click();});
@@ -834,6 +848,7 @@ test('permissions persist across sends and reloads, YOLO toggle patches session,
   assert.ok(calls.some(c=>c.method==='PATCH'&&c.path==='/workspace/turns/t-err'&&c.data?.errorDismissed===true));
 
   // 2. Checkboxes persist across sending messages
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Chat settings"]')!.click());
   const checks=()=>[...host.querySelectorAll<HTMLInputElement>('.chat-permissions input')];
   assert.deepEqual(checks().map(c=>c.checked),[false,false]);
   await act(async()=>{checks()[0].click();});
@@ -860,6 +875,7 @@ test('permissions persist across sends and reloads, YOLO toggle patches session,
   await act(async()=>root.unmount());
   const root2=createRoot(host);
   await act(async()=>root2.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'Studio'}],repos:[],connections:[],projectId:'p',sessionId:'s1',canEdit:true,isAdmin:true,onProject:()=>{},onSession:()=>{}})));
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Chat settings"]')!.click());
   assert.doesNotMatch(host.textContent!,/Host mode is not an OS sandbox/);
   assert.doesNotMatch(host.textContent!,/Old limit error/);
   assert.deepEqual([...host.querySelectorAll<HTMLInputElement>('.chat-permissions input')].map(c=>c.checked),[true,true]);
@@ -950,4 +966,53 @@ test('ModelThinkingPickers collapsed summary shows Choose model instead of stale
   assert.doesNotMatch(summary().textContent!,/a-old-model|Alpha Old/);
   assert.match(host.textContent!,/Provider B failed/);
  }finally{await act(async()=>root.unmount());env.close();}
+});
+
+test('completed tool summaries start closed and expose details on demand', async () => {
+ const {ToolGroupCard} = await import('../src/web/workspace/transcript-cards');
+ const env = createJsdomEnv({url:'http://localhost'});
+ const {createRoot} = await import('react-dom/client');
+ const host = document.getElementById('root')!, root = createRoot(host);
+ try {
+  const calls = ['bash','bash','bash','web','web'].map((name,seq)=>({id:String(seq),name,seq,status:'completed' as const}));
+  await act(async()=>root.render(React.createElement(ToolGroupCard,{calls})));
+  const details = host.querySelector('details')!;
+  assert.equal(details.open,false);
+  assert.match(details.querySelector('summary')!.textContent!, /Ran 3 commands and used 2 other tools/);
+  await act(async()=>details.querySelector('summary')!.click());
+  assert.ok(details.open);
+  assert.match(details.textContent!, /Tool completed: bash/);
+ } finally { await act(async()=>root.unmount()); env.close(); }
+});
+
+test('settings dismisses on Escape and outside click; empty context still loads provider usage', async()=>{
+ const env = createJsdomEnv({url:'http://localhost'});
+ const {createRoot} = await import('react-dom/client');
+ const host = document.getElementById('root')!, root = createRoot(host);
+ const session = {id:'s',projectId:'p',title:'Chat',agentName:'Ada',status:'idle',mode:'host',modelConnectionId:'c'};
+ const connections = [{id:'c',name:'Fixture',status:'connected',models:[{id:'m'}]}];
+ const api = async(path:string)=>path.endsWith('/connections')?connections:path.includes('/projects/')?{sessions:[session],scopes:[],agents:[],sandbox:{available:true}}:{session,turns:[],events:[],next:0,hasMore:false,approvals:[]};
+ const original = globalThis.fetch;
+ let request = '';
+ globalThis.fetch = (async(url:string)=>{
+  request = String(url);
+  return Response.json([{connectionId:'c',connectionName:'Codex account',provider:'openai',fetchedAt:new Date().toISOString(),buckets:[{id:'day',label:'Daily',usedPercent:36}]}]);
+ }) as typeof fetch;
+ try {
+  await act(async()=>root.render(React.createElement(ChatWorkspace,{api,projects:[{id:'p',name:'P'}],repos:[],connections,projectId:'p',sessionId:'s',canEdit:true,isAdmin:true,onProject:()=>{},onSession:()=>{}})));
+  const settings = host.querySelector<HTMLButtonElement>('[aria-label="Chat settings"]')!;
+  await act(async()=>settings.click());
+  assert.equal(settings.getAttribute('aria-expanded'),'true');
+  await act(async()=>{document.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Escape'}));});
+  assert.equal(settings.getAttribute('aria-expanded'),'false');
+  await act(async()=>settings.click());
+  await act(async()=>host.click());
+  assert.equal(settings.getAttribute('aria-expanded'),'false');
+  await act(async()=>host.querySelector<HTMLButtonElement>('[aria-label="Context window and usage"]')!.click());
+  const sheet = document.querySelector('.usage-context')!;
+  assert.match(sheet.textContent!, /No context used yet/);
+  assert.ok(sheet.querySelector('button')!.disabled);
+  assert.match(request,/connections\/usage\?projectId=p&connectionId=c/);
+  assert.match(sheet.textContent!,/Codex account.*36% used/);
+ } finally { globalThis.fetch = original; await act(async()=>root.unmount()); env.close(); }
 });

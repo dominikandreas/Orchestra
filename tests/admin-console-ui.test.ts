@@ -166,6 +166,11 @@ test('ChatWorkspace renders global __global__ scope, inline & dock admin approva
     assert.ok(host.querySelector('[aria-label="Context compacted"]'), 'Expected compaction divider');
 
     // Linked background work bar clickable pills
+    const linked = host.querySelector<HTMLButtonElement>('.ws-session-header [aria-label="Linked work"]')!;
+    assert.equal(linked.getAttribute('aria-expanded'), 'false');
+    assert.equal(host.querySelector('[aria-label="Linked background work"]'), null);
+    await act(async () => linked.click());
+    assert.equal(linked.getAttribute('aria-expanded'), 'true');
     const linkedBar = host.querySelector('[aria-label="Linked background work"]');
     assert.ok(linkedBar, 'Expected linkedJobs bar');
     const jobPill = [...linkedBar.querySelectorAll('button')].find((b) => b.textContent?.includes('Build job')) as HTMLButtonElement;
@@ -174,6 +179,8 @@ test('ChatWorkspace renders global __global__ scope, inline & dock admin approva
     assert.ok(opened.includes('job:job-1'));
 
     // Unscoped host Commands toggle enables when File edits is ON even without scopeId
+    assert.equal(host.querySelector('[aria-label="Linked background work"]'), null);
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Chat settings"]')!.click());
     const permPills = [...host.querySelectorAll('label.ws-perm-pill')];
     const editsCheckbox = permPills.find((l) => l.textContent?.includes('File edits'))?.querySelector('input[type="checkbox"]') as HTMLInputElement;
     const cmdCheckbox = permPills.find((l) => l.textContent?.includes('Commands'))?.querySelector('input[type="checkbox"]') as HTMLInputElement;
@@ -266,7 +273,7 @@ test('ChatWorkspace supports running turn inline approvals, sidebar fork/subagen
             created: todayIso
           }
         ],
-        tokens: { total: 2400, input: 2000, output: 400, contextWindow: 64000 },
+        tokens: { lastInputTokens: 32000, total: 2400, input: 2000, output: 400, contextWindow: 64000 },
         compactions: []
       };
     }
@@ -309,11 +316,15 @@ test('ChatWorkspace supports running turn inline approvals, sidebar fork/subagen
     assert.equal(host.querySelector('button[aria-label="Edit turn"]'), null, 'Edit turn must stay hidden while running');
     assert.equal((host.querySelector('textarea[aria-label="Message"]') as HTMLTextAreaElement).disabled, true);
 
+    assert.ok(host.querySelector('.ws-composer [aria-label="Stop"]'));
+    assert.equal(host.querySelector('.ws-send-btn'), null);
     // Transition mock session/turn to idle/completed and wait for poll refresh
     sessionRunning = false;
     await act(async () => { intervals.tick(760); });
     assert.equal((host.querySelector('textarea[aria-label="Message"]') as HTMLTextAreaElement).disabled, false);
 
+    assert.equal(host.querySelector('.ws-composer [aria-label="Stop"]'), null);
+    assert.ok(host.querySelector('.ws-send-btn[type="submit"]'));
     // Turn actions: Edit, Fork from here, header Fork
     const forkTurnBtn = host.querySelector('button[aria-label="Fork from here"]') as HTMLButtonElement;
     assert.ok(forkTurnBtn);
@@ -331,6 +342,17 @@ test('ChatWorkspace supports running turn inline approvals, sidebar fork/subagen
 
     // Skills `/` autocomplete inserts skill into composer
     const composer = host.querySelector('textarea[aria-label="Message"]') as HTMLTextAreaElement;
+    const add = host.querySelector<HTMLButtonElement>('[aria-label="Add attachments or skills"]')!;
+    await act(async () => add.click());
+    const resize = host.querySelector<HTMLInputElement>('.ws-add-menu input')!;
+    const previous = resize.checked;
+    await act(async () => resize.click());
+    assert.equal(resize.checked, !previous);
+    const insert = [...host.querySelectorAll<HTMLButtonElement>('.ws-add-menu button')].find(b => b.textContent?.includes('Insert skill'))!;
+    await act(async () => insert.click());
+    assert.ok(host.querySelector('[aria-label="Active skills"]'));
+    assert.equal(add.getAttribute('aria-expanded'), 'false');
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Close skills menu"]')!.click());
     await act(async () => { setControlValue(dom, composer, '/deploy'); });
     const skillListbox = host.querySelector('[role="listbox"][aria-label="Active skills"]');
     assert.ok(skillListbox, 'Expected slash command Skills autocomplete listbox');
@@ -360,9 +382,18 @@ test('ChatWorkspace supports running turn inline approvals, sidebar fork/subagen
     assert.equal(sendCall!.data.attachments[0].name, 'note.txt');
 
     // Compact conversation modal uses standard .modal-header, closes on Escape, and submits POST /compact
-    const tokenBtn = [...host.querySelectorAll('button')].find((b) => (b.getAttribute('title') || '').includes('Click to compact')) as HTMLButtonElement;
+    const tokenBtn = host.querySelector<HTMLButtonElement>('[aria-label="Context window and usage"]')!;
+    const openCompact = async () => {
+      await act(async () => tokenBtn.click());
+      const sheet = document.querySelector('.usage-context')!;
+      assert.match(sheet.textContent!, /50% used/);
+      assert.ok(sheet.querySelector('.usage-panel'));
+      assert.ok(sheet.querySelector('a[href="/settings?tab=usage"]'));
+      await act(async () => sheet.querySelector('button')!.click());
+      assert.equal(document.querySelector('.usage-context'), null);
+    };
     assert.ok(tokenBtn);
-    await act(async () => { tokenBtn.click(); });
+    await openCompact();
     let compactDialog = host.querySelector('[aria-label="Compact conversation"]');
     assert.ok(compactDialog);
     assert.ok(compactDialog.querySelector('header.modal-header'));
@@ -370,7 +401,7 @@ test('ChatWorkspace supports running turn inline approvals, sidebar fork/subagen
       dom.window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     });
     assert.equal(host.querySelector('[aria-label="Compact conversation"]'), null);
-    await act(async () => { tokenBtn.click(); });
+    await openCompact();
     compactDialog = host.querySelector('[aria-label="Compact conversation"]');
     assert.ok(compactDialog);
     const submitCompactBtn = [...compactDialog.querySelectorAll('button')].find((b) => b.textContent?.includes('Compact')) as HTMLButtonElement;

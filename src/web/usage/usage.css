@@ -34,3 +34,4 @@
 .usage-bar > [data-tone="warn"] { background: var(--warn); }
 .usage-bar > [data-tone="danger"] { background: var(--bad); }
 @media (prefers-reduced-motion: reduce) { .usage-bar > div { transition: none; } }
+.usage-context { overflow-wrap: anywhere; min-width: 0; font-variant-numeric: tabular-nums; }

@@ -57,6 +57,7 @@ test('enabling YOLO never grants command execution the user has not opted into',
     // Fresh profile: both permission toggles start unchecked (opt-in security).
     assert.equal(dom.window.localStorage.getItem('orchestra.workspace.permissions.p'), null);
     await act(async () => { root.render(React.createElement(ChatWorkspace, permsProps(api, true))); });
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Chat settings"]')!.click());
 
     const checks = () => [...host.querySelectorAll<HTMLInputElement>('.chat-permissions input')];
     assert.deepEqual(checks().map((c) => c.checked), [false, false]);
@@ -92,6 +93,7 @@ test('YOLO toggle preserves already-granted permissions for admin host sessions'
   const { calls, api } = makeFixture(session, true);
   try {
     await act(async () => { root.render(React.createElement(ChatWorkspace, permsProps(api, true))); });
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Chat settings"]')!.click());
     const checks = () => [...host.querySelectorAll<HTMLInputElement>('.chat-permissions input')];
     await act(async () => { checks()[0].click(); });
     await act(async () => { checks()[1].click(); });
@@ -119,6 +121,7 @@ test('non-admin users never see the YOLO toggle (admin-only host YOLO stays enfo
   const { calls, api } = makeFixture(session, false);
   try {
     await act(async () => { root.render(React.createElement(ChatWorkspace, permsProps(api, false))); });
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Chat settings"]')!.click());
     assert.equal(host.querySelector('.ws-yolo-pill'), null);
     assert.ok(!calls.some((c) => c.method === 'PATCH' && c.path === '/workspace/sessions/s1'));
   } finally {

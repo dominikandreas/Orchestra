@@ -1,3 +1,4 @@
+import { ContextUsageSheet } from './usage/ContextUsageSheet';
 import { useExternalApprovalControls } from './workspace/useExternalApprovalControls';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, ArrowDown, CheckCircle2, Loader2, Menu, RotateCw, X } from 'lucide-react';
@@ -94,6 +95,7 @@ export function ChatWorkspace({
   const [error, setError] = useState('');
   const [successNotice, setSuccessNotice] = useState('');
 
+  const [usageOpen, setUsageOpen] = useState(false);
   const [compactModalOpen, setCompactModalOpen] = useState(false);
   const [compactInstructions, setCompactInstructions] = useState('');
   const [compacting, setCompacting] = useState(false);
@@ -297,6 +299,7 @@ export function ChatWorkspace({
     resetSessionPrefSync();
     resetScroll();
     setBusy(false);
+    setUsageOpen(false);
     setHeaderRenaming(false);
     setCompactModalOpen(false);
     setCompactInstructions('');
@@ -758,12 +761,28 @@ export function ChatWorkspace({
               canEdit={canEdit}
               busy={busy}
               compacting={compacting}
-              tokens={tokens}
-              ctxPct={ctxPct}
+              key={session.id}
+              userId={userId}
+              isAdmin={isAdmin}
+              onUsage={() => setUsageOpen(true)}
+              edits={edits}
+              onEditsChange={handleEditsChange}
+              commands={commands}
+              onCommandsChange={handleCommandsChange}
+              onPermissionModeChange={handlePermissionModeChange}
+              linkedWork={
+                <LinkedWorkBar
+                  sessionId={session.id}
+                  linkedJobs={linkedJobs}
+                  onOpenJob={onOpenJob}
+                  onOpenChange={onOpenChange}
+                  onOpenSystemSettings={onOpenSystemSettings}
+                  onOpenActivity={() => openInspectorTab('activity')}
+                />
+              }
               turnsCount={snapshot?.turns?.length || 0}
               relatedCount={related.length}
               inspectorOpen={inspectorOpen}
-              inspectorTab={inspectorTab}
               headingRef={headingRef}
               headerRenaming={headerRenaming}
               headerRenameDraft={headerRenameDraft}
@@ -799,15 +818,6 @@ export function ChatWorkspace({
                   );
                 })
               }
-            />
-
-            <LinkedWorkBar
-              sessionId={session.id}
-              linkedJobs={linkedJobs}
-              onOpenJob={onOpenJob}
-              onOpenChange={onOpenChange}
-              onOpenSystemSettings={onOpenSystemSettings}
-              onOpenActivity={() => openInspectorTab('activity')}
             />
 
             <div className="ws-transcript-shell">
@@ -848,8 +858,8 @@ export function ChatWorkspace({
               />
 
               {!following && (
-                <button type="button" className="btn chat-jump-latest ws-jump-latest" onClick={jumpToLatest}>
-                  <ArrowDown size={13} aria-hidden="true" />Jump to latest
+                <button type="button" className="btn chat-jump-latest ws-jump-latest" aria-label="Jump to latest" onClick={jumpToLatest}>
+                  <ArrowDown size={17} aria-hidden="true" /><span className="sr-only">Jump to latest</span>
                 </button>
               )}
             </div>
@@ -883,9 +893,10 @@ export function ChatWorkspace({
             {canEdit && (
               <div className="ws-composer-dock">
                 <WorkspaceComposer
-                  userId={userId}
                   session={session}
-                  isAdmin={isAdmin}
+                  ctxPct={ctxPct}
+                  compacting={compacting}
+                  onUsage={() => setUsageOpen(true)}
                   busy={busy}
                   active={active}
                   {...modelSelection}
@@ -894,11 +905,6 @@ export function ChatWorkspace({
                     if (next.trim().length > 0) pauseResumeAfterSend();
                     setMessage(next);
                   }}
-                  edits={edits}
-                  onEditsChange={handleEditsChange}
-                  commands={commands}
-                  onCommandsChange={handleCommandsChange}
-                  onPermissionModeChange={handlePermissionModeChange}
                   images={attachmentState.images}
                   attachments={attachmentState.attachments}
                   onAddFiles={attachmentState.addFiles}
@@ -982,6 +988,16 @@ export function ChatWorkspace({
         />
       )}
 
+      {usageOpen && session && <ContextUsageSheet
+        projectId={project} connectionId={connection}
+        used={tokens?.lastInputTokens || 0} capacity={tokens?.contextWindow || 0}
+        input={tokens?.input || 0} output={tokens?.output || 0}
+        cacheRead={tokens?.cacheRead || 0} cacheWrite={tokens?.cacheWrite || 0}
+        compacting={compacting}
+        canCompact={canEdit && !busy && !active && Boolean(snapshot?.turns?.length)}
+        onClose={() => setUsageOpen(false)}
+        onCompact={() => { setUsageOpen(false); setCompactModalOpen(true); }}
+      />}
       <CompactSessionModal
         open={Boolean(compactModalOpen && session)}
         compacting={compacting}

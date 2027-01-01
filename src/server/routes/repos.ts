@@ -6,10 +6,8 @@ import {
   branchDetails,
   branches,
   createBranch,
-  createLocalRepository,
   deleteBranch,
   git,
-  importRepository,
   repoBlob,
   repoCommits,
   repoTree,
@@ -17,22 +15,14 @@ import {
   syncRepository
 } from '../git.js';
 import { repoSettingsSchema, updateRepositorySettings } from '../repo-settings.js';
-import { safeRepository } from '../repository-projection.js';
+import { createOrImportRepository, importRepoRequestSchema } from '../project-creation.js';
 import { all, audit } from '../store.js';
-import { assertNoActiveExecution, id, str, type AppContext } from './context.js';
+import { assertNoActiveExecution, str, type AppContext } from './context.js';
 
 export function registerRepoRoutes(app: FastifyInstance, ctx: AppContext): void {
   app.post('/api/repos', async (req) => {
     ctx.needAdmin(req);
-    const b = ctx.body(req, z.object({ projectId: id, name: str, source: str, base: z.string().optional(), createLocal: z.boolean().optional().default(false) }));
-    ctx.entity(req, 'projects', b.projectId, true);
-    let source = b.source.trim();
-    if (b.createLocal) {
-      source = await createLocalRepository(source, b.name, b.base || 'main');
-    }
-    const repo = await importRepository(source, b.name, b.projectId, b.base);
-    audit(ctx.user(req).id, b.createLocal ? 'repository.create' : 'repository.import', repo.id);
-    return safeRepository(repo);
+    return createOrImportRepository(ctx.body(req, importRepoRequestSchema), ctx.user(req).id);
   });
 
   app.delete('/api/repos/:id', async (req) => {

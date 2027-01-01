@@ -472,7 +472,7 @@ test('workspaceTools preserve tools[0]=list_files, withhold orchestration/merge/
     'resume_job', 'resume_pipeline', 'check_subagents',
     'create_change', 'refresh_change', 'merge_change', 'close_change',
     'list_deployments', 'deploy_app', 'redeploy_app', 'stop_deployment', 'deployment_logs', 'external_deploy_action',
-    'create_external_deployment', 'revise_external_deployment'
+    'create_project', 'import_repo', 'create_external_deployment', 'revise_external_deployment'
   ]) {
     assert.ok(paNames.has(expected), `Project Assistant missing tool ${expected}`);
   }
@@ -503,7 +503,7 @@ test('workspaceTools preserve tools[0]=list_files, withhold orchestration/merge/
     'create_change', 'merge_change', 'close_change', 'refresh_change',
     'deploy_app', 'redeploy_app', 'stop_deployment', 'external_deploy_action',
     'prepare_release', 'request_deploy_approval',
-    'create_external_deployment', 'revise_external_deployment'
+    'create_project', 'import_repo', 'create_external_deployment', 'revise_external_deployment'
   ]) {
     assert.equal(subNames.has(withheld), false, `Child subagent unexpectedly exposed ${withheld}`);
   }
@@ -522,6 +522,8 @@ test('workspaceTools preserve tools[0]=list_files, withhold orchestration/merge/
   const selfOpNames = new Set(w.workspaceTools(selfOpTurn, undefined, new AbortController().signal).map((t: any) => t.name));
   assert.equal(selfOpNames.has('self_status'), false);
   assert.equal(selfOpNames.has('request_deploy_approval'), false);
+  assert.equal(selfOpNames.has('create_project'), false);
+  assert.equal(selfOpNames.has('import_repo'), false);
   assert.equal(selfOpNames.has('create_external_deployment'), false);
   assert.equal(selfOpNames.has('revise_external_deployment'), false);
 

@@ -506,6 +506,7 @@ const ADMIN_ONLY_KINDS = new Set([
 ]);
 
 const WORKSPACE_SCOPED_KINDS = new Set([
+ 'findings',
  'workspaceSessions',
  'workspaceTurns',
  'workspaceScopes',

@@ -1,0 +1,24 @@
+.findings pre,
+.findings p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.findings pre {
+  max-height: 16rem;
+  overflow: auto;
+}
+.findings summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+.findings .ws-setup-chip[data-severity='high'] {
+  color: var(--bad);
+  border: 1px solid currentColor;
+}
+.findings.ws-setup-pane select {
+  width: auto;
+}
+.findings button {
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}

@@ -208,7 +208,7 @@ export interface WorkspaceModelChoice {
   reasoning?: boolean;
 }
 
-export type InspectorTab = 'setup' | 'memory' | 'files' | 'agents' | 'activity';
+export type InspectorTab = 'proposals' | 'setup' | 'memory' | 'files' | 'agents' | 'activity';
 
 export type AgentTone = 'indigo' | 'emerald' | 'violet' | 'cyan' | 'amber' | 'rose';
 

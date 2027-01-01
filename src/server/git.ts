@@ -689,7 +689,7 @@ export async function mergeChange(id: string, options?: MergeOptions) {
  });
 }
 
-export async function updateRepositorySource(repo: Row, sourceInput: string): Promise<string> {
+export async function updateRepositorySource(repo: Row, sourceInput: string, authorize?: () => void): Promise<string> {
  if (repo.self) throw httpError(400, 'Cannot change source of Orchestra self-repository');
  const trimmed = typeof sourceInput === 'string' ? sourceInput.trim() : '';
  if (!trimmed || trimmed.startsWith('-') || /[\x00-\x1f\x7f]/.test(trimmed)) throw httpError(400, 'Invalid repository location');
@@ -713,6 +713,7 @@ export async function updateRepositorySource(repo: Row, sourceInput: string): Pr
    throw err;
   }
   const remotes = (await git(latest.path, 'remote')).split('\n').map((x) => x.trim()).filter(Boolean);
+  authorize?.();
   if (remotes.includes('origin')) await git(latest.path, 'remote', 'set-url', 'origin', '--', nextSource);
   else await git(latest.path, 'remote', 'add', 'origin', '--', nextSource);
   return nextSource;

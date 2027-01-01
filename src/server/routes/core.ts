@@ -170,7 +170,7 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
     // Best-effort snapshots of common worker-written kinds, scoped per user.
     // This is not a complete or ordered cross-process change feed: intermediate
     // updates can disappear between polls and revocations are not immediate.
-    const polledKinds = ['projectSetups', 'jobs', 'resources', 'workflows', 'checks', 'changePipelines', 'adminActions', 'externalDeployments', 'externalOperations', 'externalConnections'] as const;
+    const polledKinds = ['findings', 'projectSetups', 'jobs', 'resources', 'workflows', 'checks', 'changePipelines', 'adminActions', 'externalDeployments', 'externalOperations', 'externalConnections'] as const;
     const visibleRecords = () => new Map(polledKinds.flatMap((kind) => all(kind)
       .filter((row) => isChangeVisibleToUser({ ...row, kind }, u.id))
       .map((row) => [`${kind}:${row.id}`, { kind, row, value: JSON.stringify(row) }] as const)));

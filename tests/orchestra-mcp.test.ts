@@ -29,6 +29,7 @@ async function call(token: string, name: string, args = {}) {
 const unsafe = ['bash','write_file','spawn_agent','request_admin_action','start_job','merge_change','close_change','delete_change','deploy_app','redeploy_app','external_deploy_action'];
 function checkProfile(names: string[], profile: string) {
   assert.ok(names.includes('project_state'));
+  for (const name of ['propose_finding','list_findings','update_finding']) assert.ok(names.includes(name),name);
   assert.equal(names.includes('save_project_knowledge'), profile !== 'observer');
   if (profile !== 'orchestrator') for (const n of unsafe) assert.ok(!names.includes(n), n);
   else assert.ok(names.includes('merge_change'));

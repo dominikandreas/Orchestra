@@ -294,30 +294,8 @@ export function createProjectKnowledgeTools(rt: ProjectToolRuntime) {
           }
         }
 
-        const existing = all('resources').filter(
-          (r) =>
-            r.kind === 'skill' &&
-            (r.projectId || undefined) === (targetProjectId || undefined) &&
-            r.name === parsed.name
-        );
-        const active = parsed.activate !== false;
-        if (active) {
-          for (const old of existing) {
-            put('resources', { id: old.id, active: false });
-          }
-        }
-        const res = put('resources', {
-          name: parsed.name,
-          description: parsed.description || '',
-          kind: 'skill',
-          content: parsed.content,
-          projectId: targetProjectId,
-          authorId: user.id,
-          active,
-          version: existing.length + 1
-        });
-        audit(user.id, 'resource.create', res.id);
-        if (active) audit(user.id, 'resource.activate', res.id);
+        const res = createSkill(parsed, targetProjectId, user.id);
+        const active = res.active;
         return {
           ok: true,
           skill: summarizeResource(res),
@@ -361,4 +339,32 @@ export function createProjectKnowledgeTools(rt: ProjectToolRuntime) {
       }
     )
   ];
+}
+
+export function createSkill(parsed: z.infer<typeof createSkillSchema>, targetProjectId: string | undefined, userId: string) {
+  const existing = all('resources').filter(
+    (r) =>
+      r.kind === 'skill' &&
+      (r.projectId || undefined) === (targetProjectId || undefined) &&
+      r.name === parsed.name
+  );
+  const active = parsed.activate !== false;
+  if (active) {
+    for (const old of existing) {
+      put('resources', { id: old.id, active: false });
+    }
+  }
+  const res = put('resources', {
+    name: parsed.name,
+    description: parsed.description || '',
+    kind: 'skill',
+    content: parsed.content,
+    projectId: targetProjectId,
+    authorId: userId,
+    active,
+    version: existing.length + 1
+  });
+  audit(userId, 'resource.create', res.id);
+  if (active) audit(userId, 'resource.activate', res.id);
+  return res;
 }

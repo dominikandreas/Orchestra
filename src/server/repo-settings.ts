@@ -34,7 +34,8 @@ export type RepoSettingsUpdate = z.infer<typeof repoSettingsSchema>;
 export async function updateRepositorySettings(
   repo: Row,
   input: RepoSettingsUpdate,
-  actorUserId: string
+  actorUserId: string,
+  authorize?: () => void
 ): Promise<Row> {
   const b = repoSettingsSchema.parse(input);
   if (b.base && !(await branches(repo)).includes(b.base)) {
@@ -51,9 +52,10 @@ export async function updateRepositorySettings(
     });
   }
   const { source: sourceInput, fallbackModels: _rawFallbacks, ...rest } = b;
+  authorize?.();
   let nextSource: string | undefined;
   if (sourceInput !== undefined) {
-    nextSource = await updateRepositorySource(repo, sourceInput);
+    nextSource = await updateRepositorySource(repo, sourceInput, authorize);
     audit(actorUserId, 'repository.source.update', repo.id);
   }
   if (Object.keys(rest).length > 0 || validatedFallbacks !== undefined || nextSource === undefined) {

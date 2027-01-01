@@ -409,3 +409,6 @@ export function compactSessionTree(
   return summary;
  });
 }
+
+export { observerMetrics } from './observer-metrics.js';
+export { inspectSession, listSessions } from './observer-sessions.js';

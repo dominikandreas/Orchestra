@@ -1000,6 +1000,10 @@ test('e2e: 429 fallback across connections reopens sessionFile and hands off own
     assert.equal(finished.connectionId, e2eConnB.id);
     assert.equal(finished.model, 'e2e-model-b');
     assert.equal(finished.result, 'Completed on fallback B');
+    assert.equal(finished.telemetry.fallbackHops, 1);
+    assert.equal(finished.telemetry.provider, e2eConnB.provider);
+    assert.equal(finished.telemetry.model, 'e2e-model-b');
+    assert.ok(finished.telemetry.turnCount > 0 && finished.telemetry.durationMs > 0);
     assert.equal(finished.fallbackAttempts?.length, 1);
     assert.equal(finished.fallbackAttempts[0].code, 'rate_limit');
     assert.equal(finished.fallbackAttempts[0].phase, 'prompt');

@@ -1,3 +1,4 @@
+import { createObserverTools } from './workspace-observer-tools.js';
 import {
   createProjectToolRuntime,
   type ProjectAssistantToolContext
@@ -18,6 +19,7 @@ export function createProjectAssistantTools(ctx: ProjectAssistantToolContext) {
   const rt = createProjectToolRuntime(ctx);
   return [
     ...createProjectKnowledgeTools(rt),
+    ...createObserverTools(ctx),
     ...createProjectChangeTools(rt),
     ...createProjectDeployTools(rt),
     ...(rt.initialIsAdmin ? createProjectAdminTools(rt) : [])

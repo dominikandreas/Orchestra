@@ -1,4 +1,4 @@
-import { recordActivity } from './provider-activity.js';
+import { recordActivity, recordToolCall } from './provider-activity.js';
 import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
 import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
@@ -401,7 +401,7 @@ async function runTurn(turn: Row, state: ActiveTurnState) {
       leased = true;
     }
     started = true;
-    put('workspaceTurns', { id: turn.id, status: 'running', started: new Date().toISOString() });
+    put('workspaceTurns', { id: turn.id, status: 'running', provider: get('connections', turn.connectionId)?.provider, started: new Date().toISOString() });
     if (get('workspaceSessions', s.id)) {
       put('workspaceSessions', { id: s.id, status: 'running' });
       event(s.id, 'status', { turnId: turn.id, status: 'running', agentName: s.agentName });
@@ -633,6 +633,7 @@ async function runTurn(turn: Row, state: ActiveTurnState) {
           permissionMode: s.permissionMode || 'manual'
         }),
         onToolStart: ({ toolCallId, name, args }) => {
+          recordToolCall('workspaceTurns', turn.id);
           event(s.id, 'tool', { turnId: turn.id, name, args, toolCallId });
         },
         onToolEnd: ({ toolCallId, name, result, isError, durationMs }) => {
@@ -657,7 +658,7 @@ async function runTurn(turn: Row, state: ActiveTurnState) {
           event(s.id, 'thinking', { turnId: turn.id, agentName: s.agentName, text: delta.content });
         }
       } else if (e.type === 'message_end' && e.message?.role === 'assistant') {
-        if (c.provider === 'openai') recordActivity('workspaceTurns', turn.id, turn.connectionId, e.message.usage);
+        recordActivity('workspaceTurns', turn.id, turn.connectionId, e.message.usage);
         const thinkingBlocks =
           e.message.content
             ?.filter((b: any) => b.type === 'thinking')
@@ -668,6 +669,7 @@ async function runTurn(turn: Row, state: ActiveTurnState) {
         }
         streamedThinking = '';
       } else if (e.type === 'tool_execution_start') {
+        recordToolCall('workspaceTurns', turn.id);
         event(s.id, 'tool', { turnId: turn.id, name: e.toolName, args: e.args, toolCallId: e.toolCallId });
       } else if (e.type === 'tool_execution_update') {
         event(s.id, 'tool_update', {

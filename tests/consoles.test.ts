@@ -71,6 +71,10 @@ case "$cmd" in
     printf '{"Mounts":[{"Type":"bind","Source":"/dev/null","Destination":"/workspace/.git","Mode":"","RW":false}],"HostConfig":{"Tmpfs":{}},"Pid":0,"Running":true,"Id":"cid-default","Image":"sha256:mockdefault"}'
     exit 0
     ;;
+  exec)
+    case "$*" in *observer_failure*) printf 'tests/bad.test.ts:\n(fail) broken [1.50ms]\n'; exit 1 ;; esac
+    exit 0
+    ;;
   port)
     cname="$1"
     if [ "$cname" = "fail-port" ]; then
@@ -295,6 +299,16 @@ test('worker and runTests persist sandbox image and imageId on job records', asy
     const updatedJob = store.get('jobs', j.id)!;
     assert.ok(updatedJob.image, 'job.image should be persisted');
     assert.ok(updatedJob.imageId?.startsWith('sha256:'), 'job.imageId should be persisted');
+    assert.equal(await runTests(j, {...noImgRepo,testCommand:'observer_failure'}),'failed');
+    assert.equal(await runTests(j, {...noImgRepo,testCommand:''}),'not_run');
+    await assert.rejects(runTests({...j,changeId:'bad',targetSha:'invalid-sha'},noImgRepo));
+    const checks=store.all('checks').filter(c=>c.jobId===j.id);
+    assert.deepEqual(checks.map(c=>c.status).sort(),['failed','failed','not_run','passed']);
+    assert.ok(checks.some(c=>c.testSummary.failedTests[0]?.name==='broken'));
+    for (const c of checks) {
+      assert.equal(c.durationMs, Date.parse(c.finishedAt)-Date.parse(c.startedAt));
+      assert.ok(c.durationMs>=0);
+    }
   } finally {
     await git.git(noImgRepo.path, 'worktree', 'remove', '--force', wt).catch(() => {});
     store.del('jobs', j.id);

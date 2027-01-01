@@ -96,7 +96,7 @@ export function createSession(
   projectId: string,
   input: {
     title?: string;
-    conversationScope?: 'project' | 'change' | 'setup';
+    conversationScope?: 'project' | 'change' | 'setup' | 'observer';
     scopeId?: string;
     agentId?: string;
     mode?: string;

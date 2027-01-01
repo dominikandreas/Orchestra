@@ -1,3 +1,4 @@
+import { lifecycleTelemetry } from '../telemetry.js';
 import { randomUUID } from 'node:crypto';
 import { GLOBAL_WORKSPACE_PROJECT_ID } from '../../shared/constants.js';
 import { assertWritable } from './runtime.js';
@@ -39,6 +40,7 @@ export function put(kind: string, entry: Partial<Row> & { id?: string }): Row {
  const old = entry.id ? get(kind, entry.id) : undefined;
  const now = new Date().toISOString();
  const row = { id: randomUUID(), created: now, ...old, ...entry, updated: now } as Row;
+ if (kind === 'jobs' || kind === 'workspaceTurns') row.telemetry = lifecycleTelemetry(row, old);
  upsertRecordStmt.run(kind, row.id, serializeRow(kind, row));
  recordsCache.delete(kind);
  if (kind === 'devices') invalidateDevicesCache();

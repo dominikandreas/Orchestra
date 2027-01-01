@@ -8,7 +8,7 @@ import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { StringDecoder } from 'node:string_decoder';
-import { dataDir, get, put, all, admin, type Row } from './store.js';
+import { dataDir, get, put, all, admin, transaction, hash, type Row } from './store.js';
 import { defaultSandboxImage } from './sandbox-image.js';
 
 export async function command(exe: string, args: string[], cwd?: string, timeout = 120000): Promise<string> {
@@ -542,16 +542,39 @@ export async function detachWorktreesOnBranch(repoPath: string, branch: string) 
  }
 }
 
+async function changeDiffStats(repo: Row, target: string, source: string) {
+ // Compare against the fork point so unrelated target updates don't count as churn.
+ const args = ['diff', '--numstat', '-z', '--no-ext-diff', '--no-textconv'];
+ const output = await gitOutput(repo.path, [...args, target + '...' + source, '--'], 16 * 1024 * 1024)
+  .catch(e => {
+   // Creating changes with unrelated histories is supported (merge will reject them).
+   if (!/no merge base/.test(e.message)) throw e;
+   return gitOutput(repo.path, [...args, target, source, '--'], 16 * 1024 * 1024);
+  });
+ const fields = output.split('\0');
+ const stats = { filesChanged: 0, insertions: 0, deletions: 0, touchedFiles: [] as string[] };
+ for (let i = 0; i < fields.length && fields[i]; i++) {
+  const [added, deleted, ...path] = fields[i].split('\t');
+  // Renames have an empty path followed by old and new NUL-delimited names.
+  const file = path.join('\t') || fields[i += 2];
+  stats.filesChanged++;
+  stats.insertions += Number(added) || 0;
+  stats.deletions += Number(deleted) || 0;
+  if (stats.touchedFiles.length < 200) stats.touchedFiles.push(file);
+ }
+ return stats;
+}
+
 export async function createChange(repo: Row, source: string, target: string, title: string, authorId: string) {
  if (source === target) throw Error('Choose different source and target branches');
+ const sourceSha = await revision(repo, source), targetSha = await revision(repo, target);
  return put('changes', {
   repoId: repo.id,
   projectId: repo.projectId,
   title,
   source,
   target,
-  sourceSha: await revision(repo, source),
-  targetSha: await revision(repo, target),
+  sourceSha, targetSha, diffStats: await changeDiffStats(repo, targetSha, sourceSha),
   status: 'open',
   authorId
  });
@@ -563,24 +586,41 @@ export async function diffChange(c: Row, options: { includeGenerated?: boolean }
 
 /** Exit 1 with a resulting tree is a merge conflict; missing history, unsupported Git,
  * corrupt objects, and process failures are operational errors and must propagate. */
-export async function mergeConflict(repo: Row, targetSha: string, sourceSha: string) {
+async function conflictFiles(repo: Row, targetSha: string, sourceSha: string) {
  try {
-  await gitOutput(repo.path, ['merge-tree', '--write-tree', targetSha, sourceSha]);
-  return false;
+  await gitOutput(repo.path, ['merge-tree', '--write-tree', '--name-only', '-z', targetSha, sourceSha]);
+  return null;
  } catch (e) {
-  if (e instanceof GitCommandError && e.code === 1 && /^[0-9a-f]{40,64}\r?\n/.test(e.stdout)) return true;
+  if (e instanceof GitCommandError && e.code === 1 && /^[0-9a-f]{40,64}\0/.test(e.stdout)) {
+   return e.stdout.split('\0\0', 1)[0].split('\0').slice(1);
+  }
   throw e;
  }
+}
+
+export async function mergeConflict(repo: Row, targetSha: string, sourceSha: string) {
+ return (await conflictFiles(repo, targetSha, sourceSha)) !== null;
 }
 
 export async function refreshChange(c: Row) {
  const r = get('repos', c.repoId)!;
  const sourceSha = await revision(r, c.source), targetSha = await revision(r, c.target);
- const conflict = await mergeConflict(r, targetSha, sourceSha);
- const current = get('changes', c.id);
- if (!current) throw Error('Change request was deleted');
- if (current.sourceSha === sourceSha && current.targetSha === targetSha && current.conflict === conflict) return current;
- return put('changes', { id: c.id, sourceSha, targetSha, conflict });
+ const files = await conflictFiles(r, targetSha, sourceSha);
+ const conflict = files !== null;
+ const diffStats = c.diffStats && c.sourceSha === sourceSha && c.targetSha === targetSha
+  ? c.diffStats : await changeDiffStats(r, targetSha, sourceSha);
+ return transaction(() => {
+  const current = get('changes', c.id);
+  if (!current) throw Error('Change request was deleted');
+  if (files) {
+   const id = hash(JSON.stringify([c.id, sourceSha, targetSha]));
+   if (!get('changeConflicts', id)) put('changeConflicts', {
+    id, changeId: c.id, projectId: r.projectId, repoId: r.id, sourceSha, targetSha, targetBranch: c.target, files
+   });
+  }
+  if (current.diffStats && current.sourceSha === sourceSha && current.targetSha === targetSha && current.conflict === conflict) return current;
+  return put('changes', { id: c.id, sourceSha, targetSha, conflict, diffStats });
+ });
 }
 
 export type MergeOptions = { sourceSha: string; targetSha: string; force?: { actorId: string; reason: string } };

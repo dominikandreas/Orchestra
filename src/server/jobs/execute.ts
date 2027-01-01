@@ -1,4 +1,5 @@
-import { recordActivity } from '../provider-activity.js';
+import { parseTestSummary } from '../test-summary.js';
+import { recordActivity, recordToolCall } from '../provider-activity.js';
 import { resolveWorkerRoute, type RoutingContext } from '../worker-routing.js';
 import { fork } from 'node:child_process';
 import { grantJobCapability, revokeJobCapability } from '../owner-caps.js';
@@ -32,7 +33,15 @@ import { active, runs, ensureOwnerIpc, jobStopped } from './runtime.js';
 import { isReadOnlyJob, shouldRunPostJobTests } from './scheduler.js';
 import { queueRequestedReview, maybeAutoMerge, emitAutomation } from './automation.js';
 export async function runTests(job:Row,repo:Row){
- if(!repo.testCommand){if(job.changeId)put('checks',{changeId:job.changeId,sourceSha:job.sourceSha,targetSha:job.targetSha,status:'not_run',jobId:job.id});event(job.id,'notice','No test command configured');return 'not_run';}
+ const start = Date.now();
+ const save = (status:string, log = '', exitCode?:number) => {
+  const end = Date.now();
+  put('checks', {changeId:job.changeId, repoId:repo.id, projectId:repo.projectId, jobId:job.id,
+   sourceSha:job.sourceSha, targetSha:job.targetSha, status, exitCode, log,
+   startedAt:new Date(start).toISOString(), finishedAt:new Date(end).toISOString(),
+   durationMs:Math.max(0,end-start), testSummary:parseTestSummary(log)});
+ };
+ if(!repo.testCommand){save('not_run');event(job.id,'notice','No test command configured');return 'not_run';}
  const name=`relay-test-${job.id}`;let log='',path=job.path;
  try{
   // Test the candidate merge, not just a source revision paired with an untested target.
@@ -40,8 +49,8 @@ export async function runTests(job:Row,repo:Row){
   const sandboxImage=repo.image||defaultSandboxImage();const sandboxInfo=await startSandbox(name,path,sandboxImage,false,{cacheKey:repo.self?'self':repo.id});if(!job.image||(!job.imageId&&sandboxInfo?.imageId)){put('jobs',{id:job.id,image:sandboxImage,...(sandboxInfo?.imageId?{imageId:sandboxInfo.imageId}:{})});}
   const result=await dockerExec(name,repo.testCommand,b=>{log=(log+b.toString()).slice(-200000);event(job.id,'test_output',b.toString());},undefined,1800);
   if(jobStopped(job.id))return 'cancelled';
-  const status=result.exitCode===0?'passed':'failed';put('checks',{changeId:job.changeId,repoId:repo.id,jobId:job.id,sourceSha:job.sourceSha,targetSha:job.targetSha,status,exitCode:result.exitCode,log});return status;
- }catch(e){put('checks',{changeId:job.changeId,repoId:repo.id,jobId:job.id,sourceSha:job.sourceSha,targetSha:job.targetSha,status:'failed',log:log+'\n'+String(e)});throw e;
+  const status=result.exitCode===0?'passed':'failed';save(status,log,result.exitCode);return status;
+ }catch(e){save('failed',log+'\n'+String(e));throw e;
  }finally{await stopSandbox(name);if(path&&path!==job.path){const cleanupPath=path;await locked(repo.id,async()=>{await git(repo.path,'worktree','remove','--force',cleanupPath).catch(()=>{});await rm(cleanupPath,{recursive:true,force:true}).catch(()=>{});await git(repo.path,'worktree','prune').catch(()=>{});});}}
 }
 
@@ -240,7 +249,8 @@ async function executeJob(job:Row){active.set(job.id,null);try{if(job.workerRout
   active.set(job.id, child);
   child.stderr?.on('data', b => event(job.id, 'notice', b.toString().slice(0, 4000)));
   child.on('message', (m: any) => {
-   if (m.type === 'usage' && job.provider === 'openai') recordActivity('jobs', job.id, job.connectionId, m.data?.usage);
+   if (m.type === 'tool') recordToolCall('jobs', job.id);
+   if (m.type === 'usage') recordActivity('jobs', job.id, job.connectionId, m.data?.usage);
    if (m.type === 'session') put('jobs', { id: job.id, sessionFile: m.data });
    else if (m.type === 'prompt_persisted') put('jobs', { id: job.id, promptPersisted: true });
    else if (m.type === 'sandbox_info') put('jobs', { id: job.id, ...(m.data?.image ? { image: m.data.image } : {}), ...(m.data?.imageId ? { imageId: m.data.imageId } : {}) });

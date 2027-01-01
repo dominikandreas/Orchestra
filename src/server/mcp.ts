@@ -17,6 +17,7 @@ const RESERVED_BUILTIN_TOOL_NAMES = [
   'spawn_agent', 'message_session', 'session_tree',
   // Project & workspace management tools
   'project_state', 'workspace_state', 'project_knowledge', 'save_project_knowledge',
+  'project_metrics', 'workspace_metrics', 'list_sessions', 'inspect_session',
   'project_knowledge_history', 'project_knowledge_revision', 'inspect_change', 'inspect_record',
   'list_skills', 'create_skill', 'deactivate_skill', 'plan_change',
   'start_change_pipeline', 'stop_change_pipeline', 'start_job', 'steer_job',

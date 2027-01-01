@@ -132,7 +132,8 @@ export async function pruneDbRecordsPass(
     const changeId = parts[1];
     const workflowMissing = !workflowId || !get('workflows', workflowId);
     const change = changeId ? get('changes', changeId) : undefined;
-    const staleChange = !change || change.status !== 'open';
+    // A workspace trigger may reference a job, check or already merged change.
+    const staleChange = !trig.workspace && (!change || change.status !== 'open');
     const pastRetention = nowMs - rowTimestampMs(trig, nowMs) >= jobRetentionMs;
     if (workflowMissing || staleChange || pastRetention) {
       if (!dryRun) del('triggers', trig.id);

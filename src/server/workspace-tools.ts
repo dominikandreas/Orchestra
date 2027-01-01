@@ -145,8 +145,8 @@ export function workspaceTools(
     description,
     parameters,
     execute: async (_id: string, a: any, execSignal?: AbortSignal) => {
-      guard(turn);
-      if (workspaceProfile(session) !== profile) throw Error('Agent profile changed; start a new turn');
+      const live = guard(turn);
+      if (live.session.agentId !== session.agentId || workspaceProfile(live.session) !== profile) throw Error('Agent profile changed; start a new turn');
       const combined = execSignal && signal ? AbortSignal.any([signal, execSignal]) : signal || execSignal;
       if (combined?.aborted) throw Error('Execution cancelled');
       const result = await fn(a, combined);
@@ -210,7 +210,9 @@ export function workspaceTools(
       (a) => {
         edit();
         if (profile !== 'orchestrator' && !a.path.endsWith(`agents/${session.agentId}/MEMORY.md`)) throw Error('Private agent memory only');
-        return writeMemory(session, a.path, a.content, a.revision, session.agentId);
+        const result = writeMemory(session, a.path, a.content, a.revision, session.agentId);
+        if (session.automationId) audit(turn.authorId,'observer.memory',session.id);
+        return result;
       }
     ),
     tool(

@@ -26,6 +26,9 @@ export function projectTools<T extends { name: string }>(tools: T[], profile: Ca
 }
 
 export function workspaceProfile(session: Row): CapabilityProfile {
+  // A workspace automation's tier is a ceiling, even for an orchestrator identity.
+  // Additional actions go through the bounded findings executor, never raw tools.
+  if (session.automationId) return 'observer';
   if (!session.agentId || session.agentId === 'orchestra') return 'orchestrator';
   const agent = get('agents', session.agentId);
   // Removing/moving an identity must not grant an existing session full access.

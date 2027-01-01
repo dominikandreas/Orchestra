@@ -48,7 +48,7 @@ function access(projectId: string, repoId: string, actorId: string) {
  * Returns the change fields plus its canonical threadId and optional pipeline.
  * No provider, agent execution, worktree, automation trigger or merge is needed here.
  */
-export async function planProjectChange(projectId: string, input: unknown, user: Row, authorize?:()=>void, lineage?: PipelineLineage): Promise<Row & { threadId: string; pipeline: Row | null }> {
+export async function planProjectChange(projectId: string, input: unknown, user: Row, authorize?:()=>void, lineage?: PipelineLineage, observerAutomationId?: string): Promise<Row & { threadId: string; pipeline: Row | null }> {
   const settings = (lineage?.workerPlan ? workerSchema : schema).parse(input);
   if (typeof projectId !== 'string' || !projectId || !user?.id) throw Error('Project access denied');
   access(projectId, settings.repoId, user.id);
@@ -113,7 +113,7 @@ export async function planProjectChange(projectId: string, input: unknown, user:
       // workspaceSessions row: the row is created on the first user message (POST .../conversation),
       // so creating a change never adds an empty entry to CHATS.
       const { saved } = transaction(() => {
-        const saved = put('changes', { id: change!.id, description: settings.description || '' });
+        const saved = put('changes', { id: change!.id, description: settings.description || '', ...(observerAutomationId ? {observerAutomationId,originWorkflowId:observerAutomationId} : {}) });
         return { saved };
       });
       threadId = canonicalConversationId(projectId, saved.id);

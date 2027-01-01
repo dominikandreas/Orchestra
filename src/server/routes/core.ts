@@ -115,7 +115,7 @@ export function registerCoreRoutes(app: FastifyInstance, ctx: AppContext): void 
       repos: all('repos').filter(visible).map(safeRepository),
       changes: withPipelineSummaries(all('changes').filter(visible)),
       jobs: summary ? rawJobs.map(summarizeJob) : rawJobs,
-      workflows: all('workflows').filter(visible),
+      workflows: all('workflows').filter(visible).map(({deviceId,watermarkIds,...workflow})=>workflow),
       agents: all('agents').filter((a) => !a.projectId || canProject(u, a.projectId)),
       workspaceSessions: redact(
         enrichedWorkspaceSessions

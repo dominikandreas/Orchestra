@@ -21,7 +21,7 @@ const RESERVED_BUILTIN_TOOL_NAMES = [
   'list_skills', 'create_skill', 'deactivate_skill', 'plan_change',
   'start_change_pipeline', 'stop_change_pipeline', 'start_job', 'steer_job',
   'create_change', 'refresh_change', 'merge_change', 'close_change', 'delete_change',
-  'create_project', 'import_repo', 'update_repo_settings',
+  'create_project', 'import_repo', 'update_repo_settings', 'get_project_setup', 'propose_project_setup',
   'list_deployments', 'deploy_app', 'redeploy_app', 'stop_deployment', 'deployment_logs',
   'external_deploy_action', 'create_external_deployment', 'revise_external_deployment', 'request_admin_action', 'draft_pi_extension',
   'self_status', 'sync_self_sources', 'prepare_release', 'verify_docker_tests',

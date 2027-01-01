@@ -11,7 +11,8 @@ import {
 import { httpError } from '../http-error.js';
 import { command, createWorktree, revision, locked, branches, git, onBranchUpdated } from '../git.js';
 import { defaultSandboxImage } from '../sandbox-image.js';
-export const IMAGE_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._/:@-]+$/;
+import { IMAGE_REGEX } from '../../shared/project-setup.js';
+export { IMAGE_REGEX };
 export const DOCKER_CONTAINER_ID = /^[a-f0-9]{64}$/;
 export const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const LAST_USED_THROTTLE_MS = 60_000;

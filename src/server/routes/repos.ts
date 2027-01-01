@@ -1,13 +1,12 @@
+import { inspectRepositoryFast } from '../project-setup.js';
 import type { FastifyInstance } from 'fastify';
 import { httpError } from '../http-error.js';
 import { z } from 'zod';
 import { deleteRepoCascade } from '../cleanup.js';
 import {
   branchDetails,
-  branches,
   createBranch,
   deleteBranch,
-  git,
   repoBlob,
   repoCommits,
   repoTree,
@@ -37,21 +36,7 @@ export function registerRepoRoutes(app: FastifyInstance, ctx: AppContext): void 
 
   app.get('/api/repos/:id/inspect', async (req: any) => {
     const r = ctx.entity(req, 'repos', req.params.id);
-    let scripts: any = {};
-    try {
-      scripts = JSON.parse(await git(r.path, 'show', `${r.base}:package.json`)).scripts || {};
-    } catch {}
-    const hasFile = (name: string) => git(r.path, 'cat-file', '-e', `${r.base}:${name}`).then(() => true, () => false);
-    const [hasBunLock, hasBunLockb, hasNpmLock] = await Promise.all([hasFile('bun.lock'), hasFile('bun.lockb'), hasFile('package-lock.json')]);
-    const useNpm = hasNpmLock && !hasBunLock && !hasBunLockb;
-    return {
-      branches: await branches(r),
-      scripts,
-      suggestions: {
-        testCommand: scripts.test ? (useNpm ? 'npm ci && npm test' : 'bun install --frozen-lockfile && bun run test') : '',
-        previewCommand: scripts.dev ? (useNpm ? 'npm ci && npm run dev -- --host 0.0.0.0' : 'bun install --frozen-lockfile && bun run dev -- --host 0.0.0.0') : ''
-      }
-    };
+    return inspectRepositoryFast(r);
   });
 
   app.patch('/api/repos/:id', async (req: any) => {

@@ -248,6 +248,7 @@ test('createAgyToolBridge exposes admin workspace tools over MCP JSON-RPC 2.0, v
     assert.match(rulesText, /request_admin_action/);
     assert.ok(bridge.toolNames.includes('request_admin_action'));
     assert.ok(bridge.toolNames.includes('prepare_release'));
+    for (const name of ['project_metrics','workspace_metrics','list_sessions','inspect_session']) assert.ok(bridge.toolNames.includes(name));
 
     // Runtime binding attaches cwd only to agy providers
     const runtimeMarker = {};

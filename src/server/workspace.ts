@@ -463,7 +463,7 @@ export function registerWorkspaceRoutes(
     const b = z
       .object({
         title: text.optional(),
-        conversationScope: z.enum(['project', 'setup']).optional(),
+        conversationScope: z.enum(['project', 'setup', 'observer']).optional(),
         scopeId: id.optional(),
         agentId: id.optional(),
         mode: z.enum(['host', 'sandbox']).default('host'),

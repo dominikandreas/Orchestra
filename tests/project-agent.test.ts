@@ -202,6 +202,9 @@ test('real persistent workspace session delegates through enqueue with default c
   assert.equal(response.statusCode, 200, response.body);
   const run = response.json();
   assert.equal((await wait(run.id)).status, 'completed');
+  const telemetry = s.get('workspaceTurns', run.id)!.telemetry;
+  assert.equal(telemetry.provider, connection.provider);
+  assert.ok(telemetry.toolCallCount >= 1 && telemetry.turnCount >= 2);
   const snapshot = (await request('GET', path)).json();
   assert.equal(snapshot.messages.length, 2);
   assert.equal(snapshot.turns.length, 1);
@@ -307,6 +310,15 @@ test('tools cannot inspect, steer or delegate outside the project; permissions a
   });
   const tools = workspaceRuntime.workspaceTools(run, undefined, new AbortController().signal);
   const invoke = (name: string, args: any) => tools.find((t) => t.name === name)!.execute('fixture', args);
+  for (const name of ['project_metrics', 'workspace_metrics']) {
+    await assert.rejects(() => invoke(name, { projectId: otherProject.id }), /access denied/);
+    const metrics = JSON.parse((await invoke(name, {repoId:otherRepo.id})).content[0].text);
+    assert.equal(metrics.jobs.count, 0);
+  }
+  const privateSession = s.put('workspaceSessions', { projectId:project.id, authorId:colleague.id });
+  await assert.rejects(() => invoke('inspect_session', {sessionId:privateSession.id}), /not found/);
+  assert.ok(!(await invoke('list_sessions', {})).content[0].text.includes(privateSession.id));
+  s.del('workspaceSessions',privateSession.id);
   await assert.rejects(() => invoke('inspect_job', { jobId: otherJob.id }), /access denied/);
   await assert.rejects(() => invoke('steer_job', { jobId: otherJob.id, action: 'cancel' }), /outside project/);
   await assert.rejects(() => invoke('inspect_change', { changeId: otherChange.id }), /outside project/);

@@ -466,6 +466,7 @@ test('workspaceTools preserve tools[0]=list_files, withhold orchestration/merge/
   const paNames = new Set(paTools.map((t: any) => t.name));
   for (const expected of [
     'project_state', 'project_knowledge', 'save_project_knowledge',
+    'project_metrics', 'workspace_metrics', 'list_sessions', 'inspect_session',
     'repo_tree', 'repo_file', 'repo_search', 'repo_commits',
     'inspect_change', 'plan_change', 'start_change_pipeline', 'stop_change_pipeline',
     'start_job', 'steer_job', 'check_jobs', 'inspect_job', 'wait_for_jobs', 'watch_jobs',

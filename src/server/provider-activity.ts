@@ -1,17 +1,32 @@
 import { all, eventsByType, get, put } from './store.js';
 import type { ProviderUsageActivity } from '../shared/provider-usage.js';
 
+const count = (n: unknown) => typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : 0;
 function tokens(usage: any) {
-  const count = (n: unknown) => typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : 0;
   return count(usage?.totalTokens) || count(usage?.input) + count(usage?.output) + count(usage?.cacheRead) + count(usage?.cacheWrite);
 }
 
 // Keep totals across event compaction. A fallback job can use several connections.
-export function recordActivity(kind: 'jobs' | 'workspaceTurns', id: string, connectionId: string, usage: unknown) {
+export function recordActivity(kind: 'jobs' | 'workspaceTurns', id: string, connectionId: string, usage: any) {
   const row = get(kind, id);
-  if (!row || !connectionId || !usage) return;
+  if (!row || !connectionId) return;
   const totals = row.tokensByConnection ?? {};
-  put(kind, { id, tokensByConnection: { ...totals, [connectionId]: (totals[connectionId] ?? 0) + tokens(usage) } });
+  const t = row.telemetry ?? {};
+  const telemetry = {
+    ...t, turnCount: (t.turnCount ?? 0) + 1,
+    inputTokens: (t.inputTokens ?? 0) + count(usage?.input),
+    outputTokens: (t.outputTokens ?? 0) + count(usage?.output),
+    cacheReadTokens: (t.cacheReadTokens ?? 0) + count(usage?.cacheRead),
+    cacheWriteTokens: (t.cacheWriteTokens ?? 0) + count(usage?.cacheWrite),
+    totalTokens: (t.totalTokens ?? 0) + tokens(usage)
+  };
+  if (!usage) return void put(kind, { id, telemetry });
+  put(kind, { id, telemetry, tokensByConnection: { ...totals, [connectionId]: (totals[connectionId] ?? 0) + tokens(usage) } });
+}
+
+export function recordToolCall(kind: 'jobs' | 'workspaceTurns', id: string) {
+  const row = get(kind, id);
+  if (row) put(kind, { id, telemetry: { ...row.telemetry, toolCallCount: (row.telemetry?.toolCallCount ?? 0) + 1 } });
 }
 
 // Attribute the whole turn/job to its start, not the last metadata edit.

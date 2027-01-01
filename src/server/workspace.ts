@@ -1,6 +1,6 @@
 import { listExternalOperations } from './external.js';
 import { settingsCatalog, validateWorkerDefault, validateWorkerSettings, workerSettings } from './worker-routing.js';
-import { attachmentSchema, imageSchema } from './routes/context.js';
+import { attachmentSchema, IMAGE_BODY_LIMIT, imageSchema } from './routes/context.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
@@ -778,7 +778,7 @@ export function registerWorkspaceRoutes(
     return result;
   });
 
-  app.post('/api/workspace/sessions/:id/messages', (req: any) => {
+  app.post('/api/workspace/sessions/:id/messages', { bodyLimit: IMAGE_BODY_LIMIT }, (req: any) => {
     const { s, userId, deviceId } = session(req, true);
     const b = z
       .object({

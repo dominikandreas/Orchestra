@@ -8,7 +8,7 @@ import { makeEtag, sendNotModifiedIfMatch, summarizeCheck, summarizeComment, sum
 import { admin, all, audit, canProject, get, put, redact } from '../store.js';
 import { structuredChangeDiff, structuredChangeFileDiff } from '../structured-diff.js';
 import { httpError } from '../http-error.js';
-import { assertNoActiveExecution, attachmentSchema, id, imageSchema, str, type AppContext } from './context.js';
+import { assertNoActiveExecution, attachmentSchema, id, IMAGE_BODY_LIMIT, imageSchema, str, type AppContext } from './context.js';
 
 export function registerChangeRoutes(app: FastifyInstance, ctx: AppContext): void {
   app.post('/api/changes', async (req) => {
@@ -148,7 +148,7 @@ export function registerChangeRoutes(app: FastifyInstance, ctx: AppContext): voi
     return { ok: true, id: c.id };
   });
 
-  app.post('/api/changes/:id/comment', async (req: any) => {
+  app.post('/api/changes/:id/comment', { bodyLimit: IMAGE_BODY_LIMIT }, async (req: any) => {
     const c = ctx.entity(req, 'changes', req.params.id, true);
     const b = ctx.body(
       req,

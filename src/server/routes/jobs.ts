@@ -19,10 +19,10 @@ import { coalesceEvents, makeEtag, openSseStream, sendNotModifiedIfMatch, summar
 import { usable } from '../providers.js';
 import { jobActionRequiresAdmin, reactivateJobPipeline } from '../job-action-policy.js';
 import { admin, all, allEvents, audit, canOperate, canProject, del, event, eventBus, events, get, maxEventSeq, onCommittedChange, put, redact, storeRevision, transaction } from '../store.js';
-import { attachmentSchema, id, imageSchema, kind, optId, optMode, optThinking, str, thinking, type AppContext } from './context.js';
+import { attachmentSchema, id, IMAGE_BODY_LIMIT, imageSchema, kind, optId, optMode, optThinking, str, thinking, type AppContext } from './context.js';
 
 export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
-  app.post('/api/jobs', (req) => {
+  app.post('/api/jobs', { bodyLimit: IMAGE_BODY_LIMIT }, (req) => {
     const b = ctx.body(
       req,
       z.object({
@@ -231,7 +231,7 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
     return forked;
   });
 
-  app.post('/api/jobs/:id/action', async (req: any) => {
+  app.post('/api/jobs/:id/action', { bodyLimit: IMAGE_BODY_LIMIT }, async (req: any) => {
     const j = ctx.entity(req, 'jobs', req.params.id, true);
     const actor = ctx.user(req);
     if (jobActionRequiresAdmin(j, actor)) ctx.needAdmin(req);

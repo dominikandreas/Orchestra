@@ -1,9 +1,11 @@
 import React, { useState, useEffect } from 'react';
-import { Plus, Trash2, RotateCw } from 'lucide-react';
+import { Sparkles, Plus, Trash2, RotateCw } from 'lucide-react';
 import { api, ago, autonomyModes, thinkingLevels, thinkingLabel, modelsFor, realProjectId, repoSourceMeta, type Item } from '../lib';
 import { Modal, Field, ErrorNote, Switch, Segmented, CopyButton, useWorkspace, useSubmit } from '../ui';
 import { describeFallbackMode, type FallbackModelEntry } from '../../shared/fallback-models';
 import { FallbackChainEditor, findFallbackDuplicates } from './fallback-model-settings';
+import { GuidedProjectModal, ProjectMode } from './modals-project-setup';
+import { launchProjectSetup } from '../project-setup-client';
 export function NewRepoModal({defaultProjectId,onNewProject,onDone,onClose}:{defaultProjectId?:string,onNewProject:()=>void,onDone:(repo:Item)=>Promise<void>,onClose:()=>void}){
  const {state}=useWorkspace();
  const [tab,setTab]=useState<'create'|'connect'>('create');
@@ -369,11 +371,13 @@ export function ConfigureRepoModal({repo,onboarding=false,onClose}:{repo:Item,on
 }
 
 export function ProjectModal({project:existing,onClose}:{project?:Item,onClose:()=>void}){
- const {state,setProject,refresh,notify,go}=useWorkspace();
+ const {isAdmin,state,setProject,refresh,notify,go}=useWorkspace();
+ const [guided,setGuided]=useState(!existing);
  const [name,setName]=useState(existing?.name||'');
  const [description,setDescription]=useState(existing?.description||'');
  const {busy,error,submit}=useSubmit();
  const projectRepos=existing?state.repos.filter((r:Item)=>r.projectId===existing.id):[];
+ if(guided)return <GuidedProjectModal onClose={onClose} onManual={()=>setGuided(false)}/>;
 
  return (
   <Modal
@@ -404,6 +408,10 @@ export function ProjectModal({project:existing,onClose}:{project?:Item,onClose:(
        <Trash2 size={13}/><span>Delete</span>
       </button>
      )}
+     {existing&&isAdmin&&<button type="button" className="btn" disabled={busy} onClick={()=>void submit(()=>launchProjectSetup({
+      api,projectId:existing.id,stateConnections:state.connections,refresh,
+      onOpenSession:(id,project,query)=>{onClose();go('chat',id,{project,...query});}
+     }))}><Sparkles size={13}/>Setup assistant</button>}
      <button type="button" className="btn" onClick={onClose} disabled={busy}>Cancel</button>
      <button
       type="button"
@@ -431,6 +439,7 @@ export function ProjectModal({project:existing,onClose}:{project?:Item,onClose:(
     </>
    }
   >
+   {!existing&&<ProjectMode guided={false} locked={busy} onChange={setGuided}/>}
    <ErrorNote>{error}</ErrorNote>
    <Field label="Project name">
     <input required value={name} onChange={e=>setName(e.target.value)} placeholder="Core Platform"/>

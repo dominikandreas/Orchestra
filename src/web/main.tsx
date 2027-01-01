@@ -460,6 +460,7 @@ export function App() {
   const openSearchPalette = useCallback(() => {
     setModalNode(
       <SearchCommandModal
+        onNewProject={openNewProject}
         onClose={close}
         onNewConversation={() => startNewChat()}
         onOpenWorkspaceSession={(sessionId, sessionProjectId) =>
@@ -473,7 +474,7 @@ export function App() {
         onNewRepo={() => openNewRepo()}
       />
     );
-  }, [close, startNewChat, navigate, defaultActiveProject, openNewSession, openNewRepo]);
+  }, [close, startNewChat, navigate, defaultActiveProject, openNewSession, openNewRepo, openNewProject]);
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -814,8 +815,8 @@ export function App() {
                   onOpenWorkspace={(targetProjectId, scopeId) =>
                     navigate('chat', null, targetProjectId, scopeId ? { scopeId } : {})
                   }
-                  onOpenChat={(sessionId, targetProjectId) =>
-                    navigate('chat', sessionId, targetProjectId)
+                  onOpenChat={(sessionId, targetProjectId, query) =>
+                    navigate('chat', sessionId, targetProjectId, query || {})
                   }
                 />
               )}

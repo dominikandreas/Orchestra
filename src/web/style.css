@@ -3288,3 +3288,17 @@ h1, h2, h3, h4, p {
     padding-inline: 6px;
   }
 }
+
+/* Guided project setup */
+.setup-mode, .setup-row { margin: 0 0 14px; padding: 0; border: 0; min-width: 0; }
+.setup-row { margin-top: 10px; padding: 12px; background: var(--bg-panel); border: 1px solid var(--line); border-radius: var(--radius-md); }
+.setup-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.setup-actions > :first-child { margin-right: auto; }
+.modal-footer .setup-actions { width: 100%; }
+.setup-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr)); gap: 10px; margin-top: 10px; }
+.setup-fields .field { min-width: 0; margin: 0; }
+.setup-row .note { overflow-wrap: anywhere; }
+.setup-chip { display: inline-flex; border-radius: var(--radius-pill); padding: 3px 8px; font-size: 12px; background: var(--bg-active); color: var(--text-secondary); }
+.setup-chip.ready { color: var(--ok-fg); background: var(--ok-soft); }
+.setup-chip.error { color: var(--bad); }
+.setup-chip.importing { color: var(--accent); }

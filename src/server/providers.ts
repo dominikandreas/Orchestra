@@ -3,7 +3,7 @@ import type { CredentialStore, Credential, Context, Message } from '@earendil-wo
 import { all,get,put,del,encrypt,decrypt,transaction,token,dataDir,admin,storeReadOnly,waitForStoreCondition,GLOBAL_WORKSPACE_PROJECT_ID } from './store.js';
 import { workerCall, OwnerRequestError } from './owner-client.js';
 import { packageManager, pluginPaths, adminDir } from './admin-control.js';
-import { getAgyBridge } from './agy-bridge.js';
+import { getAgyBridge, materializeAgyContextImages } from './agy-bridge.js';
 import { createSeededWorkspaceModelsStore } from './model-catalog.js';
 import { join, resolve } from 'node:path';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -609,7 +609,7 @@ export function bindAgyBridgeConfig<T extends Record<string, any>>(
   bound.streamSimple = (model: any, context: Context, options?: any) => {
    const bridge = getBridge();
    bridge?.authorize?.();
-   const nextContext = bridge ? ({ ...(context as any), cwd: bridge.dir } as Context) : context;
+   const nextContext = bridge ? ({ ...materializeAgyContextImages(context, bridge.dir), cwd: bridge.dir } as Context) : context;
    return orig(model, nextContext, options);
   };
  }
@@ -618,7 +618,7 @@ export function bindAgyBridgeConfig<T extends Record<string, any>>(
   bound.stream = (model: any, context: Context, options?: any) => {
    const bridge = getBridge();
    bridge?.authorize?.();
-   const nextContext = bridge ? ({ ...(context as any), cwd: bridge.dir } as Context) : context;
+   const nextContext = bridge ? ({ ...materializeAgyContextImages(context, bridge.dir), cwd: bridge.dir } as Context) : context;
    return orig(model, nextContext, options);
   };
  }

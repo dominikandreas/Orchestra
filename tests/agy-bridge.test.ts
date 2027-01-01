@@ -1,6 +1,6 @@
 import { test, beforeAll, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, truncate, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -14,6 +14,7 @@ process.env.ORCHESTRA_DATA_DIR = dataRoot;
 const s = await import('../src/server/store.js');
 const {
   createAgyToolBridge,
+  materializeAgyContextImages,
   attachAgyBridge,
   getAgyBridge,
   normalizeMcpSchema,
@@ -85,6 +86,87 @@ async function runMcpSession(mcpServerPath: string, requests: any[]): Promise<an
     child.stdin.end();
   });
 }
+
+function image(data = 'YWJj', mimeType = 'image/png') {
+  return { type: 'image' as const, data, mimeType };
+}
+
+test('Agy materializes private, deduplicated image files only in the CLI context', async () => {
+  const dir = await mkdtemp(join(dataRoot, 'images-'));
+  const attachments = join(dir, 'attachments');
+  const content = [image(), image('data:image/jpeg;base64,YWJj', 'image/jpeg'), image('YWJj', 'image/webp'), image('YWJj', 'image/jpg'), image('YWJj', '../../unsafe')];
+  const context = { messages: [{ role: 'user', content }] };
+  const original = structuredClone(context);
+  const result: any = materializeAgyContextImages(context, dir);
+  const blocks = result.messages[0].content;
+  assert.deepEqual(context, original);
+  assert.deepEqual(blocks.slice(0, content.length), content);
+  assert.equal(blocks.length, content.length + 3);
+  assert.equal((await stat(attachments)).mode & 0o777, 0o700);
+  const names = await readdir(attachments);
+  assert.equal(names.length, 3);
+  for (const [i, ext] of ['png', 'jpg', 'webp'].entries()) {
+    const path = join(attachments, names.find(n => n.endsWith('.' + ext))!);
+    assert.equal((await stat(path)).mode & 0o777, 0o600);
+    assert.equal(await readFile(path, 'utf8'), 'abc');
+    const note = blocks[content.length + i];
+    assert.equal(note.type, 'text');
+    assert.ok(note.text.startsWith('[Attached image ') && note.text.includes(path) && note.text.includes('read_file'));
+  }
+  assert.equal(materializeAgyContextImages(result, dir), result);
+  assert.deepEqual(materializeAgyContextImages(context, dir), result);
+});
+
+test('Agy skips invalid payloads, fails closed before writes, and prioritizes newest images', async () => {
+  const dir = await mkdtemp(join(dataRoot, 'limits-'));
+  const invalid = { messages: [{ content: ['', 'A', 'YQ=', '###', 'data:image/png;base64,', 'A'.repeat(28_000_000)].map(d => image(d)) }] };
+  assert.equal(materializeAgyContextImages(invalid, dir), invalid);
+  const plain = { messages: [{ content: 'hello' }] };
+  assert.equal(materializeAgyContextImages(plain, dir), plain);
+  const latest = { role: 'user', content: [image()] };
+  const deny = () => { throw Error('revoked'); };
+  const bound = bindAgyBridgeConfig('agy', { stream: (...args: any[]) => args, streamSimple: (...args: any[]) => args }, () => ({ dir, authorize: deny }));
+  for (const fn of [bound.stream, bound.streamSimple]) assert.throws(() => fn({}, { messages: [latest] }), /revoked/);
+  assert.deepEqual(await readdir(dir), []);
+  const older = Array.from({ length: 24 }, (_, i) => ({ content: [image(Buffer.from([i]).toString('base64'))] }));
+  const result = materializeAgyContextImages({ messages: [...older, latest] }, dir);
+  assert.equal(result.messages[0], older[0]);
+  assert.equal(result.messages.at(-1)?.content.length, 2);
+  assert.equal((await readdir(join(dir, 'attachments'))).length, 24);
+});
+
+test('Agy counts existing attachments toward the turn byte limit across streams', async () => {
+  const dir = await mkdtemp(join(dataRoot, 'bytes-'));
+  const attachments = join(dir, 'attachments');
+  const first = { messages: [{ content: [image()] }] };
+  materializeAgyContextImages(first, dir);
+  const [name] = await readdir(attachments);
+  // Simulate prior disk usage without allocating 60 MiB of test payloads.
+  await truncate(join(attachments, name), 60 * 1024 * 1024 - 2);
+  const next = { messages: [{ content: [image('ZGVm')] }] };
+  assert.equal(materializeAgyContextImages(next, dir), next);
+  assert.deepEqual(await readdir(attachments), [name]);
+});
+
+test('both Agy streams budget older history without losing the latest attachment and close removes it', async () => {
+  const bridge = await createAgyToolBridge({ tools: [] });
+  const echo = (_model: any, context: any) => context;
+  const bound = bindAgyBridgeConfig('agy', { stream: echo, streamSimple: echo }, () => bridge);
+  const dir = join(bridge.dir, 'attachments');
+  try {
+    for (const fn of [bound.stream, bound.streamSimple]) {
+      const ctx = fn({}, { messages: [{ role: 'assistant', content: [{ type: 'text', text: 'x'.repeat(200_000) }] }, { role: 'user', content: [image()] }] });
+      assert.equal(ctx.cwd, bridge.dir);
+      assert.ok(JSON.stringify(ctx.messages).length < 150_000);
+      const files = await readdir(dir);
+      assert.equal(files.length, 1);
+      assert.ok(ctx.messages.at(-1).content.at(-1).text.includes(join(dir, files[0])));
+    }
+  } finally {
+    await bridge.close();
+  }
+  assert.equal(existsSync(dir), false);
+});
 
 test('normalizeMcpSchema flattens TypeBox string literal unions and ensures object properties', () => {
   const schema = Type.Object({
@@ -415,8 +497,11 @@ export default function (pi) {
       const cwd = context?.cwd || '';
       const mcpPath = join(cwd, '.agents', 'plugins', 'orchestra', 'mcp_config.json');
       const rulesPath = join(cwd, '.agents', 'plugins', 'orchestra', 'rules', 'AGENTS.md');
+      const note = context.messages.at(-1).content.find(b => b.text?.startsWith("[Attached image "))?.text;
+      const attachment = note?.split(": ")[1].split(" —")[0];
       writeFileSync(${JSON.stringify(observedPath)}, JSON.stringify({
         cwd,
+        attachment, bytes: attachment && readFileSync(attachment).toString("base64"),
         hasMcp: existsSync(mcpPath),
         rules: existsSync(rulesPath) ? readFileSync(rulesPath, 'utf8') : ''
       }));
@@ -450,8 +535,10 @@ export default function (pi) {
       mode: 'host',
       permissionMode: 'yolo',
     });
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
     const turn = startTurn(adminUser.id, adminDevice.id, session.id, {
       message: 'Check workspace admin MCP bridge',
+      images: [image(png)],
       connectionId: agyConn.id,
       model: 'gemini-4-hydrogen',
       thinkingLevel: 'off',
@@ -467,6 +554,9 @@ export default function (pi) {
     assert.equal(finished?.status, 'completed', finished?.error);
     const observed = JSON.parse(await readFile(observedPath, 'utf8'));
     assert.ok(observed.cwd, 'Expected agy streamSimple to receive bridge cwd');
+    assert.equal(join(observed.cwd, "attachments", observed.attachment.split("/").at(-1)), observed.attachment);
+    assert.equal(observed.bytes, png);
+    assert.equal(existsSync(observed.attachment), false);
     assert.equal(observed.hasMcp, true);
     assert.match(observed.rules, /Orchestra Project Assistant MCP Tools/);
     assert.match(observed.rules, /request_admin_action/);

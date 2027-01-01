@@ -490,7 +490,7 @@ async function runTurn(turn: Row, state: ActiveTurnState) {
       includeSkillsInlineMaxChars: 0
     });
     const resourcesBlock = [promptSection, skillSection].filter(Boolean).join('\n\n');
-    const { systemPrompt: prompt } = renderWorkspacePrompt({
+    const { systemPrompt } = renderWorkspacePrompt({
       agentName: s.agentName,
       effectiveIdentity,
       projectId: s.projectId,
@@ -506,13 +506,21 @@ async function runTurn(turn: Row, state: ActiveTurnState) {
       changeId: s.changeId,
       conversationScope: s.conversationScope,
       hasSelfRepo: projectRepos.some((r) => r.self),
-      isAdmin: admin(currentUser),
+      isAdmin: !s.automationId && admin(currentUser),
       isGlobal,
       memoryBlock,
       resourcesBlock
     });
 
+    const automation = s.automationId && get('workflows',s.automationId);
+    const prompt = !s.automationId ? systemPrompt : systemPrompt + '\n\n## Observer automation\n' +
+      'This is a persistent Observer conversation. Only inspection, findings and your own agent memory are available. ' +
+      'Never merge, deploy or change settings. Discuss proposals, verify outcomes and remember persistent instructions. ' +
+      'Current tier: ' + (automation?.enabled ? automation.autonomyTier : 'propose') + '. ' +
+      'Safe tiers can apply inactive skills and knowledge appends via propose_finding. Only auto_changes may also prepare high-confidence, evidenced changes.';
     const capabilityProfile = workspaceProfile(s);
+    if (s.automationId && (c.provider === 'agy' || (model as any).api === 'agy-runner'))
+      throw Error('Observer automations require a network model');
     const loadAdminExtensions = capabilityProfile === 'orchestrator' && s.mode === 'host' && admin(currentUser);
     let additionalExtensionPaths: string[] = [];
     let additionalSkillPaths: string[] = [];

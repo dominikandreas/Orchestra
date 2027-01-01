@@ -8,7 +8,7 @@ import { usable } from '../providers.js';
 import { stopSandbox } from '../docker.js';
 import { active, runs } from './runtime.js';
 import { runJob } from './execute.js';
-import { scanAutomation } from './automation.js';
+import { scanAutomation, watchAutomationLifecycle } from './automation.js';
 let shuttingDown=false;
 let queueTimer:ReturnType<typeof setInterval>|undefined;
 let automationTimer:ReturnType<typeof setInterval>|undefined;
@@ -165,7 +165,10 @@ export function selectQueuedJobsToStart(
  }
  return chosen;
 }
+let stopLifecycle: (()=>void) | undefined;
 export function startQueue(){
+ stopLifecycle?.();
+ stopLifecycle=watchAutomationLifecycle();
  recoverJobs();
  resumeInterruptedJobs();
  if(queueTimer)clearInterval(queueTimer);
@@ -181,6 +184,7 @@ export function startQueue(){
 }
 export async function shutdownJobs(){
  shuttingDown=true;
+ stopLifecycle?.();
  if(queueTimer){clearInterval(queueTimer);queueTimer=undefined;}
  if(automationTimer){clearInterval(automationTimer);automationTimer=undefined;}
  if(deploymentTimer){clearInterval(deploymentTimer);deploymentTimer=undefined;}

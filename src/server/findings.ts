@@ -1,3 +1,4 @@
+import { automaticAction, guardAutoChange, observerPolicy } from './observer-autonomy.js';
 import { z } from 'zod';
 import type { Finding } from '../shared/api-types.js';
 import { PIPELINE_STAGES } from '../shared/constants.js';
@@ -79,6 +80,7 @@ const proposal = editable.extend({
   automationId: id.optional(),
   category,
   severity,
+  confidence: severity.optional(),
   fingerprint: z.string().trim().min(1).max(512),
   evidence: evidence.optional(),
   override: z.boolean().optional()
@@ -229,12 +231,16 @@ export function updateFinding(user: Row, findingId: string, input: unknown, scop
   });
 }
 
-export async function applyFinding(user: Row, findingId: string, input: unknown) {
+export async function applyFinding(user: Row, findingId: string, input: unknown, observer?: Row) {
   const { expectedUpdated, ...changes } = edits.parse(redact(input));
   const f = { ...writable(user, findingId, undefined, expectedUpdated), ...changes };
   if (f.status !== 'open' || f.execution.appliedAt) throw httpError(409, 'Proposal is not open');
-  const authorize = () => actor(user, f.projectId);
-  const a = f.action;
+  const authorize = () => {
+    if (observer && !automaticAction(observer, f)) throw Error('Observer policy changed');
+    return actor(user, f.projectId);
+  };
+  authorize();
+  const a = observer ? automaticAction(observer, f)! : f.action;
   const execution: Finding['execution'] = { appliedBy: user.id, summary: `Applied ${a.type.replaceAll('_', ' ')}` };
   // Reserve synchronously before the first await. Concurrent edits and upserts also check this lock.
   applying.add(f.id);
@@ -244,6 +250,7 @@ export async function applyFinding(user: Row, findingId: string, input: unknown)
       if (!repo || repo.projectId !== f.projectId) throw httpError(400, 'Select a repository in this project');
       const authorizeRepo = () => {
         const live = authorize();
+        if (observer) guardAutoChange(observerPolicy(observer)!, repo.id);
         const latest = get('repos', repo.id);
         if (latest?.projectId !== f.projectId) throw httpError(403, 'Repository access denied');
         if ((latest.self || a.type === 'update_repo_settings') && !admin(live))
@@ -254,9 +261,18 @@ export async function applyFinding(user: Row, findingId: string, input: unknown)
         const { type: _type, ...plan } = a;
         const change = await planProjectChange(
           f.projectId,
-          { title: f.title, description: f.summary, ...plan, repoId: repo.id, startPipeline: true },
+          {
+            title: f.title,
+            description: f.summary,
+            ...plan,
+            repoId: repo.id,
+            startPipeline: true,
+            ...(observer ? { autonomy: 'prepare' } : {})
+          },
           user,
-          authorizeRepo
+          authorizeRepo,
+          undefined,
+          observer?.automationId
         );
         execution.spawnedChangeId = change.id;
       } else {
@@ -295,9 +311,38 @@ export function createFindingTools({ guardFn, wrapTool }: ProjectAssistantToolCo
       'propose_finding',
       'Propose a reviewable action. Reuse a stable fingerprint and respect negative feedback.',
       zodToTypeBox(proposal.partial({ projectId: true })),
-      (args) => {
+      async (args) => {
         const { user, session, projectId } = context(args.projectId);
-        return proposeFinding(user, { sessionId: session.id, agentId: session.agentId, ...args, projectId });
+        const result = proposeFinding(
+          user,
+          session.automationId
+            ? {
+                ...args,
+                projectId,
+                sessionId: session.id,
+                agentId: session.agentId,
+                automationId: session.automationId,
+                override: false
+              }
+            : { sessionId: session.id, agentId: session.agentId, ...args, projectId }
+        );
+        // Never execute an earlier proposal on fingerprint collision.
+        if (!result.finding || result.deduplicated || !session.automationId) return result;
+        const action = automaticAction(session, result.finding);
+        if (!action) return result;
+        try {
+          const finding = await applyFinding(
+            user,
+            result.finding.id,
+            { action, expectedUpdated: result.finding.updated },
+            session
+          );
+          audit(user.id, 'observer.' + action.type, finding.id);
+          return { ...result, finding };
+        } catch (error) {
+          audit(user.id, 'observer.deferred.' + action.type, result.finding.id);
+          return { ...result, deferred: String(error) };
+        }
       }
     ),
     wrapTool('list_findings', 'List proposals and feedback in this scope.', zodToTypeBox(filters), (args) => {
@@ -309,7 +354,14 @@ export function createFindingTools({ guardFn, wrapTool }: ProjectAssistantToolCo
       'Edit or triage a proposal by id. Never executes it.',
       zodToTypeBox(patch.extend({ id, projectId: id.optional() })),
       ({ id, projectId: requested, ...args }) => {
-        const { user, projectId } = context(requested);
+        const { user, session, projectId } = context(requested);
+        if (session.automationId && args.status === 'resolved') {
+          if (!observerPolicy(session) || get('findings', id)?.status !== 'accepted' || !args.note?.trim())
+            throw httpError(403, 'Resolution requires auto_safe, an accepted finding and a verification note');
+          const saved = updateFinding(user, id, args, projectId);
+          audit(user.id, 'observer.resolve', id);
+          return saved;
+        }
         return updateFinding(user, id, args, projectId);
       }
     )

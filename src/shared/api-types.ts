@@ -190,6 +190,23 @@ export interface ApiProject extends ApiRow {
 }
 
 export interface ApiWorkflow extends ApiRow {
+  targetType?: 'repo_job' | 'workspace_session';
+  workspaceSessionId?: string;
+  agentId?: string;
+  capabilityProfile?: import('./capability-profile.js').CapabilityProfile;
+  autonomyTier?: 'propose' | 'auto_safe' | 'auto_changes';
+  connectionId?: string;
+  model?: string;
+  onlyWhenActive?: boolean;
+  cooldownMinutes?: number;
+  minRepairCycles?: number;
+  maxOpenAutoChanges?: number;
+  requireIdleRepo?: boolean;
+  quietHours?: string;
+  lastRunAt?: string;
+  lastCheckedAt?: string;
+  lastSkippedAt?: string;
+  lastActivityWatermark?: string;
   name?: string;
   prompt?: string;
   kind?: string;
@@ -258,6 +275,7 @@ export interface Finding extends ApiRow {
   agentId?: string;
   automationId?: string;
   category: 'pipeline_friction' | 'test_health' | 'conflict_hotspot' | 'knowledge_gap' | 'routing_config' | 'code_health' | 'other';
+  confidence?: 'low' | 'medium' | 'high';
   severity: 'low' | 'medium' | 'high';
   status: 'open' | 'accepted' | 'dismissed' | 'snoozed' | 'resolved';
   fingerprint: string;

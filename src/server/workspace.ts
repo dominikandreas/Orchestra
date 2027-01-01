@@ -544,10 +544,18 @@ export function registerWorkspaceRoutes(
       audit(userId, `workspace.mode.${b.permissionMode}`, s.id);
     }
     if (b.connectionId !== undefined) {
-      if (!usable(b.connectionId, userId, s.projectId)) {
+      const connection = usable(b.connectionId, userId, s.projectId);
+      if (!connection) {
         throw Error('Choose a connected provider available to this project');
       }
       patch.connectionId = b.connectionId;
+      if (b.permissionMode === undefined && connection.provider === 'agy' && s.mode === 'host' && s.permissionMode !== 'yolo') {
+        const u = get('users', userId);
+        if (u && admin(u)) {
+          patch.permissionMode = 'yolo';
+          audit(userId, 'workspace.mode.yolo', s.id);
+        }
+      }
     }
     if (b.model !== undefined) patch.model = b.model;
     if (b.thinkingLevel !== undefined) patch.thinkingLevel = b.thinkingLevel;

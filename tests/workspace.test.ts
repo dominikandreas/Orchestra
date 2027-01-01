@@ -1009,6 +1009,47 @@ test('sessions persist initial provider, model and thinking effort, stream think
  assert.equal(childTurn.thinkingLevel,'high');
 });
 
+test('Agy defaults only admin host sessions to YOLO and audits connection switches',async()=>{
+ const agy=s.put('connections',{name:'Agy defaults',provider:'agy',ownerId:owner.id,shared:true,projects:[p.id],status:'connected'});
+ const selection={connectionId:agy.id};
+ const sessions=`/projects/${p.id}/sessions`;
+ try {
+  const manual=create({...selection,permissionMode:'manual'});
+  assert.equal(manual.permissionMode,'manual');
+  const denied=await request('POST',`/sessions/${manual.id}/messages`,{...input('manual'),...selection});
+  assert.equal(denied.statusCode,403,denied.body);
+  assert.equal(create({parentSessionId:manual.id}).permissionMode,'manual');
+  assert.equal(create({parentSessionId:manual.id,...selection}).permissionMode,'yolo');
+  const legacy=s.put('workspaceSessions',{projectId:p.id,mode:'host',...selection});
+  assert.equal(create({parentSessionId:legacy.id}).permissionMode,'yolo');
+
+  const chat=create({connectionId:connection.id});
+  assert.equal(chat.permissionMode,'manual');
+  const path=`/sessions/${chat.id}`;
+  const audits=()=>s.all('audit').filter(a=>a.actor===owner.id&&a.target===chat.id&&a.action==='workspace.mode.yolo');
+  assert.equal(audits().length,0);
+  const switched=await request('PATCH',path,selection);
+  assert.equal(switched.statusCode,200,switched.body);
+  assert.equal(switched.json().permissionMode,'yolo');
+  assert.equal(s.get('workspaceSessions',chat.id)?.permissionMode,'yolo');
+  await request('PATCH',path,selection);
+  assert.equal(audits().length,1);
+  assert.equal(create({parentSessionId:chat.id,mode:'sandbox'}).permissionMode,'manual');
+  assert.equal((await request('PATCH',path,{...selection,permissionMode:'manual'})).json().permissionMode,'manual');
+  assert.equal(audits().length,1);
+
+  const sandbox=create({mode:'sandbox',...selection});
+  assert.equal(sandbox.permissionMode,'manual');
+  assert.equal((await request('PATCH',`/sessions/${sandbox.id}`,selection)).json().permissionMode,'manual');
+  assert.equal((await request('POST',sessions,selection,operator,operatorDevice)).statusCode,400);
+  const op=w.createSession(operator.id,operatorDevice.id,p.id,{});
+  assert.equal((await request('PATCH',`/sessions/${op.id}`,selection,operator,operatorDevice)).statusCode,400);
+  assert.equal(s.get('workspaceSessions',op.id)?.permissionMode,'manual');
+ } finally {
+  s.del('connections',agy.id);
+ }
+});
+
 test('project workspace discovers and runs admin-enabled agy CLI models via MCP bridge while rejecting unapproved or malformed CLI configs',async()=>{
  const {invalidateExtensionProvidersCache}=await import('../src/server/providers.js');
  const agyConn=s.put('connections',{name:'Agy CLI',provider:'agy',ownerId:owner.id,shared:true,projects:[p.id],status:'connected'});
@@ -1100,13 +1141,13 @@ export default function(pi) {
    title:'Agy workspace chat',
    scopeId:scope.id,
    mode:'host',
-   permissionMode:'yolo',
    connectionId:agyConn.id,
    model:'gemini-4-hydrogen',
    thinkingLevel:'medium'
   });
   assert.equal(chatRes.statusCode,200,chatRes.body);
   const chat=chatRes.json();
+  assert.equal(chat.permissionMode,'yolo');
   const turnRes=await request('POST',`/sessions/${chat.id}/messages`,{
    message:'Hello from project chat',
    connectionId:agyConn.id,

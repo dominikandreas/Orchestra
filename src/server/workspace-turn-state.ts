@@ -142,13 +142,17 @@ export function createSession(
       statusCode: 400
     });
   }
-  const permissionMode = input.permissionMode || parent?.permissionMode || 'manual';
-  if (!['manual', 'yolo'].includes(permissionMode)) throw Error('Invalid permission mode');
-  if (permissionMode === 'yolo' && !admin(user)) throw Object.assign(Error('Only administrators can enable YOLO mode'), { statusCode: 403 });
   if (input.connectionId && !usable(input.connectionId, userId, projectId)) {
     throw Error('Choose a connected provider available to this project');
   }
   const connectionId = input.connectionId || (input.model === undefined ? parent?.connectionId : undefined);
+  const isAgyConnection = Boolean(connectionId && get('connections', connectionId)?.provider === 'agy');
+  // An explicit Agy selection overrides a parent's default; an inherited selection does not.
+  const defaultToYolo = isAgyConnection && mode === 'host' && admin(user) && (Boolean(input.connectionId) || !parent?.permissionMode);
+  const inheritedPermission = mode === 'sandbox' ? undefined : parent?.permissionMode;
+  const permissionMode = input.permissionMode ?? (defaultToYolo ? 'yolo' : inheritedPermission || 'manual');
+  if (!['manual', 'yolo'].includes(permissionMode)) throw Error('Invalid permission mode');
+  if (permissionMode === 'yolo' && !admin(user)) throw Object.assign(Error('Only administrators can enable YOLO mode'), { statusCode: 403 });
   const model = input.model?.trim() || (input.connectionId === undefined ? parent?.model : undefined);
   const thinkingLevel = validateThinkingLevel(input.thinkingLevel) ?? validateThinkingLevel(parent?.thinkingLevel) ?? 'off';
   const defaultIdentity = parent

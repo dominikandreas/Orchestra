@@ -144,18 +144,31 @@ test('start creates and reuses a host setup session without requiring a model; p
   assert.doesNotMatch(renderWorkspacePrompt({ ...ctx, parentSessionId: 'child' }).systemPrompt, /Debian\/bash-capable/);
 });
 
-test('manual agy kickoff keeps the chosen model and redacted draft without enabling YOLO', async () => {
+test('new admin Agy setup dispatches a redacted kickoff in host YOLO mode', async () => {
   const agy = s.put('connections', { ownerId: owner.user.id, provider: 'agy', status: 'connected', projects: [project.id] });
   const result = (await request(base + '/start', { forceNew: true, goal: secret,
     connectionId: agy.id, model: 'fixture', thinkingLevel: 'high' })).json();
-  assert.equal(result.dispatched, false);
-  assert.ok(result.kickoffPrompt.includes('[REDACTED]'));
-  assert.ok(!result.kickoffPrompt.includes(secret));
+  assert.equal(result.dispatched, true);
+  const turn = s.all('workspaceTurns').find(t => t.sessionId === result.session.id)!;
+  assert.ok(turn.message.includes('[REDACTED]'));
+  assert.ok(!turn.message.includes(secret));
   const session = s.get('workspaceSessions', result.session.id)!;
   assert.equal(session.connectionId, agy.id);
   assert.equal(session.model, 'fixture');
   assert.equal(session.thinkingLevel, 'high');
-  assert.equal(session.permissionMode, 'manual');
+  assert.equal(session.permissionMode, 'yolo');
+});
+
+test('reusing a manual Agy setup keeps the redacted draft without enabling YOLO', async () => {
+  const agy = s.put('connections', { ownerId: owner.user.id, provider: 'agy', status: 'connected', projects: [project.id] });
+  const first = (await request(base + '/start', { forceNew: true, connectionId: agy.id })).json();
+  s.put('workspaceSessions', { id: first.session.id, permissionMode: 'manual' });
+  const result = (await request(base + '/start', { goal: secret, connectionId: agy.id, model: 'fixture' })).json();
+  assert.equal(result.session.id, first.session.id);
+  assert.equal(result.session.permissionMode, 'manual');
+  assert.equal(result.dispatched, false);
+  assert.ok(result.kickoffPrompt.includes('[REDACTED]'));
+  assert.ok(!result.kickoffPrompt.includes(secret));
 });
 
 test('verification uses real temporary git branches and cleans up on success, failure and exceptions', async () => {

@@ -156,7 +156,17 @@ export function ChatWorkspace({
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  const { snapshot, setSnapshot, stream, activity, generation, reloadFullSnapshot } = useWorkspaceStream({
+  const {
+    snapshot,
+    setSnapshot,
+    stream,
+    activity,
+    generation,
+    hasOlder,
+    loadingOlder,
+    loadOlder,
+    reloadFullSnapshot
+  } = useWorkspaceStream({
     api,
     project,
     sessionId,
@@ -182,7 +192,9 @@ export function ChatWorkspace({
     jumpToLatest,
     resetScroll,
     prepareForSend,
-    pauseResumeAfterSend
+    pauseResumeAfterSend,
+    preserveScrollBeforePrepend,
+    restoreScrollAfterPrepend
   } = useTranscriptScroll({
     stream,
     sessionId,
@@ -865,6 +877,11 @@ export function ChatWorkspace({
                 transcriptRef={transcriptRef}
                 transcriptEndRef={transcriptEndRef}
                 onTranscriptScroll={onTranscriptScroll}
+                hasOlder={hasOlder}
+                loadingOlder={loadingOlder}
+                onLoadOlder={loadOlder}
+                onBeforePrepend={preserveScrollBeforePrepend}
+                onRestorePrependScroll={restoreScrollAfterPrepend}
                 onSelectSession={navigateSession}
                 onUseStarterPrompt={(prompt) => {
                   setMessage(prompt);

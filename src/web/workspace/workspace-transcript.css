@@ -2154,3 +2154,13 @@
 .ws-circle.ws-context.ok { color: var(--ok); }
 .ws-circle.ws-context.warn { color: var(--warn); }
 .ws-circle.ws-context.danger { color: var(--bad); }
+
+.ws-history-load-bar {
+  display: flex;
+  justify-content: center;
+  padding: 8px 0 12px;
+}
+
+.ws-history-load-btn {
+  font-size: 12px;
+}

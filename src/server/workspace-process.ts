@@ -227,14 +227,13 @@ export function resetSandboxAvailabilityCacheForTest() {
   sandboxInFlight = null;
 }
 
-export async function sandboxAvailability(options?: { refresh?: boolean }) {
-  const pathKey = process.env.PATH || '';
-  if (!options?.refresh && sandboxCache && sandboxCache.pathKey === pathKey && Date.now() < sandboxCache.expiresAt) {
-    return sandboxCache.result;
+export function expireSandboxAvailabilityCacheForTest() {
+  if (sandboxCache) {
+    sandboxCache = { ...sandboxCache, expiresAt: 0 };
   }
-  if (!options?.refresh && sandboxInFlight && sandboxInFlight.pathKey === pathKey) {
-    return sandboxInFlight.promise;
-  }
+}
+
+function startSandboxProbe(pathKey: string): Promise<{ available: boolean; reason: string }> {
   const promise = (async () => {
     const c = new AbortController();
     let result: { available: boolean; reason: string };
@@ -247,11 +246,27 @@ export async function sandboxAvailability(options?: { refresh?: boolean }) {
     }
     sandboxCache = { result, expiresAt: Date.now() + SANDBOX_AVAILABILITY_TTL_MS, pathKey };
     return result;
-  })();
-  sandboxInFlight = { promise, pathKey };
-  try {
-    return await promise;
-  } finally {
+  })().finally(() => {
     if (sandboxInFlight?.promise === promise) sandboxInFlight = null;
+  });
+  sandboxInFlight = { promise, pathKey };
+  return promise;
+}
+
+export async function sandboxAvailability(options?: { refresh?: boolean }) {
+  const pathKey = process.env.PATH || '';
+  if (!options?.refresh && sandboxCache && sandboxCache.pathKey === pathKey) {
+    if (Date.now() < sandboxCache.expiresAt) {
+      return sandboxCache.result;
+    }
+    // Stale-while-revalidate: return cached value immediately and trigger a single-flight background refresh.
+    if (!sandboxInFlight || sandboxInFlight.pathKey !== pathKey) {
+      void startSandboxProbe(pathKey).catch(() => {});
+    }
+    return sandboxCache.result;
   }
+  if (!options?.refresh && sandboxInFlight && sandboxInFlight.pathKey === pathKey) {
+    return sandboxInFlight.promise;
+  }
+  return await startSandboxProbe(pathKey);
 }

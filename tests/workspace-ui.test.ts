@@ -21,7 +21,7 @@ test('workspace reload renders persistent attributed tree/output, memory, mode w
   if(path.endsWith('/connections'))return [];
   if(path==='/workspace/projects/p')return {sessions,scopes:[{id:'scope',name:'App',directory:'packages/app'}],agents:[{id:'ada',name:'Ada'}],sandbox:{available:false,reason:'Docker unavailable; no host fallback'}};
   if(path.endsWith('/memory'))return [{path:'MEMORY.md',content:'Durable decision',revision:'revision'},{path:'agents/ada/IDENTITY.md',content:'I am Ada',revision:'identity'}];
-  if(path.includes('/sessions/child?'))return {session:sessions[1],turns:[],events:path.endsWith('after=0')?[{seq:1,type:'user',data:{text:'Remember'}},{seq:2,type:'communication',data:{agentName:'Orchestra',text:'<script>unsafe()</script>'}},{seq:3,type:'text',data:{turnId:'turn',agentName:'Ada',text:'Resumed output'}}]:[],next:3,hasMore:false,approvals:[]};
+  if(path.includes('/sessions/child?'))return {session:sessions[1],turns:[],events:(path.includes('tail=1')||path.endsWith('after=0'))?[{seq:1,type:'user',data:{text:'Remember'}},{seq:2,type:'communication',data:{agentName:'Orchestra',text:'<script>unsafe()</script>'}},{seq:3,type:'text',data:{turnId:'turn',agentName:'Ada',text:'Resumed output'}}]:[],next:3,hasMore:false,approvals:[]};
   return {};
  };
  const props={api,projects:[{id:'p',name:'Project'}],repos:[],connections:[{id:'connection',name:'Fixture',status:'connected',models:[{id:'model'}]}],projectId:'p',sessionId:'child',canEdit:true,isAdmin:true,onProject:(id:string)=>navigated.push(id),onSession:(id:string)=>navigated.push(id)};
@@ -1060,4 +1060,118 @@ test('header inspector toggle starts closed and respects manual close across ses
    env.close();
   }
  }
+});
+
+test('tail-first loading fetches tail=1, bounds initial rendering to 30 turns with Show earlier messages and Load older messages', async () => {
+  const env = createJsdomEnv({ url: 'http://localhost/chat/long-s?project=p' });
+  const { createRoot } = await import('react-dom/client');
+  const host = document.getElementById('root')!;
+  const root = createRoot(host);
+  const session = { id: 'long-s', projectId: 'p', title: 'Long Chat', agentName: 'Ada', mode: 'host', status: 'idle' };
+  const calls: string[] = [];
+
+  // Build 35 turns in the initial tail (seq 101..170) and 2 older turns (seq 1..4)
+  const tailEvents: any[] = [];
+  let seq = 101;
+  for (let i = 1; i <= 35; i++) {
+    tailEvents.push({ seq: seq++, type: 'user', data: { turnId: `t-${i}`, text: `User turn ${i}` } });
+    tailEvents.push({ seq: seq++, type: 'text', data: { turnId: `t-${i}`, agentName: 'Ada', text: `Reply turn [${i}]` } });
+  }
+  const olderEvents = [
+    { seq: 1, type: 'user', data: { turnId: 't-old-1', text: 'Ancient turn 1' } },
+    { seq: 2, type: 'text', data: { turnId: 't-old-1', agentName: 'Ada', text: 'Ancient reply 1' } }
+  ];
+
+  const api = async (path: string) => {
+    calls.push(path);
+    if (path.endsWith('/connections') || path.endsWith('/memory')) return [];
+    if (path.includes('/projects/')) return { sessions: [session], scopes: [], agents: [{ id: 'ada', name: 'Ada' }], sandbox: { available: true } };
+    if (path.includes('/sessions/long-s?tail=1')) {
+      return {
+        session,
+        turns: [],
+        snapshotVersion: 'v-initial',
+        events: tailEvents,
+        next: 170,
+        hasMore: false,
+        before: 101,
+        hasOlder: true,
+        approvals: []
+      };
+    }
+    if (path.includes('/sessions/long-s?before=101&eventsOnly=1')) {
+      return {
+        events: olderEvents,
+        next: 2,
+        hasMore: false,
+        before: 1,
+        hasOlder: false
+      };
+    }
+    return { session, turns: [], events: [], next: 170, hasMore: false, approvals: [] };
+  };
+
+  try {
+    await act(async () => {
+      root.render(
+        React.createElement(ChatWorkspace, {
+          api,
+          projects: [{ id: 'p', name: 'P' }],
+          repos: [],
+          connections: [],
+          projectId: 'p',
+          sessionId: 'long-s',
+          canEdit: true,
+          isAdmin: true,
+          onProject: () => {},
+          onSession: () => {}
+        })
+      );
+    });
+
+    assert.ok(calls.some((c) => c.includes('/sessions/long-s?tail=1')), `Expected tail=1 fetch, got: ${JSON.stringify(calls)}`);
+
+    // Latest 30 turns (6..35) are rendered; turns 1..5 are hidden behind "Show earlier messages"
+    assert.ok(host.textContent!.includes('Reply turn [35]'));
+    assert.ok(host.textContent!.includes('Reply turn [6]'));
+    assert.ok(!host.textContent!.includes('Reply turn [5]'), 'Turn 5 should be hidden initially');
+    assert.ok(!host.textContent!.includes('Reply turn [1]'), 'Turn 1 should be hidden initially');
+
+    const showEarlierBtn = [...host.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Show earlier messages')
+    );
+    assert.ok(showEarlierBtn, 'Expected Show earlier messages button');
+
+    await act(async () => {
+      showEarlierBtn!.click();
+    });
+
+    // Now turns 1..5 are revealed, and Load older messages button appears
+    assert.ok(host.textContent!.includes('Reply turn [1]'));
+    assert.ok(host.textContent!.includes('Reply turn [5]'));
+
+    const loadOlderBtn = [...host.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Load older messages')
+    );
+    assert.ok(loadOlderBtn, 'Expected Load older messages button after revealing loaded turns');
+
+    await act(async () => {
+      loadOlderBtn!.click();
+    });
+
+    assert.ok(
+      calls.some((c) => c.includes('/sessions/long-s?before=101&eventsOnly=1')),
+      `Expected before=101&eventsOnly=1 fetch, got: ${JSON.stringify(calls)}`
+    );
+    assert.ok(host.textContent!.includes('Ancient reply 1'), 'Older page reply should render');
+    assert.ok(host.textContent!.includes('Long Chat'), 'Session metadata must not be overwritten by events-only response');
+    assert.equal(
+      [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('Load older messages')),
+      undefined,
+      'Load older messages button should hide once hasOlder is false'
+    );
+  } finally {
+    await act(async () => root.unmount());
+    env.close();
+  }
 });

@@ -371,3 +371,190 @@ assert.equal(calls.length, 1, 'Concurrent and cached calls must only spawn agy m
   });
   assert.equal(res.code, 0, res.stderr);
 });
+
+test('sandboxAvailability stale-while-revalidate returns cached result immediately on expiry and refreshes in background', async () => {
+  const oldPath = process.env.PATH;
+  const binDir = join(root, 'fake-docker-swr');
+  await mkdir(binDir, { recursive: true });
+  const callLog = join(root, 'docker-swr-calls.log');
+  const modeFile = join(root, 'docker-swr-mode.txt');
+  await writeFile(modeFile, 'fail', 'utf8');
+  await writeFile(
+    join(binDir, 'docker'),
+    `#!/usr/bin/env bash
+printf '%s\n' "$*" >> ${JSON.stringify(callLog)}
+sleep 0.08
+mode=$(cat ${JSON.stringify(modeFile)})
+if [ "$mode" = "ok" ]; then
+  echo "27.0.0"
+  exit 0
+fi
+exit 1
+`,
+    'utf8'
+  );
+  await chmod(join(binDir, 'docker'), 0o755);
+
+  try {
+    process.env.PATH = `${binDir}:${oldPath}`;
+    w.resetSandboxAvailabilityCacheForTest();
+
+    // Cold miss awaits probe (returns unavailable)
+    const cold = await w.sandboxAvailability();
+    assert.equal(cold.available, false);
+
+    // Flip fake docker to succeed and expire cache TTL
+    await writeFile(modeFile, 'ok', 'utf8');
+    w.expireSandboxAvailabilityCacheForTest();
+
+    // Stale hit returns immediately without waiting for 80ms probe, triggering single-flight background refresh
+    const t0 = Date.now();
+    const [stale1, stale2] = await Promise.all([w.sandboxAvailability(), w.sandboxAvailability()]);
+    const elapsed = Date.now() - t0;
+    assert.equal(stale1.available, false);
+    assert.equal(stale2.available, false);
+    assert.ok(elapsed < 60, `Expected immediate stale return, took ${elapsed}ms`);
+
+    // Wait for background refresh to complete and verify cache now reflects updated availability
+    for (let i = 0; i < 40; i++) {
+      await new Promise((r) => setTimeout(r, 25));
+      const cur = await w.sandboxAvailability();
+      if (cur.available) break;
+    }
+    const refreshed = await w.sandboxAvailability();
+    assert.equal(refreshed.available, true);
+  } finally {
+    process.env.PATH = oldPath;
+    w.resetSandboxAvailabilityCacheForTest();
+  }
+});
+
+test('coalescedEvent batches consecutive text/thinking deltas, flushes before non-delta events, and stays compatible with historical rows', async () => {
+  const jobId = 'ws-coalesce-test-' + Date.now();
+  const liveEvents: any[] = [];
+  const onEv = (ev: any) => liveEvents.push(ev);
+  s.eventBus.on(`event:${jobId}`, onEv);
+  try {
+    // Historical single-delta row
+    s.event(jobId, 'text', { turnId: 't1', agentName: 'Ada', text: 'Hist ' });
+
+    // Consecutive coalesced text deltas should merge into one durable row
+    s.coalescedEvent(jobId, 'text', { turnId: 't1', agentName: 'Ada', text: 'Hello ' }, 200);
+    s.coalescedEvent(jobId, 'text', { turnId: 't1', agentName: 'Ada', text: 'world' }, 200);
+
+    // Switching to thinking flushes text immediately before buffering thinking
+    s.coalescedEvent(jobId, 'thinking', { turnId: 't1', agentName: 'Ada', text: 'Plan ' }, 200);
+    s.coalescedEvent(jobId, 'thinking', { turnId: 't1', agentName: 'Ada', text: 'step 1' }, 200);
+
+    // Emitting a non-delta event flushes thinking immediately in exact order
+    s.event(jobId, 'tool', { turnId: 't1', name: 'read_file' });
+
+    // Periodic timer flush test
+    s.coalescedEvent(jobId, 'text', { turnId: 't1', agentName: 'Ada', text: 'Timed ' }, 25);
+    s.coalescedEvent(jobId, 'text', { turnId: 't1', agentName: 'Ada', text: 'flush' }, 25);
+    await new Promise((r) => setTimeout(r, 60));
+
+    const rows = s.allEvents(jobId);
+    assert.deepEqual(
+      rows.map((r) => ({ type: r.type, text: r.data.text, name: r.data.name })),
+      [
+        { type: 'text', text: 'Hist ', name: undefined },
+        { type: 'text', text: 'Hello world', name: undefined },
+        { type: 'thinking', text: 'Plan step 1', name: undefined },
+        { type: 'tool', text: undefined, name: 'read_file' },
+        { type: 'text', text: 'Timed flush', name: undefined }
+      ]
+    );
+    assert.equal(liveEvents.length, 5);
+    assert.deepEqual(
+      liveEvents.map((e) => e.seq),
+      rows.map((r) => r.seq)
+    );
+
+    // deleteEventsForJob discards pending buffered delta without resurrecting after timer
+    s.coalescedEvent(jobId, 'text', { turnId: 't1', agentName: 'Ada', text: 'ghost' }, 20);
+    s.deleteEventsForJob(jobId);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(s.allEvents(jobId).length, 0);
+  } finally {
+    s.eventBus.off(`event:${jobId}`, onEv);
+    s.deleteEventsForJob(jobId);
+  }
+});
+
+test('getSessionTokensAndCompactions incrementally parses appended JSONL bytes and falls back on truncate or replacement', async () => {
+  const { appendFileSync, renameSync } = await import('node:fs');
+  const { getSessionTokensAndCompactions, invalidateSessionTokenCache } = await import('../src/server/workspace-transcripts.js');
+  const sessionId = 'ws-jsonl-inc-' + Date.now();
+  const dir = join(root, 'jsonl-inc-' + Date.now());
+  await mkdir(dir, { recursive: true });
+  const file = join(dir, 'transcript.jsonl');
+  const fakeSession: any = { id: sessionId, sessionFile: file };
+
+  try {
+    // Initial write with 1 usage entry
+    await writeFile(
+      file,
+      JSON.stringify({ type: 'message', usage: { input: 100, output: 20, cacheRead: 10, cacheWrite: 5 } }) + '\n',
+      'utf8'
+    );
+    const s1 = getSessionTokensAndCompactions(fakeSession);
+    assert.equal(s1.tokens.input, 100);
+    assert.equal(s1.tokens.output, 20);
+    assert.equal(s1.tokens.lastInputTokens, 115);
+    assert.equal(s1.tokens.total, 135);
+
+    // Append a second entry + compaction (same inode, file grew -> incremental path)
+    appendFileSync(
+      file,
+      JSON.stringify({ type: 'compaction', id: 'c1', summary: 'Trimmed', tokensBefore: 500, timestamp: '2027-01-01T00:00:00.000Z' }) +
+        '\n' +
+        JSON.stringify({ type: 'message', message: { usage: { input: 50, output: 15, cacheRead: 0, cacheWrite: 0 } } }),
+      'utf8'
+    );
+    // Note: no trailing newline on the second message; must still be counted and not double-counted when newline + third entry arrives
+    const s2 = getSessionTokensAndCompactions(fakeSession);
+    assert.equal(s2.tokens.input, 150);
+    assert.equal(s2.tokens.output, 35);
+    assert.equal(s2.tokens.lastInputTokens, 50);
+    assert.equal(s2.compactions.length, 1);
+
+    // Complete trailing line with newline and append third entry
+    appendFileSync(
+      file,
+      '\n' + JSON.stringify({ type: 'message', usage: { input: 30, output: 10, cacheRead: 0, cacheWrite: 0 } }) + '\n',
+      'utf8'
+    );
+    const s3 = getSessionTokensAndCompactions(fakeSession);
+    assert.equal(s3.tokens.input, 180);
+    assert.equal(s3.tokens.output, 45);
+    assert.equal(s3.tokens.lastInputTokens, 30);
+    assert.equal(s3.compactions.length, 1);
+
+    // Truncate file -> must fall back to full parse
+    await writeFile(
+      file,
+      JSON.stringify({ type: 'message', usage: { input: 7, output: 3, cacheRead: 0, cacheWrite: 0 } }) + '\n',
+      'utf8'
+    );
+    const s4 = getSessionTokensAndCompactions(fakeSession);
+    assert.equal(s4.tokens.input, 7);
+    assert.equal(s4.tokens.output, 3);
+    assert.equal(s4.compactions.length, 0);
+
+    // Atomic replacement (new inode, larger file) -> must fall back to full parse
+    const tmp = file + '.new';
+    await writeFile(
+      tmp,
+      JSON.stringify({ type: 'message', usage: { input: 200, output: 40, cacheRead: 0, cacheWrite: 0 } }) + '\n' +
+      JSON.stringify({ type: 'message', usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0 } }) + '\n',
+      'utf8'
+    );
+    renameSync(tmp, file);
+    const s5 = getSessionTokensAndCompactions(fakeSession);
+    assert.equal(s5.tokens.input, 210);
+    assert.equal(s5.tokens.output, 45);
+  } finally {
+    invalidateSessionTokenCache(sessionId, file);
+  }
+});

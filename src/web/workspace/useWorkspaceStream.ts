@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { subscribeSse } from '../lib';
-import type { WorkspaceEvent, WorkspaceSessionSnapshot } from './types';
+import type { WorkspaceEvent, WorkspaceSessionEventsPage, WorkspaceSessionSnapshot } from './types';
 
 interface UseWorkspaceStreamOptions {
   api: (path: string, method?: string, data?: any) => Promise<any>;
@@ -8,6 +8,12 @@ interface UseWorkspaceStreamOptions {
   sessionId: string | null;
   liveStream: boolean;
   onError: (msg: string) => void;
+}
+
+function isFullSnapshot(
+  res: WorkspaceSessionSnapshot | WorkspaceSessionEventsPage | null | undefined
+): res is WorkspaceSessionSnapshot {
+  return Boolean(res && typeof res === 'object' && 'session' in res && res.session);
 }
 
 export function useWorkspaceStream({
@@ -20,9 +26,16 @@ export function useWorkspaceStream({
   const [snapshot, setSnapshot] = useState<WorkspaceSessionSnapshot | null>(null);
   const [stream, setStream] = useState<WorkspaceEvent[]>([]);
   const [activity, setActivity] = useState('');
+  const [hasOlder, setHasOlder] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
 
   const generation = useRef(0);
   const streamCursorRef = useRef<number>(0);
+  const oldestSeqRef = useRef<number>(0);
+  const hasOlderRef = useRef<boolean>(false);
+  const loadingOlderRef = useRef<boolean>(false);
+  const snapshotVersionRef = useRef<string>('');
+  const seenSeqsRef = useRef<Set<number>>(new Set());
   const activityCount = useRef(0);
   const apiRef = useRef(api);
   apiRef.current = api;
@@ -64,40 +77,150 @@ export function useWorkspaceStream({
     []
   );
 
-  // Full after=0 snapshot reload (crucial after turn edit, delete, or manual compaction)
+  const appendEvents = useCallback((incoming: WorkspaceEvent[]) => {
+    if (!incoming.length) return;
+    const seen = seenSeqsRef.current;
+    const added: WorkspaceEvent[] = [];
+    for (const ev of incoming) {
+      if (seen.has(ev.seq)) continue;
+      seen.add(ev.seq);
+      added.push(ev);
+    }
+    if (!added.length) return;
+    setStream((old) => {
+      const combined = [...old, ...added];
+      let prevSeq = old.length ? old[old.length - 1].seq : -Infinity;
+      let outOfOrder = false;
+      for (const item of added) {
+        if (item.seq < prevSeq) {
+          outOfOrder = true;
+          break;
+        }
+        prevSeq = item.seq;
+      }
+      return outOfOrder ? combined.sort((a, b) => a.seq - b.seq) : combined;
+    });
+  }, []);
+
+  const prependEvents = useCallback((incoming: WorkspaceEvent[]) => {
+    if (!incoming.length) return;
+    const seen = seenSeqsRef.current;
+    const added: WorkspaceEvent[] = [];
+    for (const ev of incoming) {
+      if (seen.has(ev.seq)) continue;
+      seen.add(ev.seq);
+      added.push(ev);
+    }
+    if (!added.length) return;
+    added.sort((a, b) => a.seq - b.seq);
+    setStream((old) => {
+      if (!old.length) return added;
+      if (added[added.length - 1].seq < old[0].seq) {
+        return [...added, ...old];
+      }
+      return [...added, ...old].sort((a, b) => a.seq - b.seq);
+    });
+  }, []);
+
+  // Full tail snapshot reload (crucial after turn edit, delete, or manual compaction)
   const reloadFullSnapshot = useCallback(async () => {
     if (!sessionId || !project) return;
     const epoch = generation.current;
-    let cursor = 0;
-    let more = true;
-    const allEvents: WorkspaceEvent[] = [];
-    let latestSnap: WorkspaceSessionSnapshot | null = null;
+    const res = (await apiRef.current(
+      `/workspace/sessions/${encodeURIComponent(sessionId)}?tail=1`
+    )) as WorkspaceSessionSnapshot | WorkspaceSessionEventsPage;
+    if (epoch !== generation.current) return;
+    if (!isFullSnapshot(res)) return;
+    if (res.session.projectId !== project) return;
+
+    const collected: WorkspaceEvent[] = [...(res.events || [])];
+    let cursor = typeof res.next === 'number' ? res.next : (collected.at(-1)?.seq || 0);
+    let more = Boolean(res.hasMore);
     while (more) {
-      const next = (await apiRef.current(
+      const page = (await apiRef.current(
         `/workspace/sessions/${encodeURIComponent(sessionId)}?after=${cursor}`
-      )) as WorkspaceSessionSnapshot;
+      )) as WorkspaceSessionEventsPage;
       if (epoch !== generation.current) return;
-      latestSnap = next;
-      const batch = next.events || [];
-      allEvents.push(...batch);
-      if (typeof next.next === 'number' && next.next > cursor) {
-        cursor = next.next;
-      }
-      more = Boolean(next.hasMore);
+      const batch = page.events || [];
       if (!batch.length) break;
+      collected.push(...batch);
+      if (typeof page.next === 'number' && page.next > cursor) {
+        cursor = page.next;
+      } else {
+        break;
+      }
+      more = Boolean(page.hasMore);
     }
-    if (latestSnap && epoch === generation.current) {
-      streamCursorRef.current = cursor;
-      setSnapshot(latestSnap);
-      setStream(allEvents);
+    if (epoch !== generation.current) return;
+
+    const deduped: WorkspaceEvent[] = [];
+    const nextSeen = new Set<number>();
+    for (const ev of collected) {
+      if (nextSeen.has(ev.seq)) continue;
+      nextSeen.add(ev.seq);
+      deduped.push(ev);
     }
+    deduped.sort((a, b) => a.seq - b.seq);
+
+    seenSeqsRef.current = nextSeen;
+    streamCursorRef.current = Math.max(cursor, deduped.at(-1)?.seq || 0);
+    oldestSeqRef.current = typeof res.before === 'number' && res.before > 0 ? res.before : (deduped[0]?.seq || 0);
+    hasOlderRef.current = Boolean(res.hasOlder);
+    if (typeof res.snapshotVersion === 'string') {
+      snapshotVersionRef.current = res.snapshotVersion;
+    }
+    setHasOlder(hasOlderRef.current);
+    setSnapshot(res);
+    setStream(deduped);
   }, [sessionId, project]);
+
+  const loadOlder = useCallback(async () => {
+    if (!sessionId || !project || loadingOlderRef.current || !hasOlderRef.current || oldestSeqRef.current <= 1) {
+      return;
+    }
+    const epoch = generation.current;
+    loadingOlderRef.current = true;
+    setLoadingOlder(true);
+    try {
+      const page = (await apiRef.current(
+        `/workspace/sessions/${encodeURIComponent(sessionId)}?before=${oldestSeqRef.current}&eventsOnly=1`
+      )) as WorkspaceSessionEventsPage;
+      if (epoch !== generation.current) return;
+      const batch = page.events || [];
+      if (batch.length > 0) {
+        prependEvents(batch);
+        const nextOldest =
+          typeof page.before === 'number' && page.before > 0 ? page.before : batch[0].seq;
+        if (nextOldest > 0 && (oldestSeqRef.current === 0 || nextOldest < oldestSeqRef.current)) {
+          oldestSeqRef.current = nextOldest;
+        }
+      }
+      hasOlderRef.current = Boolean(page.hasOlder && batch.length > 0);
+      setHasOlder(hasOlderRef.current);
+    } catch (e) {
+      if (epoch === generation.current) {
+        onErrorRef.current(String(e));
+      }
+    } finally {
+      if (epoch === generation.current) {
+        loadingOlderRef.current = false;
+        setLoadingOlder(false);
+      }
+    }
+  }, [sessionId, project, prependEvents]);
 
   useEffect(() => {
     const epoch = ++generation.current;
     streamCursorRef.current = 0;
+    oldestSeqRef.current = 0;
+    hasOlderRef.current = false;
+    loadingOlderRef.current = false;
+    snapshotVersionRef.current = '';
+    seenSeqsRef.current = new Set();
     activityCount.current = 0;
     setActivity('');
+    setHasOlder(false);
+    setLoadingOlder(false);
     setSnapshot(null);
     setStream([]);
 
@@ -114,47 +237,39 @@ export function useWorkspaceStream({
     let latestAgentName = 'Agent';
     const announcedTurns = new Set<string>();
 
-    const appendEvents = (incoming: WorkspaceEvent[]) => {
-      if (!incoming.length) return;
-      setStream((old) => {
-        const seen = new Set(old.map((e) => e.seq));
-        const added = incoming.filter((e) => {
-          if (seen.has(e.seq)) return false;
-          seen.add(e.seq);
-          return true;
-        });
-        if (!added.length) return old;
-        const combined = [...old, ...added];
-        let prevSeq = old.length ? old[old.length - 1].seq : -Infinity;
-        let outOfOrder = false;
-        for (const item of added) {
-          if (item.seq < prevSeq) {
-            outOfOrder = true;
-            break;
-          }
-          prevSeq = item.seq;
-        }
-        return outOfOrder ? combined.sort((a, b) => a.seq - b.seq) : combined;
-      });
-    };
-
     const load = async () => {
       try {
         const notices: WorkspaceEvent[] = [];
+        const collectedEvents: WorkspaceEvent[] = [];
+        let latestFullSnap: WorkspaceSessionSnapshot | null = null;
+        let isInitialLoad = !hasLoadedOnce;
+        let firstRequestInCycle = true;
         let more = true;
+
         while (more && !stopped) {
-          const next = (await apiRef.current(
-            `/workspace/sessions/${encodeURIComponent(sessionId)}?after=${streamCursorRef.current}`
-          )) as WorkspaceSessionSnapshot;
+          const url = isInitialLoad
+            ? `/workspace/sessions/${encodeURIComponent(sessionId)}?tail=1`
+            : firstRequestInCycle
+              ? `/workspace/sessions/${encodeURIComponent(sessionId)}?after=${streamCursorRef.current}&includeSnapshot=1`
+              : `/workspace/sessions/${encodeURIComponent(sessionId)}?after=${streamCursorRef.current}`;
+          const next = (await apiRef.current(url)) as WorkspaceSessionSnapshot | WorkspaceSessionEventsPage;
           if (stopped || epoch !== generation.current) return;
-          if (next.session.projectId !== project) {
-            stopped = true;
-            onErrorRef.current(
-              'This session belongs to another project. Select a conversation in this project.'
-            );
-            return;
+
+          if (isFullSnapshot(next)) {
+            if (next.session.projectId !== project) {
+              stopped = true;
+              onErrorRef.current(
+                'This session belongs to another project. Select a conversation in this project.'
+              );
+              return;
+            }
+            latestFullSnap = next;
+            latestAgentName = next.session.agentName || latestAgentName;
+            if (typeof next.snapshotVersion === 'string') {
+              snapshotVersionRef.current = next.snapshotVersion;
+            }
           }
-          latestAgentName = next.session.agentName || latestAgentName;
+
           const batch = next.events || [];
           for (const ev of batch) {
             if (typeof ev.seq === 'number' && ev.seq > maxNoticedSeq) {
@@ -164,18 +279,43 @@ export function useWorkspaceStream({
             if (!initialized && ev.type === 'text') {
               announcedTurns.add(ev.data?.turnId);
             }
+            collectedEvents.push(ev);
           }
-          setSnapshot(next);
-          appendEvents(batch);
+
+          if (isInitialLoad) {
+            const firstOldest =
+              typeof next.before === 'number' && next.before > 0 ? next.before : (batch[0]?.seq || 0);
+            oldestSeqRef.current = firstOldest;
+            hasOlderRef.current = Boolean(next.hasOlder);
+            setHasOlder(hasOlderRef.current);
+          }
+
           if (typeof next.next === 'number' && next.next > streamCursorRef.current) {
             streamCursorRef.current = next.next;
+          } else if (batch.length > 0) {
+            const tailSeq = batch[batch.length - 1].seq;
+            if (typeof tailSeq === 'number' && tailSeq > streamCursorRef.current) {
+              streamCursorRef.current = tailSeq;
+            }
           }
-          more = Boolean(next.hasMore);
-          hasLoadedOnce = true;
-          if (hadLoadError) {
-            hadLoadError = false;
-            onErrorRef.current('');
-          }
+
+          isInitialLoad = false;
+          firstRequestInCycle = false;
+          more = Boolean(next.hasMore && batch.length > 0);
+        }
+
+        if (stopped || epoch !== generation.current) return;
+
+        if (latestFullSnap) {
+          setSnapshot(latestFullSnap);
+        }
+        if (collectedEvents.length) {
+          appendEvents(collectedEvents);
+        }
+        hasLoadedOnce = true;
+        if (hadLoadError) {
+          hadLoadError = false;
+          onErrorRef.current('');
         }
         if (notices.length) {
           emitActivityNotices(notices, latestAgentName, announcedTurns);
@@ -205,7 +345,13 @@ export function useWorkspaceStream({
       void poll().then(() => {
         if (stopped || epoch !== generation.current) return;
         unsubscribeSse = subscribeSse(
-          () => `/api/workspace/sessions/${encodeURIComponent(sessionId)}/stream?after=${streamCursorRef.current}`,
+          () => {
+            const qs = new URLSearchParams({ after: String(streamCursorRef.current) });
+            if (snapshotVersionRef.current) {
+              qs.set('snapshotVersion', snapshotVersionRef.current);
+            }
+            return `/api/workspace/sessions/${encodeURIComponent(sessionId)}/stream?${qs.toString()}`;
+          },
           {
             onStatusChange: (connected) => {
               sseConnected = connected;
@@ -220,6 +366,7 @@ export function useWorkspaceStream({
               }
               if (eventName === 'event' && detail && typeof detail.seq === 'number') {
                 if (detail.seq > streamCursorRef.current) streamCursorRef.current = detail.seq;
+                if (oldestSeqRef.current === 0) oldestSeqRef.current = detail.seq;
                 appendEvents([detail as WorkspaceEvent]);
                 if (initialized && detail.seq > maxNoticedSeq) {
                   maxNoticedSeq = detail.seq;
@@ -234,6 +381,9 @@ export function useWorkspaceStream({
                   return;
                 }
                 latestAgentName = detail.session.agentName || latestAgentName;
+                if (typeof detail.snapshotVersion === 'string') {
+                  snapshotVersionRef.current = detail.snapshotVersion;
+                }
                 hasLoadedOnce = true;
                 if (hadLoadError) {
                   hadLoadError = false;
@@ -251,7 +401,10 @@ export function useWorkspaceStream({
                   compactions: Array.isArray(detail.compactions)
                     ? detail.compactions
                     : prev?.compactions,
-                  actions: Array.isArray(detail.actions) ? detail.actions : prev?.actions
+                  actions: Array.isArray(detail.actions) ? detail.actions : prev?.actions,
+                  ...(typeof detail.snapshotVersion === 'string'
+                    ? { snapshotVersion: detail.snapshotVersion }
+                    : {})
                 }));
               }
             }
@@ -282,7 +435,7 @@ export function useWorkspaceStream({
       stopped = true;
       clearInterval(timer);
     };
-  }, [sessionId, project, liveStream, emitActivityNotices]);
+  }, [sessionId, project, liveStream, emitActivityNotices, appendEvents]);
 
   return {
     snapshot,
@@ -290,6 +443,9 @@ export function useWorkspaceStream({
     stream,
     activity,
     generation,
+    hasOlder,
+    loadingOlder,
+    loadOlder,
     reloadFullSnapshot
   };
 }

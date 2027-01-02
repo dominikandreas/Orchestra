@@ -207,3 +207,148 @@ test('UpstreamUpdatesPanel displays current and latest versions, checks, prepare
     env.close();
   }
 });
+
+test('UpdateBanner stays hidden when dismissed or up-to-date and omits untrusted htmlUrl', async () => {
+  const env = createJsdomEnv({ url: 'http://localhost/' });
+  const { createRoot } = await import('react-dom/client');
+  const { UpdateBanner } = await import('../src/web/self/update-banner.js');
+
+  const host = document.getElementById('root')!;
+  const root = createRoot(host);
+  try {
+    // Dismissed -> hidden
+    await act(async () => {
+      root.render(
+        React.createElement(UpdateBanner, {
+          isAdmin: true,
+          onOpenSystemSettings: () => {},
+          apiFn: async () => ({
+            updateAvailable: true,
+            dismissed: true,
+            latest: { tag: 'v0.1.9', htmlUrl: 'https://github.com/dominikandreas/Orchestra/releases/tag/v0.1.9' }
+          })
+        })
+      );
+    });
+    assert.equal(host.querySelector('[data-testid="upstream-update-banner"]'), null);
+
+    // Up to date -> hidden
+    await act(async () => {
+      root.render(
+        React.createElement(UpdateBanner, {
+          isAdmin: true,
+          onOpenSystemSettings: () => {},
+          apiFn: async () => ({
+            updateAvailable: false,
+            dismissed: false,
+            latest: { tag: 'v0.1.9', htmlUrl: 'https://github.com/dominikandreas/Orchestra/releases/tag/v0.1.9' }
+          })
+        })
+      );
+    });
+    assert.equal(host.querySelector('[data-testid="upstream-update-banner"]'), null);
+
+    // Untrusted htmlUrl -> banner renders without Release notes link
+    await act(async () => {
+      root.render(
+        React.createElement(UpdateBanner, {
+          isAdmin: true,
+          onOpenSystemSettings: () => {},
+          apiFn: async () => ({
+            updateAvailable: true,
+            dismissed: false,
+            latest: { tag: 'v0.1.10', htmlUrl: 'javascript:alert(1)' }
+          })
+        })
+      );
+    });
+    assert.ok(host.querySelector('[data-testid="upstream-update-banner"]'));
+    assert.equal(host.querySelector('a'), null);
+  } finally {
+    await act(async () => root.unmount());
+    env.close();
+  }
+});
+
+test('UpstreamUpdatesPanel shows envOverrides, status.error, preparedRelease, shell-quoted commands, and omits env-overridden fields on save', async () => {
+  const env = createJsdomEnv({ url: 'http://localhost/settings?tab=system' });
+  const { createRoot } = await import('react-dom/client');
+  const { WorkspaceContext } = await import('../src/web/ui.js');
+  const { UpstreamUpdatesPanel } = await import('../src/web/self/upstream-updates.js');
+
+  const savedPayloads: any[] = [];
+  const statusFixture = {
+    current: { version: '0.1.4', tag: 'v0.1.4', sha: 'a'.repeat(40), installType: 'tarball' },
+    latest: {
+      tag: 'v0.1.9',
+      version: '0.1.9',
+      sha: 'b'.repeat(40),
+      htmlUrl: 'https://github.com/dominikandreas/Orchestra/releases/tag/v0.1.9',
+      body: 'Notes',
+      tarballUrl: 'https://github.com/dominikandreas/Orchestra/releases/download/v0.1.9/orchestra-v0.1.9.tar.gz',
+      sumsUrl: 'https://github.com/dominikandreas/Orchestra/releases/download/v0.1.9/SHA256SUMS'
+    },
+    comparison: { status: 'behind', updateAvailable: true, reason: 'Behind' },
+    updateAvailable: true,
+    dismissed: false,
+    dismissedTags: [],
+    error: 'GitHub API rate limit reached',
+    settings: {
+      enabled: true,
+      repo: 'custom/env-repo',
+      intervalHours: 6,
+      hasToken: true,
+      envOverrides: { enabled: true, repo: true, token: true }
+    },
+    preparedRelease: {
+      id: 'rel-ready-1',
+      tag: 'v0.1.9',
+      sha: 'b'.repeat(40),
+      status: 'ready'
+    }
+  };
+
+  const apiFn = async (path: string, method = 'GET', data?: any) => {
+    if (path === '/updates/settings' && method === 'PUT') {
+      savedPayloads.push(data);
+      return statusFixture;
+    }
+    return statusFixture;
+  };
+
+  const host = document.getElementById('root')!;
+  const root = createRoot(host);
+  try {
+    await act(async () => {
+      root.render(
+        React.createElement(
+          WorkspaceContext.Provider,
+          { value: makeWorkspaceValue() },
+          React.createElement(UpstreamUpdatesPanel, { apiFn })
+        )
+      );
+    });
+
+    const text = host.textContent || '';
+    assert.match(text, /GitHub API rate limit reached/);
+    assert.match(text, /Set by ORCHESTRA_UPDATE_REPO/);
+    assert.match(text, /Set by ORCHESTRA_UPDATE_TOKEN/);
+    assert.match(text, /ORCHESTRA_UPDATE_ENABLED/);
+    assert.match(text, /verified and ready/);
+    // Single-quoted shell command
+    assert.ok(text.includes("curl -fsSLO 'https://github.com/dominikandreas/Orchestra/releases/download/v0.1.9/orchestra-v0.1.9.tar.gz'"));
+    // Already prepared -> Download & Prepare button is hidden
+    const prepareBtn = [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('Download & Prepare Update'));
+    assert.equal(prepareBtn, undefined);
+
+    // Saving settings omits env-overridden fields (repo, enabled, token)
+    const saveBtn = [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('Save settings'));
+    assert.ok(saveBtn);
+    await act(async () => { saveBtn!.click(); });
+    assert.equal(savedPayloads.length, 1);
+    assert.deepEqual(savedPayloads[0], { intervalHours: 6 });
+  } finally {
+    await act(async () => root.unmount());
+    env.close();
+  }
+});

@@ -539,3 +539,348 @@ test('HTTP routes enforce RBAC, mask update tokens, and handle per-tag dismissal
     await app.close();
   }
 });
+
+test('validateTarListing rejects chained symlink escapes and .git entries', () => {
+  const dest = join(root, 'extract-chain-dest');
+  // Chained symlink: x/y/z -> ../.. lands at dest, then x/y/z/w -> .. would escape dest
+  assert.throws(
+    () =>
+      updates.validateTarListing(
+        [
+          'lrwxrwxrwx 0/0 0 2026-01-01 00:00 x/y/z -> ../..',
+          'lrwxrwxrwx 0/0 0 2026-01-01 00:00 x/y/z/w -> ..',
+          '-rw-r--r-- 0/0 5 2026-01-01 00:00 x/y/z/w/pwned'
+        ].join('\n'),
+        dest
+      ),
+    /traverses through a symlink/
+  );
+  // Disallowed .git entries
+  assert.throws(
+    () => updates.validateTarListing('-rw-r--r-- 0/0 10 2026-01-01 00:00 .git/config\n', dest),
+    /disallowed \.git/
+  );
+  assert.throws(
+    () => updates.validateTarListing('drwxr-xr-x 0/0 0 2026-01-01 00:00 sub/.git/\n', dest),
+    /disallowed \.git/
+  );
+});
+
+test('prepareUpdate rejects traversal assetName/tag and manifest-vs-SHA256SUMS mismatch', async () => {
+  const owner = s.put('users', { role: 'owner' });
+  updates.saveUpdateSettings({ repo: 'dominikandreas/Orchestra', enabled: true }, owner.id);
+
+  // Inject poisoned cached state with traversal assetName
+  s.put('settings', {
+    id: 'updates_state',
+    repo: 'dominikandreas/Orchestra',
+    release: {
+      tag: 'v0.1.99',
+      version: '0.1.99',
+      name: 'v0.1.99',
+      sha: '3'.repeat(40),
+      htmlUrl: 'https://github.com/dominikandreas/Orchestra/releases/tag/v0.1.99',
+      body: '',
+      assetName: '../../../../tmp/evil.tar.gz',
+      tarballUrl: 'https://objects.githubusercontent.com/assets/evil.tar.gz',
+      sumsUrl: 'https://objects.githubusercontent.com/assets/SHA256SUMS'
+    }
+  });
+  await assert.rejects(
+    () => updates.prepareUpdate(owner.id, { tag: 'v0.1.99' }, { fetch: (async () => new Response('', { status: 500 })) as any }),
+    /Invalid release asset filename/
+  );
+
+  // Inject poisoned cached state with invalid tag
+  s.put('settings', {
+    id: 'updates_state',
+    repo: 'dominikandreas/Orchestra',
+    release: {
+      tag: '../evil',
+      version: '0.1.99',
+      name: 'bad',
+      sha: '3'.repeat(40),
+      htmlUrl: 'https://github.com/dominikandreas/Orchestra/releases/tag/v0.1.99',
+      body: '',
+      tarballUrl: 'https://objects.githubusercontent.com/assets/evil.tar.gz',
+      sumsUrl: 'https://objects.githubusercontent.com/assets/SHA256SUMS'
+    }
+  });
+  await assert.rejects(
+    () => updates.prepareUpdate(owner.id, {}, { fetch: (async () => new Response('', { status: 500 })) as any }),
+    /Invalid release tag/
+  );
+
+  // Manifest vs SHA256SUMS digest mismatch
+  const sha = '4'.repeat(40);
+  s.put('settings', {
+    id: 'updates_state',
+    repo: 'dominikandreas/Orchestra',
+    release: {
+      tag: 'v0.1.20',
+      version: '0.1.20',
+      name: 'v0.1.20',
+      sha,
+      htmlUrl: 'https://github.com/dominikandreas/Orchestra/releases/tag/v0.1.20',
+      body: '',
+      assetName: 'orchestra-v0.1.20.tar.gz',
+      tarballUrl: 'https://objects.githubusercontent.com/assets/orchestra-v0.1.20.tar.gz',
+      sumsUrl: 'https://objects.githubusercontent.com/assets/SHA256SUMS',
+      manifestUrl: 'https://objects.githubusercontent.com/assets/release-manifest.json'
+    }
+  });
+  const mismatchFetch = (async (input: string | URL | Request) => {
+    const u = String(input);
+    if (u.endsWith('/release-manifest.json')) {
+      return new Response(
+        JSON.stringify({
+          tag: 'v0.1.20',
+          version: '0.1.20',
+          sha,
+          assetName: 'orchestra-v0.1.20.tar.gz',
+          assetSha256: 'a'.repeat(64)
+        }),
+        { status: 200 }
+      );
+    }
+    if (u.endsWith('/SHA256SUMS')) {
+      return new Response(`${'b'.repeat(64)}  orchestra-v0.1.20.tar.gz\n`, { status: 200 });
+    }
+    return new Response('not found', { status: 404 });
+  }) as unknown as typeof globalThis.fetch;
+
+  await assert.rejects(
+    () => updates.prepareUpdate(owner.id, { tag: 'v0.1.20' }, { fetch: mismatchFetch }),
+    /does not match release-manifest\.json/
+  );
+});
+
+test('ORCHESTRA_UPDATE_REPO change invalidates cached release, error, and rateLimitResetAt', async () => {
+  const prevEnv = process.env.ORCHESTRA_UPDATE_REPO;
+  try {
+    s.put('settings', {
+      id: 'updates_state',
+      repo: 'old-owner/old-repo',
+      etag: '"old-etag"',
+      checkedAt: '2026-06-01T00:00:00.000Z',
+      error: 'rate limited',
+      rateLimitResetAt: '2099-01-01T00:00:00.000Z',
+      release: {
+        tag: 'v0.1.50',
+        version: '0.1.50',
+        name: 'v0.1.50',
+        sha: '5'.repeat(40),
+        htmlUrl: 'https://github.com/old-owner/old-repo/releases/tag/v0.1.50',
+        body: 'old'
+      }
+    });
+
+    process.env.ORCHESTRA_UPDATE_REPO = 'new-owner/new-repo';
+    const status = await updates.getUpdateStatus();
+    assert.equal(status.latest, null);
+    assert.equal(status.checkedAt, undefined);
+    assert.equal(status.error, undefined);
+    assert.equal(status.rateLimitResetAt, undefined);
+
+    // Non-forced checkForUpdates must NOT skip network due to old repo rateLimitResetAt
+    let fetchedUrl = '';
+    let sentEtag: string | null = null;
+    const fetchNew = (async (input: string | URL | Request, init?: RequestInit) => {
+      fetchedUrl = String(input);
+      sentEtag = new Headers(init?.headers).get('if-none-match');
+      return new Response(
+        JSON.stringify({
+          tag_name: 'v0.2.1',
+          name: 'v0.2.1',
+          html_url: 'https://evil.example.com/phish',
+          target_commitish: '6'.repeat(40),
+          assets: []
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }) as unknown as typeof globalThis.fetch;
+
+    const checked = await updates.checkForUpdates({ force: false }, { fetch: fetchNew });
+    assert.match(fetchedUrl, /\/repos\/new-owner\/new-repo\/releases\/latest$/);
+    assert.equal(sentEtag, null);
+    assert.equal(checked.latest?.tag, 'v0.2.1');
+    // Untrusted html_url is replaced with safe github.com fallback
+    assert.equal(checked.latest?.htmlUrl, 'https://github.com/new-owner/new-repo/releases/tag/v0.2.1');
+  } finally {
+    if (prevEnv === undefined) delete process.env.ORCHESTRA_UPDATE_REPO;
+    else process.env.ORCHESTRA_UPDATE_REPO = prevEnv;
+  }
+});
+
+test('checkForUpdates supports loopback baseUrl and uses API asset URL when token is configured', async () => {
+  const owner = s.put('users', { role: 'owner' });
+  updates.saveUpdateSettings(
+    { repo: 'dominikandreas/Orchestra', enabled: true, token: 'ghp_private_repo_token_abc' },
+    owner.id
+  );
+  const seen: Array<{ url: string; accept: string | null; auth: string | null }> = [];
+  const sha = '7'.repeat(40);
+  const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    const h = new Headers(init?.headers);
+    seen.push({ url, accept: h.get('accept'), auth: h.get('authorization') });
+    if (url.endsWith('/releases/latest')) {
+      return new Response(
+        JSON.stringify({
+          tag_name: 'v0.1.30',
+          name: 'v0.1.30',
+          html_url: 'https://github.com/dominikandreas/Orchestra/releases/tag/v0.1.30',
+          target_commitish: sha,
+          assets: [
+            {
+              name: 'release-manifest.json',
+              url: 'https://api.github.com/repos/dominikandreas/Orchestra/releases/assets/999',
+              browser_download_url: 'https://github.com/dominikandreas/Orchestra/releases/download/v0.1.30/release-manifest.json'
+            }
+          ]
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+    if (url.endsWith('/releases/assets/999')) {
+      return new Response(
+        JSON.stringify({
+          tag: 'v0.1.30',
+          version: '0.1.30',
+          sha,
+          assetName: 'orchestra-v0.1.30.tar.gz',
+          assetSha256: 'c'.repeat(64)
+        }),
+        { status: 200, headers: { 'content-type': 'application/octet-stream' } }
+      );
+    }
+    return new Response('not found', { status: 404 });
+  }) as unknown as typeof globalThis.fetch;
+
+  const status = await updates.checkForUpdates(
+    { force: true },
+    { fetch: fakeFetch, baseUrl: 'http://127.0.0.1:45678' }
+  );
+  assert.equal(status.error, undefined);
+  assert.equal(status.latest?.tag, 'v0.1.30');
+  assert.equal(status.latest?.assetSha256, 'c'.repeat(64));
+  const assetReq = seen.find((r) => r.url.includes('/releases/assets/999'));
+  assert.ok(assetReq, 'Should fetch private release asset via API asset URL');
+  assert.equal(assetReq!.accept, 'application/octet-stream');
+  assert.equal(assetReq!.auth, 'Bearer ghp_private_repo_token_abc');
+
+  // Clean up token
+  updates.saveUpdateSettings({ token: null }, owner.id);
+});
+
+test('getCurrentInstallInfo prefers running git HEAD over pending active-release.json', async () => {
+  const gitCheckout = join(root, 'git-checkout');
+  const pendingTarball = join(root, 'pending-tarball');
+  const data = join(root, 'git-install-data');
+  await mkdir(gitCheckout, { recursive: true });
+  await mkdir(pendingTarball, { recursive: true });
+  await mkdir(data, { recursive: true });
+
+  await writeFile(join(gitCheckout, 'package.json'), '{"name":"orchestra","version":"0.1.0"}\n');
+  execFileSync('git', ['init'], { cwd: gitCheckout, stdio: 'pipe' });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: gitCheckout, stdio: 'pipe' });
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: gitCheckout, stdio: 'pipe' });
+  execFileSync('git', ['add', 'package.json'], { cwd: gitCheckout, stdio: 'pipe' });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: gitCheckout, stdio: 'pipe' });
+  const runningSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: gitCheckout, encoding: 'utf8' }).trim();
+
+  const pendingSha = '9'.repeat(40);
+  await writeFile(join(pendingTarball, 'release-metadata.json'), JSON.stringify({ version: '0.1.9', tag: 'v0.1.9', sha: pendingSha }));
+  await writeFile(join(data, 'active-release.json'), JSON.stringify({ path: pendingTarball, sha: pendingSha }));
+
+  const info = await updates.getCurrentInstallInfo({ installDir: gitCheckout, dataDir: data });
+  assert.equal(info.installType, 'git');
+  assert.equal(info.sha, runningSha);
+});
+
+test('rollbackDeployment succeeds for non-git tarball releases', async () => {
+  const owner = s.put('users', { role: 'owner' });
+  const tarPrev = join(root, 'rb-tar-prev');
+  const tarCurr = join(root, 'rb-tar-curr');
+  const shaPrev = 'd'.repeat(40);
+  const shaCurr = 'e'.repeat(40);
+
+  for (const [dir, sha, ver] of [[tarPrev, shaPrev, '0.1.1'], [tarCurr, shaCurr, '0.1.2']] as const) {
+    await mkdir(join(dir, 'src'), { recursive: true });
+    await mkdir(join(dir, 'public'), { recursive: true });
+    await writeFile(join(dir, 'src', 'index.ts'), `export const v = "${ver}";\n`);
+    await writeFile(join(dir, 'public', 'a.txt'), ver);
+    await writeFile(join(dir, 'package.json'), `{"name":"orchestra","version":"${ver}"}\n`);
+    await writeFile(join(dir, 'bun.lock'), '{}\n');
+    await writeFile(join(dir, 'release-metadata.json'), JSON.stringify({ version: ver, tag: `v${ver}`, sha }));
+  }
+
+  const prevDigest = await self.releaseFingerprint(tarPrev);
+  const currDigest = await self.releaseFingerprint(tarCurr);
+  const prevRec = s.put('releases', {
+    source: 'github-release',
+    tag: 'v0.1.1',
+    version: '0.1.1',
+    sha: shaPrev,
+    evidenceSha: shaPrev,
+    path: tarPrev,
+    artifactDigest: prevDigest,
+    status: 'superseded'
+  });
+  const currRec = s.put('releases', {
+    source: 'github-release',
+    tag: 'v0.1.2',
+    version: '0.1.2',
+    sha: shaCurr,
+    evidenceSha: shaCurr,
+    path: tarCurr,
+    artifactDigest: currDigest,
+    status: 'active'
+  });
+
+  await writeFile(
+    join(s.dataDir, 'active-release.json'),
+    JSON.stringify({
+      path: tarCurr,
+      sha: shaCurr,
+      artifactDigest: currDigest,
+      previous: tarPrev,
+      previousSha: shaPrev,
+      previousDigest: prevDigest,
+      deploymentId: currRec.id,
+      previousDeploymentId: prevRec.id,
+      fingerprintVersion: 3
+    })
+  );
+
+  const res = await self.rollbackDeployment(owner.id);
+  assert.equal(res.ok, true);
+  assert.equal(s.get('releases', prevRec.id)?.status, 'active');
+  const sel = JSON.parse(await readFile(join(s.dataDir, 'active-release.json'), 'utf8'));
+  assert.equal(sel.path, tarPrev);
+  assert.equal(sel.sha, shaPrev);
+});
+
+test('defaultRunHealthCheck succeeds even when TLS env vars are set', async () => {
+  const prevCert = process.env.ORCHESTRA_TLS_CERT;
+  const prevKey = process.env.ORCHESTRA_TLS_KEY;
+  const prevRelayCert = process.env.RELAY_TLS_CERT;
+  const prevRelayKey = process.env.RELAY_TLS_KEY;
+  process.env.ORCHESTRA_TLS_CERT = '/nonexistent/cert.pem';
+  process.env.ORCHESTRA_TLS_KEY = '/nonexistent/key.pem';
+  process.env.RELAY_TLS_CERT = '/nonexistent/relay-cert.pem';
+  process.env.RELAY_TLS_KEY = '/nonexistent/relay-key.pem';
+  try {
+    const res = await updates.defaultRunHealthCheck(process.cwd());
+    assert.equal(res.ok, true, res.output);
+  } finally {
+    if (prevCert === undefined) delete process.env.ORCHESTRA_TLS_CERT;
+    else process.env.ORCHESTRA_TLS_CERT = prevCert;
+    if (prevKey === undefined) delete process.env.ORCHESTRA_TLS_KEY;
+    else process.env.ORCHESTRA_TLS_KEY = prevKey;
+    if (prevRelayCert === undefined) delete process.env.RELAY_TLS_CERT;
+    else process.env.RELAY_TLS_CERT = prevRelayCert;
+    if (prevRelayKey === undefined) delete process.env.RELAY_TLS_KEY;
+    else process.env.RELAY_TLS_KEY = prevRelayKey;
+  }
+});

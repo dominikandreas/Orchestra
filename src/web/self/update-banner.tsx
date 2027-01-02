@@ -4,6 +4,17 @@ import { api as defaultApi, onInvalidate, type Item } from '../lib';
 
 type ApiFn = (path: string, method?: string, data?: any) => Promise<any>;
 
+function safeGithubUrl(raw?: string): string | undefined {
+  if (!raw || typeof raw !== 'string') return undefined;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== 'github.com') return undefined;
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
 export function UpdateBanner({
   isAdmin,
   onOpenSystemSettings,
@@ -46,7 +57,7 @@ export function UpdateBanner({
   }
 
   const tag: string = status.latest.tag;
-  const htmlUrl: string | undefined = status.latest.htmlUrl;
+  const htmlUrl: string | undefined = safeGithubUrl(status.latest.htmlUrl);
 
   const handleDismiss = async () => {
     setDismissing(true);

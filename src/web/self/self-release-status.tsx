@@ -205,7 +205,7 @@ function ReleaseCard({
           {release.status === 'building' && (
             <div className="muted-meta" style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 2 }}>
               <Spinner size={12} />
-              <span>Building & testing in isolated Docker container…</span>
+              <span>{release.source === 'github-release' ? 'Downloading, verifying & checking GitHub Release…' : 'Building & testing in isolated Docker container…'}</span>
             </div>
           )}
 
@@ -249,7 +249,7 @@ function ReleaseCard({
       {logOpen && (
         <div className="sys-release-log-wrap">
           <div className="sys-release-log-bar">
-            <span>Docker build, test suite & health probe output</span>
+            <span>{release.source === 'github-release' ? 'Release verification & health probe output' : 'Docker build, test suite & health probe output'}</span>
             {logText && <CopyButton text={logText} label="Copy log" />}
           </div>
           <pre className="terminal">

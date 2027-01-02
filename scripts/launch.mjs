@@ -124,7 +124,7 @@ function onStartupExit(code, signal) {
       previousDigest: saved.artifactDigest,
       ...(typeof saved.previousDeploymentId === 'string' && saved.previousDeploymentId ? { deploymentId: saved.previousDeploymentId } : {}),
       ...(typeof saved.deploymentId === 'string' && saved.deploymentId ? { previousDeploymentId: saved.deploymentId } : {}),
-      fingerprintVersion: saved.fingerprintVersion === FINGERPRINT_VERSION ? FINGERPRINT_VERSION : (saved.fingerprintVersion ?? FINGERPRINT_VERSION)
+      fingerprintVersion: typeof saved.fingerprintVersion === 'number' ? saved.fingerprintVersion : 2
     });
     child = start(saved.previous);
     if (child) child.once('close', (c, s) => process.exit(exitStatus(c, s)));

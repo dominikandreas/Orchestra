@@ -164,10 +164,14 @@ export async function verifyReleaseIdentity(
 
 async function assertRelease(d: Row) {
   if (d.pruned || !d.path || !existsSync(d.path)) throw Error('Release artifacts were pruned; rebuild this release before activating');
-  await verifyReleaseIdentity(d.path, { sha: d.sha, source: d.source });
   if (d.evidenceSha !== d.sha) throw Error('Build evidence does not match the release SHA');
+  await verifyReleaseIdentity(d.path, {
+    sha: d.sha,
+    artifactDigest: d.artifactDigest,
+    source: d.source,
+    fingerprintVersion: d.fingerprintVersion
+  });
   if (!d.artifactDigest) throw Error('Release artifacts changed since validation; rebuild');
-  await verifyReleaseIdentity(d.path, { sha: d.sha, artifactDigest: d.artifactDigest, source: d.source });
 }
 
 export async function selfStatus(options: { summary?: boolean; runningSha?: string } = {}) {
@@ -229,9 +233,7 @@ export async function activateDeployment(id: string, actor: string) {
   const saved = await readSelection(selectionPath);
   const hasSavedPath = typeof saved?.path === 'string' && saved.path.length > 0 && existsSync(saved.path);
   const previousPath = hasSavedPath ? saved!.path : resolve('.');
-  const previousSha = hasSavedPath
-    ? await resolveReleaseSha(previousPath).catch(() => undefined)
-    : await resolveReleaseSha(previousPath).catch(() => undefined);
+  const previousSha = await resolveReleaseSha(previousPath).catch(() => undefined);
   let previousDigest: string | undefined;
   if (hasSavedPath && saved?.fingerprintVersion === FINGERPRINT_VERSION && saved.path === previousPath && saved.sha === previousSha && typeof saved.artifactDigest === 'string' && saved.artifactDigest) {
     previousDigest = saved.artifactDigest;

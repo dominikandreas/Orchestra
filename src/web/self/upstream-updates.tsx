@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowUpCircle,
@@ -14,6 +14,21 @@ import { ago, api as defaultApi, onInvalidate, short, type Item } from '../lib';
 import { CopyButton, ErrorNote, Spinner, useWorkspace } from '../ui';
 
 type ApiFn = (path: string, method?: string, data?: any) => Promise<any>;
+
+function safeGithubUrl(raw?: string): string | undefined {
+  if (!raw || typeof raw !== 'string') return undefined;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== 'github.com') return undefined;
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
 
 export function UpstreamUpdatesPanel({
   apiFn = defaultApi,
@@ -35,8 +50,10 @@ export function UpstreamUpdatesPanel({
   const [intervalHours, setIntervalHours] = useState(6);
   const [tokenInput, setTokenInput] = useState('');
   const [clearToken, setClearToken] = useState(false);
+  const formDirtyRef = useRef(false);
 
-  const syncForm = (res: Item | null) => {
+  const syncForm = (res: Item | null, force = false) => {
+    if (!force && formDirtyRef.current) return;
     const s = res?.settings;
     if (!s) return;
     setEnabled(Boolean(s.enabled));
@@ -70,7 +87,9 @@ export function UpstreamUpdatesPanel({
       const res = await apiFn('/updates/check', 'POST', {});
       setStatus(res);
       syncForm(res);
-      notify?.(res.updateAvailable ? `Update ${res.latest?.tag} available` : 'Checked for upstream updates');
+      if (!res?.error) {
+        notify?.(res.updateAvailable ? `Update ${res.latest?.tag} available` : 'Checked for upstream updates');
+      }
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -99,19 +118,23 @@ export function UpstreamUpdatesPanel({
     setSaving(true);
     setError('');
     try {
+      const overrides = status?.settings?.envOverrides || {};
       const payload: Record<string, any> = {
-        enabled,
-        repo: repo.trim(),
         intervalHours: Number(intervalHours)
       };
-      if (clearToken) {
-        payload.token = null;
-      } else if (tokenInput.trim()) {
-        payload.token = tokenInput.trim();
+      if (!overrides.enabled) payload.enabled = enabled;
+      if (!overrides.repo) payload.repo = repo.trim();
+      if (!overrides.token) {
+        if (clearToken) {
+          payload.token = null;
+        } else if (tokenInput.trim()) {
+          payload.token = tokenInput.trim();
+        }
       }
       const res = await apiFn('/updates/settings', 'PUT', payload);
       setStatus(res);
-      syncForm(res);
+      formDirtyRef.current = false;
+      syncForm(res, true);
       setTokenInput('');
       setClearToken(false);
       notify?.('Saved upstream update settings');
@@ -129,12 +152,21 @@ export function UpstreamUpdatesPanel({
   const envOverrides = settings?.envOverrides || {};
   const prepared = status?.preparedRelease;
 
+  const safeHtmlUrl = safeGithubUrl(latest?.htmlUrl);
+  const canPrepare = Boolean(
+    latest?.tarballUrl &&
+      (latest?.sumsUrl || latest?.manifestUrl) &&
+      status?.updateAvailable &&
+      prepared?.status !== 'ready' &&
+      prepared?.status !== 'active'
+  );
+
   const gitUpdateCmd = 'git pull --ff-only && bun install --frozen-lockfile && bun run build';
   const tarballUpdateCmd =
     latest?.tarballUrl && latest?.sumsUrl
-      ? `curl -fsSLO "${latest.tarballUrl}" && curl -fsSLO "${latest.sumsUrl}" && sha256sum -c SHA256SUMS`
+      ? `curl -fsSLO ${shellQuote(String(latest.tarballUrl))} && curl -fsSLO ${shellQuote(String(latest.sumsUrl))} && sha256sum -c SHA256SUMS`
       : latest?.tag
-        ? `gh release download ${latest.tag} --repo ${settings?.repo || 'dominikandreas/Orchestra'} && sha256sum -c SHA256SUMS`
+        ? `gh release download ${shellQuote(String(latest.tag))} --repo ${shellQuote(String(settings?.repo || 'dominikandreas/Orchestra'))} && sha256sum -c SHA256SUMS`
         : '';
 
   return (
@@ -172,7 +204,7 @@ export function UpstreamUpdatesPanel({
             <RefreshCw size={13} className={checking ? 'spin' : ''} />
             <span>{checking ? 'Checking…' : 'Check now'}</span>
           </button>
-          {latest?.tarballUrl && (
+          {canPrepare && (
             <button
               type="button"
               className="btn btn-primary btn-sm"
@@ -228,9 +260,9 @@ export function UpstreamUpdatesPanel({
                   {latest.publishedAt && (
                     <span className="muted-meta">{ago(latest.publishedAt) || latest.publishedAt}</span>
                   )}
-                  {latest.htmlUrl && (
+                  {safeHtmlUrl && (
                     <a
-                      href={latest.htmlUrl}
+                      href={safeHtmlUrl}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="sys-link-btn"
@@ -289,7 +321,7 @@ export function UpstreamUpdatesPanel({
               className="input"
               value={repo}
               disabled={Boolean(envOverrides.repo)}
-              onChange={(e) => setRepo(e.target.value)}
+              onChange={(e) => { formDirtyRef.current = true; setRepo(e.target.value); }}
               placeholder="dominikandreas/Orchestra"
             />
             {envOverrides.repo && <small className="muted-meta">Set by ORCHESTRA_UPDATE_REPO</small>}
@@ -303,7 +335,7 @@ export function UpstreamUpdatesPanel({
               min={1}
               max={168}
               value={intervalHours}
-              onChange={(e) => setIntervalHours(Number(e.target.value))}
+              onChange={(e) => { formDirtyRef.current = true; setIntervalHours(Number(e.target.value)); }}
             />
           </label>
 
@@ -318,6 +350,7 @@ export function UpstreamUpdatesPanel({
               value={tokenInput}
               disabled={Boolean(envOverrides.token)}
               onChange={(e) => {
+                formDirtyRef.current = true;
                 setTokenInput(e.target.value);
                 if (e.target.value) setClearToken(false);
               }}
@@ -331,7 +364,7 @@ export function UpstreamUpdatesPanel({
                 <input
                   type="checkbox"
                   checked={clearToken}
-                  onChange={(e) => setClearToken(e.target.checked)}
+                  onChange={(e) => { formDirtyRef.current = true; setClearToken(e.target.checked); }}
                 />
                 <span>Clear stored token</span>
               </label>
@@ -345,7 +378,7 @@ export function UpstreamUpdatesPanel({
               type="checkbox"
               checked={enabled}
               disabled={Boolean(envOverrides.enabled)}
-              onChange={(e) => setEnabled(e.target.checked)}
+              onChange={(e) => { formDirtyRef.current = true; setEnabled(e.target.checked); }}
             />
             <span>Enable background update checks</span>
             {envOverrides.enabled && <small className="muted-meta">(ORCHESTRA_UPDATE_ENABLED)</small>}

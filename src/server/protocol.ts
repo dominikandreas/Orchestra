@@ -493,6 +493,7 @@ export function openSseStream(
 const ADMIN_ONLY_KINDS = new Set([
  'adminActions',
  'adminPlugins',
+ 'settings',
  'releases',
  'selfAutomation',
  'users',

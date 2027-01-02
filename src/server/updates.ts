@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { createWriteStream, existsSync } from 'node:fs';
-import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, rename, rm } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
@@ -10,6 +10,7 @@ import {
   readReleaseMetadata,
   releaseFingerprint as sharedReleaseFingerprint
 } from '../../scripts/release/fingerprint.mjs';
+import { validateTag } from '../../scripts/release/next-tag.mjs';
 import { git } from './git.js';
 import { httpError } from './http-error.js';
 import { admin, all, audit, dataDir as defaultDataDir, decrypt, encrypt, get, put, redact, type Row } from './store.js';
@@ -34,10 +35,12 @@ export const TOKEN_ALLOWED_HOSTS = new Set([
 ]);
 
 export const MAX_DOWNLOAD_BYTES = 250 * 1024 * 1024;
+export const MAX_METADATA_BYTES = 2 * 1024 * 1024;
 export const MAX_EXTRACTED_BYTES = 500 * 1024 * 1024;
 export const MAX_ARCHIVE_ENTRIES = 20_000;
 export const MAX_REDIRECTS = 5;
 const MAX_DISMISSED_TAGS = 20;
+export const SAFE_TARBALL_NAME_REGEX = /^[A-Za-z0-9._-]+\.tar\.gz$/;
 
 export interface CurrentInstallInfo {
   version?: string;
@@ -57,8 +60,11 @@ export interface UpstreamReleaseInfo {
   assetName?: string;
   assetSha256?: string;
   tarballUrl?: string;
+  tarballApiUrl?: string;
   sumsUrl?: string;
+  sumsApiUrl?: string;
   manifestUrl?: string;
+  manifestApiUrl?: string;
   minBunVersion?: string;
 }
 
@@ -233,6 +239,73 @@ function readStoredState(): Record<string, any> {
   return get('settings', 'updates_state') || {};
 }
 
+function readStateForRepo(repo: string): { state: Record<string, any>; repoMatches: boolean } {
+  const state = readStoredState();
+  const repoMatches = typeof state.repo === 'string' && state.repo === repo;
+  return { state, repoMatches };
+}
+
+export function validateReleaseTag(raw: unknown): string {
+  if (typeof raw !== 'string') {
+    throw httpError(400, 'Invalid release tag.');
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes('..')) {
+    throw httpError(400, `Invalid release tag "${trimmed}".`);
+  }
+  try {
+    return validateTag(trimmed);
+  } catch (err: any) {
+    throw httpError(400, err?.message || `Invalid release tag "${trimmed}".`);
+  }
+}
+
+export function validateAssetName(raw: unknown): string {
+  if (typeof raw !== 'string') {
+    throw httpError(400, 'Invalid release asset filename.');
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes('..') || trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes('\0') || !SAFE_TARBALL_NAME_REGEX.test(trimmed)) {
+    throw httpError(400, `Invalid release asset filename "${trimmed}".`);
+  }
+  return trimmed;
+}
+
+export function validateHtmlUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string' || !raw.trim()) return undefined;
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== 'https:') return undefined;
+    if (parsed.username || parsed.password) return undefined;
+    if (parsed.hostname.toLowerCase() !== 'github.com') return undefined;
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  return h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '[::1]';
+}
+
+function isLoopbackUrl(rawUrl: string): boolean {
+  try {
+    return isLoopbackHost(new URL(rawUrl).hostname);
+  } catch {
+    return false;
+  }
+}
+
+function tryValidateDownloadUrl(raw: unknown, options: { allowLoopback?: boolean } = {}): string | undefined {
+  if (typeof raw !== 'string' || !raw.trim()) return undefined;
+  try {
+    return validateDownloadUrl(raw.trim(), options).toString();
+  } catch {
+    return undefined;
+  }
+}
+
 function resolveEffectiveToken(): string | undefined {
   const envToken = process.env.ORCHESTRA_UPDATE_TOKEN?.trim();
   if (envToken) return envToken;
@@ -358,7 +431,21 @@ export async function getCurrentInstallInfo(deps: Pick<UpdateDeps, 'dataDir' | '
     };
   }
 
-  // 2. Check active-release.json in dataDir
+  // 2. Check git rev-parse HEAD in running checkout (preferred over pending active-release.json)
+  if (existsSync(join(root, '.git'))) {
+    try {
+      const sha = (await git(root, 'rev-parse', 'HEAD')).trim().toLowerCase();
+      if (/^[0-9a-f]{40}$/.test(sha)) {
+        return {
+          version: pkgVersion,
+          sha,
+          installType: 'git'
+        };
+      }
+    } catch {}
+  }
+
+  // 3. Fallback to active-release.json in dataDir when install root has neither metadata nor .git
   try {
     const sel = JSON.parse(await readFile(join(data, 'active-release.json'), 'utf8'));
     if (sel && typeof sel === 'object' && typeof sel.path === 'string' && existsSync(sel.path)) {
@@ -382,20 +469,6 @@ export async function getCurrentInstallInfo(deps: Pick<UpdateDeps, 'dataDir' | '
     }
   } catch {}
 
-  // 3. Check git rev-parse HEAD
-  if (existsSync(join(root, '.git'))) {
-    try {
-      const sha = (await git(root, 'rev-parse', 'HEAD')).trim().toLowerCase();
-      if (/^[0-9a-f]{40}$/.test(sha)) {
-        return {
-          version: pkgVersion,
-          sha,
-          installType: 'git'
-        };
-      }
-    } catch {}
-  }
-
   // 4. Fallback to package.json version only
   return {
     version: pkgVersion,
@@ -403,20 +476,27 @@ export async function getCurrentInstallInfo(deps: Pick<UpdateDeps, 'dataDir' | '
   };
 }
 
-export function validateDownloadUrl(rawUrl: string): URL {
+export function validateDownloadUrl(rawUrl: string, options: { allowLoopback?: boolean } = {}): URL {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
   } catch {
     throw httpError(400, 'Invalid download URL.');
   }
-  if (parsed.protocol !== 'https:') {
-    throw httpError(400, 'Download URL must use HTTPS.');
-  }
   if (parsed.username || parsed.password) {
     throw httpError(400, 'Download URL must not contain embedded credentials.');
   }
-  if (!ALLOWED_GITHUB_HOSTS.has(parsed.hostname.toLowerCase())) {
+  const host = parsed.hostname.toLowerCase();
+  if (options.allowLoopback && isLoopbackHost(host)) {
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw httpError(400, 'Download URL must use HTTP(S).');
+    }
+    return parsed;
+  }
+  if (parsed.protocol !== 'https:') {
+    throw httpError(400, 'Download URL must use HTTPS.');
+  }
+  if (!ALLOWED_GITHUB_HOSTS.has(host)) {
     throw httpError(400, `Download host "${parsed.hostname}" is not in the allowed GitHub host list.`);
   }
   return parsed;
@@ -429,19 +509,22 @@ export async function safeFetchWithRedirects(
     token?: string;
     headers?: Record<string, string>;
     maxRedirects?: number;
+    allowLoopback?: boolean;
   } = {}
 ): Promise<Response> {
   const fetchImpl = options.fetchImpl || globalThis.fetch;
   const maxRedirects = options.maxRedirects ?? MAX_REDIRECTS;
+  const allowLoopback = Boolean(options.allowLoopback);
   let currentUrl = rawUrl;
 
   for (let hop = 0; hop <= maxRedirects; hop++) {
-    const parsed = validateDownloadUrl(currentUrl);
+    const parsed = validateDownloadUrl(currentUrl, { allowLoopback });
+    const host = parsed.hostname.toLowerCase();
     const headers: Record<string, string> = {
       'User-Agent': 'Orchestra-Updater',
       ...(options.headers || {})
     };
-    if (options.token && TOKEN_ALLOWED_HOSTS.has(parsed.hostname.toLowerCase())) {
+    if (options.token && (TOKEN_ALLOWED_HOSTS.has(host) || (allowLoopback && isLoopbackHost(host)))) {
       headers.Authorization = `Bearer ${options.token}`;
     } else {
       delete headers.Authorization;
@@ -455,6 +538,7 @@ export async function safeFetchWithRedirects(
     });
 
     if (res.status >= 300 && res.status < 400) {
+      await res.body?.cancel().catch(() => {});
       const location = res.headers.get('location');
       if (!location) {
         throw httpError(502, 'Redirect response missing Location header.');
@@ -463,7 +547,7 @@ export async function safeFetchWithRedirects(
         throw httpError(502, 'Too many redirects while downloading release asset.');
       }
       const nextUrl = new URL(location, parsed).toString();
-      validateDownloadUrl(nextUrl);
+      validateDownloadUrl(nextUrl, { allowLoopback });
       currentUrl = nextUrl;
       continue;
     }
@@ -474,6 +558,41 @@ export async function safeFetchWithRedirects(
   throw httpError(502, 'Too many redirects while downloading release asset.');
 }
 
+async function readBoundedText(res: Response, maxBytes = MAX_METADATA_BYTES): Promise<string> {
+  const contentLength = Number(res.headers.get('content-length') || '0');
+  if (contentLength > maxBytes) {
+    await res.body?.cancel().catch(() => {});
+    throw httpError(413, `Response exceeds maximum allowed size (${maxBytes} bytes).`);
+  }
+  if (!res.body) {
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length > maxBytes) {
+      throw httpError(413, `Response exceeds maximum allowed size (${maxBytes} bytes).`);
+    }
+    return buf.toString('utf8');
+  }
+  const reader = res.body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const buf = Buffer.from(value);
+    total += buf.length;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {});
+      throw httpError(413, `Response exceeds maximum allowed size (${maxBytes} bytes).`);
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks, total).toString('utf8');
+}
+
+async function readBoundedJson<T = any>(res: Response, maxBytes = MAX_METADATA_BYTES): Promise<T> {
+  const text = await readBoundedText(res, maxBytes);
+  return JSON.parse(text) as T;
+}
+
 async function downloadToFile(
   url: string,
   destPath: string,
@@ -481,13 +600,15 @@ async function downloadToFile(
     fetchImpl?: typeof globalThis.fetch;
     token?: string;
     maxBytes?: number;
+    allowLoopback?: boolean;
   } = {}
 ): Promise<{ bytes: number; sha256: string }> {
   const maxBytes = options.maxBytes ?? MAX_DOWNLOAD_BYTES;
   const res = await safeFetchWithRedirects(url, {
     fetchImpl: options.fetchImpl,
     token: options.token,
-    headers: { Accept: 'application/octet-stream' }
+    headers: { Accept: 'application/octet-stream' },
+    allowLoopback: options.allowLoopback
   });
   if (!res.ok) {
     throw httpError(502, `Download failed with HTTP ${res.status}`);
@@ -575,6 +696,14 @@ export function validateTarListing(
 
   let entryCount = 0;
   let totalBytes = 0;
+  const declaredSymlinks = new Set<string>();
+  const symlinkTargets = new Map<string, string>();
+
+  const normalizeRel = (p: string) =>
+    p
+      .replace(/\\/g, '/')
+      .replace(/^(\.\/)+/, '')
+      .replace(/\/+$/, '');
 
   for (const rawLine of listing.split(/\r?\n/)) {
     const line = rawLine.trimEnd();
@@ -627,6 +756,21 @@ export function validateTarListing(
     if (segments.some((s) => s === '..')) {
       throw httpError(400, `Archive contains path traversal segment: ${entryPath}`);
     }
+    if (segments.some((s) => s === '.git')) {
+      throw httpError(400, `Archive contains disallowed .git path: ${entryPath}`);
+    }
+
+    const normRel = normalizeRel(entryPath);
+    if (normRel) {
+      const parts = normRel.split('/');
+      let prefix = '';
+      for (let i = 0; i < parts.length - 1; i++) {
+        prefix = prefix ? `${prefix}/${parts[i]}` : parts[i];
+        if (declaredSymlinks.has(prefix)) {
+          throw httpError(400, `Archive entry traverses through a symlink: ${entryPath}`);
+        }
+      }
+    }
 
     const targetPath = resolve(resolvedDest, entryPath);
     if (targetPath !== resolvedDest && !targetPath.startsWith(destPrefix)) {
@@ -642,6 +786,23 @@ export function validateTarListing(
       if (resolvedLinkTarget !== resolvedDest && !resolvedLinkTarget.startsWith(destPrefix)) {
         throw httpError(400, `Archive symlink escapes destination directory: ${entryPath} -> ${symlinkTarget}`);
       }
+      if (normRel) {
+        declaredSymlinks.add(normRel);
+        symlinkTargets.set(targetPath, resolvedLinkTarget);
+      }
+      // Reject chained symlinks that resolve through another declared symlink
+      let cursor = resolvedLinkTarget;
+      for (let depth = 0; depth < 8; depth++) {
+        const next = symlinkTargets.get(cursor);
+        if (!next) break;
+        if (next !== resolvedDest && !next.startsWith(destPrefix)) {
+          throw httpError(400, `Archive symlink chain escapes destination directory: ${entryPath} -> ${symlinkTarget}`);
+        }
+        if (depth === 7) {
+          throw httpError(400, `Archive contains excessive symlink chaining: ${entryPath}`);
+        }
+        cursor = next;
+      }
     }
   }
 
@@ -649,11 +810,14 @@ export function validateTarListing(
 }
 
 async function verifyExtractedTree(rootDir: string): Promise<void> {
-  const resolvedRoot = resolve(rootDir);
+  const resolvedRoot = await realpath(resolve(rootDir));
   const rootPrefix = resolvedRoot.endsWith(sep) ? resolvedRoot : `${resolvedRoot}${sep}`;
 
   const walk = async (dir: string) => {
     for (const entry of await readdir(dir)) {
+      if (entry === '.git') {
+        throw httpError(400, `Extracted archive contains disallowed .git entry: ${join(dir, entry)}`);
+      }
       const full = join(dir, entry);
       const st = await lstat(full);
       if (st.isSymbolicLink()) {
@@ -664,6 +828,14 @@ async function verifyExtractedTree(rootDir: string): Promise<void> {
         const resolvedTarget = resolve(dirname(full), target);
         if (resolvedTarget !== resolvedRoot && !resolvedTarget.startsWith(rootPrefix)) {
           throw httpError(400, `Extracted symlink escapes destination directory: ${full}`);
+        }
+        try {
+          const realTarget = await realpath(full);
+          if (realTarget !== resolvedRoot && !realTarget.startsWith(rootPrefix)) {
+            throw httpError(400, `Extracted symlink escapes destination directory: ${full}`);
+          }
+        } catch (err: any) {
+          if (err?.code !== 'ENOENT') throw err;
         }
       } else if (st.isDirectory()) {
         await walk(full);
@@ -685,7 +857,8 @@ export async function safeExtractTarball(
 
   const { stdout } = await execFileAsync('tar', ['-tvzf', tarballPath], {
     encoding: 'utf8',
-    maxBuffer: 32 * 1024 * 1024
+    maxBuffer: 32 * 1024 * 1024,
+    env: { ...process.env, LC_ALL: 'C' }
   });
   validateTarListing(stdout, targetDir, options);
 
@@ -723,10 +896,12 @@ function parseRateLimitReset(res: Response, nowMs: number): string {
 
 export async function getUpdateStatus(deps: UpdateDeps = {}): Promise<UpdateStatus> {
   const settings = getUpdateSettings();
-  const state = readStoredState();
+  const { state, repoMatches } = readStateForRepo(settings.repo);
   const current = await getCurrentInstallInfo(deps);
   const latest: UpstreamReleaseInfo | null =
-    state.release && typeof state.release === 'object' ? (state.release as UpstreamReleaseInfo) : null;
+    repoMatches && state.release && typeof state.release === 'object'
+      ? (state.release as UpstreamReleaseInfo)
+      : null;
   const comparison = evaluateUpdateAvailability(current, latest);
   const dismissedTags: string[] = Array.isArray(state.dismissedTags)
     ? state.dismissedTags.filter((t: any): t is string => typeof t === 'string')
@@ -747,9 +922,9 @@ export async function getUpdateStatus(deps: UpdateDeps = {}): Promise<UpdateStat
     updateAvailable: comparison.updateAvailable,
     dismissed,
     dismissedTags,
-    checkedAt: typeof state.checkedAt === 'string' ? state.checkedAt : undefined,
-    error: typeof state.error === 'string' && state.error ? state.error : undefined,
-    rateLimitResetAt: typeof state.rateLimitResetAt === 'string' ? state.rateLimitResetAt : undefined,
+    checkedAt: repoMatches && typeof state.checkedAt === 'string' ? state.checkedAt : undefined,
+    error: repoMatches && typeof state.error === 'string' && state.error ? state.error : undefined,
+    rateLimitResetAt: repoMatches && typeof state.rateLimitResetAt === 'string' ? state.rateLimitResetAt : undefined,
     settings,
     preparedRelease: matchingPrepared
       ? {
@@ -772,9 +947,10 @@ export async function checkForUpdates(
   const nowMs = (deps.now || Date.now)();
   const settings = getUpdateSettings();
   const repo = validateRepoName(settings.repo);
-  const state = readStoredState();
+  const { state, repoMatches } = readStateForRepo(repo);
+  const baseState = repoMatches ? state : { ...state, etag: undefined, release: null, rateLimitResetAt: undefined };
 
-  if (!options.force && typeof state.rateLimitResetAt === 'string') {
+  if (!options.force && repoMatches && typeof state.rateLimitResetAt === 'string') {
     const resetMs = Date.parse(state.rateLimitResetAt);
     if (Number.isFinite(resetMs) && resetMs > nowMs) {
       return getUpdateStatus(deps);
@@ -782,6 +958,7 @@ export async function checkForUpdates(
   }
 
   const baseUrl = (deps.baseUrl || GITHUB_API_BASE).replace(/\/$/, '');
+  const allowLoopback = Boolean(deps.baseUrl && isLoopbackUrl(deps.baseUrl));
   const apiUrl = `${baseUrl}/repos/${repo}/releases/latest`;
   const token = resolveEffectiveToken();
 
@@ -789,7 +966,7 @@ export async function checkForUpdates(
     Accept: 'application/vnd.github+json',
     'X-GitHub-Api-Version': '2022-11-28'
   };
-  if (typeof state.etag === 'string' && state.etag && state.repo === repo) {
+  if (repoMatches && typeof state.etag === 'string' && state.etag) {
     headers['If-None-Match'] = state.etag;
   }
 
@@ -797,12 +974,13 @@ export async function checkForUpdates(
     const res = await safeFetchWithRedirects(apiUrl, {
       fetchImpl: deps.fetch,
       token,
-      headers
+      headers,
+      allowLoopback
     });
 
     if (res.status === 304) {
       put('settings', {
-        ...state,
+        ...baseState,
         id: 'updates_state',
         repo,
         checkedAt: new Date(nowMs).toISOString(),
@@ -815,7 +993,7 @@ export async function checkForUpdates(
     if (res.status === 403 || res.status === 429) {
       const rateLimitResetAt = parseRateLimitReset(res, nowMs);
       put('settings', {
-        ...state,
+        ...baseState,
         id: 'updates_state',
         repo,
         checkedAt: new Date(nowMs).toISOString(),
@@ -827,7 +1005,7 @@ export async function checkForUpdates(
 
     if (res.status === 404) {
       put('settings', {
-        ...state,
+        ...baseState,
         id: 'updates_state',
         repo,
         checkedAt: new Date(nowMs).toISOString(),
@@ -839,7 +1017,7 @@ export async function checkForUpdates(
 
     if (!res.ok) {
       put('settings', {
-        ...state,
+        ...baseState,
         id: 'updates_state',
         repo,
         checkedAt: new Date(nowMs).toISOString(),
@@ -849,27 +1027,35 @@ export async function checkForUpdates(
       return getUpdateStatus(deps);
     }
 
-    const payload: any = await res.json();
-    const tag = typeof payload?.tag_name === 'string' ? payload.tag_name.trim() : '';
-    if (!tag) {
-      throw new Error('GitHub release response is missing tag_name.');
-    }
+    const payload: any = await readBoundedJson(res);
+    const tag = validateReleaseTag(payload?.tag_name);
     const assets: any[] = Array.isArray(payload?.assets) ? payload.assets : [];
-    const expectedAssetName = `orchestra-${tag}.tar.gz`;
-    const tarballAsset = assets.find((a) => a?.name === expectedAssetName) || assets.find((a) => typeof a?.name === 'string' && a.name.endsWith('.tar.gz'));
+    const expectedAssetName = validateAssetName(`orchestra-${tag}.tar.gz`);
+    const isSafeTarballAsset = (a: any) =>
+      typeof a?.name === 'string' && SAFE_TARBALL_NAME_REGEX.test(a.name) && !a.name.includes('..');
+    const tarballAsset = assets.find((a) => a?.name === expectedAssetName) || assets.find(isSafeTarballAsset);
     const sumsAsset = assets.find((a) => a?.name === 'SHA256SUMS');
     const manifestAsset = assets.find((a) => a?.name === 'release-manifest.json');
 
+    const manifestUrl = tryValidateDownloadUrl(manifestAsset?.browser_download_url, { allowLoopback });
+    const manifestApiUrl = tryValidateDownloadUrl(manifestAsset?.url, { allowLoopback });
+    const sumsUrl = tryValidateDownloadUrl(sumsAsset?.browser_download_url, { allowLoopback });
+    const sumsApiUrl = tryValidateDownloadUrl(sumsAsset?.url, { allowLoopback });
+    const tarballUrl = tryValidateDownloadUrl(tarballAsset?.browser_download_url, { allowLoopback });
+    const tarballApiUrl = tryValidateDownloadUrl(tarballAsset?.url, { allowLoopback });
+
     let manifestData: any = null;
-    if (manifestAsset && typeof manifestAsset.browser_download_url === 'string') {
+    const manifestFetchUrl = (token && manifestApiUrl) ? manifestApiUrl : manifestUrl;
+    if (manifestFetchUrl) {
       try {
-        const mRes = await safeFetchWithRedirects(manifestAsset.browser_download_url, {
+        const mRes = await safeFetchWithRedirects(manifestFetchUrl, {
           fetchImpl: deps.fetch,
           token,
-          headers: { Accept: 'application/json' }
+          headers: { Accept: (token && manifestApiUrl) ? 'application/octet-stream' : 'application/json' },
+          allowLoopback
         });
         if (mRes.ok) {
-          manifestData = await mRes.json();
+          manifestData = await readBoundedJson(mRes);
         }
       } catch {
         // Non-fatal during status check; prepareUpdate strictly requires manifest/sums verification.
@@ -885,6 +1071,13 @@ export async function checkForUpdates(
         ? manifestData.sha.toLowerCase()
         : undefined;
 
+    let resolvedAssetName = expectedAssetName;
+    if (typeof manifestData?.assetName === 'string') {
+      resolvedAssetName = validateAssetName(manifestData.assetName);
+    } else if (typeof tarballAsset?.name === 'string') {
+      resolvedAssetName = validateAssetName(tarballAsset.name);
+    }
+
     const release: UpstreamReleaseInfo = {
       tag,
       version:
@@ -897,26 +1090,26 @@ export async function checkForUpdates(
         (typeof manifestData?.publishedAt === 'string' && manifestData.publishedAt) ||
         undefined,
       htmlUrl:
-        typeof payload?.html_url === 'string' && payload.html_url
-          ? payload.html_url
-          : `https://github.com/${repo}/releases/tag/${encodeURIComponent(tag)}`,
+        validateHtmlUrl(payload?.html_url) ||
+        `https://github.com/${repo}/releases/tag/${encodeURIComponent(tag)}`,
       body: typeof payload?.body === 'string' ? payload.body : '',
-      assetName:
-        (typeof manifestData?.assetName === 'string' && manifestData.assetName) ||
-        (typeof tarballAsset?.name === 'string' ? tarballAsset.name : expectedAssetName),
+      assetName: resolvedAssetName,
       assetSha256:
         typeof manifestData?.assetSha256 === 'string' && /^[0-9a-f]{64}$/i.test(manifestData.assetSha256)
           ? manifestData.assetSha256.toLowerCase()
           : undefined,
-      tarballUrl: typeof tarballAsset?.browser_download_url === 'string' ? tarballAsset.browser_download_url : undefined,
-      sumsUrl: typeof sumsAsset?.browser_download_url === 'string' ? sumsAsset.browser_download_url : undefined,
-      manifestUrl: typeof manifestAsset?.browser_download_url === 'string' ? manifestAsset.browser_download_url : undefined,
+      tarballUrl,
+      tarballApiUrl,
+      sumsUrl,
+      sumsApiUrl,
+      manifestUrl,
+      manifestApiUrl,
       minBunVersion: typeof manifestData?.minBunVersion === 'string' ? manifestData.minBunVersion : undefined
     };
 
     const nextEtag = res.headers.get('etag') || undefined;
     put('settings', {
-      ...state,
+      ...baseState,
       id: 'updates_state',
       repo,
       etag: nextEtag,
@@ -930,7 +1123,7 @@ export async function checkForUpdates(
   } catch (err: any) {
     const safeMsg = String(redact(err?.message || String(err)));
     put('settings', {
-      ...state,
+      ...baseState,
       id: 'updates_state',
       repo,
       checkedAt: new Date(nowMs).toISOString(),
@@ -972,7 +1165,7 @@ async function defaultRunInstall(releaseDir: string, data: string): Promise<{ ex
   });
 }
 
-async function defaultRunHealthCheck(releaseDir: string): Promise<{ ok: boolean; output: string }> {
+export async function defaultRunHealthCheck(releaseDir: string): Promise<{ ok: boolean; output: string }> {
   const tmpData = await mkdtemp(join(tmpdir(), 'orchestra-update-health-'));
   const script = `
     const { createApp } = await import('./src/server/app.ts');
@@ -992,14 +1185,21 @@ async function defaultRunHealthCheck(releaseDir: string): Promise<{ ok: boolean;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await new Promise((resolvePromise, reject) => {
+      const childEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        // Run smoke check in test mode so background pollers and external services stay idle.
+        NODE_ENV: 'test',
+        ORCHESTRA_DATA_DIR: tmpData,
+        RELAY_DATA_DIR: tmpData
+      };
+      delete childEnv.ORCHESTRA_TLS_CERT;
+      delete childEnv.ORCHESTRA_TLS_KEY;
+      delete childEnv.RELAY_TLS_CERT;
+      delete childEnv.RELAY_TLS_KEY;
+
       child = spawn(process.execPath, ['-e', script], {
         cwd: releaseDir,
-        env: {
-          ...process.env,
-          NODE_ENV: 'test',
-          ORCHESTRA_DATA_DIR: tmpData,
-          RELAY_DATA_DIR: tmpData
-        },
+        env: childEnv,
         stdio: ['ignore', 'pipe', 'pipe']
       });
       let output = '';
@@ -1074,15 +1274,21 @@ export async function prepareUpdate(
     if (options.tag && latest.tag !== options.tag) {
       throw httpError(400, `Requested tag ${options.tag} does not match latest upstream release ${latest.tag}.`);
     }
-    if (!latest.tarballUrl) {
-      throw httpError(400, `Release ${latest.tag} is missing a tarball asset.`);
+    const validTag = validateReleaseTag(latest.tag);
+    const allowLoopback = Boolean(deps.baseUrl && isLoopbackUrl(deps.baseUrl));
+    const token = resolveEffectiveToken();
+    const tarballFetchUrl = (token && latest.tarballApiUrl) ? latest.tarballApiUrl : latest.tarballUrl;
+    const sumsFetchUrl = (token && latest.sumsApiUrl) ? latest.sumsApiUrl : latest.sumsUrl;
+    const manifestFetchUrl = (token && latest.manifestApiUrl) ? latest.manifestApiUrl : latest.manifestUrl;
+
+    if (!tarballFetchUrl) {
+      throw httpError(400, `Release ${validTag} is missing a tarball asset.`);
     }
-    if (!latest.sumsUrl && !latest.manifestUrl) {
-      throw httpError(400, `Release ${latest.tag} is missing checksum verification assets (SHA256SUMS / release-manifest.json).`);
+    if (!sumsFetchUrl && !manifestFetchUrl) {
+      throw httpError(400, `Release ${validTag} is missing checksum verification assets (SHA256SUMS / release-manifest.json).`);
     }
 
-    const expectedAssetName = latest.assetName || `orchestra-${latest.tag}.tar.gz`;
-    const token = resolveEffectiveToken();
+    const expectedAssetName = validateAssetName(latest.assetName || `orchestra-${validTag}.tar.gz`);
 
     releaseRecord = put('releases', {
       source: 'github-release',
@@ -1106,21 +1312,23 @@ export async function prepareUpdate(
     let manifestSha: string | undefined;
     let manifestVersion: string | undefined;
 
-    if (latest.manifestUrl) {
-      const mRes = await safeFetchWithRedirects(latest.manifestUrl, {
+    if (manifestFetchUrl) {
+      const mRes = await safeFetchWithRedirects(manifestFetchUrl, {
         fetchImpl: deps.fetch,
         token,
-        headers: { Accept: 'application/json' }
+        headers: { Accept: (token && latest.manifestApiUrl) ? 'application/octet-stream' : 'application/json' },
+        allowLoopback
       });
       if (!mRes.ok) {
         throw httpError(502, `Failed to download release-manifest.json (HTTP ${mRes.status}).`);
       }
-      const manifest: any = await mRes.json();
-      if (manifest?.tag !== latest.tag) {
-        throw httpError(400, `Manifest tag mismatch: expected ${latest.tag}, got ${manifest?.tag}.`);
+      const manifest: any = await readBoundedJson(mRes);
+      if (manifest?.tag !== validTag) {
+        throw httpError(400, `Manifest tag mismatch: expected ${validTag}, got ${manifest?.tag}.`);
       }
-      if (manifest?.assetName !== expectedAssetName) {
-        throw httpError(400, `Manifest assetName mismatch: expected ${expectedAssetName}, got ${manifest?.assetName}.`);
+      const manifestAssetName = validateAssetName(manifest?.assetName);
+      if (manifestAssetName !== expectedAssetName) {
+        throw httpError(400, `Manifest assetName mismatch: expected ${expectedAssetName}, got ${manifestAssetName}.`);
       }
       if (typeof manifest?.sha !== 'string' || !/^[0-9a-f]{40}$/i.test(manifest.sha)) {
         throw httpError(400, 'Manifest is missing a valid 40-character commit SHA.');
@@ -1137,16 +1345,17 @@ export async function prepareUpdate(
     }
 
     let sumsSha256: string | undefined;
-    if (latest.sumsUrl) {
-      const sRes = await safeFetchWithRedirects(latest.sumsUrl, {
+    if (sumsFetchUrl) {
+      const sRes = await safeFetchWithRedirects(sumsFetchUrl, {
         fetchImpl: deps.fetch,
         token,
-        headers: { Accept: 'text/plain' }
+        headers: { Accept: (token && latest.sumsApiUrl) ? 'application/octet-stream' : 'text/plain' },
+        allowLoopback
       });
       if (!sRes.ok) {
         throw httpError(502, `Failed to download SHA256SUMS (HTTP ${sRes.status}).`);
       }
-      const sums = parseSha256Sums(await sRes.text());
+      const sums = parseSha256Sums(await readBoundedText(sRes));
       sumsSha256 = sums.get(expectedAssetName);
       if (!sumsSha256) {
         throw httpError(400, `SHA256SUMS does not contain an entry for ${expectedAssetName}.`);
@@ -1161,11 +1370,16 @@ export async function prepareUpdate(
       throw httpError(400, 'No verified SHA-256 digest available for release tarball.');
     }
 
-    const tarballPath = join(downloadDir, expectedAssetName);
+    const resolvedDownloadDir = resolve(downloadDir);
+    const tarballPath = resolve(resolvedDownloadDir, expectedAssetName);
+    if (!tarballPath.startsWith(`${resolvedDownloadDir}${sep}`)) {
+      throw httpError(400, `Invalid release asset path "${expectedAssetName}".`);
+    }
     appendLog(`Downloading ${expectedAssetName}...`);
-    const dl = await downloadToFile(latest.tarballUrl, tarballPath, {
+    const dl = await downloadToFile(tarballFetchUrl, tarballPath, {
       fetchImpl: deps.fetch,
-      token
+      token,
+      allowLoopback
     });
     if (dl.sha256 !== expectedDigest) {
       throw httpError(400, `Checksum mismatch for ${expectedAssetName}: expected ${expectedDigest}, got ${dl.sha256}.`);

@@ -35,6 +35,7 @@ test('GitHub Actions release workflow defines required triggers, concurrency, ch
   assert.match(yml, /orchestra-.*\.tar\.gz/);
   assert.match(yml, /SHA256SUMS/);
   assert.match(yml, /release-manifest\.json/);
+  assert.match(yml, /--prerelease/);
 });
 
 test('next-tag computes patch increments cleanly and ignores unrelated tags', () => {

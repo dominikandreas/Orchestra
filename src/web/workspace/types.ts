@@ -130,12 +130,18 @@ export interface WorkspaceEvent {
   created?: string;
 }
 
-export interface WorkspaceSessionSnapshot {
-  session: WorkspaceSession;
-  turns: WorkspaceTurn[];
+export interface WorkspaceSessionEventsPage {
   events?: WorkspaceEvent[];
   next?: number;
   hasMore?: boolean;
+  before?: number;
+  hasOlder?: boolean;
+}
+
+export interface WorkspaceSessionSnapshot extends WorkspaceSessionEventsPage {
+  session: WorkspaceSession;
+  turns: WorkspaceTurn[];
+  snapshotVersion?: string;
   approvals?: WorkspaceApproval[];
   externalOperations?: Record<string, any>[];
   actions?: Record<string, any>[];

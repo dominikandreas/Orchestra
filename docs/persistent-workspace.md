@@ -62,8 +62,14 @@ messages do not autonomously start a new side-effecting turn.
 ## Delivery notes / limitations
 
 New navigation defaults to chat; legacy inspection/controls are secondary. Workspace
-streams use cursor-paginated durable polling (including partial text/tool events),
-not a second execution runtime. Host shell is an explicitly approved escape hatch;
+streams use cursor-paginated durable history and SSE delivery (`tail=1` initial
+load, `before=<seq>&eventsOnly=1` older history, `after=<seq>` events-only
+continuations, `includeSnapshot=1` recovery, and `snapshotVersion` freshness
+markers to skip redundant initial SSE snapshots), not a second execution runtime.
+Streamed `text` and `thinking` deltas are coalesced in short durable batches
+(~40ms, flushed before non-delta events, turn completion, error, or shutdown) while
+preserving replay compatibility with historical single-delta rows; the timeline
+renders the latest 30 turns initially with on-demand expansion. Host shell is an explicitly approved escape hatch;
 application path checks are not a security boundary against that administrator's
 command. One service process owns the runtime; do not run two supervisors against
 the same SQLite/data directory. Memory is local persistent storage, not a cloud sync.

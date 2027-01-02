@@ -1,5 +1,5 @@
 import { ExternalDeployApprovalCard, type ExternalApprovalProps } from './ExternalDeployApprovalCard';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { AlertCircle, AlertTriangle, ArrowRight, Bot, GitFork, Mail, Pencil, Sparkles, Terminal, Trash2, X } from 'lucide-react';
 import { cx, GLOBAL_WORKSPACE_PROJECT_ID, type Item } from '../lib';
 import { MessageAttachments } from '../attachments';
@@ -33,9 +33,17 @@ interface TranscriptTimelineProps extends ExternalApprovalProps {
   transcriptRef: React.RefObject<HTMLDivElement | null>;
   transcriptEndRef: React.RefObject<HTMLDivElement | null>;
   onTranscriptScroll: () => void;
+  hasOlder?: boolean;
+  loadingOlder?: boolean;
+  onLoadOlder?: (onBeforeApply?: () => void) => Promise<boolean | void> | void;
+  onBeforePrepend?: () => void;
+  onRestorePrependScroll?: () => void;
   onSelectSession: (id: string) => void;
   onUseStarterPrompt: (prompt: string) => void;
 }
+
+export const INITIAL_VISIBLE_TURNS = 30;
+const VISIBLE_TURNS_STEP = 30;
 
 import { CopyMiniButton, ThinkingCard, ToolGroupCard, CompactionDivider, TimelineSlot } from './transcript-cards';
 export function TranscriptTimeline({
@@ -69,17 +77,24 @@ export function TranscriptTimeline({
   transcriptRef,
   transcriptEndRef,
   onTranscriptScroll,
+  hasOlder = false,
+  loadingOlder = false,
+  onLoadOlder,
+  onBeforePrepend,
+  onRestorePrependScroll,
   onSelectSession,
   onUseStarterPrompt
 }: TranscriptTimelineProps) {
   const [editingTurnId, setEditingTurnId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
   const [confirmDeleteTurnId, setConfirmDeleteTurnId] = useState<string | null>(null);
+  const [visibleTurnCount, setVisibleTurnCount] = useState(INITIAL_VISIBLE_TURNS);
 
   useEffect(() => {
     setEditingTurnId(null);
     setEditDraft('');
     setConfirmDeleteTurnId(null);
+    setVisibleTurnCount(INITIAL_VISIBLE_TURNS);
   }, [session.id]);
 
   const turnMap = useMemo(() => {
@@ -210,6 +225,46 @@ export function TranscriptTimeline({
     });
   }, [items, standaloneActions, standaloneExternal, extraCompactions]);
 
+  const { visibleSlots, hiddenTurnCount } = useMemo(() => {
+    const turnKeyForSlot = (slot: TimelineSlot): string | null => {
+      if (slot.kind !== 'item') return null;
+      const it = slot.item;
+      if ('turnId' in it && it.turnId) return it.turnId;
+      if (it.kind === 'user') return `user-${it.seq}`;
+      return null;
+    };
+
+    const allTurnKeys = new Set<string>();
+    for (const slot of timelineSlots) {
+      const key = turnKeyForSlot(slot);
+      if (key) allTurnKeys.add(key);
+    }
+    if (allTurnKeys.size <= visibleTurnCount) {
+      return { visibleSlots: timelineSlots, hiddenTurnCount: 0 };
+    }
+
+    const keptTurns = new Set<string>();
+    let sliceStart = 0;
+    for (let i = timelineSlots.length - 1; i >= 0; i--) {
+      const key = turnKeyForSlot(timelineSlots[i]);
+      if (key && !keptTurns.has(key)) {
+        if (keptTurns.size >= visibleTurnCount) {
+          sliceStart = i + 1;
+          break;
+        }
+        keptTurns.add(key);
+      }
+    }
+    return {
+      visibleSlots: timelineSlots.slice(sliceStart),
+      hiddenTurnCount: Math.max(0, allTurnKeys.size - keptTurns.size)
+    };
+  }, [timelineSlots, visibleTurnCount]);
+
+  useLayoutEffect(() => {
+    onRestorePrependScroll?.();
+  }, [visibleSlots.length, onRestorePrependScroll]);
+
   const isGlobal = session.projectId === GLOBAL_WORKSPACE_PROJECT_ID;
   const starterPrompts = isGlobal
     ? [
@@ -308,7 +363,38 @@ export function TranscriptTimeline({
           </div>
         )}
 
-        {timelineSlots.map((slot) => {
+        {hiddenTurnCount > 0 ? (
+          <div className="ws-history-load-bar">
+            <button
+              type="button"
+              className="btn btn-sm ws-history-load-btn"
+              onClick={() => {
+                onBeforePrepend?.();
+                setVisibleTurnCount((n) => n + VISIBLE_TURNS_STEP);
+              }}
+            >
+              Show earlier messages ({hiddenTurnCount} earlier {hiddenTurnCount === 1 ? 'turn' : 'turns'})
+            </button>
+          </div>
+        ) : hasOlder && onLoadOlder ? (
+          <div className="ws-history-load-bar">
+            <button
+              type="button"
+              className="btn btn-sm ws-history-load-btn"
+              disabled={loadingOlder}
+              onClick={() => {
+                void onLoadOlder(() => {
+                  onBeforePrepend?.();
+                  setVisibleTurnCount((n) => n + VISIBLE_TURNS_STEP);
+                });
+              }}
+            >
+              {loadingOlder ? 'Loading older messages…' : 'Load older messages'}
+            </button>
+          </div>
+        ) : null}
+
+        {visibleSlots.map((slot) => {
           if (slot.kind === 'compaction') {
             return (
               <CompactionDivider

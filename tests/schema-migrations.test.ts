@@ -29,40 +29,40 @@ function indexNames(db: Database): string[] {
     .map((r) => r.name);
 }
 
-test('schema migrations: fresh database reaches user_version 2 with all tables and indexes', () => {
+test('schema migrations: fresh database reaches user_version 3 with all tables and indexes', () => {
   const { db, file } = tempDb();
   try {
     assert.equal(currentSchemaVersion(db), 0);
     const applied = runSchemaMigrations(db, { readOnly: false });
-    assert.equal(applied, 2);
-    assert.equal(currentSchemaVersion(db), 2);
+    assert.equal(applied, 3);
+    assert.equal(currentSchemaVersion(db), 3);
     const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[]).map((r) => r.name);
     assert.ok(tables.includes('records'));
     assert.ok(tables.includes('events'));
     const indexes = indexNames(db);
-    for (const name of ['events_job', 'events_job_type', 'events_job_type_seq']) assert.ok(indexes.includes(name), `missing index ${name}`);
+    for (const name of ['events_job', 'events_job_type', 'events_job_type_seq', 'events_job_created']) assert.ok(indexes.includes(name), `missing index ${name}`);
     // Re-running is a no-op (idempotent).
-    assert.equal(runSchemaMigrations(db, { readOnly: false }), 2);
-    assert.equal(currentSchemaVersion(db), 2);
+    assert.equal(runSchemaMigrations(db, { readOnly: false }), 3);
+    assert.equal(currentSchemaVersion(db), 3);
   } finally {
     db.close();
     rmSync(join(file, '..'), { recursive: true, force: true });
   }
 });
 
-test('schema migrations: existing v1 database upgrades idempotently to v2', () => {
+test('schema migrations: existing v1 database upgrades idempotently to v3', () => {
   const { db, file } = tempDb();
   try {
     db.exec(LEGACY_V1_DDL);
     assert.equal(currentSchemaVersion(db), 1);
     db.exec("INSERT INTO events(job,type,data,created) VALUES('j1','notice','{}','2026-01-01T00:00:00.000Z')");
-    assert.equal(runSchemaMigrations(db, { readOnly: false }), 2);
-    assert.equal(currentSchemaVersion(db), 2);
+    assert.equal(runSchemaMigrations(db, { readOnly: false }), 3);
+    assert.equal(currentSchemaVersion(db), 3);
     // v1 data survived the additive upgrade and remains readable through the covering index shape.
     const rows = db.prepare('SELECT * FROM events WHERE job=? AND type=? AND seq>? ORDER BY seq').all('j1', 'notice', 0);
     assert.equal(rows.length, 1);
-    assert.equal(runSchemaMigrations(db, { readOnly: false }), 2);
-    assert.equal(currentSchemaVersion(db), 2);
+    assert.equal(runSchemaMigrations(db, { readOnly: false }), 3);
+    assert.equal(currentSchemaVersion(db), 3);
   } finally {
     db.close();
     rmSync(join(file, '..'), { recursive: true, force: true });
@@ -108,8 +108,27 @@ test('migrations registry: SCHEMA_MIGRATIONS is ascending and DATA_MIGRATIONS li
   assert.deepEqual(DATA_MIGRATIONS.map((m) => m.id), ['previews-to-deployments', 'legacy-project-conversations', 'empty-canonical-change-conversations']);
 });
 
-test('store startup applies migrations: fresh store database is at user_version 2', () => {
+test('schema migrations: latest event timestamp query uses events_job_created covering index', () => {
+  const { db, file } = tempDb();
+  try {
+    runSchemaMigrations(db, { readOnly: false });
+    const plan = db
+      .prepare('EXPLAIN QUERY PLAN SELECT MAX(created) AS lastCreated FROM events WHERE job=?')
+      .all() as { detail: string }[];
+    assert.ok(plan.length > 0);
+    assert.ok(
+      plan.some((row) => /USING COVERING INDEX events_job_created/.test(row.detail)),
+      `expected covering index events_job_created in plan: ${JSON.stringify(plan)}`
+    );
+  } finally {
+    db.close();
+    rmSync(join(file, '..'), { recursive: true, force: true });
+  }
+});
+
+test('store startup applies migrations: fresh store database is at user_version 3', () => {
   const version = (store.db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
-  assert.equal(version, 2);
+  assert.equal(version, 3);
   assert.ok(indexNames(store.db).includes('events_job_type_seq'));
+  assert.ok(indexNames(store.db).includes('events_job_created'));
 });

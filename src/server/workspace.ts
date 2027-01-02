@@ -8,12 +8,15 @@ import {
   get,
   put,
   del,
-  db,
   events,
+  eventsPage,
+  latestEventTimestamp,
   allEvents,
   maxEventSeq,
   eventBus,
+  storeEpoch,
   storeRevision,
+  eventsRevision,
   redact,
   admin,
   audit,
@@ -89,18 +92,89 @@ function maxTimestamp(...values: Array<string | undefined | null>): string {
   return latest;
 }
 
+const boolFlagSchema = z.preprocess(
+  (v) => (v === undefined || v === '' ? undefined : v),
+  z
+    .union([z.boolean(), z.enum(['1', '0', 'true', 'false'])])
+    .optional()
+    .transform((v) => v === true || v === '1' || v === 'true')
+);
+
+const optionalNonNegInt = z.preprocess(
+  (v) => (v === undefined || v === '' ? undefined : v),
+  z.coerce.number().int().min(0).optional()
+);
+
+const optionalPosInt = z.preprocess(
+  (v) => (v === undefined || v === '' ? undefined : v),
+  z.coerce.number().int().min(1).optional()
+);
+
+const sessionQuerySchema = z
+  .object({
+    after: optionalNonNegInt,
+    before: optionalPosInt,
+    tail: boolFlagSchema,
+    eventsOnly: boolFlagSchema,
+    includeSnapshot: boolFlagSchema
+  })
+  .superRefine((q, ctx) => {
+    if (q.eventsOnly && q.includeSnapshot) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'eventsOnly and includeSnapshot cannot both be enabled'
+      });
+    }
+    if (q.tail && (q.after !== undefined || q.before !== undefined)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'tail cannot be combined with after or before'
+      });
+    }
+    if (q.tail && q.eventsOnly) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'tail cannot be combined with eventsOnly'
+      });
+    }
+    if (q.after !== undefined && q.before !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'after and before cannot both be specified'
+      });
+    }
+    if (q.before !== undefined && q.includeSnapshot) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'before cannot be combined with includeSnapshot'
+      });
+    }
+  });
+
+const streamQuerySchema = z.object({
+  after: z.preprocess((v) => (v === undefined || v === '' ? 0 : v), z.coerce.number().int().min(0)),
+  snapshotVersion: z.preprocess(
+    (v) => (v === undefined || v === '' ? undefined : v),
+    z.string().min(1).max(128).optional()
+  )
+});
+
+function sessionSnapshotVersion(sessionId: string, isAdminActor: boolean): string {
+  return makeEtag(
+    'ws-snap',
+    storeEpoch,
+    sessionId,
+    isAdminActor ? 'a1' : 'a0',
+    storeRevision(),
+    eventsRevision()
+  ).slice(1, -1);
+}
+
 function latestEventTimestamps(sessionIds: string[]): Map<string, string> {
   const out = new Map<string, string>();
-  const chunkSize = 400;
-  for (let i = 0; i < sessionIds.length; i += chunkSize) {
-    const chunk = sessionIds.slice(i, i + chunkSize);
-    const placeholders = chunk.map(() => '?').join(',');
-    const rows = db
-      .prepare(`SELECT job, MAX(created) AS lastCreated FROM events WHERE job IN (${placeholders}) GROUP BY job`)
-      .all(...chunk) as Array<{ job: string; lastCreated: string | null }>;
-    for (const row of rows) {
-      if (row.lastCreated) out.set(row.job, row.lastCreated);
-    }
+  for (const sessionId of sessionIds) {
+    const lastCreated = latestEventTimestamp(sessionId);
+    if (lastCreated) out.set(sessionId, lastCreated);
   }
   return out;
 }
@@ -483,19 +557,60 @@ export function registerWorkspaceRoutes(
 
   app.get('/api/workspace/sessions/:id', async (req: any, reply) => {
     const { s, userId } = session(req);
-    const after = z.coerce.number().int().min(0).default(0).parse(req.query.after);
+    const q = sessionQuerySchema.parse(req.query || {});
     const actorUser = get('users', userId)!;
     const isAdminActor = admin(actorUser);
     const currentMaxSeq = maxEventSeq(s.id);
-    const etag = makeEtag('ws-session', s.id, storeRevision(), currentMaxSeq, after, isAdminActor ? 'a1' : 'a0');
+    const evRev = eventsRevision();
+
+    const mode = q.tail ? 'tail' : q.before !== undefined ? 'before' : 'after';
+    const cursor = q.tail ? 'tail' : q.before !== undefined ? q.before : (q.after ?? 0);
+    const isEventsOnly = q.tail
+      ? false
+      : q.eventsOnly
+        ? true
+        : q.includeSnapshot
+          ? false
+          : q.before !== undefined || (q.after !== undefined && q.after > 0);
+
+    const rev = storeRevision();
+    if (isEventsOnly) {
+      const etag = makeEtag('ws-session-events', s.id, mode, cursor, rev, currentMaxSeq, evRev);
+      if (sendNotModifiedIfMatch(req, reply, etag)) return;
+      const page =
+        mode === 'before'
+          ? eventsPage(s.id, { before: q.before })
+          : eventsPage(s.id, { after: q.after ?? 0 });
+      return redact({
+        events: page.events,
+        next: page.next,
+        hasMore: page.hasMore,
+        ...(mode === 'before' ? { before: page.before, hasOlder: page.hasOlder } : {})
+      });
+    }
+    const etag = makeEtag(
+      'ws-session',
+      s.id,
+      mode,
+      cursor,
+      rev,
+      currentMaxSeq,
+      evRev,
+      isAdminActor ? 'a1' : 'a0'
+    );
     if (sendNotModifiedIfMatch(req, reply, etag)) return;
-    const page = events(s.id, after);
+    const page = q.tail
+      ? eventsPage(s.id, { tail: true })
+      : eventsPage(s.id, { after: q.after ?? 0 });
+    const snapshotVersion = sessionSnapshotVersion(s.id, isAdminActor);
     return redact({
       ...buildSessionSnapshotParts(s, userId),
+      snapshotVersion,
       externalOperations: await listExternalOperations(actorUser, { workspaceSessionId: s.id, limit: 50 }),
-      events: page,
-      next: page.at(-1)?.seq || after,
-      hasMore: page.length === 500
+      events: page.events,
+      next: page.next,
+      hasMore: page.hasMore,
+      ...(q.tail ? { before: page.before, hasOlder: page.hasOlder } : {})
     });
   });
 
@@ -595,7 +710,7 @@ export function registerWorkspaceRoutes(
 
   app.get('/api/workspace/sessions/:id/stream', (req: any, reply) => {
     const { s, userId, deviceId } = session(req);
-    const after = z.coerce.number().int().min(0).default(0).parse(req.query?.after);
+    const { after, snapshotVersion: clientSnapshotVersion } = streamQuerySchema.parse(req.query || {});
 
     let lastSeq = after;
     let updateTimer: ReturnType<typeof setTimeout> | undefined;
@@ -622,7 +737,15 @@ export function registerWorkspaceRoutes(
         sse.close();
         return;
       }
-      sse.send(redact(buildSessionSnapshotParts(fresh, userId)), 'session_update');
+      const actorUser = get('users', userId);
+      const isAdminActor = Boolean(actorUser && admin(actorUser));
+      sse.send(
+        redact({
+          ...buildSessionSnapshotParts(fresh, userId),
+          snapshotVersion: sessionSnapshotVersion(fresh.id, isAdminActor)
+        }),
+        'session_update'
+      );
     };
 
     const onEvent = (ev: any) => {
@@ -728,6 +851,7 @@ export function registerWorkspaceRoutes(
     sse.send({ sessionId: s.id, after }, 'ready');
 
     let cursor = after;
+    let replayedAny = false;
     for (;;) {
       if (sse.isClosed() || !isAuthorized()) {
         sse.close();
@@ -737,6 +861,7 @@ export function registerWorkspaceRoutes(
       for (const ev of page) {
         if (ev.seq <= lastSeq) continue;
         lastSeq = ev.seq;
+        replayedAny = true;
         sse.send(
           {
             seq: ev.seq,
@@ -754,7 +879,19 @@ export function registerWorkspaceRoutes(
     }
 
     if (sse.isClosed()) return;
-    emitSessionUpdate();
+    const actorUser = get('users', userId);
+    const isAdminActor = Boolean(actorUser && admin(actorUser));
+    const currentSnapshotVersion = sessionSnapshotVersion(s.id, isAdminActor);
+    const currentMax = maxEventSeq(s.id);
+    const clientCurrent = Boolean(
+      clientSnapshotVersion &&
+        clientSnapshotVersion === currentSnapshotVersion &&
+        !replayedAny &&
+        lastSeq >= currentMax
+    );
+    if (!clientCurrent) {
+      emitSessionUpdate();
+    }
     if (sse.isClosed()) return;
     eventBus.on(`event:${s.id}`, onEvent);
     eventBus.on('change', onChange);

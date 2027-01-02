@@ -9,6 +9,8 @@ import {
   put,
   del,
   event,
+  coalescedEvent,
+  flushEvents,
   eventBus,
   redact,
   dataDir,
@@ -77,6 +79,7 @@ export {
   executeProcessDetailed,
   sandboxAvailability,
   resetSandboxAvailabilityCacheForTest,
+  expireSandboxAvailabilityCacheForTest,
   type ProcessExecutionResult,
   type ProcessFailureKind
 } from './workspace-process.js';
@@ -317,6 +320,7 @@ export async function shutdownWorkspace() {
     void a.session?.abort();
   }
   await waitForActiveDrain(3000);
+  flushEvents();
 }
 
 let pumping = false;
@@ -714,15 +718,17 @@ async function runTurn(turn: Row, state: ActiveTurnState) {
         }
       } else if (e.type === 'message_update') {
         const delta = e.assistantMessageEvent;
-        if (delta.type === 'text_delta') event(s.id, 'text', { turnId: turn.id, agentName: s.agentName, text: delta.delta });
-        else if (delta.type === 'thinking_delta') {
+        if (delta.type === 'text_delta') {
+          coalescedEvent(s.id, 'text', { turnId: turn.id, agentName: s.agentName, text: delta.delta });
+        } else if (delta.type === 'thinking_delta') {
           streamedThinking += delta.delta;
-          event(s.id, 'thinking', { turnId: turn.id, agentName: s.agentName, text: delta.delta });
+          coalescedEvent(s.id, 'thinking', { turnId: turn.id, agentName: s.agentName, text: delta.delta });
         } else if (delta.type === 'thinking_end' && !streamedThinking && delta.content) {
           streamedThinking = delta.content;
           event(s.id, 'thinking', { turnId: turn.id, agentName: s.agentName, text: delta.content });
         }
       } else if (e.type === 'message_end' && e.message?.role === 'assistant') {
+        flushEvents(s.id);
         recordActivity('workspaceTurns', turn.id, turn.connectionId, e.message.usage);
         const thinkingBlocks =
           e.message.content
@@ -827,6 +833,7 @@ async function runTurn(turn: Row, state: ActiveTurnState) {
       }
     }
   } finally {
+    flushEvents(turn.sessionId);
     if (onWatchChange) eventBus.off('change', onWatchChange);
     if (watch) clearInterval(watch);
     await agyBridge?.close().catch(() => {});

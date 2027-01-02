@@ -34,6 +34,11 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
     version: 2,
     description: 'Explicit covering index events(job,type,seq) for eventsByType scans',
     statements: ['CREATE INDEX IF NOT EXISTS events_job_type_seq ON events(job,type,seq)']
+  },
+  {
+    version: 3,
+    description: 'Covering index events(job,created) for latest event timestamp lookups',
+    statements: ['CREATE INDEX IF NOT EXISTS events_job_created ON events(job,created)']
   }
 ];
 

@@ -29,6 +29,7 @@ export function useTranscriptScroll({
   const resumeAfterSendRef = useRef(false);
   const scrollFramePendingRef = useRef(false);
   const scrollUnmountedRef = useRef(false);
+  const prependAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
 
   useEffect(() => {
     scrollUnmountedRef.current = false;
@@ -65,7 +66,19 @@ export function useTranscriptScroll({
     });
   };
 
+  const restoreScrollAfterPrepend = useCallback(() => {
+    const anchor = prependAnchorRef.current;
+    const el = transcriptRef.current;
+    if (!anchor || !el) return;
+    const delta = el.scrollHeight - anchor.scrollHeight;
+    if (delta > 0) {
+      el.scrollTop = anchor.scrollTop + delta;
+    }
+    prependAnchorRef.current = null;
+  }, []);
+
   useLayoutEffect(() => {
+    restoreScrollAfterPrepend();
     if (followRef.current) {
       if (composerEngaged() && !resumeAfterSendRef.current) {
         followRef.current = false;
@@ -113,7 +126,18 @@ export function useTranscriptScroll({
   const resetScroll = useCallback(() => {
     followRef.current = true;
     resumeAfterSendRef.current = false;
+    prependAnchorRef.current = null;
     setFollowing(true);
+  }, []);
+
+  const preserveScrollBeforePrepend = useCallback(() => {
+    followRef.current = false;
+    resumeAfterSendRef.current = false;
+    setFollowing(false);
+    const el = transcriptRef.current;
+    if (el) {
+      prependAnchorRef.current = { scrollHeight: el.scrollHeight, scrollTop: el.scrollTop };
+    }
   }, []);
 
   const prepareForSend = useCallback(() => {
@@ -135,6 +159,8 @@ export function useTranscriptScroll({
     jumpToLatest,
     resetScroll,
     prepareForSend,
-    pauseResumeAfterSend
+    pauseResumeAfterSend,
+    preserveScrollBeforePrepend,
+    restoreScrollAfterPrepend
   };
 }

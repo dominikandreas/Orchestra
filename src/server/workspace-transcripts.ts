@@ -1,8 +1,11 @@
 import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
 import {
+  closeSync,
   existsSync,
   mkdirSync,
+  openSync,
   readFileSync,
+  readSync,
   writeFileSync,
   readdirSync,
   renameSync,
@@ -41,23 +44,100 @@ import { access } from './workspace-data.js';
 import { deleteWorkspaceSessionCascade } from './cleanup.js';
 import { active, mutatingSessions, isSessionBusy, sessionPublic, triggerPump } from './workspace-turn-state.js';
 
+type TokenStatsValue = {
+  tokens: {
+    input: number;
+    output: number;
+    cacheRead: number;
+    cacheWrite: number;
+    total: number;
+    lastInputTokens: number;
+  };
+  compactions: any[];
+};
+
 type CachedTokenStats = {
+  dev: number;
+  ino: number;
   mtimeMs: number;
   size: number;
-  value: {
-    tokens: {
-      input: number;
-      output: number;
-      cacheRead: number;
-      cacheWrite: number;
-      total: number;
-      lastInputTokens: number;
-    };
-    compactions: any[];
-  };
+  processedBytes: number;
+  committed: TokenStatsValue;
+  value: TokenStatsValue;
 };
 
 const tokenCache = new Map<string, CachedTokenStats>();
+
+function cloneTokenStatsValue(v: TokenStatsValue): TokenStatsValue {
+  return {
+    tokens: { ...v.tokens },
+    compactions: [...v.compactions]
+  };
+}
+
+function emptyTokenStatsValue(): TokenStatsValue {
+  return {
+    tokens: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      total: 0,
+      lastInputTokens: 0
+    },
+    compactions: []
+  };
+}
+
+function applyJsonlLinesToStats(raw: string, target: TokenStatsValue) {
+  const lines = raw.split('\n');
+  for (const rawLine of lines) {
+    const l = rawLine.trim();
+    if (!l) continue;
+    try {
+      const e = JSON.parse(l);
+      if (e.type === 'compaction') {
+        target.compactions.push({
+          id: e.id,
+          summary: e.summary,
+          tokensBefore: e.tokensBefore,
+          timestamp: e.timestamp,
+          firstKeptEntryId: e.firstKeptEntryId
+        });
+      }
+      const u = e.usage || e.message?.usage;
+      if (u) {
+        const inp = u.input || 0;
+        const out = u.output || 0;
+        const cacheRead = u.cacheRead || 0;
+        const cacheWrite = u.cacheWrite || 0;
+        target.tokens.input += inp;
+        target.tokens.output += out;
+        target.tokens.cacheRead += cacheRead;
+        target.tokens.cacheWrite += cacheWrite;
+        target.tokens.lastInputTokens = inp + cacheRead + cacheWrite;
+      }
+    } catch {}
+  }
+  target.tokens.total =
+    target.tokens.input + target.tokens.output + target.tokens.cacheRead + target.tokens.cacheWrite;
+}
+
+function readFileRange(path: string, start: number, length: number): Buffer {
+  const buf = Buffer.allocUnsafe(length);
+  const fd = openSync(path, 'r');
+  try {
+    let offset = 0;
+    while (offset < length) {
+      const n = readSync(fd, buf, offset, length - offset, start + offset);
+      if (n <= 0) break;
+      offset += n;
+    }
+    return offset === length ? buf : buf.subarray(0, offset);
+  } finally {
+    closeSync(fd);
+  }
+}
 
 export function atomicWriteFileSync(targetPath: string, content: string) {
   const tempPath = `${targetPath}.${randomUUID()}.tmp`;
@@ -123,52 +203,62 @@ export function getSessionTokensAndCompactions(session: Row) {
     try {
       const st = statSync(sf);
       const cached = tokenCache.get(sf);
-      if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
-        Object.assign(baseTokens, cached.value.tokens);
-        compactions = [...cached.value.compactions];
-      } else {
-        const raw = readFileSync(sf, 'utf8');
-        const lines = raw.trim().split('\n').filter(Boolean);
-        let lastInputTokens = 0;
-        const jsonlCompactions: any[] = [];
-        for (const l of lines) {
-          try {
-            const e = JSON.parse(l);
-            if (e.type === 'compaction') {
-              jsonlCompactions.push({
-                id: e.id,
-                summary: e.summary,
-                tokensBefore: e.tokensBefore,
-                timestamp: e.timestamp,
-                firstKeptEntryId: e.firstKeptEntryId
-              });
-            }
-            const u = e.usage || e.message?.usage;
-            if (u) {
-              const inp = u.input || 0;
-              const out = u.output || 0;
-              const cacheRead = u.cacheRead || 0;
-              const cacheWrite = u.cacheWrite || 0;
-              baseTokens.input += inp;
-              baseTokens.output += out;
-              baseTokens.cacheRead += cacheRead;
-              baseTokens.cacheWrite += cacheWrite;
-              lastInputTokens = inp + cacheRead + cacheWrite;
-            }
-          } catch {}
+      const sameIdentity = Boolean(cached && cached.dev === st.dev && cached.ino === st.ino);
+      if (sameIdentity && cached!.mtimeMs === st.mtimeMs && cached!.size === st.size) {
+        Object.assign(baseTokens, cached!.value.tokens);
+        compactions = [...cached!.value.compactions];
+      } else if (sameIdentity && st.size > cached!.size && cached!.processedBytes <= st.size) {
+        const deltaBytes = st.size - cached!.processedBytes;
+        const deltaBuf = deltaBytes > 0 ? readFileRange(sf, cached!.processedBytes, deltaBytes) : Buffer.alloc(0);
+        const committed = cloneTokenStatsValue(cached!.committed);
+        const lastNewlineIdx = deltaBuf.lastIndexOf(0x0a);
+        let processedBytes = cached!.processedBytes;
+        if (lastNewlineIdx >= 0) {
+          applyJsonlLinesToStats(deltaBuf.subarray(0, lastNewlineIdx + 1).toString('utf8'), committed);
+          processedBytes += lastNewlineIdx + 1;
         }
-        baseTokens.lastInputTokens = lastInputTokens;
-        baseTokens.total =
-          baseTokens.input + baseTokens.output + baseTokens.cacheRead + baseTokens.cacheWrite;
-        compactions = jsonlCompactions;
+        const value = cloneTokenStatsValue(committed);
+        if (lastNewlineIdx + 1 < deltaBuf.length) {
+          applyJsonlLinesToStats(deltaBuf.subarray(lastNewlineIdx + 1).toString('utf8'), value);
+        }
+        Object.assign(baseTokens, value.tokens);
+        compactions = [...value.compactions];
+        tokenCache.set(sf, {
+          dev: st.dev,
+          ino: st.ino,
+          mtimeMs: st.mtimeMs,
+          size: st.size,
+          processedBytes,
+          committed,
+          value
+        });
+      } else {
+        const buf = readFileSync(sf);
+        const committed = emptyTokenStatsValue();
+        const lastNewlineIdx = buf.lastIndexOf(0x0a);
+        let processedBytes = 0;
+        if (lastNewlineIdx >= 0) {
+          applyJsonlLinesToStats(buf.subarray(0, lastNewlineIdx + 1).toString('utf8'), committed);
+          processedBytes = lastNewlineIdx + 1;
+        }
+        const value = cloneTokenStatsValue(committed);
+        if (lastNewlineIdx + 1 < buf.length) {
+          applyJsonlLinesToStats(buf.subarray(lastNewlineIdx + 1).toString('utf8'), value);
+        }
+        Object.assign(baseTokens, value.tokens);
+        compactions = [...value.compactions];
         if (tokenCache.size >= 100) {
           const first = tokenCache.keys().next().value;
           if (first) tokenCache.delete(first);
         }
         tokenCache.set(sf, {
+          dev: st.dev,
+          ino: st.ino,
           mtimeMs: st.mtimeMs,
           size: st.size,
-          value: { tokens: { ...baseTokens }, compactions: [...jsonlCompactions] }
+          processedBytes,
+          committed,
+          value
         });
       }
     } catch {}

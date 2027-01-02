@@ -21,7 +21,7 @@ test('workspace reload renders persistent attributed tree/output, memory, mode w
   if(path.endsWith('/connections'))return [];
   if(path==='/workspace/projects/p')return {sessions,scopes:[{id:'scope',name:'App',directory:'packages/app'}],agents:[{id:'ada',name:'Ada'}],sandbox:{available:false,reason:'Docker unavailable; no host fallback'}};
   if(path.endsWith('/memory'))return [{path:'MEMORY.md',content:'Durable decision',revision:'revision'},{path:'agents/ada/IDENTITY.md',content:'I am Ada',revision:'identity'}];
-  if(path.includes('/sessions/child?'))return {session:sessions[1],turns:[],events:path.endsWith('after=0')?[{seq:1,type:'user',data:{text:'Remember'}},{seq:2,type:'communication',data:{agentName:'Orchestra',text:'<script>unsafe()</script>'}},{seq:3,type:'text',data:{turnId:'turn',agentName:'Ada',text:'Resumed output'}}]:[],next:3,hasMore:false,approvals:[]};
+  if(path.includes('/sessions/child?'))return {session:sessions[1],turns:[],events:(path.includes('tail=1')||path.endsWith('after=0'))?[{seq:1,type:'user',data:{text:'Remember'}},{seq:2,type:'communication',data:{agentName:'Orchestra',text:'<script>unsafe()</script>'}},{seq:3,type:'text',data:{turnId:'turn',agentName:'Ada',text:'Resumed output'}}]:[],next:3,hasMore:false,approvals:[]};
   return {};
  };
  const props={api,projects:[{id:'p',name:'Project'}],repos:[],connections:[{id:'connection',name:'Fixture',status:'connected',models:[{id:'model'}]}],projectId:'p',sessionId:'child',canEdit:true,isAdmin:true,onProject:(id:string)=>navigated.push(id),onSession:(id:string)=>navigated.push(id)};
@@ -1060,4 +1060,311 @@ test('header inspector toggle starts closed and respects manual close across ses
    env.close();
   }
  }
+});
+
+test('tail-first loading fetches tail=1, bounds initial rendering to 30 turns with Show earlier messages and Load older messages', async () => {
+  const env = createJsdomEnv({ url: 'http://localhost/chat/long-s?project=p' });
+  const { createRoot } = await import('react-dom/client');
+  const host = document.getElementById('root')!;
+  const root = createRoot(host);
+  const session = { id: 'long-s', projectId: 'p', title: 'Long Chat', agentName: 'Ada', mode: 'host', status: 'idle' };
+  const calls: string[] = [];
+
+  // Build 35 turns in the initial tail (seq 101..170) and 2 older turns (seq 1..4)
+  const tailEvents: any[] = [];
+  let seq = 101;
+  for (let i = 1; i <= 35; i++) {
+    tailEvents.push({ seq: seq++, type: 'user', data: { turnId: `t-${i}`, text: `User turn ${i}` } });
+    tailEvents.push({ seq: seq++, type: 'text', data: { turnId: `t-${i}`, agentName: 'Ada', text: `Reply turn [${i}]` } });
+  }
+  const olderEvents = [
+    { seq: 1, type: 'user', data: { turnId: 't-old-1', text: 'Ancient turn 1' } },
+    { seq: 2, type: 'text', data: { turnId: 't-old-1', agentName: 'Ada', text: 'Ancient reply 1' } }
+  ];
+
+  const api = async (path: string) => {
+    calls.push(path);
+    if (path.endsWith('/connections') || path.endsWith('/memory')) return [];
+    if (path.includes('/projects/')) return { sessions: [session], scopes: [], agents: [{ id: 'ada', name: 'Ada' }], sandbox: { available: true } };
+    if (path.includes('/sessions/long-s?tail=1')) {
+      return {
+        session,
+        turns: [],
+        snapshotVersion: 'v-initial',
+        events: tailEvents,
+        next: 170,
+        hasMore: false,
+        before: 101,
+        hasOlder: true,
+        approvals: []
+      };
+    }
+    if (path.includes('/sessions/long-s?before=101&eventsOnly=1')) {
+      return {
+        events: olderEvents,
+        next: 2,
+        hasMore: false,
+        before: 1,
+        hasOlder: false
+      };
+    }
+    return { session, turns: [], events: [], next: 170, hasMore: false, approvals: [] };
+  };
+
+  try {
+    await act(async () => {
+      root.render(
+        React.createElement(ChatWorkspace, {
+          api,
+          projects: [{ id: 'p', name: 'P' }],
+          repos: [],
+          connections: [],
+          projectId: 'p',
+          sessionId: 'long-s',
+          canEdit: true,
+          isAdmin: true,
+          onProject: () => {},
+          onSession: () => {}
+        })
+      );
+    });
+
+    assert.ok(calls.some((c) => c.includes('/sessions/long-s?tail=1')), `Expected tail=1 fetch, got: ${JSON.stringify(calls)}`);
+
+    // Latest 30 turns (6..35) are rendered; turns 1..5 are hidden behind "Show earlier messages"
+    assert.ok(host.textContent!.includes('Reply turn [35]'));
+    assert.ok(host.textContent!.includes('Reply turn [6]'));
+    assert.ok(!host.textContent!.includes('Reply turn [5]'), 'Turn 5 should be hidden initially');
+    assert.ok(!host.textContent!.includes('Reply turn [1]'), 'Turn 1 should be hidden initially');
+
+    // Verify scroll anchor preservation when revealing earlier turns and loading older pages
+    const transcriptEl = host.querySelector('.ws-transcript') as HTMLDivElement;
+    assert.ok(transcriptEl, 'Expected .ws-transcript element');
+    Object.defineProperty(transcriptEl, 'scrollHeight', {
+      configurable: true,
+      get: () => transcriptEl.querySelectorAll('article').length * 100
+    });
+    const heightBeforeReveal = transcriptEl.scrollHeight;
+    transcriptEl.scrollTop = 120;
+
+    const showEarlierBtn = [...host.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Show earlier messages')
+    );
+    assert.ok(showEarlierBtn, 'Expected Show earlier messages button');
+
+    await act(async () => {
+      showEarlierBtn!.click();
+    });
+
+    // Now turns 1..5 are revealed, scrollTop shifted by the exact scrollHeight delta, and Load older messages button appears
+    assert.ok(host.textContent!.includes('Reply turn [1]'));
+    assert.ok(host.textContent!.includes('Reply turn [5]'));
+    const heightAfterReveal = transcriptEl.scrollHeight;
+    assert.ok(heightAfterReveal > heightBeforeReveal, 'Expected scrollHeight to grow after revealing earlier turns');
+    assert.equal(
+      transcriptEl.scrollTop,
+      120 + (heightAfterReveal - heightBeforeReveal),
+      'Expected scrollTop to preserve anchor after Show earlier messages'
+    );
+
+    const loadOlderBtn = [...host.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Load older messages')
+    );
+    assert.ok(loadOlderBtn, 'Expected Load older messages button after revealing loaded turns');
+
+    transcriptEl.scrollTop = 50;
+    await act(async () => {
+      loadOlderBtn!.click();
+    });
+    const heightAfterLoadOlder = transcriptEl.scrollHeight;
+    assert.ok(heightAfterLoadOlder > heightAfterReveal, 'Expected scrollHeight to grow after loading older page');
+    assert.equal(
+      transcriptEl.scrollTop,
+      50 + (heightAfterLoadOlder - heightAfterReveal),
+      'Expected scrollTop to preserve anchor after Load older messages'
+    );
+
+    assert.ok(
+      calls.some((c) => c.includes('/sessions/long-s?before=101&eventsOnly=1')),
+      `Expected before=101&eventsOnly=1 fetch, got: ${JSON.stringify(calls)}`
+    );
+    assert.ok(host.textContent!.includes('Ancient reply 1'), 'Older page reply should render');
+    assert.ok(host.textContent!.includes('Long Chat'), 'Session metadata must not be overwritten by events-only response');
+    assert.equal(
+      [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('Load older messages')),
+      undefined,
+      'Load older messages button should hide once hasOlder is false'
+    );
+  } finally {
+    await act(async () => root.unmount());
+    env.close();
+  }
+});
+
+test('useWorkspaceStream forwards snapshotVersion on SSE connect, handles loadOlder errors, invalidates stale loadOlder on reloadFullSnapshot, and preserves concurrent live SSE events', async () => {
+  const env = createJsdomEnv({ url: 'http://localhost/chat/race-s?project=p' });
+  const origFetch = globalThis.fetch;
+  const streamUrls: string[] = [];
+  const controllers: ReadableStreamDefaultController<Uint8Array>[] = [];
+  const enc = new TextEncoder();
+  (globalThis as any).fetch = async (url: string) => {
+    streamUrls.push(url);
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        controllers.push(c);
+      }
+    });
+    return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+  };
+
+  const { createRoot } = await import('react-dom/client');
+  const { useWorkspaceStream } = await import('../src/web/workspace/useWorkspaceStream.js');
+  const host = document.getElementById('root')!;
+  const root = createRoot(host);
+  const session = { id: 'race-s', projectId: 'p', title: 'Race Chat', agentName: 'Ada', mode: 'host', status: 'idle' };
+
+  let olderAttempt = 0;
+  let resolveSlowOlder: ((v: any) => void) | null = null;
+  let resolveSlowReload: ((v: any) => void) | null = null;
+  let tailCalls = 0;
+  const errors: string[] = [];
+
+  const api = async (path: string) => {
+    if (path.includes('/sessions/race-s?tail=1')) {
+      tailCalls++;
+      if (tailCalls === 1) {
+        return {
+          session,
+          turns: [],
+          snapshotVersion: 'snap-v1',
+          events: [{ seq: 20, type: 'text', data: { turnId: 't2', agentName: 'Ada', text: 'Initial tail' } }],
+          next: 20,
+          hasMore: false,
+          before: 20,
+          hasOlder: true,
+          approvals: []
+        };
+      }
+      return await new Promise((resolve) => {
+        resolveSlowReload = resolve;
+      });
+    }
+    if (path.includes('/sessions/race-s?before=20&eventsOnly=1')) {
+      olderAttempt++;
+      if (olderAttempt === 1) {
+        throw new Error('Older page failed');
+      }
+      return await new Promise((resolve) => {
+        resolveSlowOlder = resolve;
+      });
+    }
+    return { events: [], next: 20, hasMore: false };
+  };
+
+  let latestHook: any = null;
+  function Harness() {
+    latestHook = useWorkspaceStream({
+      api,
+      project: 'p',
+      sessionId: 'race-s',
+      liveStream: true,
+      onError: (m) => errors.push(m)
+    });
+    return null;
+  }
+
+  try {
+    await act(async () => {
+      root.render(React.createElement(Harness));
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    // 1. SSE connect forwards after & snapshotVersion
+    assert.equal(streamUrls.length, 1);
+    assert.ok(
+      streamUrls[0].includes('after=20') && streamUrls[0].includes('snapshotVersion=snap-v1'),
+      `Expected SSE URL to include after=20 and snapshotVersion=snap-v1, got: ${streamUrls[0]}`
+    );
+
+    // 2. loadOlder() error handling: onBeforeApply is NOT called, error is reported, loadingOlder resets
+    let beforeApplyCalls = 0;
+    let loadRes: boolean | undefined;
+    await act(async () => {
+      loadRes = await latestHook.loadOlder(() => {
+        beforeApplyCalls++;
+      });
+    });
+    assert.equal(loadRes, false);
+    assert.equal(beforeApplyCalls, 0, 'onBeforeApply must not run when loadOlder fails');
+    assert.equal(latestHook.loadingOlder, false);
+    assert.ok(errors.some((e) => e.includes('Older page failed')));
+
+    // 3. Start a slow loadOlder(), then trigger reloadFullSnapshot() before it resolves
+    let staleOlderPromise!: Promise<boolean>;
+    let reloadPromise!: Promise<void>;
+    await act(async () => {
+      staleOlderPromise = latestHook.loadOlder(() => {
+        beforeApplyCalls++;
+      });
+      await new Promise((r) => setTimeout(r, 10));
+      reloadPromise = latestHook.reloadFullSnapshot();
+      await new Promise((r) => setTimeout(r, 10));
+    });
+
+    // While reloadFullSnapshot() is awaiting ?tail=1, a live SSE event (seq 31) arrives
+    await act(async () => {
+      controllers[0].enqueue(
+        enc.encode(
+          `event: event\ndata: ${JSON.stringify({ seq: 31, type: 'text', data: { turnId: 't3', agentName: 'Ada', text: 'Live during reload' } })}\n\n`
+        )
+      );
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    // Resolve reloadFullSnapshot() with post-mutation tail (seq 30, hasOlder: false)
+    await act(async () => {
+      resolveSlowReload!({
+        session,
+        turns: [],
+        snapshotVersion: 'snap-v2',
+        events: [{ seq: 30, type: 'text', data: { turnId: 't3', agentName: 'Ada', text: 'Reloaded tail' } }],
+        next: 30,
+        hasMore: false,
+        before: 30,
+        hasOlder: false,
+        approvals: []
+      });
+      await reloadPromise;
+    });
+
+    // Now resolve the stale loadOlder() from before the reload
+    let staleRes: boolean | undefined;
+    await act(async () => {
+      resolveSlowOlder!({
+        events: [{ seq: 5, type: 'text', data: { turnId: 't-deleted', agentName: 'Ada', text: 'Stale deleted event' } }],
+        next: 5,
+        hasMore: false,
+        before: 5,
+        hasOlder: true
+      });
+      staleRes = await staleOlderPromise;
+    });
+
+    assert.equal(staleRes, false, 'Stale loadOlder must be ignored after reloadFullSnapshot');
+    assert.equal(beforeApplyCalls, 0, 'onBeforeApply must not fire for invalidated loadOlder');
+    assert.equal(latestHook.hasOlder, false, 'Stale loadOlder must not overwrite hasOlder');
+    const seqs = latestHook.stream.map((e: any) => e.seq);
+    assert.deepEqual(seqs, [30, 31], 'Stream must contain reloaded tail (30) plus concurrent live SSE event (31), without stale event (5)');
+  } finally {
+    await act(async () => root.unmount());
+    for (const c of controllers) {
+      try {
+        c.close();
+      } catch {}
+    }
+    globalThis.fetch = origFetch;
+    env.close();
+  }
 });

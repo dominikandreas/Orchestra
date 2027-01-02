@@ -1217,3 +1217,164 @@ test('host YOLO mode executes commands without approval for admins, rejects oper
  assert.equal(dismissRes.statusCode,200,dismissRes.body);
  assert.equal(dismissRes.json().errorDismissed,true);
 });
+
+test('GET /api/workspace/sessions/:id supports events-only pagination, tail/before cursors, query validation, and SSE snapshotVersion freshness',async()=>{
+ const chat=(await request('POST',`/projects/${p.id}/sessions`,{scopeId:scope.id,mode:'host'})).json();
+ // Seed 505 events so pagination spans two 500-event pages
+ for(let i=1;i<=505;i++){
+  s.event(chat.id,'text',{turnId:`t-${Math.ceil(i/10)}`,agentName:'Orchestra',text:`msg-${i}`});
+ }
+ const allRows=w.allEvents(chat.id);
+ assert.equal(allRows.length,505);
+
+ // 1. after=0 (default) returns full snapshot + first 500 events + hasMore: true + snapshotVersion
+ const page0Res=await request('GET',`/sessions/${chat.id}?after=0`);
+ assert.equal(page0Res.statusCode,200,page0Res.body);
+ const page0=page0Res.json();
+ assert.ok(page0.session&&Array.isArray(page0.turns)&&Array.isArray(page0.externalOperations));
+ assert.ok(typeof page0.snapshotVersion==='string'&&page0.snapshotVersion.length>0);
+ assert.equal(page0.events.length,500);
+ assert.equal(page0.hasMore,true);
+ assert.equal(page0.next,allRows[499].seq);
+
+ // 2. after>0 returns events-only continuation (skips session/turns/externalOperations)
+ const page1Res=await request('GET',`/sessions/${chat.id}?after=${page0.next}`);
+ assert.equal(page1Res.statusCode,200,page1Res.body);
+ const page1=page1Res.json();
+ assert.equal(page1.session,undefined);
+ assert.equal(page1.turns,undefined);
+ assert.equal(page1.externalOperations,undefined);
+ assert.equal(page1.events.length,5);
+ assert.equal(page1.hasMore,false);
+ assert.equal(page1.next,allRows[504].seq);
+ // ETag works for events-only too
+ const page1NotMod=await app.inject({method:'GET',url:`/api/workspace/sessions/${chat.id}?after=${page0.next}`,headers:{'x-user':owner.id,'x-device':device.id,'if-none-match':page1Res.headers.etag as string}});
+ assert.equal(page1NotMod.statusCode,304);
+
+ // 3. eventsOnly=1 forces events-only even when after=0 or after is omitted
+ const evOnly0=(await request('GET',`/sessions/${chat.id}?after=0&eventsOnly=1`)).json();
+ assert.equal(evOnly0.session,undefined);
+ assert.equal(evOnly0.events.length,500);
+ assert.equal(evOnly0.hasMore,true);
+ assert.deepEqual(Object.keys(evOnly0).sort(),['events','hasMore','next']);
+
+ const evOnlyNoAfterRes=await request('GET',`/sessions/${chat.id}?eventsOnly=1`);
+ assert.equal(evOnlyNoAfterRes.statusCode,200,evOnlyNoAfterRes.body);
+ const evOnlyNoAfter=evOnlyNoAfterRes.json();
+ assert.deepEqual(Object.keys(evOnlyNoAfter).sort(),['events','hasMore','next']);
+ assert.equal(evOnlyNoAfter.events.length,500);
+ assert.equal(evOnlyNoAfter.hasMore,true);
+
+ // Events-only ETag busts when storeRevision changes (e.g. secret/record rotation)
+ s.put('workspaceSessions',{...s.get('workspaceSessions',chat.id)!,title:'Rotated Title'});
+ const page1AfterRev=await app.inject({method:'GET',url:`/api/workspace/sessions/${chat.id}?after=${page0.next}`,headers:{'x-user':owner.id,'x-device':device.id,'if-none-match':page1Res.headers.etag as string}});
+ assert.equal(page1AfterRev.statusCode,200,'Expected events-only ETag to invalidate on storeRevision change');
+
+ // 4. after>0&includeSnapshot=1 returns full snapshot + continuation events
+ const withSnap=(await request('GET',`/sessions/${chat.id}?after=${page0.next}&includeSnapshot=1`)).json();
+ assert.ok(withSnap.session&&Array.isArray(withSnap.turns)&&Array.isArray(withSnap.externalOperations));
+ assert.equal(withSnap.events.length,5);
+ assert.equal(withSnap.hasMore,false);
+
+ // 5. tail=1 returns full metadata + latest 500 events in ascending order + before/hasOlder + snapshotVersion
+ const tailRes=await request('GET',`/sessions/${chat.id}?tail=1`);
+ assert.equal(tailRes.statusCode,200,tailRes.body);
+ const tail=tailRes.json();
+ assert.ok(tail.session&&Array.isArray(tail.turns)&&typeof tail.snapshotVersion==='string');
+ assert.equal(tail.events.length,500);
+ assert.equal(tail.events[0].seq,allRows[5].seq);
+ assert.equal(tail.events[499].seq,allRows[504].seq);
+ assert.equal(tail.before,allRows[5].seq);
+ assert.equal(tail.hasOlder,true);
+ assert.equal(tail.hasMore,false);
+ assert.notEqual(tailRes.headers.etag,page0Res.headers.etag);
+
+ // 6. before=<seq>&eventsOnly=1 returns older events-only page in ascending order
+ const olderRes=await request('GET',`/sessions/${chat.id}?before=${tail.before}&eventsOnly=1`);
+ assert.equal(olderRes.statusCode,200,olderRes.body);
+ const older=olderRes.json();
+ assert.equal(older.session,undefined);
+ assert.equal(older.events.length,5);
+ assert.equal(older.events[0].seq,allRows[0].seq);
+ assert.equal(older.events[4].seq,allRows[4].seq);
+ assert.equal(older.hasOlder,false);
+
+ // 7. Incompatible query combinations return 400
+ for(const bad of [
+  `/sessions/${chat.id}?eventsOnly=1&includeSnapshot=1`,
+  `/sessions/${chat.id}?tail=1&after=10`,
+  `/sessions/${chat.id}?tail=1&before=10`,
+  `/sessions/${chat.id}?tail=1&eventsOnly=1`,
+  `/sessions/${chat.id}?after=10&before=20`,
+  `/sessions/${chat.id}?before=20&includeSnapshot=1`
+ ]){
+  const r=await request('GET',bad);
+  assert.equal(r.statusCode,400,`Expected 400 for ${bad}, got ${r.statusCode}`);
+ }
+
+ // 8. SSE connect with current after + snapshotVersion skips redundant initial session_update
+ const local=Fastify({forceCloseConnections:true});
+ local.setErrorHandler((e:any,_req,reply)=>reply.code(e.statusCode||400).send({error:e.message}));
+ local.addHook('preHandler',async(req:any)=>{
+  req.user=s.get('users',String(req.headers['x-user']||''));
+  req.device=s.get('devices',String(req.headers['x-device']||''));
+ });
+ registerWorkspaceRoutes(local);
+ await local.listen({host:'127.0.0.1',port:0});
+ const baseUrl=`http://127.0.0.1:${(local.server.address() as any).port}`;
+ const readSseFrames=async(url:string,waitMs:number)=>{
+  const ac=new AbortController();
+  const res=await fetch(url,{headers:{'x-user':owner.id,'x-device':device.id},signal:ac.signal});
+  assert.equal(res.status,200);
+  const reader=res.body!.getReader();
+  const decoder=new TextDecoder();
+  let buf='';
+  const timer=setTimeout(()=>ac.abort(),waitMs);
+  try{
+   while(true){
+    const {done,value}=await reader.read();
+    if(done)break;
+    buf+=decoder.decode(value,{stream:true});
+   }
+  }catch{}finally{clearTimeout(timer);}
+  return buf;
+ };
+ try{
+  const freshFrames=await readSseFrames(
+   `${baseUrl}/api/workspace/sessions/${chat.id}/stream?after=${tail.next}&snapshotVersion=${encodeURIComponent(tail.snapshotVersion)}`,
+   120
+  );
+  assert.match(freshFrames,/event: ready/);
+  assert.ok(!/event: session_update/.test(freshFrames),'Expected initial session_update to be skipped when client is current');
+
+  // Re-fetch fresh tail after title update for exact snapshotVersion check
+  const freshTail=(await request('GET',`/sessions/${chat.id}?tail=1`)).json();
+  const freshFrames2=await readSseFrames(
+   `${baseUrl}/api/workspace/sessions/${chat.id}/stream?after=${freshTail.next}&snapshotVersion=${encodeURIComponent(freshTail.snapshotVersion)}`,
+   120
+  );
+  assert.match(freshFrames2,/event: ready/);
+  assert.ok(!/event: session_update/.test(freshFrames2),'Expected initial session_update to be skipped when client is current');
+
+  // Stale snapshotVersion triggers initial session_update with fresh snapshotVersion
+  const staleFrames=await readSseFrames(
+   `${baseUrl}/api/workspace/sessions/${chat.id}/stream?after=${freshTail.next}&snapshotVersion=stale-marker`,
+   120
+  );
+  assert.match(staleFrames,/event: ready/);
+  assert.match(staleFrames,/event: session_update/);
+  assert.match(staleFrames,/snapshotVersion/);
+
+  // SSE connect with after < maxEventSeq replays missed events
+  const replayFrames=await readSseFrames(
+   `${baseUrl}/api/workspace/sessions/${chat.id}/stream?after=${allRows[502].seq}&snapshotVersion=${encodeURIComponent(freshTail.snapshotVersion)}`,
+   120
+  );
+  assert.match(replayFrames,/event: ready/);
+  assert.match(replayFrames,/event: event/);
+  assert.match(replayFrames,/msg-504/);
+  assert.match(replayFrames,/msg-505/);
+ }finally{
+  await local.close();
+ }
+});

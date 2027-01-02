@@ -1,5 +1,6 @@
 import { ensureObserverSession, gitTriggers, lifecycleTriggers, wakeWorkspace } from '../jobs/workspace-automation.js';
 import { capabilityProfiles } from '../../shared/capability-profile.js';
+import { MAX_JOB_PROMPT_CHARS } from '../../shared/constants.js';
 import { httpError } from '../http-error.js';
 import { GLOBAL_WORKSPACE_PROJECT_ID as GLOBAL, type Row } from '../store.js';
 import { rejectWorkerOverrides } from '../worker-routing.js';
@@ -34,7 +35,7 @@ export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
         changeId: optId,
         agentId: optId,
         title: str.optional(),
-        prompt: z.string().trim().max(20000).optional(),
+        prompt: z.string().trim().max(MAX_JOB_PROMPT_CHARS).optional(),
         kind: kind.optional(),
         autonomy: optMode,
         connectionId: z.string().optional(),

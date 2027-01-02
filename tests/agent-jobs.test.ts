@@ -14,6 +14,7 @@ const control = await import('../src/server/admin-control.js');
 const conv = await import('../src/server/project-conversation.js');
 const pipeline = await import('../src/server/change-pipeline.js');
 const workspaceRuntime = await import('../src/server/workspace-runtime.js');
+const { MAX_JOB_PROMPT_CHARS } = await import('../src/shared/constants.js');
 
 let owner: any;
 let ownerDevice: any;
@@ -806,5 +807,89 @@ test('agent resume revalidates execution inputs, author access and device under 
       return owner;
     }), /Job changed|Project access denied/);
     assert.equal(s.get('jobs', job.id)?.status, 'failed');
+  }
+});
+
+test('resumeAgentJob, resumeAgentPipeline, and POST /api/jobs accept MAX_JOB_PROMPT_CHARS and reject +1', async () => {
+  const { resumeAgentJob, resumeAgentPipeline } = await import('../src/server/agent-jobs.js');
+  const { createApp } = await import('../src/server/app.js');
+  const maxPrompt = 'J_START-' + 'p'.repeat(MAX_JOB_PROMPT_CHARS - 14) + '-J_END';
+  const overPrompt = 'p'.repeat(MAX_JOB_PROMPT_CHARS + 1);
+  assert.equal(maxPrompt.length, MAX_JOB_PROMPT_CHARS);
+
+  const scope = {
+    kind: 'workspace' as const,
+    projectId: project.id,
+    threadId: 'thread-limits',
+    runId: 'run-limits',
+    userId: owner.id,
+    deviceId: ownerDevice.id
+  };
+
+  // resumeAgentJob boundary
+  const failedJob = s.put('jobs', {
+    repoId: repo.id,
+    projectId: project.id,
+    authorId: owner.id,
+    kind: 'review',
+    title: 'Resume limit job',
+    status: 'failed',
+    connectionId: connection.id,
+    model: 'fixture'
+  });
+  assert.throws(() => resumeAgentJob(scope, { jobId: failedJob.id, prompt: overPrompt }, () => owner));
+  resumeAgentJob(scope, { jobId: failedJob.id, prompt: maxPrompt }, () => owner);
+  assert.equal(s.get('jobs', failedJob.id)?.resumePrompt, maxPrompt);
+
+  // resumeAgentPipeline boundary
+  const sha = await g.revision(repo, 'main');
+  const change = s.put('changes', {
+    repoId: repo.id,
+    projectId: project.id,
+    title: 'Resume pipeline limit',
+    source: 'main',
+    target: 'main',
+    sourceSha: sha,
+    targetSha: sha,
+    status: 'open',
+    conflict: false
+  });
+  pipeline.startChangePipeline(change.id, { mode: 'adaptive', initialStage: 'implement' }, owner);
+  s.put('changePipelines', { id: change.id, status: 'paused', currentJobId: null });
+  assert.throws(() => resumeAgentPipeline(scope, { changeId: change.id, stage: 'implement', prompt: overPrompt }, () => owner));
+  resumeAgentPipeline(scope, { changeId: change.id, stage: 'implement', prompt: maxPrompt }, () => owner);
+  const resumedPipeline = s.get('changePipelines', change.id)!;
+  assert.equal(resumedPipeline.nextPrompt, maxPrompt);
+  assert.equal(resumedPipeline.decisions.at(-1).reason, maxPrompt.slice(0, 2000));
+
+  // POST /api/jobs boundary
+  const app = await createApp();
+  const { token } = s.redeemInvite(s.issueInvite(owner.id).token, 'Limit Check Device');
+  let createdJobId: string | undefined;
+  try {
+    const okRes = await app.inject({
+      method: 'POST',
+      url: '/api/jobs',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { repoId: repo.id, title: 'Large prompt job', prompt: maxPrompt, kind: 'review', connectionId: connection.id, model: 'fixture' }
+    });
+    assert.equal(okRes.statusCode, 200, okRes.body);
+    const created = okRes.json();
+    createdJobId = created.id;
+    assert.equal(created.prompt, maxPrompt);
+
+    const badRes = await app.inject({
+      method: 'POST',
+      url: '/api/jobs',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { repoId: repo.id, title: 'Over limit job', prompt: overPrompt, kind: 'review', connectionId: connection.id, model: 'fixture' }
+    });
+    assert.equal(badRes.statusCode, 400);
+  } finally {
+    await app.close();
+    if (createdJobId) s.del('jobs', createdJobId);
+    s.del('jobs', failedJob.id);
+    s.del('changePipelines', change.id);
+    s.del('changes', change.id);
   }
 });

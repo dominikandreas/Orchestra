@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { Type } from 'typebox';
 import { z } from 'zod';
 import { zodToTypeBox, defineZodTool } from '../src/shared/tool-schema.js';
-import { PIPELINE_STAGES, THINKING_LEVELS } from '../src/shared/constants.js';
+import { MAX_CHANGE_DESCRIPTION_CHARS, MAX_JOB_PROMPT_CHARS, PIPELINE_STAGES, THINKING_LEVELS } from '../src/shared/constants.js';
 import { createTempRoot, cleanupTempRoot } from './helpers/temp-dir.js';
 
 const { root } = await createTempRoot('orchestra-tool-schema-');
@@ -595,4 +595,17 @@ test('nullable, nullable().optional(), and optional().nullable() serialize clean
   const repoSchemaProjected = wire(zodToTypeBox(updateRepoSettingsSchema));
   assert.ok(repoSchemaProjected.properties.fallbackModels);
   assert.equal(repoSchemaProjected.required, undefined);
+});
+
+test('planChangeSchema, resumeJobSchema, and resumePipelineSchema accept raised limits and reject +1', () => {
+  const maxDesc = 'd'.repeat(MAX_CHANGE_DESCRIPTION_CHARS);
+  assert.equal(planChangeSchema.parse({ title: 'Large spec', description: maxDesc }).description, maxDesc);
+  assert.throws(() => planChangeSchema.parse({ title: 'Large spec', description: 'd'.repeat(MAX_CHANGE_DESCRIPTION_CHARS + 1) }));
+
+  const maxJobPrompt = 'p'.repeat(MAX_JOB_PROMPT_CHARS);
+  assert.equal(resumeJobSchema.parse({ jobId: 'job-1', prompt: maxJobPrompt }).prompt, maxJobPrompt);
+  assert.throws(() => resumeJobSchema.parse({ jobId: 'job-1', prompt: 'p'.repeat(MAX_JOB_PROMPT_CHARS + 1) }));
+
+  assert.equal(resumePipelineSchema.parse({ changeId: 'chg-1', prompt: maxJobPrompt }).prompt, maxJobPrompt);
+  assert.throws(() => resumePipelineSchema.parse({ changeId: 'chg-1', prompt: 'p'.repeat(MAX_JOB_PROMPT_CHARS + 1) }));
 });

@@ -11,6 +11,7 @@ process.env.ORCHESTRA_DATA_DIR = dir;
 const store = await import('../src/server/store.js');
 const pipeline = await import('../src/server/change-pipeline.js');
 const workspaceData = await import('../src/server/workspace-data.js');
+const { MAX_JOB_PROMPT_CHARS, MAX_PIPELINE_PROMPT_CHARS } = await import('../src/shared/constants.js');
 afterAll(async () => { store.db.close(); await rm(dir, { recursive: true, force: true }); });
 
 function fixture(autonomy = 'prepare') {
@@ -363,4 +364,33 @@ test('test-agent note is not left behind after stop or invalid decisions', () =>
   g.complete({ pipelineDecision: { stage: 'review', reason: ' ', prompt: 'stale?' } });
   assert.equal(g.state().status, 'blocked');
   assert.ok(!g.state().nextPrompt);
+});
+
+test('startChangePipeline and resumeChangePipeline accept raised limits, reject +1, keep full nextPrompt and cap decision reason at 2000 chars', () => {
+  const f = fixture();
+  assert.throws(() => pipeline.startChangePipeline(f.change.id, { prompt: 'p'.repeat(MAX_PIPELINE_PROMPT_CHARS + 1) }, f.user));
+
+  const maxStartPrompt = 'P_START-' + 'p'.repeat(MAX_PIPELINE_PROMPT_CHARS - 14) + '-P_END';
+  assert.equal(maxStartPrompt.length, MAX_PIPELINE_PROMPT_CHARS);
+  const started = pipeline.startChangePipeline(f.change.id, { mode: 'adaptive', initialStage: 'implement', prompt: maxStartPrompt }, f.user);
+  assert.equal(started.settings.prompt, maxStartPrompt);
+
+  store.put('changePipelines', { id: f.change.id, status: 'paused', currentJobId: null });
+  assert.throws(() => pipeline.resumeChangePipeline(f.change.id, { stage: 'implement', prompt: 'n'.repeat(MAX_JOB_PROMPT_CHARS + 1) }, f.user));
+
+  const maxResumePrompt = 'R_START-' + 'n'.repeat(MAX_JOB_PROMPT_CHARS - 14) + '-R_END';
+  assert.equal(maxResumePrompt.length, MAX_JOB_PROMPT_CHARS);
+  const resumed = pipeline.resumeChangePipeline(f.change.id, { stage: 'implement', prompt: maxResumePrompt }, f.user);
+  assert.equal(resumed.nextPrompt, maxResumePrompt);
+  const decision = resumed.decisions.at(-1);
+  assert.equal(decision.reason.length, 2000);
+  assert.equal(decision.reason, maxResumePrompt.slice(0, 2000));
+
+  f.tick();
+  assert.ok(f.job().prompt.includes(`Coordinator note for this stage: ${maxResumePrompt}`));
+
+  store.put('changePipelines', { id: f.change.id, status: 'paused', currentJobId: null });
+  const resumedDefault = pipeline.resumeChangePipeline(f.change.id, { stage: 'review' }, f.user);
+  assert.equal(resumedDefault.nextPrompt, null);
+  assert.equal(resumedDefault.decisions.at(-1).reason, 'Resumed manually');
 });

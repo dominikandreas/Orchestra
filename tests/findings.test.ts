@@ -5,6 +5,7 @@ const { root } = await createTempRoot('findings-');
 const s = await import('../src/server/store.js');
 const { createApp } = await import('../src/server/app.js');
 const { createSession, workspaceTools } = await import('../src/server/workspace-runtime.js');
+const { MAX_CHANGE_DESCRIPTION_CHARS } = await import('../src/shared/constants.js');
 const app = await createApp();
 afterAll(async () => {
   await app.close();
@@ -178,4 +179,42 @@ test('one-click services, audit, admin settings gate, stale edits and duplicate 
   assert.equal(s.get('resources', skill.appliedSkillId)?.active, false);
   await apply({ type: 'update_repo_settings', settings: { testCommand: 'bun test' } });
   assert.equal(s.get('repos', repo.id)?.testCommand, 'bun test');
+});
+
+test('plan_change findings accept descriptions up to MAX_CHANGE_DESCRIPTION_CHARS while keeping summary capped at 10000', async () => {
+  const maxDesc = 'F_START-' + 'd'.repeat(MAX_CHANGE_DESCRIPTION_CHARS - 14) + '-F_END';
+  assert.equal(maxDesc.length, MAX_CHANGE_DESCRIPTION_CHARS);
+
+  const okDesc = await request(owner.token, 'POST', path, {
+    ...proposal,
+    projectId: project.id,
+    fingerprint: 'plan-change-max-desc',
+    action: { type: 'plan_change', description: maxDesc }
+  });
+  assert.equal(okDesc.statusCode, 200, okDesc.body);
+  assert.equal(okDesc.json().finding.action.description, maxDesc);
+
+  const tooLongDesc = await request(owner.token, 'POST', path, {
+    ...proposal,
+    projectId: project.id,
+    fingerprint: 'plan-change-over-desc',
+    action: { type: 'plan_change', description: 'd'.repeat(MAX_CHANGE_DESCRIPTION_CHARS + 1) }
+  });
+  assert.equal(tooLongDesc.statusCode, 400);
+
+  const okSummary = await request(owner.token, 'POST', path, {
+    ...proposal,
+    projectId: project.id,
+    fingerprint: 'summary-at-limit',
+    summary: 's'.repeat(10000)
+  });
+  assert.equal(okSummary.statusCode, 200, okSummary.body);
+
+  const tooLongSummary = await request(owner.token, 'POST', path, {
+    ...proposal,
+    projectId: project.id,
+    fingerprint: 'summary-over-limit',
+    summary: 's'.repeat(10001)
+  });
+  assert.equal(tooLongSummary.statusCode, 400);
 });

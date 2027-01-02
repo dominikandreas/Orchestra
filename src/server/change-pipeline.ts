@@ -1,4 +1,4 @@
-import { THINKING_LEVELS } from '../shared/constants.js';
+import { MAX_JOB_PROMPT_CHARS, MAX_PIPELINE_PROMPT_CHARS, THINKING_LEVELS } from '../shared/constants.js';
 import { workerEfforts } from '../shared/worker-models.js';
 import { workerRole, type RoutingPlan } from './worker-routing.js';
 import type { FastifyInstance } from 'fastify';
@@ -77,7 +77,7 @@ const settingsSchema = z.object({
   model: z.string().min(1).max(200).nullable().optional(),
   thinkingLevel: z.enum(THINKING_LEVELS).optional(),
   autonomy: z.enum(['approve', 'prepare', 'auto']).optional(),
-  prompt: z.string().trim().max(20000).optional(),
+  prompt: z.string().trim().max(MAX_PIPELINE_PROMPT_CHARS).optional(),
   /** fixed: design → research → implement → review → test. adaptive: the agent picks each follow-up stage. */
   mode: z.enum(['fixed', 'adaptive']).optional(),
   initialStage: stageEnum.optional(),
@@ -363,7 +363,7 @@ function adaptiveStep(p: Row, job: Row, change: Row, repo: Row, user: Row, revie
 }
 /** Resume a paused/blocked pipeline at a stage chosen by a human or coordinator. */
 export function resumeChangePipeline(changeId: string, input: unknown, user: Row) {
-  const body = z.object({ stage: stageEnum, prompt: z.string().trim().max(4000).optional() }).strict().parse(input ?? {});
+  const body = z.object({ stage: stageEnum, prompt: z.string().trim().max(MAX_JOB_PROMPT_CHARS).optional() }).strict().parse(input ?? {});
   return transaction(() => {
     const { change } = access(changeId, user);
     const p = getChangePipeline(changeId);
@@ -389,7 +389,7 @@ export function resumeChangePipeline(changeId: string, input: unknown, user: Row
       reason: null,
       finished: null,
       nextPrompt: body.prompt || null,
-      decisions: [...(p.decisions || []), { from: p.stage, to: body.stage, reason: body.prompt || 'Resumed manually', chosenBy: 'human', at: new Date().toISOString() }]
+      decisions: [...(p.decisions || []), { from: p.stage, to: body.stage, reason: body.prompt ? body.prompt.slice(0, 2000) : 'Resumed manually', chosenBy: 'human', at: new Date().toISOString() }]
     });
   });
 }

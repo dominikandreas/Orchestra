@@ -5,7 +5,7 @@ import { all, get, put, audit, event, admin, canProject, canOperate, transaction
 import { summarizePipeline, summarizePipelineBrief } from './protocol.js';
 import { usable } from './providers.js';
 import { jobActionRequiresAdmin, reactivateJobPipeline } from './job-action-policy.js';
-import { PIPELINE_STAGES, THINKING_LEVELS } from '../shared/constants.js';
+import { MAX_JOB_PROMPT_CHARS, PIPELINE_STAGES, THINKING_LEVELS } from '../shared/constants.js';
 import { zodToTypeBox } from '../shared/tool-schema.js';
 import { resumeChangePipeline } from './change-pipeline.js';
 import {
@@ -64,7 +64,7 @@ export {
 
 export const resumeJobSchema = z.object({
   jobId: z.string().min(1),
-  prompt: z.string().max(20000).optional(),
+  prompt: z.string().max(MAX_JOB_PROMPT_CHARS).optional(),
   thinkingLevel: z.enum(THINKING_LEVELS).optional()
 });
 
@@ -139,7 +139,7 @@ export function resumeAgentJob(scope: AgentScope, rawArgs: unknown, guardFn: () 
 export const resumePipelineSchema = z.object({
   changeId: z.string().min(1),
   stage: z.enum(PIPELINE_STAGES).optional(),
-  prompt: z.string().trim().max(4000).optional()
+  prompt: z.string().trim().max(MAX_JOB_PROMPT_CHARS).optional()
 });
 
 export function resumeAgentPipeline(scope: AgentScope, rawArgs: unknown, guardFn: () => Row) {

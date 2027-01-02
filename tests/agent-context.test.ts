@@ -434,3 +434,143 @@ test('persistent workspace deduplicates identity, compacts empty memory files, a
  assert.ok(skillFormatted.skillSection.includes('use_skill'));
  assert.equal(skillFormatted.indexedSkills.length, 1);
 });
+
+test('buildJobContext deduplicates change.description safely while guarding boilerplate and turn-1 resume', async () => {
+ const desc = 'Implement streaming validation limits cleanly without duplicating prompt text.';
+ const changeWithDesc = s.put('changes', {
+  repoId: repo.id,
+  projectId: project.id,
+  title: 'Raise prompt limits',
+  description: desc,
+  source: 'main',
+  target: 'main',
+  sourceSha: await g.revision(repo, 'main'),
+  targetSha: await g.revision(repo, 'main'),
+  status: 'open',
+ });
+ const shortDescChange = s.put('changes', {
+  repoId: repo.id,
+  projectId: project.id,
+  title: 'Fix timeout',
+  description: 'merge',
+  source: 'main',
+  target: 'main',
+  sourceSha: changeWithDesc.sourceSha,
+  targetSha: changeWithDesc.targetSha,
+  status: 'open',
+ });
+
+ try {
+  // 1. planProjectChange shape: \nRequest: <title>\n<desc>
+  const planShapeCtx = await ctx.buildJobContext({
+   job: {
+    id: 'j-plan-shape',
+    kind: 'implement',
+    sourceSha: changeWithDesc.sourceSha,
+    targetSha: changeWithDesc.targetSha,
+    prompt: `Implement the design and research plan. Do not merge.\nChange: ${changeWithDesc.title}\nSource: main (a); target: main (b).\nRequest: ${changeWithDesc.title}\n${desc}\n\nProject metadata context (reference material):\nProject: Primary\nPrior stage artifacts and evidence:\nStage history:\n1. research: completed`,
+   } as any,
+   change: changeWithDesc,
+   project,
+   promptAlreadyHasMetadata: true,
+  });
+  assert.ok(!planShapeCtx.includes('Goal:'), 'planProjectChange shape must omit duplicate Goal:');
+
+  // 2. startChangePipeline shape: \nRequest: <desc>
+  const pipelineShapeCtx = await ctx.buildJobContext({
+   job: {
+    id: 'j-pipe-shape',
+    kind: 'review',
+    sourceSha: changeWithDesc.sourceSha,
+    targetSha: changeWithDesc.targetSha,
+    prompt: `Independently review this exact change. Do not merge.\nChange: ${changeWithDesc.title}\nSource: main (a); target: main (b).\nRequest: ${desc}\nPrior stage artifacts and evidence:\nStage history:\n1. implement: completed`,
+   } as any,
+   change: changeWithDesc,
+   project,
+   promptAlreadyHasMetadata: true,
+  });
+  assert.ok(!pipelineShapeCtx.includes('Goal:'), 'startChangePipeline shape must omit duplicate Goal:');
+
+  // 3. Exact prompt match for non-pipeline job
+  const exactMatchCtx = await ctx.buildJobContext({
+   job: {
+    id: 'j-exact',
+    kind: 'implement',
+    sourceSha: changeWithDesc.sourceSha,
+    targetSha: changeWithDesc.targetSha,
+    prompt: `  ${desc}  `,
+   } as any,
+   change: changeWithDesc,
+   project,
+   promptAlreadyHasMetadata: true,
+  });
+  assert.ok(!exactMatchCtx.includes('Goal:'), 'exact non-pipeline prompt match must omit duplicate Goal:');
+
+  // 4. Standalone job without the description retains Goal:
+  const standaloneCtx = await ctx.buildJobContext({
+   job: {
+    id: 'j-standalone',
+    kind: 'review',
+    sourceSha: changeWithDesc.sourceSha,
+    targetSha: changeWithDesc.targetSha,
+    prompt: 'Check for security regressions in the diff.',
+   } as any,
+   change: changeWithDesc,
+   project,
+   promptAlreadyHasMetadata: true,
+  });
+  assert.ok(standaloneCtx.includes(`\nGoal: ${desc}`), 'standalone job without description must retain Goal:');
+
+  // 5. Short description matching static pipeline boilerplate, metadata, and prior artifacts (but absent from \nRequest:) retains Goal:
+  const boilerplateCtx = await ctx.buildJobContext({
+   job: {
+    id: 'j-boilerplate',
+    kind: 'implement',
+    sourceSha: shortDescChange.sourceSha,
+    targetSha: shortDescChange.targetSha,
+    prompt: `Implement the design and research plan on the existing change source branch. Do not merge. Include evidence.\nChange: Fix timeout\nSource: main (a); target: main (b).\nRequest: Increase HTTP timeout from 5s to 30s\n\nProject metadata context (reference material):\nKeep merge rules strict.\nPrior stage artifacts and evidence:\nReady to merge after tests pass.`,
+   } as any,
+   change: shortDescChange,
+   project,
+   promptAlreadyHasMetadata: true,
+  });
+  assert.ok(boilerplateCtx.includes('\nGoal: merge'), 'short description absent from Request: must not falsely match boilerplate/metadata/artifacts');
+
+  // 6. job.resumePrompt set with no job.sessionFile retains Goal: because worker.ts sends resumePrompt instead of job.prompt
+  const turn1ResumeCtx = await ctx.buildJobContext({
+   job: {
+    id: 'j-resume-no-session',
+    kind: 'implement',
+    sourceSha: changeWithDesc.sourceSha,
+    targetSha: changeWithDesc.targetSha,
+    prompt: `Implement the design.\nChange: ${changeWithDesc.title}\nSource: main (a); target: main (b).\nRequest: ${changeWithDesc.title}\n${desc}`,
+    resumePrompt: 'Focus on edge cases first.',
+    sessionFile: null,
+   } as any,
+   change: changeWithDesc,
+   project,
+   promptAlreadyHasMetadata: true,
+  });
+  assert.ok(turn1ResumeCtx.includes(`\nGoal: ${desc}`), 'turn-1 resume with no sessionFile must retain Goal:');
+
+  // 7. job.resumePrompt set WITH an existing sessionFile still deduplicates Goal:
+  const laterResumeCtx = await ctx.buildJobContext({
+   job: {
+    id: 'j-resume-with-session',
+    kind: 'implement',
+    sourceSha: changeWithDesc.sourceSha,
+    targetSha: changeWithDesc.targetSha,
+    prompt: `Implement the design.\nChange: ${changeWithDesc.title}\nSource: main (a); target: main (b).\nRequest: ${changeWithDesc.title}\n${desc}`,
+    resumePrompt: 'Continue the previous task.',
+    sessionFile: '/tmp/existing-session.jsonl',
+   } as any,
+   change: changeWithDesc,
+   project,
+   promptAlreadyHasMetadata: true,
+  });
+  assert.ok(!laterResumeCtx.includes('Goal:'), 'resume with existing sessionFile can omit duplicate Goal:');
+ } finally {
+  s.del('changes', changeWithDesc.id);
+  s.del('changes', shortDescChange.id);
+ }
+});

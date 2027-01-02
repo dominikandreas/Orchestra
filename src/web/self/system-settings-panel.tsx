@@ -6,6 +6,7 @@ import { ErrorNote, Spinner, useWorkspace } from '../ui';
 import { MaintenancePanel } from './maintenance-panel';
 import { PipelineDefaults } from './pipeline-defaults';
 import { SelfReleaseStatus } from './self-release-status';
+import { UpstreamUpdatesPanel } from './upstream-updates';
 
 type ApiFn = (path: string, method?: string, data?: any) => Promise<any>;
 
@@ -147,6 +148,8 @@ export function SystemSettingsPanel({
       </section>
 
       <ErrorNote>{error}</ErrorNote>
+
+      <UpstreamUpdatesPanel apiFn={apiFn} onPrepared={load} />
 
       <SelfReleaseStatus
         apiFn={apiFn}

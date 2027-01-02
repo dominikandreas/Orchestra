@@ -1,9 +1,14 @@
-import { createHash } from 'node:crypto';
-import { readFileSync, existsSync, writeFileSync, readdirSync, lstatSync, readlinkSync, mkdirSync, renameSync } from 'node:fs';
+import { readFileSync, existsSync, writeFileSync, mkdirSync, renameSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, execFileSync } from 'node:child_process';
 import { isSupportedBunVersion, MIN_BUN_VERSION } from './check-bun.mjs';
+import {
+  FINGERPRINT_VERSION,
+  usesBun,
+  releaseFingerprintSync,
+  readReleaseMetadataSync
+} from './release/fingerprint.mjs';
 
 for (const [name, value] of Object.entries(process.env)) {
   if (name.startsWith('ORCHESTRA_') && value !== undefined) {
@@ -36,43 +41,36 @@ function writeSelection(payload) {
   renameSync(tmp, selection);
 }
 
-const usesBun = (dir) => existsSync(join(dir, 'bun.lock'));
+const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_PREFIX'].includes(k)));
 
-function releaseFingerprint(dir) {
-  const hash = createHash('sha256');
-  const walk = (relative) => {
-    const full = join(dir, relative);
-    const stat = lstatSync(full);
-    hash.update(relative + '\0');
-    if (stat.isSymbolicLink()) {
-      hash.update('link:' + readlinkSync(full));
-    } else if (stat.isDirectory()) {
-      for (const name of readdirSync(full).sort()) {
-        walk(join(relative, name));
-      }
-    } else {
-      hash.update(readFileSync(full));
-    }
-  };
-  const lockfiles = usesBun(dir)
-    ? ['bun.lock']
-    : ['package-lock.json', join('node_modules', '.package-lock.json')];
-  for (const name of ['src', 'scripts', 'dist', 'package.json', ...lockfiles]) {
-    if (existsSync(join(dir, name))) walk(name);
+function verifyPreviousSha(dir, expectedSha) {
+  if (existsSync(join(dir, '.git'))) {
+    const head = execFileSync('git', ['-C', dir, 'rev-parse', 'HEAD'], { encoding: 'utf8', env: gitEnv }).trim();
+    return head === expectedSha;
   }
-  return hash.digest('hex');
+  const meta = readReleaseMetadataSync(dir);
+  return Boolean(meta && meta.sha === expectedSha);
 }
 
-const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_PREFIX'].includes(k)));
+function verifyPreviousFingerprint(dir, expectedDigest, version) {
+  if (version === FINGERPRINT_VERSION) {
+    return releaseFingerprintSync(dir, { includePublic: true }) === expectedDigest;
+  }
+  // Legacy v2 records: launcher previously omitted public/ while self.ts included it.
+  return (
+    releaseFingerprintSync(dir, { includePublic: false }) === expectedDigest ||
+    releaseFingerprintSync(dir, { includePublic: true }) === expectedDigest
+  );
+}
 
 function previousVerified() {
   try {
     if (typeof saved?.previous !== 'string' || !saved.previous || !existsSync(saved.previous)) return false;
     if (!saved.previousSha || !saved.previousDigest) return false;
-    if (execFileSync('git', ['-C', saved.previous, 'rev-parse', 'HEAD'], { encoding: 'utf8', env: gitEnv }).trim() !== saved.previousSha) {
+    if (!verifyPreviousSha(saved.previous, saved.previousSha)) {
       return false;
     }
-    return releaseFingerprint(saved.previous) === saved.previousDigest;
+    return verifyPreviousFingerprint(saved.previous, saved.previousDigest, saved.fingerprintVersion);
   } catch {
     return false;
   }
@@ -126,7 +124,7 @@ function onStartupExit(code, signal) {
       previousDigest: saved.artifactDigest,
       ...(typeof saved.previousDeploymentId === 'string' && saved.previousDeploymentId ? { deploymentId: saved.previousDeploymentId } : {}),
       ...(typeof saved.deploymentId === 'string' && saved.deploymentId ? { previousDeploymentId: saved.deploymentId } : {}),
-      fingerprintVersion: 2
+      fingerprintVersion: typeof saved.fingerprintVersion === 'number' ? saved.fingerprintVersion : 2
     });
     child = start(saved.previous);
     if (child) child.once('close', (c, s) => process.exit(exitStatus(c, s)));

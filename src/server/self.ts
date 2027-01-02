@@ -1,6 +1,5 @@
-import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { cp, mkdir, mkdtemp, rm, writeFile, readFile, rename, readdir, lstat, readlink } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, rm, writeFile, readFile, rename, readdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -10,8 +9,15 @@ import { importRepository, git, createWorktree, command, locked } from './git.js
 import { commitId } from './git-process.js';
 import { startSandbox, dockerExec, stopSandbox } from './docker.js';
 import { defaultSandboxImage } from './sandbox-image.js';
+import {
+  FINGERPRINT_VERSION,
+  releaseFingerprint as sharedReleaseFingerprint,
+  readReleaseMetadata
+} from '../../scripts/release/fingerprint.mjs';
 
-const startupSha = git(resolve('.'), 'rev-parse', 'HEAD').catch(() => undefined);
+const startupSha = git(resolve('.'), 'rev-parse', 'HEAD')
+  .catch(() => readReleaseMetadata(resolve('.')).then((m) => m?.sha))
+  .catch(() => undefined);
 
 function canRestartHost(): boolean {
   if (process.env.NODE_ENV === 'test') return false;
@@ -113,33 +119,59 @@ async function build(d: Row, repo: Row) {
   }
 }
 
-export async function releaseFingerprint(path: string) {
-  const hash = createHash('sha256');
-  async function walk(relative: string) {
-    const full = join(path, relative);
-    const stat = await lstat(full);
-    hash.update(relative + '\0');
-    if (stat.isSymbolicLink()) hash.update('link:' + await readlink(full));
-    else if (stat.isDirectory()) {
-      for (const name of (await readdir(full)).sort()) await walk(join(relative, name));
-    } else {
-      hash.update(await readFile(full));
+export async function releaseFingerprint(path: string): Promise<string> {
+  return sharedReleaseFingerprint(path, { includePublic: true });
+}
+
+export async function resolveReleaseSha(dir: string): Promise<string | undefined> {
+  if (existsSync(join(dir, '.git'))) {
+    return git(dir, 'rev-parse', 'HEAD');
+  }
+  const meta = await readReleaseMetadata(dir);
+  return meta?.sha;
+}
+
+export async function verifyReleaseIdentity(
+  dir: string,
+  expected: { sha?: string; artifactDigest?: string; source?: string; fingerprintVersion?: number }
+): Promise<void> {
+  if (existsSync(join(dir, '.git'))) {
+    const head = await git(dir, 'rev-parse', 'HEAD');
+    if (head !== expected.sha) {
+      throw Error('Release source changed since validation; rebuild');
+    }
+    if (expected.source !== 'github-release' && await git(dir, 'status', '--porcelain', '--untracked-files=no')) {
+      throw Error('Release source changed since validation; rebuild');
+    }
+  } else {
+    const meta = await readReleaseMetadata(dir);
+    if (!meta || !expected.sha || meta.sha !== expected.sha) {
+      throw Error('Release metadata does not match the expected SHA; prepare again');
     }
   }
-  const lockfiles = existsSync(join(path, 'bun.lock'))
-    ? ['bun.lock']
-    : ['package-lock.json', join('node_modules', '.package-lock.json')];
-  for (const name of ['src', 'public', 'scripts', 'dist', 'package.json', ...lockfiles]) {
-    if (existsSync(join(path, name))) await walk(name);
+  if (expected.artifactDigest) {
+    const v3 = await sharedReleaseFingerprint(dir, { includePublic: true });
+    if (v3 !== expected.artifactDigest) {
+      const legacyMatch =
+        expected.fingerprintVersion === 2 &&
+        (await sharedReleaseFingerprint(dir, { includePublic: false })) === expected.artifactDigest;
+      if (!legacyMatch) {
+        throw Error('Release artifacts changed since validation; rebuild');
+      }
+    }
   }
-  return hash.digest('hex');
 }
 
 async function assertRelease(d: Row) {
   if (d.pruned || !d.path || !existsSync(d.path)) throw Error('Release artifacts were pruned; rebuild this release before activating');
-  if (await git(d.path, 'rev-parse', 'HEAD') !== d.sha || await git(d.path, 'status', '--porcelain', '--untracked-files=no')) throw Error('Release source changed since validation; rebuild');
   if (d.evidenceSha !== d.sha) throw Error('Build evidence does not match the release SHA');
-  if (!d.artifactDigest || await releaseFingerprint(d.path) !== d.artifactDigest) throw Error('Release artifacts changed since validation; rebuild');
+  await verifyReleaseIdentity(d.path, {
+    sha: d.sha,
+    artifactDigest: d.artifactDigest,
+    source: d.source,
+    fingerprintVersion: d.fingerprintVersion
+  });
+  if (!d.artifactDigest) throw Error('Release artifacts changed since validation; rebuild');
 }
 
 export async function selfStatus(options: { summary?: boolean; runningSha?: string } = {}) {
@@ -148,6 +180,8 @@ export async function selfStatus(options: { summary?: boolean; runningSha?: stri
     try {
       return { path, sha: await git(path, 'rev-parse', 'HEAD'), dirty: await git(path, 'status', '--porcelain') };
     } catch {
+      const meta = await readReleaseMetadata(path);
+      if (meta?.sha) return { path, sha: meta.sha, version: meta.version, tag: meta.tag };
       return { path, error: 'Unavailable' };
     }
   };
@@ -199,11 +233,9 @@ export async function activateDeployment(id: string, actor: string) {
   const saved = await readSelection(selectionPath);
   const hasSavedPath = typeof saved?.path === 'string' && saved.path.length > 0 && existsSync(saved.path);
   const previousPath = hasSavedPath ? saved!.path : resolve('.');
-  const previousSha = hasSavedPath
-    ? await git(previousPath, 'rev-parse', 'HEAD')
-    : await git(previousPath, 'rev-parse', 'HEAD').catch(() => undefined);
+  const previousSha = await resolveReleaseSha(previousPath).catch(() => undefined);
   let previousDigest: string | undefined;
-  if (hasSavedPath && saved?.fingerprintVersion === 2 && saved.path === previousPath && saved.sha === previousSha && typeof saved.artifactDigest === 'string' && saved.artifactDigest) {
+  if (hasSavedPath && saved?.fingerprintVersion === FINGERPRINT_VERSION && saved.path === previousPath && saved.sha === previousSha && typeof saved.artifactDigest === 'string' && saved.artifactDigest) {
     previousDigest = saved.artifactDigest;
   } else if (previousPath === d.path && previousSha === d.sha && d.artifactDigest) {
     previousDigest = d.artifactDigest;
@@ -219,7 +251,7 @@ export async function activateDeployment(id: string, actor: string) {
     previousDigest,
     deploymentId: id,
     ...(typeof saved?.deploymentId === 'string' && saved.deploymentId && saved.deploymentId !== id ? { previousDeploymentId: saved.deploymentId } : {}),
-    fingerprintVersion: 2
+    fingerprintVersion: FINGERPRINT_VERSION
   });
   setActiveRelease(id);
   audit(actor, 'app.activate', id);
@@ -238,10 +270,22 @@ export async function rollbackDeployment(actor: string) {
   if (!current || typeof current.previous !== 'string' || !current.previous || !existsSync(current.previous)) {
     throw Error('No previous release is available');
   }
-  const sha = await git(current.previous, 'rev-parse', 'HEAD');
-  if (!current.previousSha || sha !== current.previousSha || !current.previousDigest || await releaseFingerprint(current.previous) !== current.previousDigest) {
+  const sha = await resolveReleaseSha(current.previous).catch(() => undefined);
+  if (!sha || !current.previousSha || sha !== current.previousSha || !current.previousDigest) {
     throw Error('Previous release changed or lacks pinned evidence; prepare it again');
   }
+  try {
+    await verifyReleaseIdentity(current.previous, {
+      sha: current.previousSha,
+      artifactDigest: current.previousDigest,
+      source: 'github-release',
+      fingerprintVersion: current.fingerprintVersion
+    });
+  } catch {
+    throw Error('Previous release changed or lacks pinned evidence; prepare it again');
+  }
+  const nextDigest = await releaseFingerprint(current.previous);
+  const prevCurrentDigest = existsSync(current.path) ? await releaseFingerprint(current.path).catch(() => current.artifactDigest) : current.artifactDigest;
   const releases = all('releases');
   const targetRelease =
     (typeof current.previousDeploymentId === 'string' && current.previousDeploymentId
@@ -251,10 +295,10 @@ export async function rollbackDeployment(actor: string) {
   await writeSelection(selectionPath, {
     path: current.previous,
     sha,
-    artifactDigest: current.previousDigest,
+    artifactDigest: nextDigest,
     previous: current.path,
     previousSha: current.sha,
-    previousDigest: current.artifactDigest,
+    previousDigest: prevCurrentDigest,
     ...(targetRelease
       ? { deploymentId: targetRelease.id }
       : typeof current.previousDeploymentId === 'string' && current.previousDeploymentId
@@ -263,7 +307,7 @@ export async function rollbackDeployment(actor: string) {
     ...(typeof current.deploymentId === 'string' && current.deploymentId && current.deploymentId !== targetRelease?.id
       ? { previousDeploymentId: current.deploymentId }
       : {}),
-    fingerprintVersion: 2
+    fingerprintVersion: FINGERPRINT_VERSION
   });
   setActiveRelease(targetRelease?.id);
   audit(actor, 'app.rollback', current.deploymentId || targetRelease?.id || 'previous');

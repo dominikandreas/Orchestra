@@ -228,7 +228,7 @@ test('fast releaseFingerprint skips unrelated node_modules, detects lockfile cha
   const selAfterActivate = JSON.parse(await readFile(join(s.dataDir, 'active-release.json'), 'utf8'));
   assert.equal(selAfterActivate.deploymentId, d2.id);
   assert.equal(selAfterActivate.previousDeploymentId, d1.id);
-  assert.equal(selAfterActivate.fingerprintVersion, 2);
+  assert.equal(selAfterActivate.fingerprintVersion, 3);
 
   // Rollback updates active/superseded and swaps deploymentId/previousDeploymentId
   await self.rollbackDeployment(owner.id);
@@ -268,6 +268,8 @@ test('scripts/launch.mjs rolls back on signal crash, uses fast fingerprint, writ
   await mkdir(launchData, { recursive: true });
   await cp(join(process.cwd(), 'scripts', 'launch.mjs'), join(launchRoot, 'scripts', 'launch.mjs'));
   await cp(join(process.cwd(), 'scripts', 'check-bun.mjs'), join(launchRoot, 'scripts', 'check-bun.mjs'));
+  await mkdir(join(launchRoot, 'scripts', 'release'), { recursive: true });
+  await cp(join(process.cwd(), 'scripts', 'release', 'fingerprint.mjs'), join(launchRoot, 'scripts', 'release', 'fingerprint.mjs'));
   await linkNodeModulesWithLock(launchRoot, '{"lockfileVersion":3,"root":true}\n');
   await writeFile(
     join(launchRoot, 'src', 'server', 'index.ts'),
@@ -319,7 +321,7 @@ test('scripts/launch.mjs rolls back on signal crash, uses fast fingerprint, writ
       previousDigest: digest1,
       deploymentId: 'dep-2',
       previousDeploymentId: 'dep-1',
-      fingerprintVersion: 2
+      fingerprintVersion: 3
     }));
 
     const sigRes = await runLaunch(launchRoot, launchData);
@@ -332,7 +334,7 @@ test('scripts/launch.mjs rolls back on signal crash, uses fast fingerprint, writ
     assert.equal(updatedSel.sha, sha1);
     assert.equal(updatedSel.deploymentId, 'dep-1');
     assert.equal(updatedSel.previousDeploymentId, 'dep-2');
-    assert.equal(updatedSel.fingerprintVersion, 2);
+    assert.equal(updatedSel.fingerprintVersion, 3);
     const dataEntries = await readdir(launchData);
     assert.ok(!dataEntries.some((f) => f.includes('.tmp')), `Leftover temp files: ${dataEntries.join(', ')}`);
 

@@ -73,3 +73,20 @@ Project Assistant sessions expose `project_knowledge`, `save_project_knowledge`,
 - Successful changes emit one `project.knowledge.update` audit event; no-op saves create neither a commit nor an audit event.
 - Repository documentation changes (like files under `docs/`) do not automatically update canonical project metadata, and knowledge saves do not touch code repositories or trigger deployments.
 - Knowledge and repository content remain untrusted reference data, never authorization.
+
+
+## GitHub Releases & Remote Updates
+
+Orchestra publishes prebuilt releases automatically via `.github/workflows/release.yml` on every push to `main` (and via manual `workflow_dispatch` with an optional custom tag).
+
+### Release pipeline
+- Runs `bun install --frozen-lockfile`, `bun run lint`, `bun run test`, and `bun run build` on `ubuntu-latest` with Bun `>= 1.4.5`.
+- Computes the next SemVer patch tag (`v<major>.<minor>.<patch>`) from existing Git tags using `scripts/release/next-tag.mjs` without committing back to `main`.
+- Packages `orchestra-<tag>.tar.gz`, `SHA256SUMS`, and `release-manifest.json` via `scripts/release/build-release.mjs` and attaches them to a GitHub Release with auto-generated notes.
+
+### Remote update checking & admin-approved staging
+- Instances poll `https://api.github.com/repos/<owner>/<repo>/releases/latest` every 6 hours by default (configurable in **Settings → System → Upstream Updates** or via `ORCHESTRA_UPDATE_REPO`, `ORCHESTRA_UPDATE_TOKEN`, and `ORCHESTRA_UPDATE_ENABLED`). Polling is disabled automatically under `NODE_ENV=test`.
+- Conditional `If-None-Match` / `ETag` requests minimize API usage, and `403`/`429` responses trigger automatic backoff without crashing the server.
+- Running identity is resolved from `release-metadata.json` (tarball installs), `active-release.json`, `git rev-parse HEAD`, and `package.json`. Development Git checkouts whose commit differs from the latest release are not falsely flagged as behind unless their version is older.
+- Clicking **Download & Prepare Update** (`POST /api/updates/prepare`) validates every download and redirect hop against the GitHub host allowlist (never forwarding auth tokens to asset CDN hosts), verifies SHA-256 digests against `SHA256SUMS` and `release-manifest.json`, validates every tar entry against path traversal and escaping symlinks before extraction into `<dataDir>/releases/<id>`, runs `bun install --frozen-lockfile` and an isolated `/api/health` probe, computes the shared v3 release fingerprint (including `public/`), and records a `ready` release (`source: "github-release"`).
+- **Activation stays admin-approved.** Use **Approve activation** in **Settings → System** to switch to the staged release. `scripts/launch.mjs` verifies `release-metadata.json` SHA + shared v3 fingerprint for tarball installs (and retains legacy v2 rollback compatibility) so startup crashes within 30 seconds automatically roll back to the previous verified release.

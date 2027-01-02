@@ -62,6 +62,17 @@ function buildSecretsCache(): { secrets: string[]; patterns: string[] } {
    }
   }
  }
+ for (const setting of all('settings')) {
+  if (setting.id === 'updates' && setting.tokenEnc) {
+   try {
+    const dec = decrypt(setting.tokenEnc);
+    if (typeof dec?.token === 'string' && dec.token.length > 7) raw.push(dec.token);
+   } catch {}
+  }
+ }
+ if (typeof process.env.ORCHESTRA_UPDATE_TOKEN === 'string' && process.env.ORCHESTRA_UPDATE_TOKEN.length > 7) {
+  raw.push(process.env.ORCHESTRA_UPDATE_TOKEN);
+ }
  const secrets = [...new Set(raw)].sort((a, b) => b.length - a.length);
  const patterns = expandSecretVariants(secrets, true);
  secretsCache = secrets;

@@ -33,6 +33,7 @@ import {
 } from './lib';
 import { pickMostActiveProject } from './activity';
 import { ErrorBoundary } from './error-boundary';
+import { UpdateBanner } from './self/update-banner';
 import { WorkspaceContext, Spinner } from './ui';
 import type { InspectorTab } from './workspace/types';
 import { ChatWorkspace } from './chat-workspace';
@@ -696,6 +697,11 @@ export function App() {
               )}
             </div>
           </header>
+
+          <UpdateBanner
+            isAdmin={isAdmin}
+            onOpenSystemSettings={() => navigate('settings', null, 'all', { tab: 'system' })}
+          />
 
           {page === 'home' ? (
             <HomePage

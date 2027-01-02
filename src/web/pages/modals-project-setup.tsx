@@ -3,6 +3,8 @@ import { Plus, Trash2 } from 'lucide-react';
 import { api, type Item } from '../lib';
 import { ErrorNote, Field, Modal, Segmented, Spinner, useSubmit, useWorkspace } from '../ui';
 import { deriveProjectNameFromRepo, deriveRepoNameFromSource, launchProjectSetup } from '../project-setup-client';
+import { GitHubRepoPicker } from './github-repo-picker';
+import { McpServerModal } from './mcp-server-modal';
 
 type RepoRow = {
   mode: 'connect' | 'create';
@@ -33,6 +35,8 @@ export function GuidedProjectModal({ onClose, onManual }: { onClose: () => void;
   const [customName, setCustomName] = useState<string>();
   const [goal, setGoal] = useState('');
   const [createdProject, setCreatedProject] = useState<Item>();
+  const [pickerRow, setPickerRow] = useState<number | null>(null);
+  const [connectGhOpen, setConnectGhOpen] = useState(false);
   const name = createdProject?.name ?? customName ?? deriveProjectNameFromRepo(rows[0].name);
   const targets = rows.filter(row => createdProject ? row.status === 'error' : populated(row));
   const invalid = targets.some(row => !row.name.trim() || !row.source.trim());
@@ -81,7 +85,7 @@ export function GuidedProjectModal({ onClose, onManual }: { onClose: () => void;
     if (!failed) await launch(project.id);
   }
 
-  return <Modal title="New project" size="lg" onClose={close} footer={
+  return <><Modal title="New project" size="lg" onClose={close} footer={
     <div className="setup-actions">
       <button className="btn" disabled={busy} onClick={close}>Cancel</button>
       {busy && <span role="status"><Spinner/> Setting up project…</span>}
@@ -105,6 +109,7 @@ export function GuidedProjectModal({ onClose, onManual }: { onClose: () => void;
     <small className="field-hint">Leave repositories blank to start without code and connect repositories later.</small>
     {rows.map((row, i) => {
       const create = row.mode === 'create';
+      const canPickRepo = !create && (!createdProject || row.status === 'error');
       const nameField = <Field label="Repository name"><input placeholder="my-service" value={row.name} onChange={e => {
         const name = e.target.value;
         const slug = name.trim().toLowerCase().replace(/[^a-z0-9._-]/g, '-');
@@ -113,11 +118,40 @@ export function GuidedProjectModal({ onClose, onManual }: { onClose: () => void;
       return <fieldset className="setup-row" key={i} disabled={busy || (!!createdProject && row.status !== 'error')}>
         <div className="setup-actions">
           <Segmented size="sm" value={row.mode} options={[{ value: 'connect', label: 'Connect' }, { value: 'create', label: 'Create' }]}
-            onChange={mode => { if (mode !== row.mode) patch(i, { ...blank(), mode, status: row.status, customName: false, customSource: false }); }}/>
+            onChange={mode => { if (mode !== row.mode) { if (pickerRow === i) setPickerRow(null); patch(i, { ...blank(), mode, status: row.status, customName: false, customSource: false }); } }}/>
+          {canPickRepo && (
+            <GitHubRepoPicker
+              projectId={createdProject?.id}
+              part="trigger"
+              open={pickerRow === i}
+              onOpenChange={open => setPickerRow(open ? i : null)}
+              onSelect={() => {}}
+              onConnectGitHub={() => setConnectGhOpen(true)}
+              disabled={busy}
+            />
+          )}
           <span role="status" className={`setup-chip ${row.status}`}>{row.status}</span>
           {!createdProject && <button className="icon-btn" aria-label={rows.length === 1 ? 'Clear repository' : 'Remove repository'}
-            onClick={() => setRows(rows.length === 1 ? [blank()] : rows.filter((_, n) => n !== i))}><Trash2 size={14}/></button>}
+            onClick={() => { if (pickerRow === i) setPickerRow(null); setRows(rows.length === 1 ? [blank()] : rows.filter((_, n) => n !== i)); }}><Trash2 size={14}/></button>}
         </div>
+        {canPickRepo && (
+          <GitHubRepoPicker
+            projectId={createdProject?.id}
+            part="panel"
+            open={pickerRow === i}
+            onOpenChange={open => setPickerRow(open ? i : null)}
+            onSelect={repo => {
+              patch(i, {
+                source: repo.url,
+                name: repo.name,
+                base: repo.defaultBranch || 'main',
+                customSource: true,
+                customName: true
+              });
+              setPickerRow(null);
+            }}
+          />
+        )}
         <div className="setup-fields">
           {create && nameField}
           <Field label={create ? 'Local directory' : 'Local path or Git URL'}>
@@ -134,5 +168,10 @@ export function GuidedProjectModal({ onClose, onManual }: { onClose: () => void;
     })}
     <Field label="Project name"><input required disabled={busy || !!createdProject} placeholder="Core Platform" value={name} onChange={e => setCustomName(e.target.value)}/></Field>
     <Field label="Anything specific Orchestra should know?"><textarea disabled={busy} rows={3} maxLength={5000} value={goal} onChange={e => setGoal(e.target.value)}/></Field>
-  </Modal>;
+  </Modal>
+  {connectGhOpen && <McpServerModal
+    initialPresetId="github"
+    defaultProjectId={createdProject?.id ?? ''}
+    onClose={() => setConnectGhOpen(false)}
+  />}</>;
 }

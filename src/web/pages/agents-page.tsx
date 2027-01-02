@@ -2,22 +2,21 @@ import React from 'react';
 import { useState, useEffect, useMemo } from 'react';
 import {
   Plus, Sparkles, Bot, Play, Trash2, FileCode2, Pencil,
-  Server, Eye, X, RotateCw, ShieldAlert, Package, Loader2
+  Server, Eye, X, RotateCw, ShieldAlert, Package, Loader2, Github, FileJson
 } from 'lucide-react';
+import { MCP_PRESET_CATALOG, inspectGitHubMcpServer } from '../../shared/mcp-catalog';
 import { api, ago, short, label, cx, onInvalidate, realProjectId, type Item } from '../lib';
 import { Status, Empty, PageHeader, Modal, Field, ErrorNote, Tabs, Segmented, useWorkspace, useSubmit } from '../ui';
 import { Markdown } from '../markdown';
 import { AgentModal, McpServerModal } from './modals';
 
-export function AgentsPage({onStartWithAgent}:{onStartWithAgent:(agentId:string)=>void}){
+export function AgentsPage({initialTab,navKey,onStartWithAgent}:{initialTab?:string,navKey?:unknown,onStartWithAgent:(agentId:string)=>void}){
  const {state,project,modal,close,run,notify,go,refresh,canEdit,isAdmin}=useWorkspace();
- const [tab,setTab]=useState<string>(()=>{
-  try{
-   const t=typeof window!=='undefined'?new URLSearchParams(window.location.search).get('tab'):'';
-   if(t==='skills'||t==='mcp'||(t==='plugins'&&isAdmin))return t;
-  }catch{}
-  return 'identities';
- });
+ const requestedTab=initialTab??(typeof window!=='undefined'?new URLSearchParams(window.location.search).get('tab'):null);
+ const routeTab=requestedTab==='skills'||requestedTab==='mcp'||(requestedTab==='plugins'&&isAdmin)?requestedTab:'identities';
+ const [tab,setTab]=useState<string>(routeTab);
+ // Repeated palette commands can target the same URL after a local tab change.
+ useEffect(()=>setTab(routeTab),[routeTab,navKey]);
  const [resourceModal,setResourceModal]=useState(false);
  const defaultResProject=realProjectId(project)||(isAdmin?'':state.projects[0]?.id||'');
  const [resProjectId,setResProjectId]=useState(defaultResProject);
@@ -32,6 +31,9 @@ export function AgentsPage({onStartWithAgent}:{onStartWithAgent:(agentId:string)
  const [resActivate,setResActivate]=useState(true);
  const [resFilter,setResFilter]=useState<'all'|'skill'|'prompt'|'extension'>('all');
  const [resQuery,setResQuery]=useState('');
+ const [mcpFilter,setMcpFilter]=useState<'all'|'global'|'project'|'chat'|'jobs'>('all');
+ const [mcpQuery,setMcpQuery]=useState('');
+ const [toolSearchByServer,setToolSearchByServer]=useState<Record<string,string>>({});
  const [previewResource,setPreviewResource]=useState<Item|null>(null);
  const [previewLoading,setPreviewLoading]=useState(false);
  const {busy:resBusy,error:resErr,submit:submitRes}=useSubmit();
@@ -108,6 +110,26 @@ export function AgentsPage({onStartWithAgent}:{onStartWithAgent:(agentId:string)
   });
  },[resources,resFilter,resQuery]);
  const mcpServers=(state.mcpServers||[]).filter((s:Item)=>!filterProject||!s.projectId||s.projectId===filterProject);
+ const hasGitHubMcp=useMemo(()=>mcpServers.some((s:Item)=>inspectGitHubMcpServer(s).isGitHub),[mcpServers]);
+ const filteredMcpServers=useMemo(()=>{
+  const q=mcpQuery.trim().toLowerCase();
+  return mcpServers.filter((s:Item)=>{
+   if(mcpFilter==='global'&&s.projectId)return false;
+   if(mcpFilter==='project'&&!s.projectId)return false;
+   const targets:string[]=Array.isArray(s.targets)&&s.targets.length?s.targets:['chat','jobs'];
+   if(mcpFilter==='chat'&&!targets.includes('chat'))return false;
+   if(mcpFilter==='jobs'&&!targets.includes('jobs'))return false;
+   if(q){
+    const toolNames=Array.isArray(s.tools)?s.tools.map((t:Item)=>t.name).join(' '):'';
+    const hay=`${s.name} ${s.description||''} ${s.command||''} ${s.url||''} ${s.presetId||''} ${toolNames}`.toLowerCase();
+    if(!hay.includes(q))return false;
+   }
+   return true;
+  });
+ },[mcpServers,mcpFilter,mcpQuery]);
+ const updateDisabledTools=(s:Item,nextDisabled:string[])=>{
+  void run(()=>api(`/mcp-servers/${s.id}`,'PATCH',{disabledTools:nextDisabled}),`Updated tool access for ${s.name}`);
+ };
  const findProjectName=(id?:string)=>id?state.projects.find((p:Item)=>p.id===id)?.name||'Project':'Workspace-wide';
 
  return (
@@ -129,9 +151,17 @@ export function AgentsPage({onStartWithAgent}:{onStartWithAgent:(agentId:string)
         </button>
        )}
        {tab==='mcp'&&isAdmin&&(
-        <button type="button" className="btn btn-primary btn-sm" onClick={()=>modal(<McpServerModal onClose={close}/>)}>
-         <Plus size={14}/><span>Add MCP server</span>
-        </button>
+        <>
+         <button type="button" className="btn btn-sm" onClick={()=>modal(<McpServerModal initialPresetId="github" onClose={close}/>)}>
+          <Github size={14}/><span>Connect GitHub</span>
+         </button>
+         <button type="button" className="btn btn-sm" onClick={()=>modal(<McpServerModal initialImportJson onClose={close}/>)}>
+          <FileJson size={14}/><span>Import JSON</span>
+         </button>
+         <button type="button" className="btn btn-primary btn-sm" onClick={()=>modal(<McpServerModal onClose={close}/>)}>
+          <Plus size={14}/><span>Add MCP server</span>
+         </button>
+        </>
        )}
       </div>
      )
@@ -304,26 +334,100 @@ export function AgentsPage({onStartWithAgent}:{onStartWithAgent:(agentId:string)
    )}
 
    {tab==='mcp'&&(
-    <section className="stack-sm">
-     <div className="section-bar">
-      <h2 className="section-title"><Server size={14}/><span>Model Context Protocol (MCP) Servers ({mcpServers.length})</span></h2>
+    <section className="stack-md">
+     <div className="section-bar" style={{flexWrap:'wrap',gap:8}}>
+      <div className="toolbar-actions" style={{flexWrap:'wrap'}}>
+       <Segmented
+        value={mcpFilter}
+        onChange={v=>setMcpFilter(v as any)}
+        options={[
+         {value:'all',label:`All (${mcpServers.length})`},
+         {value:'global',label:'Global'},
+         {value:'project',label:'Project'},
+         {value:'chat',label:'Chat'},
+         {value:'jobs',label:'Workers'}
+        ]}
+       />
+       <input
+        className="filter-input"
+        aria-label="Filter MCP servers"
+        placeholder="Search MCP servers…"
+        value={mcpQuery}
+        onChange={e=>setMcpQuery(e.target.value)}
+       />
+      </div>
       {isAdmin&&(
-       <button type="button" className="btn btn-sm" onClick={()=>modal(<McpServerModal onClose={close}/>)}>
-        <Plus size={13}/><span>Add MCP server</span>
-       </button>
+       <div className="toolbar-actions" style={{flexWrap:'wrap'}}>
+        <button type="button" className="btn btn-sm" onClick={()=>modal(<McpServerModal initialPresetId="github" onClose={close}/>)}>
+         <Github size={13}/><span>Connect GitHub</span>
+        </button>
+        <button type="button" className="btn btn-sm" onClick={()=>modal(<McpServerModal initialImportJson onClose={close}/>)}>
+         <FileJson size={13}/><span>Import JSON</span>
+        </button>
+        <button type="button" className="btn btn-primary btn-sm" onClick={()=>modal(<McpServerModal onClose={close}/>)}>
+         <Plus size={13}/><span>Add MCP server</span>
+        </button>
+       </div>
       )}
      </div>
-     {mcpServers.length?(
+
+     {!hasGitHubMcp&&(
+      <div className="card padded mcp-hero-card">
+       <div className="mcp-hero-main">
+        <div className="row-title-line">
+         <Github size={18}/>
+         <strong>Connect GitHub MCP</strong>
+         <span className="tag tag-accent">Recommended</span>
+        </div>
+        <p className="muted" style={{margin:'6px 0 10px'}}>
+         Give chat and worker agents first-class access to repositories, pull requests, issues, Actions, and automatic private HTTPS Git authentication — plus browse GitHub repos directly during project &amp; repo onboarding.
+        </p>
+        {isAdmin&&(
+         <div className="toolbar-actions" style={{flexWrap:'wrap'}}>
+          <button type="button" className="btn btn-primary btn-sm" onClick={()=>modal(<McpServerModal initialPresetId="github" onClose={close}/>)}>
+           <Github size={13}/><span>Set up GitHub MCP</span>
+          </button>
+          {MCP_PRESET_CATALOG.filter(p=>p.id!=='github').map(preset=>(
+           <button
+            key={preset.id}
+            type="button"
+            className="btn btn-xs"
+            title={preset.description}
+            onClick={()=>modal(<McpServerModal initialPresetId={preset.id} onClose={close}/>)}
+           >
+            <span>+ {preset.name}</span>
+           </button>
+          ))}
+         </div>
+        )}
+       </div>
+      </div>
+     )}
+
+     {filteredMcpServers.length?(
       <div className="card-grid">
-       {mcpServers.map((s:Item)=>(
+       {filteredMcpServers.map((s:Item)=>{
+        const gh=inspectGitHubMcpServer(s);
+        const targets:string[]=Array.isArray(s.targets)&&s.targets.length?s.targets:['chat','jobs'];
+        const disabledList:string[]=Array.isArray(s.disabledTools)?s.disabledTools:[];
+        const allTools:Item[]=Array.isArray(s.tools)?s.tools:[];
+        const toolQuery=(toolSearchByServer[s.id]||'').trim().toLowerCase();
+        const visibleTools=toolQuery
+         ?allTools.filter((t:Item)=>`${t.name} ${t.description||''}`.toLowerCase().includes(toolQuery))
+         :allTools;
+        const enabledToolCount=allTools.filter((t:Item)=>!disabledList.includes(t.name)).length;
+        return (
         <article key={s.id} className="card padded agent-card">
          <div className="agent-card-top">
           <div>
            <div className="row-title-line">
-            <Server size={15}/>
+            {gh.isGitHub?<Github size={15}/>:<Server size={15}/>}
             <strong>{s.name}</strong>
             <span className="tag">{s.type}</span>
             <span className="tag">{findProjectName(s.projectId)}</span>
+            {gh.isGitHub&&gh.mode&&<span className="tag tag-accent">GitHub · {gh.mode}</span>}
+            {gh.isGitHub&&gh.readOnly&&<span className="tag">Read-Only</span>}
+            {s.overridesGlobal&&s.projectId&&<span className="tag">Overrides global</span>}
            </div>
            {s.description&&<p className="muted" style={{marginTop:4}}>{s.description}</p>}
           </div>
@@ -369,28 +473,100 @@ export function AgentsPage({onStartWithAgent}:{onStartWithAgent:(agentId:string)
          <div className="agent-card-foot">
           <div className="agent-badges">
            <span className={cx('tag',s.enabled?'tag-accent':'')}>{s.enabled?'Enabled':'Disabled'}</span>
-           {s.tools?.length!==undefined&&<span className="tag">{s.tools.length} tool{s.tools.length===1?'':'s'}</span>}
+           {targets.includes('chat')&&<span className="tag">Chat</span>}
+           {targets.includes('jobs')&&<span className="tag">Jobs</span>}
+           <span className="tag">&ge; {s.minProfile||'orchestrator'}</span>
+           {s.toolPrefix&&<span className="tag">prefix: {s.toolPrefix}</span>}
+           {!s.projectId&&Array.isArray(s.excludedProjectIds)&&s.excludedProjectIds.length>0&&(
+            <span className="tag">Excludes {s.excludedProjectIds.length} project{s.excludedProjectIds.length===1?'':'s'}</span>
+           )}
+           {gh.isGitHub&&gh.toolsets.length>0&&(
+            <span className="tag">{gh.toolsets.length} toolset{gh.toolsets.length===1?'':'s'}</span>
+           )}
+           {allTools.length>0&&(
+            <span className="tag">{enabledToolCount}/{allTools.length} tools</span>
+           )}
+           {typeof s.lastTest?.latencyMs==='number'&&(
+            <span className="tag">{s.lastTest.latencyMs}ms</span>
+           )}
+           {s.lastTest?.githubIdentity?.ok&&s.lastTest.githubIdentity.login&&(
+            <span className="tag tag-accent">@{s.lastTest.githubIdentity.login}</span>
+           )}
            {s.lastSynced&&<span className="muted-meta">Synced {ago(s.lastSynced)}</span>}
           </div>
          </div>
-         {s.tools?.length>0&&(
-          <details style={{marginTop:8,fontSize:12}}>
-           <summary style={{cursor:'pointer',color:'var(--muted)'}}>View discovered tools ({s.tools.length})</summary>
-           <div style={{marginTop:6,display:'flex',flexDirection:'column',gap:4}}>
-            {s.tools.map((t:Item,idx:number)=>(
-             <div key={idx} style={{background:'var(--bg-card)',padding:'4px 8px',borderRadius:4,border:'1px solid var(--border)'}}>
-              <strong><code>{t.name}</code></strong>: <span className="muted">{t.description||'No description'}</span>
+         {allTools.length>0&&(
+          <details className="mcp-tools-details">
+           <summary>Discovered tools ({enabledToolCount}/{allTools.length} enabled)</summary>
+           <div className="mcp-tools-controls">
+            <input
+             type="text"
+             className="filter-input"
+             aria-label={`Filter tools for ${s.name}`}
+             placeholder="Filter tools…"
+             value={toolSearchByServer[s.id]||''}
+             onChange={e=>setToolSearchByServer(prev=>({...prev,[s.id]:e.target.value}))}
+            />
+            {isAdmin&&(
+             <div className="toolbar-actions">
+              <button
+               type="button"
+               className="btn btn-xs"
+               disabled={disabledList.length===0}
+               onClick={()=>updateDisabledTools(s,[])}
+              >
+               Enable all
+              </button>
+              <button
+               type="button"
+               className="btn btn-xs"
+               disabled={disabledList.length>=allTools.length}
+               onClick={()=>updateDisabledTools(s,allTools.map((t:Item)=>t.name))}
+              >
+               Disable all
+              </button>
              </div>
-            ))}
+            )}
+           </div>
+           <div className="mcp-tool-list">
+            {visibleTools.map((t:Item)=>{
+             const isToolEnabled=!disabledList.includes(t.name);
+             return isAdmin?(
+              <label key={t.name} className="mcp-tool-item">
+               <input
+                type="checkbox"
+                checked={isToolEnabled}
+                onChange={()=>{
+                 const next=isToolEnabled
+                  ?[...disabledList,t.name]
+                  :disabledList.filter(n=>n!==t.name);
+                 updateDisabledTools(s,next);
+                }}
+               />
+               <span>
+                <strong><code>{t.name}</code></strong>
+                {t.description&&<span className="muted"> — {t.description}</span>}
+               </span>
+              </label>
+             ):(
+              <div key={t.name} className="mcp-tool-item">
+               <strong><code>{t.name}</code></strong>: <span className="muted">{t.description||'No description'}</span>
+               {!isToolEnabled&&<span className="tag">Disabled</span>}
+              </div>
+             );
+            })}
            </div>
           </details>
          )}
         </article>
-       ))}
+        );
+       })}
       </div>
      ):(
-      <Empty icon={Server} title="No MCP servers configured">
-       Connect Model Context Protocol (MCP) servers (e.g. filesystem, database, github, web search) to provide custom tools to your agents.
+      <Empty icon={Server} title={mcpServers.length?'No matching MCP servers':'No MCP servers configured'}>
+       {mcpServers.length
+        ?'Try clearing the search query or switching the filter tab.'
+        :'Connect Model Context Protocol (MCP) servers (e.g. GitHub, Playwright, Linear, PostgreSQL) to provide custom tools to your agents.'}
       </Empty>
      )}
     </section>

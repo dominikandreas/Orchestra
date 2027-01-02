@@ -228,6 +228,30 @@ test('Agent configuration supports tools selection and MCP server binding', asyn
   assert.deepEqual(patchAgentRes.json().tools, ['workspace', 'host_terminal', 'propose_resource']);
 });
 
+test('Agent MCP access distinguishes inheritance (null) from an explicit empty selection', async () => {
+  const headers = { authorization: `Bearer ${adminDeviceToken}` };
+  const created = await app.inject({
+    method: 'POST', url: '/api/agents', headers,
+    payload: { name: 'Inherited MCP', instructions: 'Use workspace tools.', projectId: project.id, mcpServers: null }
+  });
+  assert.equal(created.statusCode, 200, created.body);
+  const { id } = created.json();
+  assert.equal(created.json().mcpServers, undefined);
+  assert.equal(s.get('agents', id)!.mcpServers, undefined);
+
+  const patch = (payload: object) => app.inject({ method: 'PATCH', url: `/api/agents/${id}`, headers, payload });
+  const none = await patch({ mcpServers: [] });
+  assert.equal(none.statusCode, 200, none.body);
+  assert.deepEqual(none.json().mcpServers, []);
+  const unrelated = await patch({ description: 'No external tools' });
+  assert.deepEqual(unrelated.json().mcpServers, []);
+
+  const reset = await patch({ mcpServers: null });
+  assert.equal(reset.statusCode, 200, reset.body);
+  assert.equal(reset.json().mcpServers, undefined);
+  assert.equal(s.get('agents', id)!.mcpServers, undefined);
+});
+
 test('Host terminal in system mode proposes action requiring admin approval', async () => {
   // Propose a host action as would occur when agent calls host_terminal tool
   const action = control.proposeAction(adminUser.id, 'Restart service test', {

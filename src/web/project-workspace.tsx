@@ -107,7 +107,7 @@ export function ProjectWorkspace({
     return (
       <section className="page-body pw-workspace" aria-label="Projects directory">
         <header className="pw-heading">
-          <div>
+          <div className="pw-heading-main">
             <span className="pw-eyebrow">Project directory</span>
             <h1>Your projects</h1>
             <p>Jump into active conversations, open changes, repositories, and project knowledge.</p>

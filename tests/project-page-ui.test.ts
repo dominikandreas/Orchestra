@@ -1,5 +1,6 @@
 import { test } from 'bun:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { register } from 'node:module';
 import React, { act } from 'react';
 import { createJsdomEnv, setControlValue } from './helpers/jsdom-react.js';
@@ -1495,4 +1496,13 @@ test('RepositoryExplorer Ask Coordinator sends saved worker defaults and confirm
     clearApiCache();
     env.close();
   }
+});
+
+test('project headers stack on mobile and wrap actions without splitting status pills', () => {
+  const css = fs.readFileSync('src/web/project-workspace.css', 'utf8');
+  assert.match(css, /\.pw-heading\s*\{[^}]*flex-wrap:\s*wrap/);
+  assert.match(css, /@media\s*\(max-width:\s*850px\)\s*\{\s*\.pw-heading\s*\{[^}]*flex-direction:\s*column;[^}]*align-items:\s*stretch;[^}]*gap:\s*14px/);
+  assert.match(css, /\.pw-heading h1\s*\{[^}]*overflow-wrap:\s*anywhere/);
+  assert.match(css, /\.pw-heading \.pw-editor-actions\s*\{[^}]*flex-wrap:\s*wrap;[^}]*flex-shrink:\s*1;[^}]*min-width:\s*0;[^}]*max-width:\s*100%/);
+  assert.match(css, /\.pw-pill\s*\{[^}]*white-space:\s*nowrap;[^}]*flex-shrink:\s*0/);
 });

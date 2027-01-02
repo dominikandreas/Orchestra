@@ -44,7 +44,7 @@ export function put(kind: string, entry: Partial<Row> & { id?: string }): Row {
  upsertRecordStmt.run(kind, row.id, serializeRow(kind, row));
  recordsCache.delete(kind);
  if (kind === 'devices') invalidateDevicesCache();
- if (kind === 'connections' || kind === 'mcpServers') invalidateSecretsCache();
+ if (kind === 'connections' || kind === 'mcpServers' || kind === 'settings') invalidateSecretsCache();
  emitChange(kind, row.id, row);
  return row;
 }
@@ -58,7 +58,7 @@ export function del(kind: string, id: string): void {
  deleteRecordStmt.run(kind, id);
  recordsCache.delete(kind);
  if (kind === 'devices') invalidateDevicesCache();
- if (kind === 'connections' || kind === 'mcpServers') invalidateSecretsCache();
+ if (kind === 'connections' || kind === 'mcpServers' || kind === 'settings') invalidateSecretsCache();
  if (old) emitChange(kind, id, old);
 }
 

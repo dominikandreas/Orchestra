@@ -499,7 +499,9 @@ describe('PWA Core: Self-Release Packaging & Fingerprint', () => {
 
   test('registerSelf copies public/ into the self-source repository', async () => {
     const selfSrc = await readFile(join(REPO_ROOT, 'src', 'server', 'self.ts'), 'utf8');
+    const fpSrc = await readFile(join(REPO_ROOT, 'scripts', 'release', 'fingerprint.mjs'), 'utf8');
     assert.match(selfSrc, /for \(const file of \[[^\]]*'public'[^\]]*\]\)/);
-    assert.match(selfSrc, /for \(const name of \[[^\]]*'public'[^\]]*\]\)/);
+    assert.match(selfSrc, /scripts\/release\/fingerprint\.mjs/);
+    assert.match(fpSrc, /\[[^\]]*'public'[^\]]*\]/);
   });
 });

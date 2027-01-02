@@ -1,0 +1,71 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Optional custom SemVer tag (e.g. v0.1.5)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Lint
+        run: bun run lint
+
+      - name: Test
+        run: bun run test
+
+      - name: Build
+        run: bun run build
+
+      - name: Compute release tag
+        id: version
+        env:
+          CUSTOM_TAG: ${{ inputs.tag }}
+        run: bun scripts/release/next-tag.mjs --github-output
+
+      - name: Package release assets
+        run: |
+          bun scripts/release/build-release.mjs \
+            --tag "${{ steps.version.outputs.tag }}" \
+            --sha "${{ github.sha }}" \
+            --repo "${{ github.repository }}" \
+            --out-dir release-artifacts
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ steps.version.outputs.tag }}" \
+            --target "${{ github.sha }}" \
+            --title "Orchestra ${{ steps.version.outputs.tag }}" \
+            --generate-notes \
+            "release-artifacts/orchestra-${{ steps.version.outputs.tag }}.tar.gz" \
+            "release-artifacts/SHA256SUMS" \
+            "release-artifacts/release-manifest.json"

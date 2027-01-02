@@ -24,6 +24,7 @@ import { registerProviderRoutes } from './routes/providers.js';
 import { registerRepoRoutes } from './routes/repos.js';
 import { registerProjectSetupRoutes } from './routes/setup.js';
 import { registerSelfRoutes } from './routes/self.js';
+import { registerUpdateRoutes } from './routes/updates.js';
 import { registerSettingsRoutes } from './routes/settings.js';
 import { findDeviceByHash, get, hash, redact } from './store.js';
 import { registerTerminalServer } from './terminal.js';
@@ -157,6 +158,7 @@ export async function createApp() {
   registerDeploymentRoutes(app, ctx);
   registerConsoleRoutes(app, ctx);
   registerSelfRoutes(app, ctx);
+  registerUpdateRoutes(app, ctx);
   registerSettingsRoutes(app, ctx);
 
   const distRoot = resolve('dist');

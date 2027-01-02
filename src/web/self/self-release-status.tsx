@@ -180,7 +180,7 @@ function ReleaseCard({
                 {changeTitle || `Change ${short(release.changeId)}`}
               </button>
             ) : (
-              <strong>{changeTitle || 'Managed main snapshot'}</strong>
+              <strong>{changeTitle || (release.source === 'github-release' ? `GitHub Release ${release.tag || release.version || ''}`.trim() : 'Managed main snapshot')}</strong>
             )}
             {isRunning && <span className="status tone-ok">Running</span>}
             {isSelected && !isRunning && <span className="status tone-warn">Selected next boot</span>}

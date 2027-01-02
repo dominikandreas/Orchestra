@@ -1,5 +1,6 @@
 import { httpError } from './http-error.js';
 import { gitOutput, processOutput, spawnGit, GitCommandError, commitId } from './git-process.js';
+import { resolveGitExtraEnvForRemote } from './github-integration.js';
 import { rawChangeDiff } from './structured-diff.js';
 export { structuredDiff, structuredFileDiff, structuredChangeDiff, structuredChangeFileDiff } from './structured-diff.js';
 export { ensureProjectKnowledge, projectKnowledge, saveProjectKnowledge } from './project-metadata.js';
@@ -107,7 +108,8 @@ export async function importRepository(source: string, name: string, projectId: 
  const path = join(dataDir, 'repos', row.id);
  try {
   await mkdir(join(dataDir, 'repos'), { recursive: true });
-  await gitOutput(undefined, ['-c', 'protocol.file.allow=always', 'clone', '--bare', '--no-hardlinks', '--', source, path], 2 * 1024 * 1024, 180000);
+  const extraEnv = isRemote ? resolveGitExtraEnvForRemote(source, projectId) : undefined;
+  await gitOutput(undefined, ['-c', 'protocol.file.allow=always', 'clone', '--bare', '--no-hardlinks', '--', source, path], 2 * 1024 * 1024, 180000, extraEnv ? { extraEnv } : undefined);
   await git(path, 'config', 'user.name', 'Orchestra');
   await git(path, 'config', 'user.email', 'orchestra@localhost');
   const current = base || await git(path, 'branch', '--show-current').catch(() => '') || 'main';
@@ -704,7 +706,8 @@ export async function updateRepositorySource(repo: Row, sourceInput: string, aut
   if (latest.self) throw httpError(400, 'Cannot change source of Orchestra self-repository');
   if (!latest.path || !existsSync(latest.path)) throw Error('Repository checkout not initialized');
   try {
-   await gitOutput(tmpdir(), ['-c', 'protocol.file.allow=always', 'ls-remote', '--heads', '--', nextSource], 2 * 1024 * 1024, 30000);
+   const extraEnv = isRemote ? resolveGitExtraEnvForRemote(nextSource, latest.projectId) : undefined;
+   await gitOutput(tmpdir(), ['-c', 'protocol.file.allow=always', 'ls-remote', '--heads', '--', nextSource], 2 * 1024 * 1024, 30000, extraEnv ? { extraEnv } : undefined);
   } catch (err) {
    // A local Git process that exits normally with a failure indicates an invalid
    // or inaccessible source. Never expose its stderr, which may contain paths
@@ -722,7 +725,8 @@ export async function updateRepositorySource(repo: Row, sourceInput: string, aut
 
 export async function syncRepository(repo: Row) {
  return locked(repo.id, async () => {
-  await git(repo.path, 'fetch', '--no-tags', '--prune', 'origin', '+refs/heads/*:refs/remotes/source/*');
+  const extraEnv = repo.source ? resolveGitExtraEnvForRemote(repo.source, repo.projectId) : undefined;
+  await gitOutput(repo.path, ['fetch', '--no-tags', '--prune', 'origin', '+refs/heads/*:refs/remotes/source/*'], 2 * 1024 * 1024, 120000, extraEnv ? { extraEnv } : undefined);
   const refs = (await git(repo.path, 'for-each-ref', '--format=%(refname:strip=3) %(objectname)', '--end-of-options', 'refs/remotes/source')).split('\n').filter(Boolean);
   const diverged: string[] = [];
   for (const ref of refs) {

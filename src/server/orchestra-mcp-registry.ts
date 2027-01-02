@@ -6,7 +6,7 @@ const inspection = [
   'project_state', 'workspace_state', 'project_metrics', 'workspace_metrics', 'list_sessions', 'inspect_session',
   'repo_tree', 'repo_file', 'repo_search', 'repo_commits', 'project_knowledge', 'project_knowledge_history',
   'project_knowledge_revision', 'inspect_change', 'inspect_job', 'inspect_record', 'check_jobs',
-  'list_skills', 'use_skill', 'list_deployments', 'deployment_logs', 'get_project_setup'
+  'list_skills', 'use_skill', 'list_deployments', 'deployment_logs', 'get_project_setup', 'list_mcp_servers'
 ];
 const observer = new Set([...inspection, 'check_subagents', 'list_worker_models', 'list_files', 'read_file', 'read_memory', 'update_memory']);
 const triage = new Set(['steer_job', 'resume_job', 'resume_pipeline', 'refresh_change', 'save_project_knowledge',
@@ -18,7 +18,8 @@ export const orchestraToolNames = new Set([...observer, ...external, 'bash', 'wr
   'message_session', 'session_tree', 'wait_for_jobs', 'watch_jobs', 'plan_change', 'start_change_pipeline', 'start_job',
   'create_project', 'import_repo', 'update_repo_settings', 'external_deploy_action', 'create_external_deployment',
   'revise_external_deployment', 'request_admin_action', 'draft_pi_extension', 'self_status', 'sync_self_sources',
-  'prepare_release', 'verify_docker_tests', 'request_deploy_approval', 'request_rollback']);
+  'prepare_release', 'verify_docker_tests', 'request_deploy_approval', 'request_rollback',
+  'sync_mcp_server', 'update_mcp_server_policy']);
 
 export function projectTools<T extends { name: string }>(tools: T[], profile: CapabilityProfile = 'orchestrator', transport: 'workspace' | 'http' = 'workspace'): T[] {
   return tools.filter(({name}) => (transport !== 'http' || external.has(name)) &&

@@ -33,6 +33,7 @@ import {
   workspaceModelRuntime
 } from './providers.js';
 import { attachAgyBridge, createAgyToolBridge, type AgyToolSpec, type AgyTurnBridge } from './agy-bridge.js';
+import { connectMcpServers, selectRuntimeMcpServers, type ActiveMcpSession } from './mcp.js';
 import {
   access,
   resolveScope,
@@ -373,6 +374,7 @@ async function runTurn(turn: Row, state: ActiveTurnState) {
     mapping: Awaited<ReturnType<typeof resolveScope>>,
     container: string | undefined,
     agyBridge: AgyTurnBridge | undefined,
+    mcpSession: ActiveMcpSession | undefined,
     watch: ReturnType<typeof setInterval> | undefined,
     onWatchChange: ((ev: any) => void) | undefined,
     leased = false,
@@ -490,34 +492,37 @@ async function runTurn(turn: Row, state: ActiveTurnState) {
       includeSkillsInlineMaxChars: 0
     });
     const resourcesBlock = [promptSection, skillSection].filter(Boolean).join('\n\n');
-    const { systemPrompt } = renderWorkspacePrompt({
-      agentName: s.agentName,
-      effectiveIdentity,
-      projectId: s.projectId,
-      projectName: projectOrVirtual?.name,
-      scopeId: s.scopeId,
-      repoId: mapping?.repo?.id,
-      repoNames: projectRepos.map((r) => `${r.name} (${r.id}, base=${r.base})`),
-      mode: s.mode,
-      permissionMode: s.permissionMode || 'manual',
-      allowEdits: Boolean(turn.allowEdits),
-      allowCommands: Boolean(turn.allowCommands),
-      parentSessionId: s.parentSessionId,
-      changeId: s.changeId,
-      conversationScope: s.conversationScope,
-      hasSelfRepo: projectRepos.some((r) => r.self),
-      isAdmin: !s.automationId && admin(currentUser),
-      isGlobal,
-      memoryBlock,
-      resourcesBlock
-    });
-
     const automation = s.automationId && get('workflows',s.automationId);
-    const prompt = !s.automationId ? systemPrompt : systemPrompt + '\n\n## Observer automation\n' +
-      'This is a persistent Observer conversation. Only inspection, findings and your own agent memory are available. ' +
-      'Never merge, deploy or change settings. Discuss proposals, verify outcomes and remember persistent instructions. ' +
-      'Current tier: ' + (automation?.enabled ? automation.autonomyTier : 'propose') + '. ' +
-      'Safe tiers can apply inactive skills and knowledge appends via propose_finding. Only auto_changes may also prepare high-confidence, evidenced changes.';
+    const buildTurnPrompt = (externalMcpServers?: ActiveMcpSession['connectedServers']) => {
+      const { systemPrompt } = renderWorkspacePrompt({
+        agentName: s.agentName,
+        effectiveIdentity,
+        projectId: s.projectId,
+        projectName: projectOrVirtual?.name,
+        scopeId: s.scopeId,
+        repoId: mapping?.repo?.id,
+        repoNames: projectRepos.map((r) => `${r.name} (${r.id}, base=${r.base})`),
+        mode: s.mode,
+        permissionMode: s.permissionMode || 'manual',
+        allowEdits: Boolean(turn.allowEdits),
+        allowCommands: Boolean(turn.allowCommands),
+        parentSessionId: s.parentSessionId,
+        changeId: s.changeId,
+        conversationScope: s.conversationScope,
+        hasSelfRepo: projectRepos.some((r) => r.self),
+        isAdmin: !s.automationId && admin(currentUser),
+        isGlobal,
+        memoryBlock,
+        resourcesBlock,
+        ...(externalMcpServers?.length ? { externalMcpServers } : {})
+      });
+      return !s.automationId ? systemPrompt : systemPrompt + '\n\n## Observer automation\n' +
+        'This is a persistent Observer conversation. Only inspection, findings and your own agent memory are available. ' +
+        'Never merge, deploy or change settings. Discuss proposals, verify outcomes and remember persistent instructions. ' +
+        'Current tier: ' + (automation?.enabled ? automation.autonomyTier : 'propose') + '. ' +
+        'Safe tiers can apply inactive skills and knowledge appends via propose_finding. Only auto_changes may also prepare high-confidence, evidenced changes.';
+    };
+    let prompt = buildTurnPrompt();
     const capabilityProfile = workspaceProfile(s);
     if (s.automationId && (c.provider === 'agy' || (model as any).api === 'agy-runner'))
       throw Error('Observer automations require a network model');
@@ -580,6 +585,52 @@ async function runTurn(turn: Row, state: ActiveTurnState) {
     const extToolList = loadAdminExtensions
       ? loader.getExtensions().extensions.flatMap((e) => [...e.tools.values()])
       : [];
+    const customAgent = s.agentId && s.agentId !== 'orchestra' ? get('agents', s.agentId) : undefined;
+    const selectedMcpServers = selectRuntimeMcpServers(all('mcpServers'), {
+      projectId: s.projectId,
+      target: 'chat',
+      capabilityProfile,
+      ids: customAgent?.mcpServers,
+      isAutomation: Boolean(s.automationId)
+    });
+    if (selectedMcpServers.length > 0) {
+      mcpSession = await connectMcpServers(
+        selectedMcpServers,
+        (server) => {
+          const live = guard(turn);
+          if (live.session.agentId !== s.agentId || workspaceProfile(live.session) !== capabilityProfile) {
+            throw Error('Agent profile changed; start a new turn');
+          }
+          if (s.agentId && s.agentId !== 'orchestra') {
+            const liveAgent = get('agents', s.agentId);
+            if (
+              !liveAgent ||
+              (liveAgent.projectId && liveAgent.projectId !== s.projectId) ||
+              (liveAgent.mcpServers !== undefined && !liveAgent.mcpServers.includes(server.id))
+            ) {
+              throw Error('Agent MCP server access changed; start a new turn');
+            }
+          }
+          const current = get('mcpServers', server.id);
+          const targets = Array.isArray(current?.targets) && current.targets.length ? current.targets : ['chat', 'jobs'];
+          if (
+            !current?.enabled ||
+            current.updated !== server.updated ||
+            (current.projectId && current.projectId !== s.projectId) ||
+            (!current.projectId && Array.isArray(current.excludedProjectIds) && current.excludedProjectIds.includes(s.projectId)) ||
+            !targets.includes('chat')
+          ) {
+            throw Error('MCP server configuration changed or was disabled');
+          }
+        },
+        [...tools.map((t) => t.name), ...extToolList.map((rt) => rt.definition.name)]
+      );
+      if (mcpSession.connectedServers.length > 0) {
+        prompt = buildTurnPrompt(mcpSession.connectedServers);
+        loader.getSystemPrompt = () => prompt;
+      }
+    }
+    const mcpTools = mcpSession?.tools ?? [];
     const requestedThinking = validateThinkingLevel(turn.thinkingLevel) ?? validateThinkingLevel(s.thinkingLevel) ?? 'off';
     ({ session } = await createAgentSession({
       cwd: dir,
@@ -588,8 +639,8 @@ async function runTurn(turn: Row, state: ActiveTurnState) {
       model,
       ...(model.reasoning ? { thinkingLevel: requestedThinking } : {}),
       resourceLoader: loader,
-      tools: [...tools.map((t) => t.name), ...extToolList.map((rt) => rt.definition.name)],
-      customTools: tools,
+      tools: [...tools.map((t) => t.name), ...extToolList.map((rt) => rt.definition.name), ...mcpTools.map((t) => t.name)],
+      customTools: [...tools, ...mcpTools],
       sessionManager: manager,
       settingsManager: SettingsManager.inMemory({ retry: { enabled: false } })
     }));
@@ -634,11 +685,13 @@ async function runTurn(turn: Row, state: ActiveTurnState) {
       const bridgeTools: AgyToolSpec[] = [...tools, ...extBridgeTools];
       agyBridge = await createAgyToolBridge({
         tools: bridgeTools,
+        externalTools: mcpTools,
         capabilityProfile,
         systemPrompt: prompt,
         toolGuidance: renderWorkspaceAgyGuidance({
           isSubagent: Boolean(s.parentSessionId),
-          toolNames: bridgeTools.map((t) => t.name),
+          toolNames: [...bridgeTools.map((t) => t.name), ...mcpTools.map((t) => t.name)],
+          externalMcpServers: mcpSession?.connectedServers,
           allowEdits: Boolean(turn.allowEdits),
           allowCommands: Boolean(turn.allowCommands),
           mode: s.mode,
@@ -739,6 +792,8 @@ async function runTurn(turn: Row, state: ActiveTurnState) {
     guard(turn);
     await agyBridge?.close().catch(() => {});
     agyBridge = undefined;
+    await mcpSession?.close().catch(() => {});
+    mcpSession = undefined;
     if (signal.aborted) throw Error('Execution cancelled');
     const last = session.messages.filter((m: any) => m.role === 'assistant').at(-1);
     if (['error', 'aborted'].includes(last?.stopReason)) throw Error(last.errorMessage || 'Model turn failed');
@@ -775,6 +830,7 @@ async function runTurn(turn: Row, state: ActiveTurnState) {
     if (onWatchChange) eventBus.off('change', onWatchChange);
     if (watch) clearInterval(watch);
     await agyBridge?.close().catch(() => {});
+    await mcpSession?.close().catch(() => {});
     session?.dispose();
     // Leave pending on a pre-prompt failure/crash; a later turn deduplicates persisted IDs.
     if (manager?.getSessionFile() && get('workspaceSessions', turn.sessionId)) {

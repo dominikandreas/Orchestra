@@ -4,7 +4,10 @@ import { Type } from 'typebox';
 import { z } from 'zod';
 import { isAbsolute, join, resolve } from 'node:path';
 import { readFile } from 'node:fs/promises';
-import { all, get, put, audit, dataDir, hash, waitForStoreCondition, type Row } from './store.js';
+import { capabilityProfiles } from '../shared/capability-profile.js';
+import { MCP_RUNTIME_TARGETS } from '../shared/mcp-catalog.js';
+import { all, get, put, audit, dataDir, hash, redact, waitForStoreCondition, type Row } from './store.js';
+import { syncMcpServerTools } from './mcp.js';
 import { summarizeRelease, summarizeAdminAction } from './protocol.js';
 import { revision } from './git.js';
 import { prepareDeployment, prepareMainRelease, selfStatus } from './self.js';
@@ -16,6 +19,21 @@ import { externalAccess } from './external.js';
 import { createExternalDeployment, reviseExternalDeployment } from './external-onboarding.js';
 import { formatActionOutcome, type ProjectToolRuntime } from './workspace-project-tool-helpers.js';
 import { zodToTypeBox } from '../shared/tool-schema.js';
+
+export const syncMcpServerSchema = z.object({
+  serverId: z.string().trim().min(1)
+});
+
+export const updateMcpServerPolicySchema = z.object({
+  serverId: z.string().trim().min(1),
+  enabled: z.boolean().optional(),
+  targets: z.array(z.enum(MCP_RUNTIME_TARGETS)).min(1).optional(),
+  minProfile: z.enum(capabilityProfiles).optional(),
+  toolPrefix: z.string().trim().max(40).optional(),
+  disabledTools: z.array(z.string().trim().min(1)).optional(),
+  excludedProjectIds: z.array(z.string().trim().min(1)).optional(),
+  overridesGlobal: z.boolean().optional()
+});
 
 export const updateRepoSettingsSchema = repoSettingsSchema.extend({
   repoId: z.string().optional()
@@ -89,6 +107,76 @@ export function createProjectAdminTools(rt: ProjectToolRuntime) {
         const input = proposeProjectSetupSchema.parse(raw);
         return proposeProjectSetup(setupProject(input.projectId), input, { actorUserId: user.id, sessionId: session.id, turnId: turn.id });
       }),
+    wrapTool(
+      'sync_mcp_server',
+      'Refresh tool list and health probe for an MCP server in scope (admin only). Never exposes server credentials or launch configuration.',
+      zodToTypeBox(syncMcpServerSchema),
+      async (raw) => {
+        const user = requireAdminActor('syncing MCP servers');
+        const input = syncMcpServerSchema.parse(raw || {});
+        const s = get('mcpServers', input.serverId);
+        if (!s) throw Error('MCP server not found');
+        if (!isGlobal && s.projectId && s.projectId !== session.projectId) {
+          throw Error('MCP server belongs to another project');
+        }
+        const tools = await syncMcpServerTools(s);
+        audit(user.id, 'mcp_server.sync', s.id);
+        const refreshed = get('mcpServers', s.id);
+        return {
+          ok: true,
+          serverId: s.id,
+          name: s.name,
+          toolCount: tools.length,
+          tools: tools.map((t) => ({ name: t.name, description: t.description || '' })),
+          ...(refreshed?.lastTest ? { lastTest: redact(refreshed.lastTest) } : {})
+        };
+      }
+    ),
+    wrapTool(
+      'update_mcp_server_policy',
+      'Update governance policy fields (enabled, targets, minProfile, toolPrefix, disabledTools, excludedProjectIds, overridesGlobal) of an MCP server (admin only). Cannot modify command, args, cwd, url, or env.',
+      zodToTypeBox(updateMcpServerPolicySchema),
+      (raw) => {
+        const user = requireAdminActor('updating MCP server policy');
+        const input = updateMcpServerPolicySchema.parse(raw || {});
+        const s = get('mcpServers', input.serverId);
+        if (!s) throw Error('MCP server not found');
+        if (!isGlobal && s.projectId && s.projectId !== session.projectId) {
+          throw Error('MCP server belongs to another project');
+        }
+        if (!isGlobal && !s.projectId && rt.projectBound) {
+          throw Error('Project-bound sessions cannot modify global MCP servers');
+        }
+        const patch: Record<string, any> = { id: s.id };
+        if (input.enabled !== undefined) patch.enabled = input.enabled;
+        if (input.targets !== undefined) patch.targets = input.targets;
+        if (input.minProfile !== undefined) patch.minProfile = input.minProfile;
+        if (input.toolPrefix !== undefined) patch.toolPrefix = input.toolPrefix === '' ? undefined : input.toolPrefix;
+        if (input.disabledTools !== undefined) patch.disabledTools = input.disabledTools;
+        if (input.excludedProjectIds !== undefined) patch.excludedProjectIds = input.excludedProjectIds;
+        if (input.overridesGlobal !== undefined) patch.overridesGlobal = input.overridesGlobal;
+        const updated = put('mcpServers', patch);
+        audit(user.id, 'mcp_server.policy_update', s.id);
+        return {
+          ok: true,
+          server: {
+            id: updated.id,
+            name: updated.name,
+            description: updated.description || '',
+            type: updated.type,
+            enabled: Boolean(updated.enabled),
+            projectId: updated.projectId,
+            excludedProjectIds: updated.excludedProjectIds || [],
+            overridesGlobal: Boolean(updated.overridesGlobal),
+            presetId: updated.presetId,
+            targets: updated.targets || ['chat', 'jobs'],
+            minProfile: updated.minProfile || 'orchestrator',
+            toolPrefix: updated.toolPrefix || '',
+            disabledTools: updated.disabledTools || []
+          }
+        };
+      }
+    ),
     wrapTool(
       'create_project',
       'Create a project with initialized knowledge (admin only). Returns the project including its id.',

@@ -17,12 +17,16 @@ export function cleanGitEnvironment() {
 
 export type GitSpawnOptions = {
  literalPathspecs?: boolean;
+ extraEnv?: Record<string, string>;
 };
 
 function gitEnvironment(options?: GitSpawnOptions): NodeJS.ProcessEnv {
  const env: NodeJS.ProcessEnv = cleanGitEnvironment();
  if (options?.literalPathspecs !== false) {
   env.GIT_LITERAL_PATHSPECS = '1';
+ }
+ if (options?.extraEnv) {
+  Object.assign(env, options.extraEnv);
  }
  return env;
 }

@@ -42,8 +42,24 @@ function buildSecretsCache(): { secrets: string[]; patterns: string[] } {
  for (const s of all('mcpServers')) {
   const env = s.env;
   if (!env || typeof env !== 'object' || Array.isArray(env)) continue;
-  for (const val of Object.values(env)) {
-   if (typeof val === 'string' && val.length > 7) raw.push(val);
+  for (const [key, val] of Object.entries(env)) {
+   if (typeof val !== 'string') continue;
+   if (val.length > 7) raw.push(val);
+   const trimmed = val.trim();
+   const authMatch = /^(?:Bearer|token|Basic)\s+(\S+)$/i.exec(trimmed);
+   let bare: string | undefined;
+   if (authMatch && authMatch[1].length > 7) {
+    raw.push(authMatch[1]);
+    if (!/^Basic\s+/i.test(trimmed)) bare = authMatch[1];
+   }
+   const upperKey = key.toUpperCase();
+   if (!bare && (upperKey === 'GITHUB_PERSONAL_ACCESS_TOKEN' || upperKey === 'GITHUB_TOKEN') && trimmed.length > 7) {
+    bare = trimmed;
+   }
+   if (bare && bare.length > 7) {
+    raw.push(Buffer.from('x-access-token:' + bare, 'utf8').toString('base64'));
+    raw.push(Buffer.from(':' + bare, 'utf8').toString('base64'));
+   }
   }
  }
  const secrets = [...new Set(raw)].sort((a, b) => b.length - a.length);

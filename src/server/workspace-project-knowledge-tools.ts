@@ -1,6 +1,7 @@
 import { Type } from 'typebox';
 import { z } from 'zod';
-import { all, get, put, admin, audit, GLOBAL_WORKSPACE_PROJECT_ID } from './store.js';
+import { all, get, put, admin, audit, redact, GLOBAL_WORKSPACE_PROJECT_ID } from './store.js';
+import { MCP_PRESET_CATALOG, inspectGitHubMcpServer } from '../shared/mcp-catalog.js';
 import { summarizeResource } from './protocol.js';
 import {
   compactProjectState,
@@ -32,6 +33,11 @@ export const createSkillSchema = z.object({
 export const projectKnowledgeRevisionSchema = z.object({
   projectId: z.string().optional(),
   revision: z.string().regex(/^[a-f0-9]{40,64}$/)
+});
+
+export const listMcpServersSchema = z.object({
+  includePresets: z.boolean().optional(),
+  projectId: z.string().optional()
 });
 
 export function createProjectKnowledgeTools(rt: ProjectToolRuntime) {
@@ -335,6 +341,61 @@ export function createProjectKnowledgeTools(rt: ProjectToolRuntime) {
           ok: true,
           skill: summarizeResource(updated),
           message: `Skill "${skill.name}" deactivated.`
+        };
+      }
+    ),
+    wrapTool(
+      'list_mcp_servers',
+      'List configured external MCP servers visible in this workspace scope with sanitized metadata, tool availability, GitHub MCP status, and optional built-in preset catalog. Never exposes secrets, commands, args, cwd, or URLs.',
+      zodToTypeBox(listMcpServersSchema),
+      (raw) => {
+        const { user } = guardFn();
+        const input = listMcpServersSchema.parse(raw || {});
+        if (!isGlobal && input.projectId && input.projectId !== session.projectId) {
+          throw Error('Project resource access denied');
+        }
+        const filterProjectId = isGlobal
+          ? (input.projectId && input.projectId !== GLOBAL_WORKSPACE_PROJECT_ID ? input.projectId : undefined)
+          : session.projectId;
+        const visible = all('mcpServers').filter((s) => {
+          if (isGlobal && !filterProjectId) {
+            return admin(user);
+          }
+          if (!s.projectId) return true;
+          return s.projectId === filterProjectId;
+        });
+        const servers = visible.map((s) => {
+          const disabledSet = new Set<string>(Array.isArray(s.disabledTools) ? s.disabledTools.map(String) : []);
+          const tools = (Array.isArray(s.tools) ? s.tools : []).map((t: any) => ({
+            name: String(t?.name || ''),
+            description: String(t?.description || ''),
+            enabled: !disabledSet.has(String(t?.name || ''))
+          }));
+          return {
+            id: s.id,
+            name: s.name,
+            description: s.description || '',
+            type: s.type,
+            enabled: Boolean(s.enabled),
+            scope: s.projectId ? 'project' : 'global',
+            ...(s.projectId ? { projectId: s.projectId } : {}),
+            excludedProjectIds: Array.isArray(s.excludedProjectIds) ? s.excludedProjectIds : [],
+            overridesGlobal: Boolean(s.overridesGlobal),
+            ...(s.presetId ? { presetId: s.presetId } : {}),
+            targets: Array.isArray(s.targets) && s.targets.length ? s.targets : ['chat', 'jobs'],
+            minProfile: s.minProfile || 'orchestrator',
+            toolPrefix: s.toolPrefix || '',
+            disabledTools: Array.isArray(s.disabledTools) ? s.disabledTools : [],
+            tools,
+            lastSynced: s.lastSynced,
+            ...(s.lastTest ? { lastTest: redact(s.lastTest) } : {}),
+            error: s.error ? String(redact(s.error)) : null,
+            github: inspectGitHubMcpServer(s)
+          };
+        });
+        return {
+          servers,
+          ...(input.includePresets ? { presets: MCP_PRESET_CATALOG } : {})
         };
       }
     )

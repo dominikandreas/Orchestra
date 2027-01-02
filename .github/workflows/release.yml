@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Optional custom SemVer tag (e.g. v0.1.5)'
+        description: 'Optional custom release tag (e.g. v2027.1.5)'
         required: false
         type: string
 

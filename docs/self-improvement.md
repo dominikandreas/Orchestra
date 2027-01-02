@@ -81,7 +81,7 @@ Orchestra publishes prebuilt releases automatically via `.github/workflows/relea
 
 ### Release pipeline
 - Runs `bun install --frozen-lockfile`, `bun run lint`, `bun run test`, and `bun run build` on `ubuntu-latest` with Bun `>= 1.4.5`.
-- Computes the next SemVer patch tag (`v<major>.<minor>.<patch>`) from existing Git tags using `scripts/release/next-tag.mjs` without committing back to `main`.
+- Computes the next SemVer-compatible Calendar Versioning (CalVer) tag (`vYYYY.M.N`: UTC year, unpadded UTC month, monthly counter starting at `1`) from existing Git tags using `scripts/release/next-tag.mjs` without committing back to `main`.
 - Packages `orchestra-<tag>.tar.gz`, `SHA256SUMS`, and `release-manifest.json` via `scripts/release/build-release.mjs` and attaches them to a GitHub Release with auto-generated notes.
 
 ### Remote update checking & admin-approved staging

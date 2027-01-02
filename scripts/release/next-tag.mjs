@@ -1,45 +1,52 @@
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { appendFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const TAG_REGEX = /^v(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?$/;
-const PATCH_TAG_REGEX = /^v(\d+)\.(\d+)\.(\d+)$/;
+const RELEASE_TAG_REGEX = /^v(\d+)\.(\d+)\.(\d+)$/;
 
-export function parseMajorMinor(version) {
-  const match = String(version || '').trim().match(/^(\d+)\.(\d+)\./);
-  if (!match) throw new Error(`Invalid package.json version: ${version}`);
-  return { major: Number(match[1]), minor: Number(match[2]) };
+export function getCalVerPrefix(date = new Date()) {
+  const resolved = date instanceof Date ? date : new Date(date);
+  if (Number.isNaN(resolved.getTime())) {
+    throw new Error(`Invalid release date: ${date}`);
+  }
+  return {
+    year: resolved.getUTCFullYear(),
+    month: resolved.getUTCMonth() + 1
+  };
 }
 
 export function validateTag(tag) {
   const trimmed = String(tag || '').trim();
   if (!TAG_REGEX.test(trimmed)) {
-    throw new Error(`Invalid release tag "${trimmed}". Expected SemVer with "v" prefix (e.g. v0.1.1).`);
+    throw new Error(
+      `Invalid release tag "${trimmed}". Expected CalVer/SemVer with "v" prefix (e.g. v2027.1.1).`
+    );
   }
   return trimmed;
 }
 
-export function computeNextTag({ tags = [], packageVersion, customTag } = {}) {
+export function computeNextTag({ tags = [], date = new Date(), customTag, packageVersion: _packageVersion } = {}) {
   const trimmedCustom = typeof customTag === 'string' ? customTag.trim() : '';
   if (trimmedCustom) {
     const tag = validateTag(trimmedCustom);
     return { tag, version: tag.slice(1) };
   }
-  const { major, minor } = parseMajorMinor(packageVersion);
-  let maxPatch = 0;
+  const { year, month } = getCalVerPrefix(date);
+  let maxN = 0;
   for (const raw of tags) {
-    const match = String(raw || '').trim().match(PATCH_TAG_REGEX);
+    const match = String(raw || '').trim().match(RELEASE_TAG_REGEX);
     if (!match) continue;
-    const tagMajor = Number(match[1]);
-    const tagMinor = Number(match[2]);
-    const tagPatch = Number(match[3]);
-    if (tagMajor === major && tagMinor === minor && tagPatch > maxPatch) {
-      maxPatch = tagPatch;
+    const tagYear = Number(match[1]);
+    const tagMonth = Number(match[2]);
+    const tagCounter = Number(match[3]);
+    if (tagYear === year && tagMonth === month && tagCounter > maxN) {
+      maxN = tagCounter;
     }
   }
-  const nextPatch = maxPatch + 1;
-  const version = `${major}.${minor}.${nextPatch}`;
+  const nextCounter = maxN + 1;
+  const version = `${year}.${month}.${nextCounter}`;
   return { tag: `v${version}`, version };
 }
 
@@ -49,23 +56,24 @@ function runCli() {
   let customTag = process.env.CUSTOM_TAG || '';
   let githubOutput = false;
   let explicitTags;
+  let date;
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === '--root' && args[i + 1]) rootDir = resolve(args[++i]);
     else if (arg === '--custom-tag' && args[i + 1]) customTag = args[++i];
     else if (arg === '--tags' && args[i + 1]) explicitTags = args[++i].split(',').filter(Boolean);
+    else if (arg === '--date' && args[i + 1]) date = args[++i];
     else if (arg === '--github-output') githubOutput = true;
   }
 
-  const pkg = JSON.parse(readFileSync(join(rootDir, 'package.json'), 'utf8'));
   let tags = explicitTags;
   if (!tags) {
     const out = execFileSync('git', ['-C', rootDir, 'tag', '--list'], { encoding: 'utf8' });
     tags = out.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   }
 
-  const result = computeNextTag({ tags, packageVersion: pkg.version, customTag });
+  const result = computeNextTag({ tags, date, customTag });
   if (githubOutput && process.env.GITHUB_OUTPUT) {
     appendFileSync(process.env.GITHUB_OUTPUT, `tag=${result.tag}\nversion=${result.version}\n`, 'utf8');
   }

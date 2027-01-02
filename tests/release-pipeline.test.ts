@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createTempRoot, cleanupTempRoot } from './helpers/temp-dir.js';
-import { computeNextTag, parseMajorMinor, validateTag } from '../scripts/release/next-tag.mjs';
+import { computeNextTag, getCalVerPrefix, validateTag } from '../scripts/release/next-tag.mjs';
 import { buildRelease, sha256File } from '../scripts/release/build-release.mjs';
 
 const { root } = await createTempRoot('orchestra-release-pipeline-');
@@ -38,33 +38,69 @@ test('GitHub Actions release workflow defines required triggers, concurrency, ch
   assert.match(yml, /--prerelease/);
 });
 
-test('next-tag computes patch increments cleanly and ignores unrelated tags', () => {
-  assert.deepEqual(parseMajorMinor('0.1.0'), { major: 0, minor: 1 });
+test('next-tag computes UTC CalVer increments cleanly and ignores unrelated tags', () => {
+  const jan2027 = new Date('2027-01-15T12:00:00Z');
+  const feb2027 = new Date('2027-02-01T00:00:00Z');
 
-  assert.deepEqual(computeNextTag({ tags: [], packageVersion: '0.1.0' }), {
-    tag: 'v0.1.1',
-    version: '0.1.1'
+  assert.deepEqual(getCalVerPrefix(jan2027), { year: 2027, month: 1 });
+  assert.deepEqual(getCalVerPrefix(feb2027), { year: 2027, month: 2 });
+
+  // First release in a month
+  assert.deepEqual(computeNextTag({ tags: [], date: jan2027 }), {
+    tag: 'v2027.1.1',
+    version: '2027.1.1'
   });
 
+  // Numeric increment past 9 -> 10, ignoring legacy, unrelated, prerelease, and other months/years
   assert.deepEqual(
     computeNextTag({
-      tags: ['v0.1.1', 'v0.1.9', 'v0.1.10', 'v0.2.5', 'v1.0.0', 'nightly-build'],
+      tags: [
+        'v0.1.1',
+        'v0.1.10',
+        'v2026.12.9',
+        'v2027.1.1',
+        'v2027.1.2',
+        'v2027.1.9',
+        'v2027.1.15-rc.1',
+        'v2027.2.5',
+        'nightly-build'
+      ],
+      date: jan2027,
       packageVersion: '0.1.0'
     }),
-    { tag: 'v0.1.11', version: '0.1.11' }
+    { tag: 'v2027.1.10', version: '2027.1.10' }
   );
 
+  // Continues incrementing numerically past 10 -> 11
   assert.deepEqual(
     computeNextTag({
-      tags: ['v0.1.10'],
-      packageVersion: '0.1.0',
-      customTag: 'v0.2.0-rc.1'
+      tags: ['v2027.1.9', 'v2027.1.10'],
+      date: jan2027
     }),
-    { tag: 'v0.2.0-rc.1', version: '0.2.0-rc.1' }
+    { tag: 'v2027.1.11', version: '2027.1.11' }
   );
 
-  assert.throws(() => validateTag('0.1.1'), /Invalid release tag/);
-  assert.throws(() => validateTag('v0.1.1; rm -rf /'), /Invalid release tag/);
+  // Month rollover resets counter back to 1
+  assert.deepEqual(
+    computeNextTag({
+      tags: ['v2027.1.10'],
+      date: feb2027
+    }),
+    { tag: 'v2027.2.1', version: '2027.2.1' }
+  );
+
+  // Custom tag override
+  assert.deepEqual(
+    computeNextTag({
+      tags: ['v2027.1.10'],
+      date: jan2027,
+      customTag: 'v2027.1.5-rc.1'
+    }),
+    { tag: 'v2027.1.5-rc.1', version: '2027.1.5-rc.1' }
+  );
+
+  assert.throws(() => validateTag('2027.1.1'), /Invalid release tag/);
+  assert.throws(() => validateTag('v2027.1.1; rm -rf /'), /Invalid release tag/);
 });
 
 test('build-release packages expected files, metadata, SHA256SUMS, and release-manifest.json', async () => {

@@ -172,13 +172,32 @@ export interface ApiApproval extends ApiRow {
 
 export interface ApiMcpServer extends ApiRow {
   name?: string;
+  description?: string;
+  type?: 'stdio' | 'sse';
   projectId?: string;
+  excludedProjectIds?: string[];
+  overridesGlobal?: boolean;
+  presetId?: string;
+  targets?: import('./mcp-catalog.js').McpRuntimeTarget[];
+  minProfile?: import('./capability-profile.js').CapabilityProfile;
+  toolPrefix?: string;
+  disabledTools?: string[];
   repoId?: string;
   authorId?: string;
   command?: string;
   args?: string[];
   url?: string;
   enabled?: boolean;
+  lastSynced?: string;
+  lastTest?: {
+    ok: boolean;
+    latencyMs: number;
+    testedAt: string;
+    toolCount: number;
+    githubIdentity?: Record<string, unknown>;
+    error?: string;
+  };
+  error?: string | null;
   [key: string]: unknown;
 }
 

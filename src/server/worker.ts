@@ -19,7 +19,7 @@ import { workerCall } from './owner-client.js';
 // store writes are read-only-blocked there; the owner validates job scope.
 const workerJobId = process.env.ORCHESTRA_JOB_ID || '';
 const workerUsesOwnerIpc = Boolean(workerJobId && process.env.ORCHESTRA_JOB_TOKEN && process.env.ORCHESTRA_OWNER_SOCKET);
-import { connectMcpServers,selectMcpServers,type ActiveMcpSession } from './mcp.js';
+import { connectMcpServers,selectRuntimeMcpServers,type ActiveMcpSession } from './mcp.js';
 import { PIPELINE_DECISIONS,adaptiveStagePrompt } from './pipeline-stages.js';
 import { formatPromptsAndSkills } from './agent-context.js';
 import { WorkerClassifiedError, extractProviderErrorMetadata, isNonProviderError, markNonProviderError, type WorkerFailureDetail } from './fallback-error-classifier.js';
@@ -130,11 +130,12 @@ try {
  const enableHostTerminal=job.kind==='system'||agent?.kind==='system'||agentTools.includes('host_terminal');
  if(enableHostTerminal){const author=get('users',job.authorId);if(!author||author.disabled||!admin(author))throw classified('auth','System jobs require an active administrator');}
  const activeMcpServerIds:string[]|undefined=job.mcpServers||agent?.mcpServers;
- const selectedMcpServers=job.deploymentId?[]:selectMcpServers(all('mcpServers'),repo.projectId,activeMcpServerIds);
+ const selectedMcpServers=job.deploymentId?[]:selectRuntimeMcpServers(all('mcpServers'),{projectId:repo.projectId,target:'jobs',ids:activeMcpServerIds});
  mcpSession=await connectMcpServers(selectedMcpServers,server=>{
   checkRuntimeAccess();
   const current=get('mcpServers',server.id);
-  if(!current?.enabled||current.updated!==server.updated||(current.projectId&&current.projectId!==repo.projectId))throw classified('mcp','MCP configuration changed or was disabled; start a new task');
+  const targets=Array.isArray(current?.targets)&&current.targets.length?current.targets:['chat','jobs'];
+  if(!current?.enabled||current.updated!==server.updated||(current.projectId&&current.projectId!==repo.projectId)||(!current.projectId&&Array.isArray(current.excludedProjectIds)&&current.excludedProjectIds.includes(repo.projectId))||!targets.includes('jobs'))throw classified('mcp','MCP configuration changed or was disabled; start a new task');
  }).catch(err=>{if(err instanceof WorkerClassifiedError)throw err;throw classified('mcp',String(err));});
 
  const systemModeText=enableHostTerminal?'\nYou are operating in system mode. You have access to the host_terminal tool to propose bash terminal commands on the host machine. Every host command is paused and requires administrator approval in Orchestra before execution.':'';

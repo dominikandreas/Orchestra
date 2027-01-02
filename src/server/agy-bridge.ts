@@ -1,4 +1,4 @@
-import { projectTools } from './orchestra-mcp-registry.js';
+import { orchestraToolNames, projectTools } from './orchestra-mcp-registry.js';
 import type { CapabilityProfile } from '../shared/capability-profile.js';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -18,6 +18,7 @@ export interface AgyToolSpec {
 
 export interface AgyTurnBridgeOptions {
   tools: AgyToolSpec[];
+  externalTools?: AgyToolSpec[];
   capabilityProfile?: CapabilityProfile;
   systemPrompt?: string;
   toolGuidance?: string;
@@ -330,6 +331,13 @@ export async function createAgyToolBridge(options: AgyTurnBridgeOptions): Promis
   for (const t of projectTools(options.tools, options.capabilityProfile)) {
     if (t && t.name && typeof t.execute === 'function') {
       toolsByName.set(t.name, t);
+    }
+  }
+  if (Array.isArray(options.externalTools)) {
+    for (const t of options.externalTools) {
+      if (t && t.name && typeof t.execute === 'function' && !toolsByName.has(t.name) && !orchestraToolNames.has(t.name)) {
+        toolsByName.set(t.name, t);
+      }
     }
   }
 

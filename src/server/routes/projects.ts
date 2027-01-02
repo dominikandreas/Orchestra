@@ -6,7 +6,9 @@ import ts from 'typescript';
 import { z } from 'zod';
 import { createProjectRecord, createProjectSchema } from '../project-creation.js';
 import { deleteProjectCascade } from '../cleanup.js';
-import { safeMcpServer, syncMcpServerTools } from '../mcp.js';
+import { MCP_RUNTIME_TARGETS, inspectGitHubMcpServer } from '../../shared/mcp-catalog.js';
+import { probeMcpServer, safeMcpServer, syncMcpServerTools } from '../mcp.js';
+import { extractGitHubCredentialsFromServer, listGitHubRepositories, resolveScopedGitHubServer, verifyGitHubToken } from '../github-integration.js';
 import { ensureProjectKnowledge, projectKnowledge, projectMetadataHistory, readProjectMetadata, saveProjectKnowledge, updateProjectMetadata } from '../project-metadata.js';
 import { makeEtag, sendNotModifiedIfMatch } from '../protocol.js';
 import { admin, all, audit, canProject, dataDir, del, get, put } from '../store.js';
@@ -197,7 +199,14 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
         env: z.record(z.string(), z.string()).optional(),
         url: z.string().refine(isHttpUrl, 'Use an http:// or https:// URL').optional(),
         enabled: z.boolean().default(true),
-        projectId: optId
+        projectId: optId,
+        presetId: z.string().trim().max(64).optional(),
+        targets: z.array(z.enum(MCP_RUNTIME_TARGETS)).min(1).optional(),
+        minProfile: z.enum(capabilityProfiles).optional(),
+        toolPrefix: z.string().trim().max(40).optional(),
+        disabledTools: z.array(z.string().trim().min(1)).optional(),
+        excludedProjectIds: z.array(id).optional(),
+        overridesGlobal: z.boolean().optional()
       })
     );
     const projectId = b.projectId || undefined;
@@ -216,11 +225,73 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
       url: b.url,
       enabled: b.enabled,
       projectId,
+      ...(b.presetId ? { presetId: b.presetId } : {}),
+      ...(b.targets ? { targets: b.targets } : {}),
+      ...(b.minProfile ? { minProfile: b.minProfile } : {}),
+      ...(b.toolPrefix ? { toolPrefix: b.toolPrefix } : {}),
+      ...(b.disabledTools ? { disabledTools: b.disabledTools } : {}),
+      ...(b.excludedProjectIds ? { excludedProjectIds: b.excludedProjectIds } : {}),
+      ...(b.overridesGlobal !== undefined ? { overridesGlobal: b.overridesGlobal } : {}),
       authorId: ctx.user(req).id
     });
     audit(ctx.user(req).id, 'mcp_server.create', server.id);
     if (server.enabled) void syncMcpServerTools(server).catch(() => {});
     return server;
+  });
+
+  app.post('/api/mcp-servers/test', async (req) => {
+    ctx.needAdmin(req);
+    const b = ctx.body(
+      req,
+      z.object({
+        serverId: id.optional(),
+        name: z.string().trim().min(1).max(100).optional(),
+        type: z.enum(['stdio', 'sse']).optional(),
+        command: z.string().trim().nullable().optional(),
+        args: z.array(z.string()).or(z.string().transform((v) => v.split(/\s+/).filter(Boolean))).optional(),
+        cwd: z.string().nullable().optional(),
+        env: z.record(z.string(), z.string()).optional(),
+        envPatch: z.record(z.string(), z.string().nullable()).optional(),
+        url: z.string().refine((v) => v === '' || isHttpUrl(v), 'Use an http:// or https:// URL').nullable().optional(),
+        presetId: z.string().trim().max(64).nullable().optional(),
+        verifyGitHub: z.boolean().optional()
+      })
+    );
+    const existing = b.serverId ? get('mcpServers', b.serverId) : undefined;
+    if (b.serverId && !existing) throw httpError(404, 'MCP server not found');
+    if (existing?.projectId) ctx.entity(req, 'projects', existing.projectId, true);
+
+    const baseEnv: Record<string, string> = {
+      ...(existing?.env && typeof existing.env === 'object' ? existing.env : {}),
+      ...(b.env !== undefined ? b.env : {})
+    };
+    if (b.env !== undefined && !b.envPatch) {
+      for (const k of Object.keys(baseEnv)) {
+        if (!(k in b.env)) delete baseEnv[k];
+      }
+    }
+    if (b.envPatch) {
+      for (const [k, v] of Object.entries(b.envPatch)) {
+        if (v === null) delete baseEnv[k];
+        else baseEnv[k] = v;
+      }
+    }
+
+    const candidate: Record<string, any> = {
+      ...(existing || {}),
+      ...(b.name !== undefined ? { name: b.name } : {}),
+      ...(b.type !== undefined ? { type: b.type } : { type: existing?.type || 'stdio' }),
+      ...(b.command !== undefined ? { command: b.command || undefined } : {}),
+      ...(b.args !== undefined ? { args: b.args } : {}),
+      ...(b.cwd !== undefined ? { cwd: b.cwd || undefined } : {}),
+      ...(b.url !== undefined ? { url: b.url || undefined } : {}),
+      ...(b.presetId !== undefined ? { presetId: b.presetId || undefined } : {}),
+      env: baseEnv
+    };
+    if (candidate.type === 'sse' && !candidate.url) throw httpError(400, 'SSE MCP servers require an HTTP(S) URL');
+    if (candidate.type === 'stdio' && !candidate.command) throw httpError(400, 'Stdio MCP servers require a command');
+
+    return await probeMcpServer(candidate, { verifyGitHub: b.verifyGitHub !== false });
   });
 
   app.patch('/api/mcp-servers/:id', async (req: any) => {
@@ -239,9 +310,17 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
         args: z.array(z.string()).or(z.string().transform((v) => v.split(/\s+/).filter(Boolean))).optional(),
         cwd: z.string().nullable().optional(),
         env: z.record(z.string(), z.string()).optional(),
+        envPatch: z.record(z.string(), z.string().nullable()).optional(),
         url: z.string().refine((v) => v === '' || isHttpUrl(v), 'Use an http:// or https:// URL').nullable().optional(),
         enabled: z.boolean().optional(),
-        projectId: optId
+        projectId: optId,
+        presetId: z.string().trim().max(64).nullable().optional(),
+        targets: z.array(z.enum(MCP_RUNTIME_TARGETS)).min(1).optional(),
+        minProfile: z.enum(capabilityProfiles).optional(),
+        toolPrefix: z.string().trim().max(40).nullable().optional(),
+        disabledTools: z.array(z.string().trim().min(1)).optional(),
+        excludedProjectIds: z.array(id).optional(),
+        overridesGlobal: z.boolean().optional()
       })
     );
     if (b.projectId !== undefined) {
@@ -250,7 +329,18 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
     }
     const patch: Record<string, any> = { id: s.id };
     for (const [k, v] of Object.entries(b)) {
+      if (k === 'envPatch') continue;
       if (v !== undefined) patch[k] = v === null || (v === '' && k !== 'description') ? undefined : v;
+    }
+    if (b.envPatch) {
+      const mergedEnv: Record<string, string> = {
+        ...(b.env !== undefined ? b.env : (s.env && typeof s.env === 'object' ? s.env : {}))
+      };
+      for (const [k, v] of Object.entries(b.envPatch)) {
+        if (v === null) delete mergedEnv[k];
+        else mergedEnv[k] = v;
+      }
+      patch.env = mergedEnv;
     }
     const nextType = patch.type !== undefined ? patch.type : s.type;
     const nextCommand = 'command' in patch ? patch.command : s.command;
@@ -283,6 +373,61 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
     const tools = await syncMcpServerTools(s);
     audit(ctx.user(req).id, 'mcp_server.sync', s.id);
     return { ok: true, tools };
+  });
+
+  // GitHub Integration (backed by scoped GitHub MCP server)
+  app.get('/api/integrations/github/status', async (req: any) => {
+    ctx.needAdmin(req);
+    const q = (req.query || {}) as Record<string, string | undefined>;
+    const projectId = q.projectId?.trim() || undefined;
+    const mcpServerId = q.mcpServerId?.trim() || undefined;
+    if (projectId && projectId !== '__global__') ctx.entity(req, 'projects', projectId, true);
+    const server = resolveScopedGitHubServer(projectId, mcpServerId);
+    if (!server) return { configured: false };
+    const creds = extractGitHubCredentialsFromServer(server);
+    if (!creds) return { configured: false };
+    const inspection = inspectGitHubMcpServer(server);
+    const identity = await verifyGitHubToken(creds.token, creds.apiBaseUrl);
+    return {
+      configured: true,
+      serverId: server.id,
+      serverName: server.name,
+      scope: server.projectId ? 'project' : 'global',
+      projectId: server.projectId,
+      mode: inspection.mode,
+      readOnly: inspection.readOnly,
+      toolsets: inspection.toolsets,
+      gitHost: creds.gitHost,
+      identity
+    };
+  });
+
+  app.get('/api/integrations/github/repos', async (req: any) => {
+    ctx.needAdmin(req);
+    const q = (req.query || {}) as Record<string, string | undefined>;
+    const projectId = q.projectId?.trim() || undefined;
+    const mcpServerId = q.mcpServerId?.trim() || undefined;
+    if (projectId && projectId !== '__global__') ctx.entity(req, 'projects', projectId, true);
+    const server = resolveScopedGitHubServer(projectId, mcpServerId);
+    if (!server) throw httpError(400, 'No enabled GitHub MCP server configured for this scope');
+    const creds = extractGitHubCredentialsFromServer(server);
+    if (!creds) throw httpError(400, 'GitHub MCP server is missing credentials');
+    const query = q.query ?? q.q ?? undefined;
+    const page = q.page ? Number(q.page) : undefined;
+    const perPage = q.perPage ? Number(q.perPage) : undefined;
+    const repos = await listGitHubRepositories({
+      token: creds.token,
+      apiBaseUrl: creds.apiBaseUrl,
+      query,
+      page: Number.isFinite(page) ? page : undefined,
+      perPage: Number.isFinite(perPage) ? perPage : undefined
+    });
+    return {
+      serverId: server.id,
+      serverName: server.name,
+      gitHost: creds.gitHost,
+      repos
+    };
   });
 
   // Resources

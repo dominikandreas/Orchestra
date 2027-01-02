@@ -10,15 +10,13 @@ import { Status, Empty, PageHeader, Modal, Field, ErrorNote, Tabs, Segmented, us
 import { Markdown } from '../markdown';
 import { AgentModal, McpServerModal } from './modals';
 
-export function AgentsPage({onStartWithAgent}:{onStartWithAgent:(agentId:string)=>void}){
+export function AgentsPage({initialTab,navKey,onStartWithAgent}:{initialTab?:string,navKey?:unknown,onStartWithAgent:(agentId:string)=>void}){
  const {state,project,modal,close,run,notify,go,refresh,canEdit,isAdmin}=useWorkspace();
- const [tab,setTab]=useState<string>(()=>{
-  try{
-   const t=typeof window!=='undefined'?new URLSearchParams(window.location.search).get('tab'):'';
-   if(t==='skills'||t==='mcp'||(t==='plugins'&&isAdmin))return t;
-  }catch{}
-  return 'identities';
- });
+ const requestedTab=initialTab??(typeof window!=='undefined'?new URLSearchParams(window.location.search).get('tab'):null);
+ const routeTab=requestedTab==='skills'||requestedTab==='mcp'||(requestedTab==='plugins'&&isAdmin)?requestedTab:'identities';
+ const [tab,setTab]=useState<string>(routeTab);
+ // Repeated palette commands can target the same URL after a local tab change.
+ useEffect(()=>setTab(routeTab),[routeTab,navKey]);
  const [resourceModal,setResourceModal]=useState(false);
  const defaultResProject=realProjectId(project)||(isAdmin?'':state.projects[0]?.id||'');
  const [resProjectId,setResProjectId]=useState(defaultResProject);

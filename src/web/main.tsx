@@ -780,6 +780,8 @@ export function App() {
                 <ChangesPage onNewSession={() => openNewSession()} />
               ) : page === 'agents' ? (
                 <AgentsPage
+                  initialTab={routeQuery.tab ?? 'identities'}
+                  navKey={routeQuery}
                   onStartWithAgent={(agentId) => startNewChat(undefined, { agentId })}
                 />
               ) : page === 'automations' ? (

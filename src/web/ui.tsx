@@ -34,8 +34,20 @@ export function PageHeader({title,subtitle,actions,children}:{title:React.ReactN
 }
 
 export function Modal({title,onClose,children,size='md',footer}:{title:React.ReactNode,onClose:()=>void,children:React.ReactNode,size?:'sm'|'md'|'lg'|'xl',footer?:React.ReactNode}){
- useEffect(()=>{const h=(e:KeyboardEvent)=>{if(e.key==='Escape'){e.stopPropagation();onClose();}};window.addEventListener('keydown',h);return()=>window.removeEventListener('keydown',h);},[onClose]);
- return <div className="overlay" onMouseDown={e=>{if(e.target===e.currentTarget)onClose();}}>
+ const overlay=useRef<HTMLDivElement>(null);
+ useEffect(()=>{
+  const h=(e:KeyboardEvent)=>{
+   if(e.key!=='Escape')return;
+   // Stacked overlays share a z-index. DOM order, not listener order, determines the top one.
+   const overlays=document.querySelectorAll('.overlay');
+   if(overlays[overlays.length-1]!==overlay.current)return;
+   e.stopImmediatePropagation();
+   onClose();
+  };
+  window.addEventListener('keydown',h);
+  return()=>window.removeEventListener('keydown',h);
+ },[onClose]);
+ return <div ref={overlay} className="overlay" onMouseDown={e=>{if(e.target===e.currentTarget)onClose();}}>
   <section role="dialog" aria-modal="true" aria-label={typeof title==='string'?title:undefined} className={cx('modal',`modal-${size}`)}>
    <header className="modal-header"><h2>{title}</h2><button type="button" className="icon-btn" aria-label="Close" onClick={onClose}><X size={16}/></button></header>
    <div className="modal-body">{children}</div>

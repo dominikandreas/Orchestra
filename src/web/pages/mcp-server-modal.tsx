@@ -227,14 +227,19 @@ export function McpServerModal({
   const isGitHubActive = mode === 'github' || presetId === 'github';
   const effectiveProjectId = realProjectId(projectId) || undefined;
 
+  const applyPresetDefaults = (preset?: McpPresetDefinition) => {
+    setPresetId(preset?.id || '');
+    setDescription(preset?.description || '');
+    setTargets(preset ? [...preset.defaultTargets] : ['chat', 'jobs']);
+    setMinProfile(preset?.defaultMinProfile ?? 'orchestrator');
+    setOverridesGlobal(Boolean(effectiveProjectId && preset?.id === 'github'));
+  };
+
   const applyPreset = (preset: McpPresetDefinition) => {
     setTestResult(null);
     setTestError(null);
-    setPresetId(preset.id);
+    applyPresetDefaults(preset);
     setName(preset.name);
-    setDescription(preset.description);
-    setTargets([...preset.defaultTargets]);
-    setMinProfile(preset.defaultMinProfile);
     if (preset.id === 'github') {
       setMode('github');
       setGithubView('guided');
@@ -243,7 +248,6 @@ export function McpServerModal({
       setGhToolsets([...GITHUB_TOOLSET_PRESETS[0].toolsets]);
       setGhReadOnly(false);
       setGhLockdown(false);
-      if (realProjectId(projectId)) setOverridesGlobal(true);
     } else {
       setMode('custom');
       setType(preset.defaultType);
@@ -437,6 +441,11 @@ export function McpServerModal({
   };
 
   const loadDraftIntoForm = (draft: ParsedMcpServerDraft) => {
+    const preset = MCP_PRESET_CATALOG.find(p => p.id === draft.presetId);
+    applyPresetDefaults(preset);
+    setToolPrefix('');
+    setDisabledTools([]);
+    setShowToken(false);
     setName(draft.name);
     setType(draft.type);
     setCommand(draft.command || '');
@@ -445,22 +454,24 @@ export function McpServerModal({
     setUrl(draft.url || '');
     setEnvText(draft.env ? formatEnvLines(draft.env) : '');
     setEnvDirty(Boolean(draft.env && Object.keys(draft.env).length));
-    setPresetId(draft.presetId || '');
     if (draft.presetId === 'github') {
       const insp = inspectGitHubMcpServer(draft);
       setMode('github');
       setGithubView('guided');
-      if (insp.mode) setGhMode(insp.mode);
-      if (draft.url) setGhUrl(draft.url);
-      if (insp.githubHost) setGhHost(insp.githubHost);
+      setGhMode(insp.mode ?? 'remote');
+      setGhUrl(draft.url || preset?.defaultUrl || 'https://api.githubcopilot.com/mcp/');
+      setGhHost(insp.githubHost || '');
       setGhReadOnly(insp.readOnly);
-      if (insp.toolsets.length) setGhToolsets(insp.toolsets);
+      setGhLockdown(hasLockdownFlag(draft));
+      setGhToolsets(insp.toolsets);
       const env = draft.env || {};
       const auth = env.Authorization || env.authorization || '';
       const bearerMatch = /^(?:Bearer|token)\s+(\S+)$/i.exec(auth);
       const token = env.GITHUB_PERSONAL_ACCESS_TOKEN || env.GITHUB_TOKEN || bearerMatch?.[1] || '';
-      if (token) setGhToken(token);
+      setGhToken(token);
     } else {
+      setGhToken('');
+      setGhHost('');
       setMode('custom');
     }
   };

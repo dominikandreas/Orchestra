@@ -109,6 +109,7 @@ export function GuidedProjectModal({ onClose, onManual }: { onClose: () => void;
     <small className="field-hint">Leave repositories blank to start without code and connect repositories later.</small>
     {rows.map((row, i) => {
       const create = row.mode === 'create';
+      const canPickRepo = !create && (!createdProject || row.status === 'error');
       const nameField = <Field label="Repository name"><input placeholder="my-service" value={row.name} onChange={e => {
         const name = e.target.value;
         const slug = name.trim().toLowerCase().replace(/[^a-z0-9._-]/g, '-');
@@ -118,8 +119,9 @@ export function GuidedProjectModal({ onClose, onManual }: { onClose: () => void;
         <div className="setup-actions">
           <Segmented size="sm" value={row.mode} options={[{ value: 'connect', label: 'Connect' }, { value: 'create', label: 'Create' }]}
             onChange={mode => { if (mode !== row.mode) { if (pickerRow === i) setPickerRow(null); patch(i, { ...blank(), mode, status: row.status, customName: false, customSource: false }); } }}/>
-          {!create && !createdProject && (
+          {canPickRepo && (
             <GitHubRepoPicker
+              projectId={createdProject?.id}
               part="trigger"
               open={pickerRow === i}
               onOpenChange={open => setPickerRow(open ? i : null)}
@@ -132,8 +134,9 @@ export function GuidedProjectModal({ onClose, onManual }: { onClose: () => void;
           {!createdProject && <button className="icon-btn" aria-label={rows.length === 1 ? 'Clear repository' : 'Remove repository'}
             onClick={() => { if (pickerRow === i) setPickerRow(null); setRows(rows.length === 1 ? [blank()] : rows.filter((_, n) => n !== i)); }}><Trash2 size={14}/></button>}
         </div>
-        {!create && !createdProject && (
+        {canPickRepo && (
           <GitHubRepoPicker
+            projectId={createdProject?.id}
             part="panel"
             open={pickerRow === i}
             onOpenChange={open => setPickerRow(open ? i : null)}
@@ -165,5 +168,10 @@ export function GuidedProjectModal({ onClose, onManual }: { onClose: () => void;
     })}
     <Field label="Project name"><input required disabled={busy || !!createdProject} placeholder="Core Platform" value={name} onChange={e => setCustomName(e.target.value)}/></Field>
     <Field label="Anything specific Orchestra should know?"><textarea disabled={busy} rows={3} maxLength={5000} value={goal} onChange={e => setGoal(e.target.value)}/></Field>
-  </Modal>{connectGhOpen && <McpServerModal initialPresetId="github" onSaved={() => setConnectGhOpen(false)} onClose={() => setConnectGhOpen(false)} />}</>;
+  </Modal>
+  {connectGhOpen && <McpServerModal
+    initialPresetId="github"
+    defaultProjectId={createdProject?.id ?? ''}
+    onClose={() => setConnectGhOpen(false)}
+  />}</>;
 }

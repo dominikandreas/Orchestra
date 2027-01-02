@@ -126,7 +126,7 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
       kind: b.kind || 'implement',
       tools: b.tools,
       capabilityProfile: b.capabilityProfile,
-      mcpServers: b.mcpServers,
+      mcpServers: b.mcpServers ?? undefined,
       authorId: ctx.user(req).id
     });
     audit(ctx.user(req).id, 'agent.create', agent.id);
@@ -152,7 +152,7 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
         kind: kind.optional(),
         tools: z.array(z.enum(['workspace', 'propose_resource', 'propose_workflow', 'host_terminal'])).optional(),
         capabilityProfile: z.enum(capabilityProfiles).optional(),
-        mcpServers: z.array(z.string()).optional()
+        mcpServers: z.array(z.string()).nullable().optional()
       })
     );
     if ((b.kind ?? a.kind) === 'system' || (b.tools ?? a.tools)?.includes('host_terminal')) ctx.needAdmin(req);

@@ -757,3 +757,134 @@ test('McpTokensPanel bridge & SearchCommandModal MCP commands', async () => {
     env.close();
   }
 });
+
+test('Loading GitHub JSON applies preset governance and replaces prior credentials and safety settings', async () => {
+  const created: any[] = [];
+  const env = createJsdomEnv({ globals: {
+    fetch: async (url: string, init?: RequestInit) => {
+      assert.equal(url, '/api/mcp-servers');
+      created.push(JSON.parse(String(init?.body)));
+      return Response.json({ id: 'mcp-import' });
+    }
+  } });
+  const { host } = env;
+  const { createRoot } = await import('react-dom/client');
+  const root = createRoot(host);
+  try {
+    const { WorkspaceContext } = await import('../src/web/ui.js');
+    const { McpServerModal } = await import('../src/web/pages/mcp-server-modal.js');
+    await act(async () => root.render(React.createElement(WorkspaceContext.Provider,
+      { value: makeWsValue({ project: 'proj-1' }) as any },
+      React.createElement(McpServerModal, { initialImportJson: true, onClose: () => {} }))));
+    const click = async (label: string) => {
+      const button = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === label);
+      assert.ok(button, label);
+      await act(async () => button.click());
+    };
+    const load = async (entry: object) => {
+      await act(async () => env.setControlValue(host.querySelector('textarea')!, JSON.stringify({ imported: entry })));
+      await click('Load into form');
+    };
+    const url = 'https://api.githubcopilot.com/mcp/';
+    await load({ url, headers: { Authorization: 'Bearer first', 'X-MCP-Lockdown': 'true', 'X-MCP-Toolsets': 'repos', GITHUB_HOST: 'github.example.com' } });
+    await click('Add MCP server');
+    assert.equal(created[0].name, 'imported');
+    assert.equal(created[0].minProfile, 'steward');
+    assert.equal(created[0].overridesGlobal, true);
+    assert.deepEqual(created[0].env, { Authorization: 'Bearer first', 'X-MCP-Lockdown': 'true', 'X-MCP-Toolsets': 'repos', GITHUB_HOST: 'github.example.com' });
+
+    await click('Show');
+    await click('{ } Import JSON');
+    await load({ url });
+    const pat = host.querySelector<HTMLInputElement>('input[type="password"]')!;
+    assert.equal(pat.value, '');
+    assert.ok(host.querySelector<HTMLButtonElement>('.modal-footer .btn-primary')!.disabled);
+    await act(async () => env.setControlValue(pat, 'second'));
+    await click('Add MCP server');
+    assert.deepEqual(created[1].env, { Authorization: 'Bearer second' });
+  } finally {
+    await act(async () => root.unmount());
+    env.close();
+  }
+});
+
+test('AgentsPage responds to same-page MCP and Identities navigation even after local tab changes', async () => {
+  const env = createJsdomEnv({ globals: { fetch: async () => Response.json({}) } });
+  const { host } = env;
+  const { createRoot } = await import('react-dom/client');
+  const root = createRoot(host);
+  try {
+    const { WorkspaceContext } = await import('../src/web/ui.js');
+    const { AgentsPage } = await import('../src/web/pages/agents-page.js');
+    const navigate = async (query: { tab?: string }) => {
+      await act(async () => root.render(React.createElement(WorkspaceContext.Provider,
+        { value: makeWsValue() as any }, React.createElement(AgentsPage, {
+          initialTab: query.tab, navKey: query, onStartWithAgent: () => {}
+        }))));
+    };
+    const activeTab = () => host.querySelector('.tabs .on')?.textContent;
+    await navigate({});
+    assert.equal(activeTab(), 'Agent Identities');
+    await navigate({ tab: 'mcp' });
+    assert.equal(activeTab(), 'MCP Servers');
+    await act(async () => host.querySelectorAll<HTMLButtonElement>('.tabs button')[1].click());
+    assert.equal(activeTab(), 'Skills & Prompts');
+    await navigate({ tab: 'mcp' });
+    assert.equal(activeTab(), 'MCP Servers');
+    await navigate({});
+    assert.equal(activeTab(), 'Agent Identities');
+  } finally {
+    await act(async () => root.unmount());
+    env.close();
+  }
+});
+
+test('Inline GitHub onboarding uses the draft scope and Escape preserves the project or repo draft', async () => {
+  const env = createJsdomEnv({ globals: { fetch: async () => Response.json({}) } });
+  const { host } = env;
+  const { createRoot } = await import('react-dom/client');
+  const root = createRoot(host);
+  try {
+    const { WorkspaceContext } = await import('../src/web/ui.js');
+    const { GuidedProjectModal } = await import('../src/web/pages/modals-project-setup.js');
+    const { NewRepoModal, ConfigureRepoModal } = await import('../src/web/pages/modals-repo.js');
+    const ws = makeWsValue({ project: 'proj-1' });
+    let closes = 0;
+    const onClose = () => { closes++; };
+    const click = async (label: string) => {
+      const button = [...host.querySelectorAll('button')].find(b => b.textContent?.includes(label));
+      assert.ok(button, label);
+      await act(async () => button.click());
+    };
+    const escape = async () => act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    });
+    const check = async (modal: React.ReactElement, scope: string) => {
+      await act(async () => root.render(React.createElement(WorkspaceContext.Provider, { value: ws as any }, modal)));
+      if (modal.type === NewRepoModal) await click('Connect existing');
+      const source = () => host.querySelector<HTMLInputElement>('input[placeholder^="/path/to/repo"]')!;
+      await act(async () => env.setControlValue(source(), '/draft/source'));
+      await click('Connect GitHub MCP');
+      const dialogs = host.querySelectorAll('[role="dialog"]');
+      assert.equal(dialogs.length, 2);
+      assert.equal(dialogs[1].querySelector('select')?.value, scope);
+      const before = closes;
+      await escape();
+      assert.equal(closes, before, 'Only the GitHub overlay should close');
+      assert.equal(host.querySelectorAll('[role="dialog"]').length, 1);
+      assert.equal(source().value, '/draft/source');
+      await escape();
+      assert.equal(closes, before + 1, 'Escape should work on the parent again');
+    };
+    await check(React.createElement(GuidedProjectModal, { onClose, onManual: () => {} }), '');
+    await check(React.createElement(NewRepoModal, {
+      defaultProjectId: 'proj-2', onClose, onDone: async () => {}, onNewProject: () => {}
+    }), 'proj-2');
+    await check(React.createElement(ConfigureRepoModal, {
+      repo: { id: 'repo-1', projectId: 'proj-2', name: 'Existing repo' }, onClose
+    }), 'proj-2');
+  } finally {
+    await act(async () => root.unmount());
+    env.close();
+  }
+});

@@ -133,6 +133,12 @@ try {
  const selectedMcpServers=job.deploymentId?[]:selectRuntimeMcpServers(all('mcpServers'),{projectId:repo.projectId,target:'jobs',ids:activeMcpServerIds});
  mcpSession=await connectMcpServers(selectedMcpServers,server=>{
   checkRuntimeAccess();
+  if(!job.mcpServers&&agent){
+   const liveAgent=get('agents',agent.id);
+   if(!liveAgent||(liveAgent.projectId&&liveAgent.projectId!==repo.projectId)||(liveAgent.mcpServers!==undefined&&!liveAgent.mcpServers.includes(server.id))){
+    throw classified('mcp','Agent MCP server access changed; start a new task');
+   }
+  }
   const current=get('mcpServers',server.id);
   const targets=Array.isArray(current?.targets)&&current.targets.length?current.targets:['chat','jobs'];
   if(!current?.enabled||current.updated!==server.updated||(current.projectId&&current.projectId!==repo.projectId)||(!current.projectId&&Array.isArray(current.excludedProjectIds)&&current.excludedProjectIds.includes(repo.projectId))||!targets.includes('jobs'))throw classified('mcp','MCP configuration changed or was disabled; start a new task');

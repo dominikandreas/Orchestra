@@ -351,6 +351,9 @@ export function createProjectKnowledgeTools(rt: ProjectToolRuntime) {
       (raw) => {
         const { user } = guardFn();
         const input = listMcpServersSchema.parse(raw || {});
+        if (!isGlobal && input.projectId && input.projectId !== session.projectId) {
+          throw Error('Project resource access denied');
+        }
         const filterProjectId = isGlobal
           ? (input.projectId && input.projectId !== GLOBAL_WORKSPACE_PROJECT_ID ? input.projectId : undefined)
           : session.projectId;

@@ -52,7 +52,8 @@ function buildSecretsCache(): { secrets: string[]; patterns: string[] } {
     raw.push(authMatch[1]);
     if (!/^Basic\s+/i.test(trimmed)) bare = authMatch[1];
    }
-   if (!bare && (key === 'GITHUB_PERSONAL_ACCESS_TOKEN' || key === 'GITHUB_TOKEN') && trimmed.length > 7) {
+   const upperKey = key.toUpperCase();
+   if (!bare && (upperKey === 'GITHUB_PERSONAL_ACCESS_TOKEN' || upperKey === 'GITHUB_TOKEN') && trimmed.length > 7) {
     bare = trimmed;
    }
    if (bare && bare.length > 7) {

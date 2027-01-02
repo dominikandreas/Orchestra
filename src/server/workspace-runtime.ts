@@ -597,7 +597,20 @@ async function runTurn(turn: Row, state: ActiveTurnState) {
       mcpSession = await connectMcpServers(
         selectedMcpServers,
         (server) => {
-          guard(turn);
+          const live = guard(turn);
+          if (live.session.agentId !== s.agentId || workspaceProfile(live.session) !== capabilityProfile) {
+            throw Error('Agent profile changed; start a new turn');
+          }
+          if (s.agentId && s.agentId !== 'orchestra') {
+            const liveAgent = get('agents', s.agentId);
+            if (
+              !liveAgent ||
+              (liveAgent.projectId && liveAgent.projectId !== s.projectId) ||
+              (liveAgent.mcpServers !== undefined && !liveAgent.mcpServers.includes(server.id))
+            ) {
+              throw Error('Agent MCP server access changed; start a new turn');
+            }
+          }
           const current = get('mcpServers', server.id);
           const targets = Array.isArray(current?.targets) && current.targets.length ? current.targets : ['chat', 'jobs'];
           if (

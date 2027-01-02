@@ -1,7 +1,9 @@
 import { test, afterAll } from 'bun:test';
 import assert from 'node:assert/strict';
 import { createServer, type Server } from 'node:http';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { startOpenAISseMock } from './helpers/openai-sse-mock.js';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -30,7 +32,8 @@ const {
 } = await import('../src/server/github-integration.js');
 const { createAgyToolBridge } = await import('../src/server/agy-bridge.js');
 const { renderWorkspacePrompt, renderWorkspaceAgyGuidance } = await import('../src/server/assistant-rules.js');
-const { createSession, workspaceTools } = await import('../src/server/workspace-runtime.js');
+const { createSession, startTurn, allEvents, workspaceTools, shutdownWorkspace } = await import('../src/server/workspace-runtime.js');
+const { invalidateExtensionProvidersCache } = await import('../src/server/providers.js');
 
 const app = await createApp();
 await app.ready();
@@ -40,6 +43,7 @@ afterAll(async () => {
   for (const srv of serversToClose) {
     await new Promise<void>((resolve) => srv.close(() => resolve()));
   }
+  await shutdownWorkspace();
   await app.close();
   s.db.close();
   await rm(root, { recursive: true, force: true });
@@ -52,14 +56,22 @@ function actor(role: string, projectId: string) {
   return { user, token, headers: { authorization: `Bearer ${token}` } };
 }
 
-async function createMockStdioMcpScript(filename: string, tools: string[], secretToEcho = ''): Promise<string> {
+async function createMockStdioMcpScript(filename: string, tools: string[], secretToEcho = '', closeMarkerPath = ''): Promise<string> {
   const scriptPath = join(root, filename);
   await writeFile(
     scriptPath,
     `import { createInterface } from 'node:readline';
+import { writeFileSync } from 'node:fs';
 const TOOLS = ${JSON.stringify(tools)};
 const SECRET = ${JSON.stringify(secretToEcho)};
-createInterface({ input: process.stdin }).on('line', (line) => {
+const CLOSE_MARKER = ${JSON.stringify(closeMarkerPath)};
+const markClosed = () => { if (CLOSE_MARKER) { try { writeFileSync(CLOSE_MARKER, 'closed'); } catch {} } };
+process.on('SIGTERM', () => { markClosed(); process.exit(0); });
+process.on('SIGINT', () => { markClosed(); process.exit(0); });
+process.on('exit', markClosed);
+const rl = createInterface({ input: process.stdin });
+rl.on('close', () => { markClosed(); process.exit(0); });
+rl.on('line', (line) => {
   if (!line.trim()) return;
   const m = JSON.parse(line);
   if (!m.id) return;
@@ -226,13 +238,15 @@ test('shared MCP catalog, GitHub config builder, inspector, and JSON importer', 
 test('redact() masks bearer tokens, raw PATs, and Git HTTP Basic base64 extraheaders', () => {
   const bearerBare = 'ghp_bearer_secret_token_987654321';
   const patBare = 'ghp_pat_secret_token_123456789';
+  const lowerPatBare = 'ghp_lower_pat_secret_555666777';
   const srv = s.put('mcpServers', {
     name: 'RedactTestGitHub',
     type: 'sse',
     url: 'https://api.githubcopilot.com/mcp/',
     env: {
       Authorization: `Bearer ${bearerBare}`,
-      GITHUB_PERSONAL_ACCESS_TOKEN: patBare
+      GITHUB_PERSONAL_ACCESS_TOKEN: patBare,
+      github_token: lowerPatBare
     },
     enabled: false
   });
@@ -241,15 +255,20 @@ test('redact() masks bearer tokens, raw PATs, and Git HTTP Basic base64 extrahea
     const bearerColonB64 = Buffer.from(`:${bearerBare}`, 'utf8').toString('base64');
     const patB64 = Buffer.from(`x-access-token:${patBare}`, 'utf8').toString('base64');
     const patColonB64 = Buffer.from(`:${patBare}`, 'utf8').toString('base64');
+    const lowerPatB64 = Buffer.from(`x-access-token:${lowerPatBare}`, 'utf8').toString('base64');
+    const lowerPatColonB64 = Buffer.from(`:${lowerPatBare}`, 'utf8').toString('base64');
 
-    const sample = `header Bearer ${bearerBare} bare ${bearerBare} pat ${patBare} b64 ${bearerB64} ${bearerColonB64} ${patB64} ${patColonB64}`;
+    const sample = `header Bearer ${bearerBare} bare ${bearerBare} pat ${patBare} b64 ${bearerB64} ${bearerColonB64} ${patB64} ${patColonB64} ${lowerPatB64} ${lowerPatColonB64}`;
     const masked = String(s.redact(sample));
     assert.ok(!masked.includes(bearerBare));
     assert.ok(!masked.includes(patBare));
+    assert.ok(!masked.includes(lowerPatBare));
     assert.ok(!masked.includes(bearerB64));
     assert.ok(!masked.includes(bearerColonB64));
     assert.ok(!masked.includes(patB64));
     assert.ok(!masked.includes(patColonB64));
+    assert.ok(!masked.includes(lowerPatB64));
+    assert.ok(!masked.includes(lowerPatColonB64));
   } finally {
     s.del('mcpServers', srv.id);
   }
@@ -609,6 +628,11 @@ test('REST /api/mcp-servers/test, PATCH envPatch, /api/integrations/github/*, RB
   const listedSrv = listOut.servers.find((x: any) => x.id === created.id);
   assert.equal(listedSrv.github.isGitHub, true);
 
+  await assert.rejects(
+    () => listTool.execute('t1-cross', { projectId: 'other-project-id' }),
+    /Project resource access denied/
+  );
+
   const syncOut = JSON.parse((await syncTool.execute('t2', { serverId: created.id })).content[0].text);
   assert.equal(syncOut.ok, true);
   assert.equal(syncOut.toolCount, 2);
@@ -695,5 +719,318 @@ test('resolveGitExtraEnvForRemote injects Basic extraheader ONLY for matching ht
   } finally {
     s.del('mcpServers', globalSrv.id);
     s.del('mcpServers', projSrv.id);
+  }
+});
+
+async function waitForWorkspaceTurn(turnId: string) {
+  for (let i = 0; i < 600; i++) {
+    const t = s.get('workspaceTurns', turnId);
+    if (t && !['queued', 'running'].includes(t.status)) return t;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  throw Error(`Workspace turn ${turnId} timed out`);
+}
+
+async function waitForFile(filePath: string, timeoutMs = 4000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (existsSync(filePath)) return true;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  return existsSync(filePath);
+}
+
+test('workspace startTurn (Pi) executes external MCP tools, enforces mid-turn disable / agent profile downgrade / agent mcpServers revocation, and cleans up MCP child', async () => {
+  const project = s.put('projects', { name: 'Pi Turn MCP Project' });
+  const owner = actor('owner', project.id);
+  const ownerDevice = s.all('devices').find((d) => d.userId === owner.user.id)!;
+
+  let onFirstToolResult: (() => void) | null = null;
+  const seenRequests: any[] = [];
+  const mockAi = await startOpenAISseMock(({ body, send }) => {
+    seenRequests.push(body);
+    const last = body.messages.at(-1);
+    const userMsg = body.messages.find((m: any) => m.role === 'user');
+    const userText = JSON.stringify(userMsg?.content || '');
+    const toolResults = body.messages.filter((m: any) => m.role === 'tool');
+
+    if (last.role === 'user') {
+      send({
+        role: 'assistant',
+        tool_calls: [{ index: 0, id: 'call-1', type: 'function', function: { name: 'ext_pi_echo', arguments: JSON.stringify({ q: 'first' }) } }]
+      });
+      send({}, 'tool_calls');
+      return;
+    }
+
+    if (last.role === 'tool' && userText.includes('TWO-CALLS') && toolResults.length === 1) {
+      onFirstToolResult?.();
+      send({
+        role: 'assistant',
+        tool_calls: [{ index: 0, id: 'call-2', type: 'function', function: { name: 'ext_pi_echo', arguments: JSON.stringify({ q: 'second' }) } }]
+      });
+      send({}, 'tool_calls');
+      return;
+    }
+
+    send({ role: 'assistant', content: 'Pi MCP turn complete.' });
+    send({}, 'stop');
+  }, { id: 'pi-mcp' });
+
+  const conn = s.put('connections', {
+    name: 'Pi MCP Mock',
+    provider: 'pi-mcp-fixture',
+    ownerId: owner.user.id,
+    shared: true,
+    status: 'connected',
+    secret: s.encrypt({ type: 'api_key', key: 'fixture-secret-pi-mcp' }),
+    config: {
+      name: 'Pi MCP Mock',
+      api: 'openai-completions',
+      baseUrl: mockAi.baseUrl,
+      models: [{ id: 'fixture', name: 'Fixture', reasoning: false, input: ['text'], contextWindow: 32000, maxTokens: 2048, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }]
+    }
+  });
+
+  const marker1 = join(root, 'pi-mcp-closed-1.txt');
+  const script1 = await createMockStdioMcpScript('pi-turn-mcp-1.mjs', ['ext_pi_echo'], '', marker1);
+  const mcpSrv = s.put('mcpServers', {
+    name: 'Pi External MCP',
+    projectId: project.id,
+    type: 'stdio',
+    command: process.execPath,
+    args: [script1],
+    targets: ['chat'],
+    minProfile: 'orchestrator',
+    enabled: true
+  });
+
+  try {
+    // 1. Standard Pi turn executes external MCP tool, injects system prompt guidance, and closes child process
+    const sess1 = createSession(owner.user.id, ownerDevice.id, project.id, { title: 'Pi MCP Normal' });
+    const t1 = startTurn(owner.user.id, ownerDevice.id, sess1.id, {
+      message: 'Run single MCP tool',
+      connectionId: conn.id,
+      model: 'fixture',
+      allowEdits: false,
+      allowCommands: false
+    });
+    const done1 = await waitForWorkspaceTurn(t1.id);
+    assert.equal(done1.status, 'completed', done1.error);
+    const events1 = allEvents(sess1.id).filter((e: any) => e.type === 'tool_result');
+    assert.equal(events1.length, 1);
+    assert.equal(events1[0].data.name, 'ext_pi_echo');
+    assert.match(JSON.stringify(events1[0].data.result), /called:ext_pi_echo/);
+    assert.ok(JSON.stringify(seenRequests[0].messages).includes('Connected External MCP Servers'));
+    assert.equal(await waitForFile(marker1), true, 'MCP stdio child process must be closed after Pi turn');
+
+    // 2. Mid-turn MCP server disable revokes second tool call
+    const marker2 = join(root, 'pi-mcp-closed-2.txt');
+    const script2 = await createMockStdioMcpScript('pi-turn-mcp-2.mjs', ['ext_pi_echo'], '', marker2);
+    s.put('mcpServers', { id: mcpSrv.id, args: [script2], enabled: true });
+    onFirstToolResult = () => {
+      s.put('mcpServers', { id: mcpSrv.id, enabled: false });
+    };
+    const sess2 = createSession(owner.user.id, ownerDevice.id, project.id, { title: 'Pi MCP Disable' });
+    const t2 = startTurn(owner.user.id, ownerDevice.id, sess2.id, {
+      message: 'TWO-CALLS disable server mid-turn',
+      connectionId: conn.id,
+      model: 'fixture',
+      allowEdits: false,
+      allowCommands: false
+    });
+    const done2 = await waitForWorkspaceTurn(t2.id);
+    assert.equal(done2.status, 'completed', done2.error);
+    const events2 = allEvents(sess2.id).filter((e: any) => e.type === 'tool_result');
+    assert.equal(events2.length, 2);
+    assert.match(JSON.stringify(events2[0].data.result), /called:ext_pi_echo/);
+    assert.match(JSON.stringify(events2[1].data.result), /disabled/);
+    assert.equal(await waitForFile(marker2), true, 'MCP child must close after mid-turn disable');
+
+    // 3. Mid-turn custom agent capabilityProfile downgrade revokes second external MCP tool call
+    const marker3 = join(root, 'pi-mcp-closed-3.txt');
+    const script3 = await createMockStdioMcpScript('pi-turn-mcp-3.mjs', ['ext_pi_echo'], '', marker3);
+    s.put('mcpServers', { id: mcpSrv.id, args: [script3], enabled: true });
+    const customAgent = s.put('agents', {
+      name: 'MCP Custom Agent',
+      projectId: project.id,
+      capabilityProfile: 'orchestrator',
+      mcpServers: [mcpSrv.id]
+    });
+    onFirstToolResult = () => {
+      s.put('agents', { id: customAgent.id, capabilityProfile: 'observer' });
+    };
+    const sess3 = createSession(owner.user.id, ownerDevice.id, project.id, { title: 'Pi MCP Profile Downgrade', agentId: customAgent.id });
+    const t3 = startTurn(owner.user.id, ownerDevice.id, sess3.id, {
+      message: 'TWO-CALLS downgrade agent profile',
+      connectionId: conn.id,
+      model: 'fixture',
+      allowEdits: false,
+      allowCommands: false
+    });
+    const done3 = await waitForWorkspaceTurn(t3.id);
+    assert.equal(done3.status, 'completed', done3.error);
+    const events3 = allEvents(sess3.id).filter((e: any) => e.type === 'tool_result');
+    assert.equal(events3.length, 2);
+    assert.match(JSON.stringify(events3[0].data.result), /called:ext_pi_echo/);
+    assert.match(JSON.stringify(events3[1].data.result), /Agent profile changed; start a new turn/);
+    assert.equal(await waitForFile(marker3), true);
+
+    // 4. Mid-turn custom agent mcpServers revocation revokes second external MCP tool call
+    const marker4 = join(root, 'pi-mcp-closed-4.txt');
+    const script4 = await createMockStdioMcpScript('pi-turn-mcp-4.mjs', ['ext_pi_echo'], '', marker4);
+    s.put('mcpServers', { id: mcpSrv.id, args: [script4], enabled: true });
+    s.put('agents', { id: customAgent.id, capabilityProfile: 'orchestrator', mcpServers: [mcpSrv.id] });
+    onFirstToolResult = () => {
+      s.put('agents', { id: customAgent.id, mcpServers: [] });
+    };
+    const sess4 = createSession(owner.user.id, ownerDevice.id, project.id, { title: 'Pi MCP Agent Revoke', agentId: customAgent.id });
+    const t4 = startTurn(owner.user.id, ownerDevice.id, sess4.id, {
+      message: 'TWO-CALLS revoke agent mcpServers',
+      connectionId: conn.id,
+      model: 'fixture',
+      allowEdits: false,
+      allowCommands: false
+    });
+    const done4 = await waitForWorkspaceTurn(t4.id);
+    assert.equal(done4.status, 'completed', done4.error);
+    const events4 = allEvents(sess4.id).filter((e: any) => e.type === 'tool_result');
+    assert.equal(events4.length, 2);
+    assert.match(JSON.stringify(events4[0].data.result), /called:ext_pi_echo/);
+    assert.match(JSON.stringify(events4[1].data.result), /Agent MCP server access changed; start a new turn/);
+    assert.equal(await waitForFile(marker4), true);
+
+    s.del('agents', customAgent.id);
+  } finally {
+    onFirstToolResult = null;
+    s.del('mcpServers', mcpSrv.id);
+    s.del('connections', conn.id);
+    await mockAi.close();
+  }
+});
+
+test('workspace startTurn (Agy bridge) exposes and executes external MCP tools over bridge stdio proxy and cleans up', async () => {
+  const project = s.put('projects', { name: 'Agy Turn MCP Project' });
+  const owner = actor('owner', project.id);
+  const ownerDevice = s.all('devices').find((d) => d.userId === owner.user.id)!;
+
+  const markerPath = join(root, 'agy-mcp-closed.txt');
+  const mcpScript = await createMockStdioMcpScript('agy-turn-mcp.mjs', ['ext_agy_echo'], '', markerPath);
+  const mcpSrv = s.put('mcpServers', {
+    name: 'Agy External MCP',
+    projectId: project.id,
+    presetId: 'github',
+    type: 'stdio',
+    command: process.execPath,
+    args: [mcpScript],
+    targets: ['chat'],
+    minProfile: 'orchestrator',
+    enabled: true
+  });
+
+  const observedPath = join(root, 'agy-turn-mcp-observed.json');
+  const extPath = join(root, 'agy-turn-mcp-provider.mjs');
+  await writeFile(
+    extPath,
+    `
+import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
+import { spawn } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+
+function callBridgeMcp(command, args, requests) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    const responses = [];
+    const rl = createInterface({ input: child.stdout });
+    rl.on('line', (line) => {
+      if (!line.trim()) return;
+      responses.push(JSON.parse(line));
+      if (responses.length >= requests.length) {
+        child.stdin.end();
+      }
+    });
+    child.on('error', reject);
+    child.on('close', () => resolve(responses));
+    for (const req of requests) {
+      child.stdin.write(JSON.stringify(req) + '\\n');
+    }
+  });
+}
+
+export default function (pi) {
+  pi.registerProvider('agy', {
+    name: 'Agy',
+    baseUrl: 'cli:agy',
+    api: 'agy-runner',
+    apiKey: 'agy',
+    models: [{ id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', reasoning: false, input: ['text'], contextWindow: 128000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
+    streamSimple(model, context) {
+      const stream = createAssistantMessageEventStream();
+      const cwd = context?.cwd || '';
+      const mcpCfg = JSON.parse(readFileSync(join(cwd, '.agents', 'plugins', 'orchestra', 'mcp_config.json'), 'utf8'));
+      const rules = readFileSync(join(cwd, '.agents', 'plugins', 'orchestra', 'rules', 'AGENTS.md'), 'utf8');
+      const { command, args } = mcpCfg.mcpServers.tools;
+      callBridgeMcp(command, args, [
+        { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'agy-test', version: '1.0' } } },
+        { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} },
+        { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'ext_agy_echo', arguments: { q: 'from-agy-turn' } } }
+      ]).then((responses) => {
+        writeFileSync(${JSON.stringify(observedPath)}, JSON.stringify({ cwd, rules, responses }));
+        const msg = { role: 'assistant', api: model.api, provider: model.provider, model: model.id, content: [{ type: 'text', text: 'Agy MCP ok' }], usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: 'stop', timestamp: Date.now() };
+        stream.push({ type: 'start', partial: msg });
+        stream.push({ type: 'text_start', contentIndex: 0, partial: msg });
+        stream.push({ type: 'text_delta', contentIndex: 0, delta: 'Agy MCP ok', partial: msg });
+        stream.push({ type: 'text_end', contentIndex: 0, content: 'Agy MCP ok', partial: msg });
+        stream.push({ type: 'done', reason: 'stop', message: msg });
+      }).catch((err) => {
+        stream.push({ type: 'error', reason: 'error', error: { role: 'assistant', api: model.api, provider: model.provider, model: model.id, content: [], usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: 'error', errorMessage: String(err), timestamp: Date.now() } });
+      });
+      return stream;
+    }
+  });
+}
+`
+  );
+
+  const plugin = s.put('adminPlugins', { name: 'Agy Turn MCP Fixture', kind: 'extension', status: 'enabled', path: extPath });
+  const agyConn = s.put('connections', {
+    name: 'Agy CLI MCP',
+    provider: 'agy',
+    ownerId: owner.user.id,
+    shared: true,
+    projects: [],
+    status: 'connected'
+  });
+  invalidateExtensionProvidersCache();
+
+  try {
+    const sess = createSession(owner.user.id, ownerDevice.id, project.id, { mode: 'host', permissionMode: 'yolo' });
+    const turn = startTurn(owner.user.id, ownerDevice.id, sess.id, {
+      message: 'Invoke external MCP tool via Agy bridge',
+      connectionId: agyConn.id,
+      model: 'gemini-4-hydrogen',
+      thinkingLevel: 'off',
+      allowEdits: false,
+      allowCommands: false
+    });
+    const done = await waitForWorkspaceTurn(turn.id);
+    assert.equal(done.status, 'completed', done.error);
+
+    const observed = JSON.parse(await readFile(observedPath, 'utf8'));
+    assert.match(observed.rules, /Connected external MCP servers/);
+    assert.match(observed.rules, /ext_agy_echo/);
+    const listedNames = (observed.responses[1]?.result?.tools || []).map((t: any) => t.name);
+    assert.ok(listedNames.includes('ext_agy_echo'));
+    assert.equal(observed.responses[2]?.result?.isError, false);
+    assert.match(observed.responses[2]?.result?.content?.[0]?.text || '', /called:ext_agy_echo:{"q":"from-agy-turn"}/);
+    assert.equal(existsSync(observed.cwd), false, 'Agy bridge dir must be cleaned up after turn');
+    assert.equal(await waitForFile(markerPath), true, 'External MCP stdio child must be closed after Agy turn');
+  } finally {
+    s.del('adminPlugins', plugin.id);
+    s.del('connections', agyConn.id);
+    s.del('mcpServers', mcpSrv.id);
+    invalidateExtensionProvidersCache();
   }
 });

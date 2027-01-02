@@ -221,8 +221,10 @@ export async function executeProcess(
 const SANDBOX_AVAILABILITY_TTL_MS = 30_000;
 let sandboxCache: { result: { available: boolean; reason: string }; expiresAt: number; pathKey: string } | null = null;
 let sandboxInFlight: { promise: Promise<{ available: boolean; reason: string }>; pathKey: string } | null = null;
+let sandboxProbeGeneration = 0;
 
 export function resetSandboxAvailabilityCacheForTest() {
+  sandboxProbeGeneration++;
   sandboxCache = null;
   sandboxInFlight = null;
 }
@@ -234,6 +236,7 @@ export function expireSandboxAvailabilityCacheForTest() {
 }
 
 function startSandboxProbe(pathKey: string): Promise<{ available: boolean; reason: string }> {
+  const probeGen = ++sandboxProbeGeneration;
   const promise = (async () => {
     const c = new AbortController();
     let result: { available: boolean; reason: string };
@@ -244,7 +247,9 @@ function startSandboxProbe(pathKey: string): Promise<{ available: boolean; reaso
     } catch (e) {
       result = { available: false, reason: `Sandbox unavailable (no host fallback): ${String(e)}` };
     }
-    sandboxCache = { result, expiresAt: Date.now() + SANDBOX_AVAILABILITY_TTL_MS, pathKey };
+    if (probeGen === sandboxProbeGeneration && (process.env.PATH || '') === pathKey) {
+      sandboxCache = { result, expiresAt: Date.now() + SANDBOX_AVAILABILITY_TTL_MS, pathKey };
+    }
     return result;
   })().finally(() => {
     if (sandboxInFlight?.promise === promise) sandboxInFlight = null;

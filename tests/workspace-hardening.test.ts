@@ -423,6 +423,28 @@ exit 1
     }
     const refreshed = await w.sandboxAvailability();
     assert.equal(refreshed.available, true);
+
+    // Verify single-flight behavior: cold miss (1) + concurrent stale calls (1) = exactly 2 "docker info" probes
+    const { readFileSync } = await import('node:fs');
+    const infoCalls = readFileSync(callLog, 'utf8')
+      .trim()
+      .split('\n')
+      .filter((line) => line.startsWith('info '));
+    assert.equal(infoCalls.length, 2, `Expected 2 single-flight docker info calls, got ${infoCalls.length}: ${JSON.stringify(infoCalls)}`);
+
+    // Verify superseded probe cannot overwrite newer cache state:
+    // Start a slow failing background refresh, immediately supersede with { refresh: true } after flipping back to ok.
+    await writeFile(modeFile, 'fail', 'utf8');
+    w.expireSandboxAvailabilityCacheForTest();
+    const staleBeforeSupersede = await w.sandboxAvailability();
+    assert.equal(staleBeforeSupersede.available, true);
+    // Flip to ok and force a newer probe before the slow failing probe finishes
+    await writeFile(modeFile, 'ok', 'utf8');
+    const forced = await w.sandboxAvailability({ refresh: true });
+    assert.equal(forced.available, true);
+    await new Promise((r) => setTimeout(r, 140));
+    const afterSlowSettled = await w.sandboxAvailability();
+    assert.equal(afterSlowSettled.available, true);
   } finally {
     process.env.PATH = oldPath;
     w.resetSandboxAvailabilityCacheForTest();
@@ -470,6 +492,45 @@ test('coalescedEvent batches consecutive text/thinking deltas, flushes before no
       liveEvents.map((e) => e.seq),
       rows.map((r) => r.seq)
     );
+
+    // turnId / agentName boundary switches flush immediately into separate rows
+    s.coalescedEvent(jobId, 'text', { turnId: 't2', agentName: 'Ada', text: 'Turn 2 ' }, 200);
+    s.coalescedEvent(jobId, 'text', { turnId: 't3', agentName: 'Ada', text: 'Turn 3 ' }, 200);
+    s.coalescedEvent(jobId, 'text', { turnId: 't3', agentName: 'Bob', text: 'Agent Bob' }, 200);
+    s.flushEvents(jobId);
+    const boundaryRows = s.allEvents(jobId).slice(-3);
+    assert.deepEqual(
+      boundaryRows.map((r) => ({ turnId: r.data.turnId, agentName: r.data.agentName, text: r.data.text })),
+      [
+        { turnId: 't2', agentName: 'Ada', text: 'Turn 2 ' },
+        { turnId: 't3', agentName: 'Ada', text: 'Turn 3 ' },
+        { turnId: 't3', agentName: 'Bob', text: 'Agent Bob' }
+      ]
+    );
+
+    // MAX_COALESCE_CHARS (16 KiB) auto-flushes immediately without waiting for timer
+    const bigChunk = 'x'.repeat(16384);
+    const countBeforeBig = s.allEvents(jobId).length;
+    s.coalescedEvent(jobId, 'text', { turnId: 't4', agentName: 'Ada', text: bigChunk }, 5000);
+    const afterBig = s.allEvents(jobId);
+    assert.equal(afterBig.length, countBeforeBig + 1);
+    assert.equal(afterBig.at(-1)?.data.text.length, 16384);
+
+    // copyEvents flushes pending coalesced deltas before copying
+    const copyTarget = jobId + '-copy';
+    try {
+      s.coalescedEvent(jobId, 'text', { turnId: 't5', agentName: 'Ada', text: 'Before copy' }, 5000);
+      s.copyEvents(jobId, copyTarget);
+      const copied = s.allEvents(copyTarget);
+      assert.equal(copied.at(-1)?.data.text, 'Before copy');
+    } finally {
+      s.deleteEventsForJob(copyTarget);
+    }
+
+    // shutdownWorkspace flushes pending coalesced deltas
+    s.coalescedEvent(jobId, 'text', { turnId: 't6', agentName: 'Ada', text: 'Before shutdown' }, 5000);
+    await w.shutdownWorkspace();
+    assert.equal(s.allEvents(jobId).at(-1)?.data.text, 'Before shutdown');
 
     // deleteEventsForJob discards pending buffered delta without resurrecting after timer
     s.coalescedEvent(jobId, 'text', { turnId: 't1', agentName: 'Ada', text: 'ghost' }, 20);
@@ -554,6 +615,33 @@ test('getSessionTokensAndCompactions incrementally parses appended JSONL bytes a
     const s5 = getSessionTokensAndCompactions(fakeSession);
     assert.equal(s5.tokens.input, 210);
     assert.equal(s5.tokens.output, 45);
+
+    // Truly incomplete JSON line split across two appends must not corrupt prior stats and must parse once completed
+    appendFileSync(file, '{"type":"message","usage":{"input":40', 'utf8');
+    const s6 = getSessionTokensAndCompactions(fakeSession);
+    assert.equal(s6.tokens.input, 210);
+    assert.equal(s6.tokens.output, 45);
+    appendFileSync(file, ',"output":12}}\n', 'utf8');
+    const s7 = getSessionTokensAndCompactions(fakeSession);
+    assert.equal(s7.tokens.input, 250);
+    assert.equal(s7.tokens.output, 57);
+    assert.equal(s7.tokens.lastInputTokens, 40);
+
+    // Same-size rewrite with bumped mtimeMs must trigger full re-parse
+    const { utimesSync, statSync } = await import('node:fs');
+    const sameSizeA = JSON.stringify({ type: 'message', usage: { input: 111, output: 22, cacheRead: 0, cacheWrite: 0 } }) + '\n';
+    const sameSizeB = JSON.stringify({ type: 'message', usage: { input: 333, output: 44, cacheRead: 0, cacheWrite: 0 } }) + '\n';
+    assert.equal(Buffer.byteLength(sameSizeA), Buffer.byteLength(sameSizeB));
+    await writeFile(file, sameSizeA, 'utf8');
+    const s8 = getSessionTokensAndCompactions(fakeSession);
+    assert.equal(s8.tokens.input, 111);
+    assert.equal(s8.tokens.output, 22);
+    const prevMtime = statSync(file).mtimeMs;
+    await writeFile(file, sameSizeB, 'utf8');
+    utimesSync(file, (prevMtime + 2000) / 1000, (prevMtime + 2000) / 1000);
+    const s9 = getSessionTokensAndCompactions(fakeSession);
+    assert.equal(s9.tokens.input, 333);
+    assert.equal(s9.tokens.output, 44);
   } finally {
     invalidateSessionTokenCache(sessionId, file);
   }

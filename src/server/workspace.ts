@@ -573,8 +573,9 @@ export function registerWorkspaceRoutes(
           ? false
           : q.before !== undefined || (q.after !== undefined && q.after > 0);
 
+    const rev = storeRevision();
     if (isEventsOnly) {
-      const etag = makeEtag('ws-session-events', s.id, mode, cursor, currentMaxSeq, evRev);
+      const etag = makeEtag('ws-session-events', s.id, mode, cursor, rev, currentMaxSeq, evRev);
       if (sendNotModifiedIfMatch(req, reply, etag)) return;
       const page =
         mode === 'before'
@@ -587,8 +588,6 @@ export function registerWorkspaceRoutes(
         ...(mode === 'before' ? { before: page.before, hasOlder: page.hasOlder } : {})
       });
     }
-
-    const rev = storeRevision();
     const etag = makeEtag(
       'ws-session',
       s.id,

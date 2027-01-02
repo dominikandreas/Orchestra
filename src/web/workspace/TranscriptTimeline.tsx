@@ -35,7 +35,7 @@ interface TranscriptTimelineProps extends ExternalApprovalProps {
   onTranscriptScroll: () => void;
   hasOlder?: boolean;
   loadingOlder?: boolean;
-  onLoadOlder?: () => Promise<void> | void;
+  onLoadOlder?: (onBeforeApply?: () => void) => Promise<boolean | void> | void;
   onBeforePrepend?: () => void;
   onRestorePrependScroll?: () => void;
   onSelectSession: (id: string) => void;
@@ -383,9 +383,10 @@ export function TranscriptTimeline({
               className="btn btn-sm ws-history-load-btn"
               disabled={loadingOlder}
               onClick={() => {
-                onBeforePrepend?.();
-                setVisibleTurnCount((n) => n + VISIBLE_TURNS_STEP);
-                void onLoadOlder();
+                void onLoadOlder(() => {
+                  onBeforePrepend?.();
+                  setVisibleTurnCount((n) => n + VISIBLE_TURNS_STEP);
+                });
               }}
             >
               {loadingOlder ? 'Loading older messages…' : 'Load older messages'}

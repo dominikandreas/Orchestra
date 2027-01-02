@@ -30,6 +30,8 @@ export function useWorkspaceStream({
   const [loadingOlder, setLoadingOlder] = useState(false);
 
   const generation = useRef(0);
+  const snapshotReloadTokenRef = useRef(0);
+  const activeReloadLiveBufferRef = useRef<{ token: number; events: WorkspaceEvent[] } | null>(null);
   const streamCursorRef = useRef<number>(0);
   const oldestSeqRef = useRef<number>(0);
   const hasOlderRef = useRef<boolean>(false);
@@ -126,69 +128,97 @@ export function useWorkspaceStream({
   const reloadFullSnapshot = useCallback(async () => {
     if (!sessionId || !project) return;
     const epoch = generation.current;
-    const res = (await apiRef.current(
-      `/workspace/sessions/${encodeURIComponent(sessionId)}?tail=1`
-    )) as WorkspaceSessionSnapshot | WorkspaceSessionEventsPage;
-    if (epoch !== generation.current) return;
-    if (!isFullSnapshot(res)) return;
-    if (res.session.projectId !== project) return;
+    const reloadToken = ++snapshotReloadTokenRef.current;
+    if (loadingOlderRef.current) {
+      loadingOlderRef.current = false;
+      setLoadingOlder(false);
+    }
+    const liveBuffer: WorkspaceEvent[] = [];
+    activeReloadLiveBufferRef.current = { token: reloadToken, events: liveBuffer };
+    try {
+      const res = (await apiRef.current(
+        `/workspace/sessions/${encodeURIComponent(sessionId)}?tail=1`
+      )) as WorkspaceSessionSnapshot | WorkspaceSessionEventsPage;
+      if (epoch !== generation.current || reloadToken !== snapshotReloadTokenRef.current) return;
+      if (!isFullSnapshot(res)) return;
+      if (res.session.projectId !== project) return;
 
-    const collected: WorkspaceEvent[] = [...(res.events || [])];
-    let cursor = typeof res.next === 'number' ? res.next : (collected.at(-1)?.seq || 0);
-    let more = Boolean(res.hasMore);
-    while (more) {
-      const page = (await apiRef.current(
-        `/workspace/sessions/${encodeURIComponent(sessionId)}?after=${cursor}`
-      )) as WorkspaceSessionEventsPage;
-      if (epoch !== generation.current) return;
-      const batch = page.events || [];
-      if (!batch.length) break;
-      collected.push(...batch);
-      if (typeof page.next === 'number' && page.next > cursor) {
-        cursor = page.next;
-      } else {
-        break;
+      const collected: WorkspaceEvent[] = [...(res.events || [])];
+      let cursor = typeof res.next === 'number' ? res.next : (collected.at(-1)?.seq || 0);
+      let more = Boolean(res.hasMore);
+      while (more) {
+        const page = (await apiRef.current(
+          `/workspace/sessions/${encodeURIComponent(sessionId)}?after=${cursor}`
+        )) as WorkspaceSessionEventsPage;
+        if (epoch !== generation.current || reloadToken !== snapshotReloadTokenRef.current) return;
+        const batch = page.events || [];
+        if (!batch.length) break;
+        collected.push(...batch);
+        if (typeof page.next === 'number' && page.next > cursor) {
+          cursor = page.next;
+        } else {
+          break;
+        }
+        more = Boolean(page.hasMore);
       }
-      more = Boolean(page.hasMore);
-    }
-    if (epoch !== generation.current) return;
+      if (epoch !== generation.current || reloadToken !== snapshotReloadTokenRef.current) return;
 
-    const deduped: WorkspaceEvent[] = [];
-    const nextSeen = new Set<number>();
-    for (const ev of collected) {
-      if (nextSeen.has(ev.seq)) continue;
-      nextSeen.add(ev.seq);
-      deduped.push(ev);
-    }
-    deduped.sort((a, b) => a.seq - b.seq);
+      const deduped: WorkspaceEvent[] = [];
+      const nextSeen = new Set<number>();
+      let maxCollectedSeq = cursor;
+      for (const ev of collected) {
+        if (nextSeen.has(ev.seq)) continue;
+        nextSeen.add(ev.seq);
+        deduped.push(ev);
+        if (ev.seq > maxCollectedSeq) maxCollectedSeq = ev.seq;
+      }
+      for (const ev of liveBuffer) {
+        if (ev.seq <= maxCollectedSeq || nextSeen.has(ev.seq)) continue;
+        nextSeen.add(ev.seq);
+        deduped.push(ev);
+      }
+      deduped.sort((a, b) => a.seq - b.seq);
 
-    seenSeqsRef.current = nextSeen;
-    streamCursorRef.current = Math.max(cursor, deduped.at(-1)?.seq || 0);
-    oldestSeqRef.current = typeof res.before === 'number' && res.before > 0 ? res.before : (deduped[0]?.seq || 0);
-    hasOlderRef.current = Boolean(res.hasOlder);
-    if (typeof res.snapshotVersion === 'string') {
-      snapshotVersionRef.current = res.snapshotVersion;
+      seenSeqsRef.current = nextSeen;
+      streamCursorRef.current = Math.max(cursor, deduped.at(-1)?.seq || 0);
+      oldestSeqRef.current = typeof res.before === 'number' && res.before > 0 ? res.before : (deduped[0]?.seq || 0);
+      hasOlderRef.current = Boolean(res.hasOlder);
+      if (typeof res.snapshotVersion === 'string') {
+        snapshotVersionRef.current = res.snapshotVersion;
+      }
+      setHasOlder(hasOlderRef.current);
+      setSnapshot(res);
+      setStream(deduped);
+    } finally {
+      if (activeReloadLiveBufferRef.current?.token === reloadToken) {
+        activeReloadLiveBufferRef.current = null;
+      }
     }
-    setHasOlder(hasOlderRef.current);
-    setSnapshot(res);
-    setStream(deduped);
   }, [sessionId, project]);
 
-  const loadOlder = useCallback(async () => {
+  const loadOlder = useCallback(async (onBeforeApply?: () => void): Promise<boolean> => {
     if (!sessionId || !project || loadingOlderRef.current || !hasOlderRef.current || oldestSeqRef.current <= 1) {
-      return;
+      return false;
     }
     const epoch = generation.current;
+    const reloadToken = snapshotReloadTokenRef.current;
     loadingOlderRef.current = true;
     setLoadingOlder(true);
     try {
       const page = (await apiRef.current(
         `/workspace/sessions/${encodeURIComponent(sessionId)}?before=${oldestSeqRef.current}&eventsOnly=1`
       )) as WorkspaceSessionEventsPage;
-      if (epoch !== generation.current) return;
+      if (epoch !== generation.current || reloadToken !== snapshotReloadTokenRef.current) return false;
       const batch = page.events || [];
+      let prepended = false;
       if (batch.length > 0) {
-        prependEvents(batch);
+        const seen = seenSeqsRef.current;
+        const hasNewEvents = batch.some((ev) => !seen.has(ev.seq));
+        if (hasNewEvents) {
+          onBeforeApply?.();
+          prependEvents(batch);
+          prepended = true;
+        }
         const nextOldest =
           typeof page.before === 'number' && page.before > 0 ? page.before : batch[0].seq;
         if (nextOldest > 0 && (oldestSeqRef.current === 0 || nextOldest < oldestSeqRef.current)) {
@@ -197,12 +227,14 @@ export function useWorkspaceStream({
       }
       hasOlderRef.current = Boolean(page.hasOlder && batch.length > 0);
       setHasOlder(hasOlderRef.current);
+      return prepended;
     } catch (e) {
-      if (epoch === generation.current) {
+      if (epoch === generation.current && reloadToken === snapshotReloadTokenRef.current) {
         onErrorRef.current(String(e));
       }
+      return false;
     } finally {
-      if (epoch === generation.current) {
+      if (epoch === generation.current && reloadToken === snapshotReloadTokenRef.current) {
         loadingOlderRef.current = false;
         setLoadingOlder(false);
       }
@@ -211,6 +243,8 @@ export function useWorkspaceStream({
 
   useEffect(() => {
     const epoch = ++generation.current;
+    snapshotReloadTokenRef.current = 0;
+    activeReloadLiveBufferRef.current = null;
     streamCursorRef.current = 0;
     oldestSeqRef.current = 0;
     hasOlderRef.current = false;
@@ -365,6 +399,9 @@ export function useWorkspaceStream({
                 return;
               }
               if (eventName === 'event' && detail && typeof detail.seq === 'number') {
+                if (activeReloadLiveBufferRef.current) {
+                  activeReloadLiveBufferRef.current.events.push(detail as WorkspaceEvent);
+                }
                 if (detail.seq > streamCursorRef.current) streamCursorRef.current = detail.seq;
                 if (oldestSeqRef.current === 0) oldestSeqRef.current = detail.seq;
                 appendEvents([detail as WorkspaceEvent]);

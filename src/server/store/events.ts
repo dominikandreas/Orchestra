@@ -108,8 +108,9 @@ export function coalescedEvent(
  buf.timer = setTimeout(() => {
   try {
    flushEvents(job);
-  } catch {
+  } catch (err) {
    discardCoalescedEvents(job);
+   console.error(`[store/events] Failed to flush coalesced ${type} events for job ${job}:`, err);
   }
  }, flushMs);
  buf.timer.unref?.();

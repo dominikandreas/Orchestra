@@ -1137,6 +1137,16 @@ test('tail-first loading fetches tail=1, bounds initial rendering to 30 turns wi
     assert.ok(!host.textContent!.includes('Reply turn [5]'), 'Turn 5 should be hidden initially');
     assert.ok(!host.textContent!.includes('Reply turn [1]'), 'Turn 1 should be hidden initially');
 
+    // Verify scroll anchor preservation when revealing earlier turns and loading older pages
+    const transcriptEl = host.querySelector('.ws-transcript') as HTMLDivElement;
+    assert.ok(transcriptEl, 'Expected .ws-transcript element');
+    Object.defineProperty(transcriptEl, 'scrollHeight', {
+      configurable: true,
+      get: () => transcriptEl.querySelectorAll('article').length * 100
+    });
+    const heightBeforeReveal = transcriptEl.scrollHeight;
+    transcriptEl.scrollTop = 120;
+
     const showEarlierBtn = [...host.querySelectorAll('button')].find((b) =>
       b.textContent?.includes('Show earlier messages')
     );
@@ -1146,18 +1156,33 @@ test('tail-first loading fetches tail=1, bounds initial rendering to 30 turns wi
       showEarlierBtn!.click();
     });
 
-    // Now turns 1..5 are revealed, and Load older messages button appears
+    // Now turns 1..5 are revealed, scrollTop shifted by the exact scrollHeight delta, and Load older messages button appears
     assert.ok(host.textContent!.includes('Reply turn [1]'));
     assert.ok(host.textContent!.includes('Reply turn [5]'));
+    const heightAfterReveal = transcriptEl.scrollHeight;
+    assert.ok(heightAfterReveal > heightBeforeReveal, 'Expected scrollHeight to grow after revealing earlier turns');
+    assert.equal(
+      transcriptEl.scrollTop,
+      120 + (heightAfterReveal - heightBeforeReveal),
+      'Expected scrollTop to preserve anchor after Show earlier messages'
+    );
 
     const loadOlderBtn = [...host.querySelectorAll('button')].find((b) =>
       b.textContent?.includes('Load older messages')
     );
     assert.ok(loadOlderBtn, 'Expected Load older messages button after revealing loaded turns');
 
+    transcriptEl.scrollTop = 50;
     await act(async () => {
       loadOlderBtn!.click();
     });
+    const heightAfterLoadOlder = transcriptEl.scrollHeight;
+    assert.ok(heightAfterLoadOlder > heightAfterReveal, 'Expected scrollHeight to grow after loading older page');
+    assert.equal(
+      transcriptEl.scrollTop,
+      50 + (heightAfterLoadOlder - heightAfterReveal),
+      'Expected scrollTop to preserve anchor after Load older messages'
+    );
 
     assert.ok(
       calls.some((c) => c.includes('/sessions/long-s?before=101&eventsOnly=1')),
@@ -1172,6 +1197,174 @@ test('tail-first loading fetches tail=1, bounds initial rendering to 30 turns wi
     );
   } finally {
     await act(async () => root.unmount());
+    env.close();
+  }
+});
+
+test('useWorkspaceStream forwards snapshotVersion on SSE connect, handles loadOlder errors, invalidates stale loadOlder on reloadFullSnapshot, and preserves concurrent live SSE events', async () => {
+  const env = createJsdomEnv({ url: 'http://localhost/chat/race-s?project=p' });
+  const origFetch = globalThis.fetch;
+  const streamUrls: string[] = [];
+  const controllers: ReadableStreamDefaultController<Uint8Array>[] = [];
+  const enc = new TextEncoder();
+  (globalThis as any).fetch = async (url: string) => {
+    streamUrls.push(url);
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        controllers.push(c);
+      }
+    });
+    return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+  };
+
+  const { createRoot } = await import('react-dom/client');
+  const { useWorkspaceStream } = await import('../src/web/workspace/useWorkspaceStream.js');
+  const host = document.getElementById('root')!;
+  const root = createRoot(host);
+  const session = { id: 'race-s', projectId: 'p', title: 'Race Chat', agentName: 'Ada', mode: 'host', status: 'idle' };
+
+  let olderAttempt = 0;
+  let resolveSlowOlder: ((v: any) => void) | null = null;
+  let resolveSlowReload: ((v: any) => void) | null = null;
+  let tailCalls = 0;
+  const errors: string[] = [];
+
+  const api = async (path: string) => {
+    if (path.includes('/sessions/race-s?tail=1')) {
+      tailCalls++;
+      if (tailCalls === 1) {
+        return {
+          session,
+          turns: [],
+          snapshotVersion: 'snap-v1',
+          events: [{ seq: 20, type: 'text', data: { turnId: 't2', agentName: 'Ada', text: 'Initial tail' } }],
+          next: 20,
+          hasMore: false,
+          before: 20,
+          hasOlder: true,
+          approvals: []
+        };
+      }
+      return await new Promise((resolve) => {
+        resolveSlowReload = resolve;
+      });
+    }
+    if (path.includes('/sessions/race-s?before=20&eventsOnly=1')) {
+      olderAttempt++;
+      if (olderAttempt === 1) {
+        throw new Error('Older page failed');
+      }
+      return await new Promise((resolve) => {
+        resolveSlowOlder = resolve;
+      });
+    }
+    return { events: [], next: 20, hasMore: false };
+  };
+
+  let latestHook: any = null;
+  function Harness() {
+    latestHook = useWorkspaceStream({
+      api,
+      project: 'p',
+      sessionId: 'race-s',
+      liveStream: true,
+      onError: (m) => errors.push(m)
+    });
+    return null;
+  }
+
+  try {
+    await act(async () => {
+      root.render(React.createElement(Harness));
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    // 1. SSE connect forwards after & snapshotVersion
+    assert.equal(streamUrls.length, 1);
+    assert.ok(
+      streamUrls[0].includes('after=20') && streamUrls[0].includes('snapshotVersion=snap-v1'),
+      `Expected SSE URL to include after=20 and snapshotVersion=snap-v1, got: ${streamUrls[0]}`
+    );
+
+    // 2. loadOlder() error handling: onBeforeApply is NOT called, error is reported, loadingOlder resets
+    let beforeApplyCalls = 0;
+    let loadRes: boolean | undefined;
+    await act(async () => {
+      loadRes = await latestHook.loadOlder(() => {
+        beforeApplyCalls++;
+      });
+    });
+    assert.equal(loadRes, false);
+    assert.equal(beforeApplyCalls, 0, 'onBeforeApply must not run when loadOlder fails');
+    assert.equal(latestHook.loadingOlder, false);
+    assert.ok(errors.some((e) => e.includes('Older page failed')));
+
+    // 3. Start a slow loadOlder(), then trigger reloadFullSnapshot() before it resolves
+    let staleOlderPromise!: Promise<boolean>;
+    let reloadPromise!: Promise<void>;
+    await act(async () => {
+      staleOlderPromise = latestHook.loadOlder(() => {
+        beforeApplyCalls++;
+      });
+      await new Promise((r) => setTimeout(r, 10));
+      reloadPromise = latestHook.reloadFullSnapshot();
+      await new Promise((r) => setTimeout(r, 10));
+    });
+
+    // While reloadFullSnapshot() is awaiting ?tail=1, a live SSE event (seq 31) arrives
+    await act(async () => {
+      controllers[0].enqueue(
+        enc.encode(
+          `event: event\ndata: ${JSON.stringify({ seq: 31, type: 'text', data: { turnId: 't3', agentName: 'Ada', text: 'Live during reload' } })}\n\n`
+        )
+      );
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    // Resolve reloadFullSnapshot() with post-mutation tail (seq 30, hasOlder: false)
+    await act(async () => {
+      resolveSlowReload!({
+        session,
+        turns: [],
+        snapshotVersion: 'snap-v2',
+        events: [{ seq: 30, type: 'text', data: { turnId: 't3', agentName: 'Ada', text: 'Reloaded tail' } }],
+        next: 30,
+        hasMore: false,
+        before: 30,
+        hasOlder: false,
+        approvals: []
+      });
+      await reloadPromise;
+    });
+
+    // Now resolve the stale loadOlder() from before the reload
+    let staleRes: boolean | undefined;
+    await act(async () => {
+      resolveSlowOlder!({
+        events: [{ seq: 5, type: 'text', data: { turnId: 't-deleted', agentName: 'Ada', text: 'Stale deleted event' } }],
+        next: 5,
+        hasMore: false,
+        before: 5,
+        hasOlder: true
+      });
+      staleRes = await staleOlderPromise;
+    });
+
+    assert.equal(staleRes, false, 'Stale loadOlder must be ignored after reloadFullSnapshot');
+    assert.equal(beforeApplyCalls, 0, 'onBeforeApply must not fire for invalidated loadOlder');
+    assert.equal(latestHook.hasOlder, false, 'Stale loadOlder must not overwrite hasOlder');
+    const seqs = latestHook.stream.map((e: any) => e.seq);
+    assert.deepEqual(seqs, [30, 31], 'Stream must contain reloaded tail (30) plus concurrent live SSE event (31), without stale event (5)');
+  } finally {
+    await act(async () => root.unmount());
+    for (const c of controllers) {
+      try {
+        c.close();
+      } catch {}
+    }
+    globalThis.fetch = origFetch;
     env.close();
   }
 });

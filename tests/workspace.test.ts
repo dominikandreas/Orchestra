@@ -1251,11 +1251,24 @@ test('GET /api/workspace/sessions/:id supports events-only pagination, tail/befo
  const page1NotMod=await app.inject({method:'GET',url:`/api/workspace/sessions/${chat.id}?after=${page0.next}`,headers:{'x-user':owner.id,'x-device':device.id,'if-none-match':page1Res.headers.etag as string}});
  assert.equal(page1NotMod.statusCode,304);
 
- // 3. eventsOnly=1 forces events-only even when after=0
+ // 3. eventsOnly=1 forces events-only even when after=0 or after is omitted
  const evOnly0=(await request('GET',`/sessions/${chat.id}?after=0&eventsOnly=1`)).json();
  assert.equal(evOnly0.session,undefined);
  assert.equal(evOnly0.events.length,500);
  assert.equal(evOnly0.hasMore,true);
+ assert.deepEqual(Object.keys(evOnly0).sort(),['events','hasMore','next']);
+
+ const evOnlyNoAfterRes=await request('GET',`/sessions/${chat.id}?eventsOnly=1`);
+ assert.equal(evOnlyNoAfterRes.statusCode,200,evOnlyNoAfterRes.body);
+ const evOnlyNoAfter=evOnlyNoAfterRes.json();
+ assert.deepEqual(Object.keys(evOnlyNoAfter).sort(),['events','hasMore','next']);
+ assert.equal(evOnlyNoAfter.events.length,500);
+ assert.equal(evOnlyNoAfter.hasMore,true);
+
+ // Events-only ETag busts when storeRevision changes (e.g. secret/record rotation)
+ s.put('workspaceSessions',{...s.get('workspaceSessions',chat.id)!,title:'Rotated Title'});
+ const page1AfterRev=await app.inject({method:'GET',url:`/api/workspace/sessions/${chat.id}?after=${page0.next}`,headers:{'x-user':owner.id,'x-device':device.id,'if-none-match':page1Res.headers.etag as string}});
+ assert.equal(page1AfterRev.statusCode,200,'Expected events-only ETag to invalidate on storeRevision change');
 
  // 4. after>0&includeSnapshot=1 returns full snapshot + continuation events
  const withSnap=(await request('GET',`/sessions/${chat.id}?after=${page0.next}&includeSnapshot=1`)).json();
@@ -1334,14 +1347,33 @@ test('GET /api/workspace/sessions/:id supports events-only pagination, tail/befo
   assert.match(freshFrames,/event: ready/);
   assert.ok(!/event: session_update/.test(freshFrames),'Expected initial session_update to be skipped when client is current');
 
+  // Re-fetch fresh tail after title update for exact snapshotVersion check
+  const freshTail=(await request('GET',`/sessions/${chat.id}?tail=1`)).json();
+  const freshFrames2=await readSseFrames(
+   `${baseUrl}/api/workspace/sessions/${chat.id}/stream?after=${freshTail.next}&snapshotVersion=${encodeURIComponent(freshTail.snapshotVersion)}`,
+   120
+  );
+  assert.match(freshFrames2,/event: ready/);
+  assert.ok(!/event: session_update/.test(freshFrames2),'Expected initial session_update to be skipped when client is current');
+
   // Stale snapshotVersion triggers initial session_update with fresh snapshotVersion
   const staleFrames=await readSseFrames(
-   `${baseUrl}/api/workspace/sessions/${chat.id}/stream?after=${tail.next}&snapshotVersion=stale-marker`,
+   `${baseUrl}/api/workspace/sessions/${chat.id}/stream?after=${freshTail.next}&snapshotVersion=stale-marker`,
    120
   );
   assert.match(staleFrames,/event: ready/);
   assert.match(staleFrames,/event: session_update/);
   assert.match(staleFrames,/snapshotVersion/);
+
+  // SSE connect with after < maxEventSeq replays missed events
+  const replayFrames=await readSseFrames(
+   `${baseUrl}/api/workspace/sessions/${chat.id}/stream?after=${allRows[502].seq}&snapshotVersion=${encodeURIComponent(freshTail.snapshotVersion)}`,
+   120
+  );
+  assert.match(replayFrames,/event: ready/);
+  assert.match(replayFrames,/event: event/);
+  assert.match(replayFrames,/msg-504/);
+  assert.match(replayFrames,/msg-505/);
  }finally{
   await local.close();
  }

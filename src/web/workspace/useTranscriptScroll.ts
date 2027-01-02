@@ -73,8 +73,8 @@ export function useTranscriptScroll({
     const delta = el.scrollHeight - anchor.scrollHeight;
     if (delta > 0) {
       el.scrollTop = anchor.scrollTop + delta;
-      prependAnchorRef.current = null;
     }
+    prependAnchorRef.current = null;
   }, []);
 
   useLayoutEffect(() => {

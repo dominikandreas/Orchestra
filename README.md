@@ -98,6 +98,9 @@ Runs with the user's `systemd` session (enable user lingering if it must run bef
 | `ORCHESTRA_MAX_CONCURRENT_JOBS` | `4` | Global cap on simultaneously running jobs. |
 | `ORCHESTRA_MAX_MUTATING_PER_REPO` | `4` | Parallel mutating (`implement`/`address`/`conflict`) jobs per repo; defaults to `ORCHESTRA_MAX_CONCURRENT_JOBS`. |
 | `ORCHESTRA_MAX_CONCURRENT_TESTS` | `2` | Cap on concurrent `test` jobs to bound memory/fork pressure. |
+| `ORCHESTRA_UPDATE_REPO` | `dominikandreas/Orchestra` | Upstream GitHub repository (`owner/name`) polled for GitHub Releases (overrides Settings). |
+| `ORCHESTRA_UPDATE_TOKEN` | *unset* | Optional GitHub token for private repos or higher API rate limits (encrypted at rest when saved in Settings; never sent to asset CDN hosts). |
+| `ORCHESTRA_UPDATE_ENABLED` | `true` | Enable or disable periodic background GitHub Release checks (`true`/`false`; disabled automatically in `NODE_ENV=test`). |
 
 - **Legacy compatibility:** `RELAY_*` environment variables remain supported (`ORCHESTRA_*` takes precedence). `bun scripts/install-service.mjs` migrates `relay-workspace` to `orchestra-workspace` while preserving existing data and device sign-ins.
 - **Backups:** Back up the entire `ORCHESTRA_DATA_DIR` **including `master.key`** with the service stopped or via a SQLite-consistent snapshot. Losing `master.key` loses access to encrypted provider credentials.
@@ -129,6 +132,30 @@ Invoke the CLI with the same `ORCHESTRA_DATA_DIR` and `ORCHESTRA_BASE_URL` as th
 - **Public app security:** Only publish apps prepared to receive untrusted traffic. Public HTTP requests bypass Orchestra’s cross-origin request checks and default CORP to `cross-origin` unless the app sets it. The app must enforce its own authentication, CSRF and CORS policy. WebSockets accept only the deployment’s own Origin or no Origin. Private previews require their own Origin for WebSockets, strip Authorization and default CORP to `same-origin`. Public HTTP and WebSocket requests forward `Authorization` and accept upstream `Set-Cookie` only for host-only app cookies: matching `Domain` attributes are removed, and cookies with parent or cross-host domains or Orchestra-reserved names are dropped. Private deployments, consoles and fixed hosts block upstream cookies and strip `Authorization`. All previews block service workers and strip Orchestra cookies from upstream requests. Changing access revokes preview grants and governs new requests and upgrades, not already established streams.
 - **Git remotes:** Never embed HTTP credentials, passwords, query strings, or fragments in repository remote URLs; use a Git credential helper or SSH keys.
 - **Upgrading older installs:** `ORCHESTRA_PREVIEW_URL`, `RELAY_PREVIEW_URL`, and `*_ALLOW_SAME_ORIGIN_PREVIEW` are removed. Open fresh preview links from the dashboard.
+
+---
+
+## Releases & Remote Updates
+
+Every push to `main` runs `.github/workflows/release.yml` (install, lint, test, build), computes the next SemVer patch tag without committing back to `main`, and publishes a GitHub Release containing:
+
+- `orchestra-<tag>.tar.gz` — prebuilt runtime bundle (`src/`, `dist/`, `public/`, `scripts/`, `package.json`, `bun.lock`, `release-metadata.json`, `README.md`, `docs/`, `tsconfig*.json`)
+- `SHA256SUMS` — SHA-256 checksum of the release tarball
+- `release-manifest.json` — structured metadata (`tag`, `version`, `sha`, `publishedAt`, `assetName`, `assetSha256`, `minBunVersion`)
+
+Running Orchestra instances periodically check GitHub Releases (default every 6h using `ETag` / `If-None-Match`), notify admins via a dismissible banner when a newer release is available, and provide **Settings → System → Upstream Updates** to download, SHA-256 verify, extract, smoke-test (`/api/health`), and stage a release for **admin-approved activation**. Activation reuses Orchestra’s existing quiesce, restart, and 30-second auto-rollback mechanism for both Git and tarball installations.
+
+**Trust model:** Updates rely on HTTPS transport to allowlisted GitHub hosts (`github.com`, `api.github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`), SHA-256 verification against `SHA256SUMS` and `release-manifest.json`, tar-slip/symlink validation before extraction, and explicit admin approval before activation. Updates are never activated automatically.
+
+**Manual update commands:**
+
+```sh
+# Git checkout
+git pull --ff-only && bun install --frozen-lockfile && bun run build
+
+# Tarball release (example)
+gh release download v0.1.x --repo dominikandreas/Orchestra && sha256sum -c SHA256SUMS
+```
 
 ---
 

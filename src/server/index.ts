@@ -10,6 +10,7 @@ import { startMaintenanceScheduler, waitForMaintenance } from './maintenance.js'
 import { startModelCatalogScheduler } from './model-catalog.js';
 import { serveDeployments } from './deployments.js';
 import { startSelfAutomation } from './self-automation.js';
+import { startUpdateChecker } from './updates.js';
 import { recoverStartupState } from './startup.js';
 import { ownerSocketPath } from './owner-client.js';
 import { ensureCliToken, startOwnerIpc } from './owner-ipc.js';
@@ -38,6 +39,7 @@ const stopSelfAutomation = startSelfAutomation();
 const stopMaintenance = startMaintenanceScheduler();
 const stopModelCatalog = startModelCatalogScheduler();
 const stopConsoleSweeper = startConsoleSweeper();
+const stopUpdateChecker = startUpdateChecker();
 
 const url = process.env.ORCHESTRA_BASE_URL || process.env.RELAY_BASE_URL || `${tlsCertPath() ? 'https' : 'http'}://localhost:${port}`;
 console.log(`Orchestra is running at ${url}`);
@@ -58,6 +60,7 @@ const shutdown = async () => {
   stopMaintenance();
   stopModelCatalog();
   stopConsoleSweeper();
+  stopUpdateChecker();
   const stoppingExternal = shutdownExternalOperations();
   await Promise.allSettled([
     stoppingExternal,

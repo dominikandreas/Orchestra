@@ -13,6 +13,7 @@ const git = await import('../src/server/git.js');
 const planner = await import('../src/server/planned-change.js');
 const pipelines = await import('../src/server/change-pipeline.js');
 const metadata = await import('../src/server/project-metadata.js');
+const { MAX_CHANGE_DESCRIPTION_CHARS, MAX_PIPELINE_PROMPT_CHARS } = await import('../src/shared/constants.js');
 afterEach(() => { for (const p of store.all('changePipelines')) store.del('changePipelines', p.id); });
 afterAll(async () => { store.db.close(); await rm(dir, { recursive: true, force: true }); });
 
@@ -133,7 +134,7 @@ test('invalid input and targets do not mutate records or branches', async () => 
   const f = await fixture();
   const before = await snapshot(f.repo);
   for (const extra of [
-    { title: '' }, { title: '   ' }, { description: 'x'.repeat(10001) },
+    { title: '' }, { title: '   ' }, { description: 'x'.repeat(MAX_CHANGE_DESCRIPTION_CHARS + 1) },
     { thinkingLevel: 'unlimited' }, { startPipeline: 'false' }, { source: 'existing' },
     { target: 'missing' }, { target: 'main~0' }, { target: '--all' }, { target: 'main..bad' },
     { connectionId: '' }, { model: '' }, { autonomy: 'sideways' }, { maxStages: 1 }, { maxStages: 41 }, { maxRepairCycles: 41 }, { baseChangeId: '' },
@@ -219,4 +220,64 @@ test('stacking, limits, autonomy and per-stage models flow into the pipeline', a
   await assert.rejects(f.plan({ baseChangeId: parent.id, startPipeline: false }), /not open/);
   const other = await fixture();
   await assert.rejects(other.plan({ baseChangeId: parent.id, startPipeline: false }), /another repository/);
+});
+
+test('accepts descriptions >10k and up to MAX_CHANGE_DESCRIPTION_CHARS with project metadata within MAX_PIPELINE_PROMPT_CHARS', async () => {
+  const f = await fixture();
+  const knowledgeNote = 'PROJECT_METADATA_SENTINEL: Always verify migrations.';
+  await metadata.createProjectMetadata(f.project.id, {
+    name: 'Calendar',
+    description: 'Accessible scheduling',
+    knowledge: knowledgeNote,
+  });
+
+  const mediumDesc = 'MID_START-' + 'm'.repeat(15_000) + '-MID_END';
+  const medium = await f.plan({ description: mediumDesc });
+  assert.equal(medium.description, mediumDesc);
+  assert.ok(medium.pipeline);
+  assert.ok(medium.pipeline.settings.prompt.length <= MAX_PIPELINE_PROMPT_CHARS);
+  assert.ok(medium.pipeline.settings.prompt.includes(mediumDesc));
+  assert.ok(medium.pipeline.settings.prompt.includes(knowledgeNote));
+
+  const maxDesc = 'MAX_START-' + 'x'.repeat(MAX_CHANGE_DESCRIPTION_CHARS - 18) + '-MAX_END';
+  assert.equal(maxDesc.length, MAX_CHANGE_DESCRIPTION_CHARS);
+  const full = await f.plan({ description: maxDesc });
+  assert.equal(full.description.length, MAX_CHANGE_DESCRIPTION_CHARS);
+  assert.ok(full.pipeline);
+  assert.ok(full.pipeline.settings.prompt.length <= MAX_PIPELINE_PROMPT_CHARS);
+  assert.ok(full.pipeline.settings.prompt.includes(maxDesc));
+  assert.ok(full.pipeline.settings.prompt.includes(knowledgeNote));
+});
+
+test('assemblePipelinePrompt omits metadata header cleanly when remaining metadata budget is <= 0', () => {
+  const header = planner.PIPELINE_METADATA_HEADER;
+  const meta = 'Project: Calendar\nKnowledge line';
+
+  // remainingMetadataBudget === 0 -> omit dangling header
+  const exactHeaderBoundary = 'r'.repeat(100 - header.length);
+  const zeroBudget = planner.assemblePipelinePrompt(exactHeaderBoundary, meta, 100);
+  assert.equal(zeroBudget, exactHeaderBoundary);
+  assert.ok(!zeroBudget.includes(header));
+
+  // remainingMetadataBudget < 0 (request fits maxChars, header does not) -> omit header
+  const negativeBudgetReq = 'r'.repeat(100 - header.length + 10);
+  const negativeBudget = planner.assemblePipelinePrompt(negativeBudgetReq, meta, 100);
+  assert.equal(negativeBudget, negativeBudgetReq);
+  assert.ok(!negativeBudget.includes(header));
+
+  // request exceeds maxChars -> cap at maxChars and omit header
+  const oversizeReq = 'r'.repeat(150);
+  const capped = planner.assemblePipelinePrompt(oversizeReq, meta, 100);
+  assert.equal(capped.length, 100);
+  assert.equal(capped, oversizeReq.slice(0, 100));
+  assert.ok(!capped.includes(header));
+
+  // remainingMetadataBudget > 0 -> append header and bounded metadata
+  const withRoomReq = 'r'.repeat(100 - header.length - 10);
+  const withRoom = planner.assemblePipelinePrompt(withRoomReq, meta, 100);
+  assert.equal(withRoom.length, 100);
+  assert.equal(withRoom, withRoomReq + header + meta.slice(0, 10));
+
+  // empty metadata -> never emit header
+  assert.equal(planner.assemblePipelinePrompt('short req', '', 100), 'short req');
 });

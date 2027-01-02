@@ -7,14 +7,32 @@ import { canonicalConversationId } from './workspace-data.js';
 import { createChange, emitBranchUpdated, git, locked, revision, worktreeBranchName } from './git.js';
 import { projectMetadataPath, readProjectMetadata } from './project-metadata.js';
 import { formatKnowledgeFiles } from './agent-context.js';
+import {
+  MAX_CHANGE_DESCRIPTION_CHARS,
+  MAX_PIPELINE_METADATA_CONTEXT_CHARS,
+  MAX_PIPELINE_PROMPT_CHARS,
+} from '../shared/constants.js';
 import { startChangePipeline, stageModelSchema, workerStageModelSchema, type PipelineLineage } from './change-pipeline.js';
+
+export const PIPELINE_METADATA_HEADER = '\n\nProject metadata context (reference material):\n';
+
+export function assemblePipelinePrompt(
+  request: string,
+  metadataContext: string,
+  maxChars = MAX_PIPELINE_PROMPT_CHARS,
+): string {
+  if (!metadataContext) return request.slice(0, maxChars);
+  const remainingMetadataBudget = maxChars - request.length - PIPELINE_METADATA_HEADER.length;
+  if (remainingMetadataBudget <= 0) return request.slice(0, maxChars);
+  return request + PIPELINE_METADATA_HEADER + metadataContext.slice(0, remainingMetadataBudget);
+}
 
 const text = z.string().trim().min(1).max(200);
 const stageEnum = z.enum(['research','design','implement','test','review','address']);
 const schema = z.object({
   repoId: text,
   title: text,
-  description: z.string().trim().max(10000).optional(),
+  description: z.string().trim().max(MAX_CHANGE_DESCRIPTION_CHARS).optional(),
   target: text.optional(),
   baseChangeId: text.optional(),
   stackOnto: text.optional(),
@@ -81,17 +99,13 @@ export async function planProjectChange(projectId: string, input: unknown, user:
       ? Object.entries(metadata.metadata.files ?? { 'knowledge.md': metadata.metadata.knowledge }).map(([path, content]) => ({ path, content }))
       : [];
     const metadataContext = formatKnowledgeFiles(files, {
-      maxChars: 8000,
+      maxChars: MAX_PIPELINE_METADATA_CONTEXT_CHARS,
       project: {
         name: metadata?.metadata.name || project.name,
         description: metadata?.metadata.description || project.description || '',
       },
     });
-    // Pipeline prompts are bounded to 20,000 characters; keep the full request.
-    const prefix = metadataContext ? `${request}\n\nProject metadata context (reference material):\n` : '';
-    const prompt = metadataContext
-      ? prefix + metadataContext.slice(0, Math.max(0, 20000 - prefix.length))
-      : request;
+    const prompt = assemblePipelinePrompt(request, metadataContext);
     const source = worktreeBranchName(randomUUID(), settings.title);
     let branchCreated = false;
     let change: Row | undefined;

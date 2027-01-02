@@ -1,7 +1,7 @@
 import { automaticAction, guardAutoChange, observerPolicy } from './observer-autonomy.js';
 import { z } from 'zod';
 import type { Finding } from '../shared/api-types.js';
-import { PIPELINE_STAGES } from '../shared/constants.js';
+import { MAX_CHANGE_DESCRIPTION_CHARS, PIPELINE_STAGES } from '../shared/constants.js';
 import { zodToTypeBox } from '../shared/tool-schema.js';
 import { httpError } from './http-error.js';
 import {
@@ -50,7 +50,7 @@ const action = z.discriminatedUnion('type', [
     type: z.literal('plan_change'),
     repoId: id.optional(),
     title: title.optional(),
-    description: summary.optional(),
+    description: z.string().trim().min(1).max(MAX_CHANGE_DESCRIPTION_CHARS).optional(),
     target: id.optional(),
     mode: z.enum(['fixed', 'adaptive']).optional(),
     initialStage: z.enum(PIPELINE_STAGES).optional()

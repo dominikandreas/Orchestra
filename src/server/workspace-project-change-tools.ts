@@ -19,6 +19,7 @@ import {
   type ProjectToolRuntime
 } from './workspace-project-tool-helpers.js';
 import { workerEfforts } from '../shared/worker-models.js';
+import { MAX_CHANGE_DESCRIPTION_CHARS } from '../shared/constants.js';
 import { zodToTypeBox } from '../shared/tool-schema.js';
 
 export const startJobSchema = z.strictObject({
@@ -74,7 +75,7 @@ function assertStageConnectionsUsable(
 export const planChangeSchema = z.object({
   repoId: z.string().optional(),
   title: z.string().trim().min(1).max(200),
-  description: z.string().trim().max(10000).optional(),
+  description: z.string().trim().max(MAX_CHANGE_DESCRIPTION_CHARS).optional(),
   target: z.string().trim().min(1).max(200).optional(),
   baseChangeId: z.string().trim().min(1).max(200).optional(),
   stackOnto: z.string().trim().min(1).max(200).optional(),

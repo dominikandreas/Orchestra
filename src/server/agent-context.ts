@@ -119,6 +119,25 @@ export function formatPipelineContext(
  return parts.join('\n\n');
 }
 
+function promptIncludesDescription(job: Row, desc: string): boolean {
+ if (!desc) return false;
+ if (job.resumePrompt && !job.sessionFile) return false;
+ if (typeof job.prompt !== 'string' || !job.prompt) return false;
+ if (job.prompt.trim() === desc) return true;
+ const requestMarker = '\nRequest: ';
+ const requestStart = job.prompt.indexOf(requestMarker);
+ if (requestStart === -1) return false;
+ let requestSection = job.prompt.slice(requestStart + requestMarker.length);
+ for (const endMarker of [
+  '\n\nProject metadata context (reference material):\n',
+  '\nPrior stage artifacts and evidence:\n'
+ ]) {
+  const endIdx = requestSection.indexOf(endMarker);
+  if (endIdx !== -1) requestSection = requestSection.slice(0, endIdx);
+ }
+ return requestSection.includes(desc);
+}
+
 export async function buildJobContext(params: {
  job: Row;
  change?: Row;
@@ -152,7 +171,8 @@ export async function buildJobContext(params: {
  }
 
  if (change) {
-  const goal = change.description?.trim() ? `\nGoal: ${change.description.trim()}` : '';
+  const desc = typeof change.description === 'string' ? change.description.trim() : '';
+  const goal = desc && !promptIncludesDescription(job, desc) ? `\nGoal: ${desc}` : '';
   sections.push(`Change request: ${change.title}${goal}\nSource ${job.sourceSha}; target ${job.targetSha}`);
 
   const comments = all('comments')

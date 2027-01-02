@@ -137,7 +137,7 @@ Invoke the CLI with the same `ORCHESTRA_DATA_DIR` and `ORCHESTRA_BASE_URL` as th
 
 ## Releases & Remote Updates
 
-Every push to `main` runs `.github/workflows/release.yml` (install, lint, test, build), computes the next SemVer patch tag without committing back to `main`, and publishes a GitHub Release containing:
+Every push to `main` runs `.github/workflows/release.yml` (install, lint, test, build), computes the next SemVer-compatible Calendar Versioning (CalVer) tag (`vYYYY.M.N`: UTC year, unpadded UTC month, monthly counter starting at `1`) without committing back to `main`, and publishes a GitHub Release containing:
 
 - `orchestra-<tag>.tar.gz` — prebuilt runtime bundle (`src/`, `dist/`, `public/`, `scripts/`, `package.json`, `bun.lock`, `release-metadata.json`, `README.md`, `docs/`, `tsconfig*.json`)
 - `SHA256SUMS` — SHA-256 checksum of the release tarball
@@ -154,7 +154,7 @@ Running Orchestra instances periodically check GitHub Releases (default every 6h
 git pull --ff-only && bun install --frozen-lockfile && bun run build
 
 # Tarball release (example)
-gh release download v0.1.x --repo dominikandreas/Orchestra && sha256sum -c SHA256SUMS
+gh release download v2027.1.x --repo dominikandreas/Orchestra && sha256sum -c SHA256SUMS
 ```
 
 ---

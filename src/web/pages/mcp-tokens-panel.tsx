@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { capabilityProfiles } from '../../shared/capability-profile';
 import { api, type Item } from '../lib';
+import { Github, Server } from 'lucide-react';
 import { ErrorNote, Field, useSubmit, useWorkspace } from '../ui';
+import { McpServerModal } from './mcp-server-modal';
 
 export function McpTokensPanel() {
-  const { state, isAdmin, notify } = useWorkspace();
+  const { state, isAdmin, notify, go, modal, close } = useWorkspace();
   const { busy, error, submit, setError } = useSubmit();
   const [tokens, setTokens] = useState<Item[]>([]);
   const [issued, setIssued] = useState<Item | null>(null);
@@ -26,7 +28,32 @@ export function McpTokensPanel() {
     return () => { active = false; };
   }, [setError]);
 
-  return <section className="card padded">
+  const externalMcpCount = (state.mcpServers || []).length;
+  return <div className="stack-md">
+    <section className="card padded">
+      <div className="section-bar" style={{flexWrap:'wrap',gap:8}}>
+        <div>
+          <h2 style={{margin:0,display:'flex',alignItems:'center',gap:8}}>
+            <Server size={16}/><span>External MCP Servers &amp; GitHub Integration</span>
+            <span className="tag">{externalMcpCount} configured</span>
+          </h2>
+          <p className="muted" style={{margin:'4px 0 0'}}>
+            Connect external MCP servers (GitHub, Playwright, Linear, PostgreSQL, Sentry, custom) for your Orchestra chat and worker agents.
+          </p>
+        </div>
+        <div className="toolbar-actions">
+          <button type="button" className="btn btn-sm" onClick={() => go('agents', null, { tab: 'mcp' })}>
+            <Server size={13}/><span>Manage MCP servers</span>
+          </button>
+          {isAdmin && (
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => modal(<McpServerModal initialPresetId="github" onClose={close} />)}>
+              <Github size={13}/><span>Connect GitHub MCP</span>
+            </button>
+          )}
+        </div>
+      </div>
+    </section>
+    <section className="card padded">
     <h2>Orchestra MCP</h2>
     <p>Streamable HTTP · <code>{url}</code></p>
     <p className="muted">Observer is read-only. Steward adds job triage and curation. Orchestrator can also merge, delete changes and deploy. Tokens use your current permissions.</p>
@@ -74,5 +101,6 @@ export function McpTokensPanel() {
         setTokens(await api('/mcp/tokens'));
       })}>Revoke</button>}
     </article>)}
-  </section>;
+  </section>
+  </div>;
 }

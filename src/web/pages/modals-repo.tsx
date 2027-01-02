@@ -6,6 +6,8 @@ import { describeFallbackMode, type FallbackModelEntry } from '../../shared/fall
 import { FallbackChainEditor, findFallbackDuplicates } from './fallback-model-settings';
 import { GuidedProjectModal, ProjectMode } from './modals-project-setup';
 import { launchProjectSetup } from '../project-setup-client';
+import { GitHubRepoPicker } from './github-repo-picker';
+import { McpServerModal } from './mcp-server-modal';
 export function NewRepoModal({defaultProjectId,onNewProject,onDone,onClose}:{defaultProjectId?:string,onNewProject:()=>void,onDone:(repo:Item)=>Promise<void>,onClose:()=>void}){
  const {state}=useWorkspace();
  const [tab,setTab]=useState<'create'|'connect'>('create');
@@ -14,6 +16,7 @@ export function NewRepoModal({defaultProjectId,onNewProject,onDone,onClose}:{def
  const [source,setSource]=useState('');
  const [customSource,setCustomSource]=useState(false);
  const [base,setBase]=useState('main');
+ const [connectGhOpen,setConnectGhOpen]=useState(false);
  const {busy,error,submit}=useSubmit();
 
  const onNameChange=(val:string)=>{
@@ -25,6 +28,7 @@ export function NewRepoModal({defaultProjectId,onNewProject,onDone,onClose}:{def
  };
 
  return (
+  <>
   <Modal
    title={tab==='create'?'Create repository':'Connect repository'}
    onClose={onClose}
@@ -80,6 +84,19 @@ export function NewRepoModal({defaultProjectId,onNewProject,onDone,onClose}:{def
      <button type="button" className="btn btn-sm" onClick={onNewProject}><Plus size={13}/><span>New project</span></button>
     </div>
    </Field>
+   {tab==='connect'&&(
+    <GitHubRepoPicker
+     projectId={projectId}
+     onSelect={picked=>{
+      setSource(picked.url);
+      setCustomSource(true);
+      setName(picked.name);
+      setBase(picked.defaultBranch||'main');
+     }}
+     onConnectGitHub={()=>setConnectGhOpen(true)}
+     disabled={busy}
+    />
+   )}
    <Field label="Repository name">
     <input required value={name} onChange={e=>onNameChange(e.target.value)} placeholder="my-service"/>
    </Field>
@@ -95,6 +112,15 @@ export function NewRepoModal({defaultProjectId,onNewProject,onDone,onClose}:{def
     <input value={base} onChange={e=>setBase(e.target.value)} placeholder="main"/>
    </Field>
   </Modal>
+  {connectGhOpen&&(
+   <McpServerModal
+    initialPresetId="github"
+    defaultProjectId={projectId}
+    onSaved={()=>setConnectGhOpen(false)}
+    onClose={()=>setConnectGhOpen(false)}
+   />
+  )}
+  </>
  );
 }
 
@@ -116,6 +142,7 @@ export function ConfigureRepoModal({repo,onboarding=false,onClose}:{repo:Item,on
  const [fallbackEntries,setFallbackEntries]=useState<FallbackModelEntry[]>(()=>Array.isArray(repo.fallbackModels)?repo.fallbackModels:[]);
  const [fallbackDirty,setFallbackDirty]=useState(false);
  const [globalFallbackCount,setGlobalFallbackCount]=useState<number|null>(null);
+ const [connectGhOpen,setConnectGhOpen]=useState(false);
  const {busy,error,submit}=useSubmit();
 
  useEffect(()=>{
@@ -139,6 +166,7 @@ export function ConfigureRepoModal({repo,onboarding=false,onClose}:{repo:Item,on
  const modelOptions=modelsFor(selectedConn,catalog);
 
  return (
+  <>
   <Modal
    title={onboarding?`Configure ${repo.name}`:`Repository settings: ${repo.name}`}
    size="lg"
@@ -247,6 +275,17 @@ export function ConfigureRepoModal({repo,onboarding=false,onClose}:{repo:Item,on
      {(source||repo.source)&&<CopyButton text={source||repo.source}/>}
     </div>
    </Field>
+   {isAdmin&&!repo.self&&(
+    <GitHubRepoPicker
+     projectId={repo.projectId}
+     onSelect={picked=>{
+      setSource(picked.url);
+      if(picked.defaultBranch)setBase(picked.defaultBranch);
+     }}
+     onConnectGitHub={()=>setConnectGhOpen(true)}
+     disabled={busy}
+    />
+   )}
    <div className="repo-sync-summary" style={{display:'flex',flexWrap:'wrap',gap:10,alignItems:'center',fontSize:12,color:'var(--text-secondary)',marginBottom:8}}>
     <span>Source type: <strong>{repoSourceMeta(repo).label}</strong></span>
     <span>·</span>
@@ -367,6 +406,15 @@ export function ConfigureRepoModal({repo,onboarding=false,onClose}:{repo:Item,on
     </Field>
    )}
   </Modal>
+  {connectGhOpen&&(
+   <McpServerModal
+    initialPresetId="github"
+    defaultProjectId={repo.projectId}
+    onSaved={()=>setConnectGhOpen(false)}
+    onClose={()=>setConnectGhOpen(false)}
+   />
+  )}
+  </>
  );
 }
 

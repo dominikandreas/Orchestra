@@ -107,7 +107,7 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
         kind: kind.default('implement'),
         tools: z.array(z.enum(['workspace', 'propose_resource', 'propose_workflow', 'host_terminal'])).optional(),
         capabilityProfile: z.enum(capabilityProfiles).optional(),
-        mcpServers: z.array(z.string()).optional()
+        mcpServers: z.array(z.string()).nullable().optional()
       })
     );
     if (b.kind === 'system' || b.tools?.includes('host_terminal')) ctx.needAdmin(req);

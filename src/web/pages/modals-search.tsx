@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { Plus, GitPullRequest, FolderGit2, Bot, Zap, Rocket, Search, ArrowRight, Layers, MessageSquare, RotateCw, Settings2, Sparkles, SlidersHorizontal, Terminal } from 'lucide-react';
+import { Plus, GitPullRequest, FolderGit2, Bot, Zap, Rocket, Search, ArrowRight, Layers, MessageSquare, RotateCw, Settings2, Sparkles, SlidersHorizontal, Terminal, Server, Github } from 'lucide-react';
+import { McpServerModal } from './mcp-server-modal';
 import { NewConsoleModal } from './modals-console';
 import { launchProjectSetup } from '../project-setup-client';
 import { realProjectId, api, ago, cx, GLOBAL_WORKSPACE_PROJECT_ID, type Item } from '../lib';
@@ -105,6 +106,11 @@ export function SearchCommandModal({
   {id:'go-project',label:'Go to Project',icon:Layers,action:()=>{onClose();go('project');}},
   {id:'go-repos',label:'Go to Repositories',icon:FolderGit2,action:()=>{onClose();go('repositories');}},
   {id:'go-agents',label:'Go to Identities',icon:Bot,action:()=>{onClose();go('agents');}},
+  {id:'go-mcp',label:'Go to MCP Servers',icon:Server,action:()=>{onClose();go('agents',null,{tab:'mcp'});}},
+  ...(isAdmin?[
+   {id:'connect-github-mcp',label:'Connect GitHub MCP',icon:Github,action:()=>{onClose();modal(<McpServerModal initialPresetId="github" onClose={close}/>);}},
+   {id:'add-mcp-server',label:'Add MCP server',icon:Server,action:()=>{onClose();modal(<McpServerModal onClose={close}/>);}}
+  ]:[]),
   {id:'go-settings',label:'Go to Settings',icon:Settings2,action:()=>{onClose();go('settings');}},
   {id:'go-sessions',label:'Go to Legacy Sessions',icon:Sparkles,action:()=>{onClose();go('sessions');}},
   {id:'go-changes',label:'Go to Change Requests',icon:GitPullRequest,action:()=>{onClose();go('changes');}},
